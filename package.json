@@ -1,0 +1,19 @@
+{
+    "$schema": "https://www.schemastore.org/package.json",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "build": "npm run build:editor",
+        "build:editor": "esbuild resources/js/sync-policy-editor.js --bundle --minify --outfile=public/js/sync-policy-editor.js"
+    },
+    "dependencies": {
+        "@codemirror/lang-json": "^6.0.2",
+        "@codemirror/commands": "^6.8.1",
+        "@codemirror/state": "^6.5.2",
+        "@codemirror/view": "^6.36.5",
+        "codemirror": "^6.0.2"
+    },
+    "devDependencies": {
+        "esbuild": "^0.28.0"
+    }
+}

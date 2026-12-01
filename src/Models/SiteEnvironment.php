@@ -1,0 +1,70 @@
+<?php
+
+namespace MM\Aeris\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use MM\Aeris\Support\SiteUrl;
+
+class SiteEnvironment extends Model
+{
+    protected $fillable = ['name', 'title', 'worker_site_slug', 'port', 'url', 'pending_url', 'status', 'error', 'worker_connection_id', 'worker_claim_confirmed', 'status_revision', 'worker_deletion_pending', 'worker_action_pending'];
+
+    /**
+     * Resolve a safe browser URL without linking a remote browser to worker-local ports.
+     *
+     * @return string|null The public URL or a same-host local-development URL.
+     */
+    public function browserUrl(): ?string
+    {
+        if ($this->status !== 'ready' || ! $this->worker_claim_confirmed || $this->worker_deletion_pending
+            || $this->worker_action_pending || ! SiteUrl::valid($this->url, (int) $this->port)) {
+            return null;
+        }
+        if (str_starts_with($this->url, 'https://')) {
+            return $this->url;
+        }
+
+        return config('aeris.access_mode') === 'local' && $this->worker_connection_id === null ? $this->url : null;
+    }
+
+    /**
+     * Describe a ready runtime as running without changing the worker protocol.
+     *
+     * @return string The user-facing worker status.
+     */
+    public function statusLabel(): string
+    {
+        return $this->status === 'ready' ? 'running' : ($this->status ?? 'unknown');
+    }
+
+    /**
+     * Cast the optional cross-database worker identifier.
+     *
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return ['port' => 'integer', 'worker_connection_id' => 'integer', 'worker_claim_confirmed' => 'boolean', 'status_revision' => 'integer', 'worker_deletion_pending' => 'boolean'];
+    }
+
+    /**
+     * Get the site that owns this environment.
+     *
+     * @return BelongsTo
+     */
+    public function site(): BelongsTo
+    {
+        return $this->belongsTo(Site::class);
+    }
+
+    /**
+     * Resolve the separately stored worker connection, if one is assigned.
+     *
+     * @return BelongsTo
+     */
+    public function workerConnection(): BelongsTo
+    {
+        return $this->belongsTo(WorkerConnection::class);
+    }
+}

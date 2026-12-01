@@ -1,0 +1,51 @@
+<?php
+
+namespace Tests\Feature;
+
+use Illuminate\Support\Facades\Http;
+use Tests\TestCase;
+
+class WorkerConnectionTest extends TestCase
+{
+    public function test_worker_connection_uses_the_configured_token(): void
+    {
+        config([
+            'services.aeris_worker.url' => 'https://worker.example',
+            'services.aeris_worker.token' => str_repeat('a', 32),
+        ]);
+        Http::fake(['worker.example/*' => Http::response([
+            'service' => 'aeris-worker',
+            'api_version' => '1',
+        ])]);
+
+        $this->artisan('aeris:worker-check')->assertSuccessful();
+
+        Http::assertSent(fn ($request) => $request->url() === 'https://worker.example/v1/worker'
+            && $request->hasHeader('Authorization', 'Bearer '.str_repeat('a', 32)));
+    }
+
+    public function test_worker_connection_reports_authentication_failure(): void
+    {
+        config([
+            'services.aeris_worker.url' => 'https://worker.example',
+            'services.aeris_worker.token' => str_repeat('a', 32),
+        ]);
+        Http::fake(['worker.example/*' => Http::response([], 401)]);
+
+        $this->artisan('aeris:worker-check')
+            ->expectsOutput('Worker authentication failed or the worker returned an unexpected response.')
+            ->assertFailed();
+    }
+
+    public function test_worker_connection_rejects_unencrypted_remote_url(): void
+    {
+        config([
+            'services.aeris_worker.url' => 'http://worker.example',
+            'services.aeris_worker.token' => str_repeat('a', 32),
+        ]);
+        Http::fake();
+
+        $this->artisan('aeris:worker-check')->assertFailed();
+        Http::assertNothingSent();
+    }
+}
