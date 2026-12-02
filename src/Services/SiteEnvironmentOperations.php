@@ -5,6 +5,7 @@ namespace MM\Aeris\Services;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use MM\Aeris\Models\CloudflareHostname;
 use MM\Aeris\Models\CloudflareRoute;
 use MM\Aeris\Models\Site;
 use MM\Aeris\Models\SiteAddressClaim;
@@ -15,14 +16,6 @@ use RuntimeException;
 
 class SiteEnvironmentOperations
 {
-    /**
-     * Create the service with its dependencies.
-     *
-     * @param  AerisWorker  $defaultWorker
-     * @return void
-     */
-    public function __construct(private AerisWorker $defaultWorker) {}
-
     /**
      * Load shared collection data without contacting each environment's SSH service.
      *
@@ -36,9 +29,48 @@ class SiteEnvironmentOperations
         return [
             'site' => $site,
             'templates' => $site->sync_templates ?? self::defaultTemplates(),
-            'managedRoutes' => CloudflareRoute::whereIn('site_environment_id', $site->environments->modelKeys())->get()->groupBy('site_environment_id'),
+            'managedRoutes' => CloudflareRoute::where('kind', 'site')
+                ->whereIn('site_environment_id', $site->environments->modelKeys())->get()->groupBy('site_environment_id'),
+            'automaticDomains' => app(CloudflareApi::class)->automaticDomains(),
+            'managedAddresses' => $site->environments->mapWithKeys(fn ($environment) => [
+                $environment->id => $this->managedAddressOptions($environment),
+            ]),
             'syncRuns' => SiteSyncRun::where('site_id', $site->id)->latest()->limit(10)->get(),
         ];
+    }
+
+    /**
+     * List configured vanity and prepared custom addresses belonging to an environment.
+     *
+     * @param  SiteEnvironment  $environment  The authorized environment.
+     * @return array<string, string> HTTPS origins mapped to their route type.
+     */
+    public function managedAddressOptions(SiteEnvironment $environment): array
+    {
+        $routes = CloudflareRoute::where('site_environment_id', $environment->id)
+            ->where('state', 'configured')
+            ->whereHas('deployment', fn ($query) => $query->where('worker_connection_id', $environment->worker_connection_id))
+            ->get();
+        $vanity = $routes->where('kind', 'site');
+        $options = [];
+        foreach ($vanity as $route) {
+            $options['https://'.$route->hostname] = 'vanity';
+        }
+        $resources = CloudflareHostname::with('domain')->where('site_environment_id', $environment->id)
+            ->where('state', 'recorded')->whereNotNull('remote_id')->get();
+        foreach ($resources as $resource) {
+            $domain = $resource->domain;
+            $target = $vanity->firstWhere('hostname', $resource->target_hostname);
+            if ($domain !== null && $domain->organization_id === $environment->site->organization_id
+                && $domain->verified_at !== null && $domain->verified_hostname === $domain->hostname
+                && $target !== null && $target->deployment->zone_id === $resource->zone_id
+                && $routes->where('kind', 'custom')->where('hostname', $domain->hostname)
+                    ->where('cloudflare_deployment_id', $target->cloudflare_deployment_id)->isNotEmpty()) {
+                $options['https://'.$domain->hostname] = 'custom';
+            }
+        }
+
+        return $options;
     }
 
     /**
@@ -120,11 +152,11 @@ class SiteEnvironmentOperations
             throw new RuntimeException('The environment does not have a confirmed placement on its site worker.');
         }
         if ($root->worker_connection_id === null) {
-            return $this->defaultWorker;
+            throw new RuntimeException('This environment has no assigned worker; no operation was performed.');
         }
         $connection = WorkerConnection::findOrFail($root->worker_connection_id);
 
-        return new AerisWorker($connection->url, $connection->token);
+        return AerisWorker::forConnection($connection);
     }
 
     /**
@@ -206,7 +238,7 @@ class SiteEnvironmentOperations
     public function assertSyncIdle(Site $site): void
     {
         abort_if(SiteSyncRun::where('site_id', $site->id)->whereIn('state', ['queued', 'running', 'unknown'])->exists(),
-            409, 'Resolve the current synchronization before changing environments. Disable SSH to cancel it.');
+            409, 'Resolve the current synchronization before changing environments. Check its status on the site page.');
     }
 
     /**

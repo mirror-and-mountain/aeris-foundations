@@ -110,9 +110,13 @@ class CloudflareApi
             return $body;
         }
         if (! $response->successful() || $response->json('success') !== true || ! is_array($response->json('result'))) {
-            throw new CloudflareOperationException($write
+            $codes = collect($response->json('errors', []))
+                ->filter(fn ($error) => is_array($error) && is_int($error['code'] ?? null))
+                ->pluck('code')->unique()->take(5)->implode(', ');
+            $diagnostic = ' HTTP '.$response->status().($codes !== '' ? '; Cloudflare error codes: '.$codes : '').'.';
+            throw new CloudflareOperationException(($write
                 ? 'Cloudflare did not confirm the operation. Inspect Cloudflare before retrying.'
-                : 'Cloudflare could not return the resource. Check the ID, token permissions, and Cloudflare dashboard.');
+                : 'Cloudflare could not return the resource. Check the ID, token permissions, and Cloudflare dashboard.').$diagnostic);
         }
 
         return $response->json('result');

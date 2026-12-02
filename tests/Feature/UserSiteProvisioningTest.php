@@ -44,7 +44,7 @@ class UserSiteProvisioningTest extends TestCase
         });
         $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
         $this->get("/user/organizations/{$org->id}/sites/create")
-            ->assertOk()->assertSee('example.test')->assertSee('Your portal operator selects the hosting worker')
+            ->assertOk()->assertSee('example.test')->assertSee('Your portal administrator provides the worker')
             ->assertDontSee('name="worker_connection_id"', false);
         $this->post("/user/organizations/{$org->id}/sites", $this->input($domain, $worker))
             ->assertRedirect("/user/organizations/{$org->id}")->assertSessionHas('status');
@@ -66,6 +66,22 @@ class UserSiteProvisioningTest extends TestCase
         $this->post("/user/organizations/{$org->id}/sites/{$site->id}/refresh")->assertSessionHasErrors('worker');
         $this->assertSame('ready', $site->developmentEnvironment->fresh()->status);
         $this->delete("/user/organizations/{$org->id}/domains/{$domain->id}")->assertSessionHasErrors('domain');
+    }
+
+    public function test_organization_can_provision_a_localhost_site_without_cloudflare_or_a_domain(): void
+    {
+        [$user, $org, $domain, $worker] = $this->fixture();
+        $input = $this->input($domain, $worker);
+        unset($input['domain_id']);
+        Http::fake(['worker.example/v1/sites' => Http::response(array_replace($this->workerSite(), ['url' => 'http://localhost:45678']), 202)]);
+        $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
+        $this->get("/user/organizations/{$org->id}/sites/create")->assertOk()->assertSee('Use a worker-local address');
+        $this->post("/user/organizations/{$org->id}/sites", $input)->assertRedirect()->assertSessionHasNoErrors();
+        $site = $org->sites()->firstOrFail();
+        $this->assertNull($site->organization_domain_id);
+        $this->assertSame('http://localhost:45678', $site->developmentEnvironment->url);
+        $this->assertDatabaseCount('site_address_claims', 0);
+        Http::assertSent(fn ($request) => ! isset($request['public_url']) && ! isset($request['managed_ingress']));
     }
 
     public function test_async_creation_returns_status_without_exposing_credentials(): void
@@ -90,6 +106,19 @@ class UserSiteProvisioningTest extends TestCase
         $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()])
             ->postJson("/user/organizations/{$org->id}/sites", $this->input($domain, $worker) + ['worker_connection_id' => $worker->id])
             ->assertUnprocessable()->assertJsonValidationErrors('worker_connection_id');
+        $this->assertDatabaseCount('sites', 0);
+        Http::assertNothingSent();
+    }
+
+    public function test_unassigned_organization_cannot_open_a_provisioning_form_or_create_a_site(): void
+    {
+        [$user, $org, $domain, $worker] = $this->fixture();
+        $org->workerAssignments()->delete();
+        Http::fake();
+        $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
+        $this->get("/user/organizations/{$org->id}/sites/create")->assertOk()
+            ->assertSee('A worker must be assigned')->assertDontSee('>Create site</span>', false);
+        $this->post("/user/organizations/{$org->id}/sites", $this->input($domain, $worker))->assertNotFound();
         $this->assertDatabaseCount('sites', 0);
         Http::assertNothingSent();
     }
@@ -257,7 +286,6 @@ class UserSiteProvisioningTest extends TestCase
     {
         [$user, $org, $domain, $worker] = $this->fixture();
         $org->update(['site_limit' => 0]);
-        $this->dns($domain, 2);
         Http::fake();
         $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
         $path = "/user/organizations/{$org->id}/sites";
@@ -363,7 +391,7 @@ class UserSiteProvisioningTest extends TestCase
     {
         [$user, $org, $domain, $worker] = $this->fixture();
         $org->update(['site_limit' => 1]);
-        $this->dns($domain, 3);
+        $this->dns($domain, 2);
         Http::fake(['worker.example/*' => Http::response($this->workerSite(), 202)]);
         $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
         $path = "/user/organizations/{$org->id}/sites";

@@ -5,7 +5,7 @@
 @section('content')
     <p><a href="{{ route('workers.index') }}" wire:navigate>← Worker connections</a></p>
     <h1>{{ $worker->exists ? 'Edit worker' : 'Add a worker' }}</h1>
-    <p class="muted">Workers require HTTPS in hosted mode. Their API token is encrypted and never displayed after saving. Private CA and client certificates can be configured by the operator.</p>
+    <p class="muted">Workers require HTTPS in hosted mode. Their API token is encrypted and never displayed after saving. Bundles generate private per-worker mTLS credentials; separately registered workers use system TLS trust.</p>
     @if ($errors->any())
         <div class="notice error" role="alert"><ul>@foreach ($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div>
     @endif

@@ -39,22 +39,24 @@
                     </form>
                 @endif
                 @if ($canManageSites)
-                    <a class="icon-action" href="{{ route($routePrefix.'.ssh.settings', $parameters) }}" title="SSH settings" aria-label="SSH settings: {{ ucfirst($environment->name) }}"><svg class="site-action-icon" aria-hidden="true"><use href="#icon-key"></use></svg></a>
+                    @if ($idle && ! $syncActive && $environment->status === 'ready')
+                        <a class="icon-action" href="{{ route($routePrefix.'.wordpress-administrators.create', $parameters) }}" title="Add WordPress administrator" aria-label="Add WordPress administrator: {{ ucfirst($environment->name) }}"><svg class="site-action-icon" aria-hidden="true"><use href="#icon-users"></use></svg></a>
+                    @endif
                 @endif
             </div>
         </div>
     </div>
     <dl class="site-record-details">
         <dt>WordPress title</dt><dd>{{ $environment->title ?? $site->title }}</dd>
-        @if ($environment->url)<dt>Worker-reported URL</dt><dd>{{ $environment->url }}</dd>@endif
-        @if ($environment->port)<dt>Worker port</dt><dd>{{ $environment->port }}</dd>@endif
-        <dt>Worker ID</dt><dd><code>{{ $environment->worker_site_slug }}</code></dd>
-        @if (! $userRecord)<dt>Worker</dt><dd>{{ $environment->worker_connection_id ? ($environment->workerConnection?->name ?? 'Missing connection') : 'Default local worker' }}</dd>@endif
+        @if ($environment->url)<dt>Site address</dt><dd>{{ $environment->url }}</dd>@endif
     </dl>
     @if (! $environment->browserUrl() && $environment->url && ! str_starts_with($environment->url, 'https://'))
         <p class="muted">The worker reports a host-local URL; external ingress is not configured.</p>
     @endif
-    @if ($syncActive)<p class="notice">A synchronization is active or awaiting confirmation. Reconcile it below, or open SSH settings to disable access and cancel it.</p>@endif
+    @if ($environment->browserUrl() && str_starts_with($environment->browserUrl(), 'http://localhost:'))
+        <p class="muted">Local links work only in a browser on the worker host.</p>
+    @endif
+    @if ($syncActive)<p class="notice">A synchronization is active or awaiting confirmation. Check its status below.</p>@endif
     @if (! $environment->worker_claim_confirmed)
         <p class="notice error">The creation outcome is unconfirmed. A portal operator must inspect the worker and any site data before releasing this reservation.</p>
         @if ($canManageSites && ! $userRecord && $environment->name === 'development' && $site->environments->count() === 1)
@@ -93,30 +95,31 @@
         @if ($idle && ! $syncActive && $environment->status === 'ready')
             <details>
                 <summary>Change site address</summary>
-                <p>Verify the domain, then configure its DNS, TLS and ingress for this environment. WordPress URLs and serialized references change after a private SQL backup. Old vanity DNS is retained until explicitly removed.</p>
+                <p>Changing this address updates WordPress and links stored in its database. First, make sure the new address is connected to this environment and works publicly. A private database backup is made before the change; back up any other important data too.</p>
+                <p>Keep the original site address (vanity route) while a connected custom domain depends on it.</p>
                 <form method="post" action="{{ route($routePrefix.'.address', $parameters) }}">
                     @csrf @method('PUT')
                     <input type="hidden" name="expected_url" value="{{ $environment->url }}">
-                    <label>New HTTPS origin<input name="public_url" type="url" placeholder="https://www.example.com" required></label>
+                    @if ($automaticDomains)
+                        <label>New site address
+                            <select name="public_url" required>
+                                <option value="">Select a configured address</option>
+                                @foreach ($managedAddresses->get($environment->id, []) as $address => $type)
+                                    <option value="{{ $address }}" @selected($environment->url === $address)>{{ $address }} ({{ $type === 'vanity' ? 'vanity' : 'custom domain' }})</option>
+                                @endforeach
+                            </select>
+                        </label>
+                        <small>@if (! $localSite)To use your own domain, first connect it on the <a href="{{ route($userRecord ? 'user.organizations.domains' : 'organizations.domains', $organization->id) }}">domains page</a>. @endif Check DNS, certificate and public routing before switching.</small>
+                    @else
+                        <label>New site address<input name="public_url" type="url" placeholder="https://www.example.com" required></label>
+                        <small>Your portal administrator must configure DNS, a certificate and routing to this environment first.</small>
+                    @endif
                     <label>Type the new hostname to confirm<input name="confirmation" required></label>
-                    <label class="checkbox-label"><input name="routing_ready" type="checkbox" value="1" required> I configured DNS, TLS and ingress and backed up any external data.</label>
-                    <button>Change WordPress address</button>
+                    <label class="checkbox-label"><input name="routing_ready" type="checkbox" value="1" required> I have checked the new address, DNS and certificate, and backed up any external data.</label>
+                    <button>Confirm address change</button>
                 </form>
             </details>
         @endif
-        @foreach ($managedRoutes->get($environment->id, collect()) as $managedRoute)
-            <details>
-                <summary>Managed vanity route: {{ $managedRoute->hostname }} ({{ $managedRoute->state }})</summary>
-                @if ($managedRoute->error)<p class="notice error">{{ $managedRoute->error }}</p>@endif
-                <form method="post" action="{{ route($routePrefix.'.routes.reconcile', $parameters) }}">@csrf<button>Reconcile owned routing</button></form>
-                <form method="post" action="{{ route($routePrefix.'.routes.remove', $parameters) }}">
-                    @csrf @method('DELETE')
-                    <p>Removing this route stops this hostname serving the site. Switch to your own address first if it must remain reachable.</p>
-                    <label>Type {{ $managedRoute->hostname }} to remove owned DNS and ingress<input name="confirmation" required></label>
-                    <button class="button button-danger">Remove vanity route</button>
-                </form>
-            </details>
-        @endforeach
         @if ($idle && ! $syncActive && in_array($environment->status, ['ready', 'failed', 'stopped', 'removed', 'purge_failed'], true))
             <details>
                 <summary>Remove containers or environment</summary>
@@ -132,8 +135,8 @@
                 @if ($environment->name !== 'development')
                     <form method="post" action="{{ route($routePrefix.'.destroy', $parameters) }}">
                         @csrf @method('DELETE')
-                        <p>This irreversibly deletes this environment's files and database. Remove managed DNS first and back up any data.</p>
-                        <label>Type {{ $environment->worker_site_slug }} to confirm<input name="confirmation" required></label>
+                        <p>This irreversibly deletes this environment's files and database. Back up any data first. @if ($userRecord)Contact your portal administrator if managed routing needs to be removed.@else Remove managed DNS first.@endif</p>
+                        <label>Type {{ $userRecord ? $site->slug : $environment->worker_site_slug }} to confirm<input name="confirmation" required></label>
                         <button class="button button-danger">Permanently delete environment</button>
                     </form>
                 @elseif ($site->environments->count() === 1)
@@ -142,7 +145,7 @@
                     @else
                         <form method="post" action="{{ route($userRecord ? 'user.organizations.sites.destroy' : 'organizations.sites.destroy', $routeParameters) }}">
                             @csrf @method('DELETE')
-                            <p>This deletes the final environment and its site record. Back up files/database and remove managed routing first.</p>
+                            <p>This deletes the final environment and its site record. Back up files and databases first. @if ($userRecord)Contact your portal administrator if managed routing needs to be removed.@else Remove managed routing first.@endif</p>
                             <label>Type {{ $site->slug }} to confirm<input name="confirmation" required></label>
                             <button class="button button-danger">Permanently delete site</button>
                         </form>

@@ -27,14 +27,13 @@
         <noscript><p class="notice error">JavaScript is required to edit synchronization rules.</p></noscript>
         @if ($site->environments->count() > 1)
             <h3>Run synchronization</h3>
-            <p>The destination is modified according to the selected pair's policy. Back up destination data first. SSH must be enabled on both environments.</p>
+            <p>The destination is modified according to the selected pair's policy. Back up destination data first. The portal temporarily enables managed SSH if needed and restores its previous state afterward.</p>
             <form method="post" action="{{ route($routePrefix.'.sync.run', $routeParameters) }}">
                 @csrf
                 <fieldset @disabled($syncActive)>
                 <label>Source<select name="source">@foreach ($site->environments as $endpoint)<option value="{{ $endpoint->name }}" @selected(old('source', 'development') === $endpoint->name)>{{ ucfirst($endpoint->name) }}</option>@endforeach</select></label>
                 <label>Destination<select name="destination">@foreach ($site->environments as $endpoint)<option value="{{ $endpoint->name }}" @selected(old('destination', 'staging') === $endpoint->name)>{{ ucfirst($endpoint->name) }}</option>@endforeach</select></label>
                 <label>For production writes, type production<input name="production_confirmation" autocomplete="off"></label>
-                <label><input type="checkbox" name="temporary_ssh" value="1" @checked(old('temporary_ssh'))> If SSH is disabled, I permit temporarily enabling it for this sync and disabling it again afterward.</label>
                 <button>Run environment sync</button>
                 </fieldset>
             </form>

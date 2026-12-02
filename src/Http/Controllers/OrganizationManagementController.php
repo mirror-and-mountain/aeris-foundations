@@ -67,6 +67,9 @@ class OrganizationManagementController extends Controller
      */
     public function show(Request $request, Organization $organization): View
     {
+        if ($request->routeIs('organizations.people', 'organizations.people.add')) {
+            abort_unless(PortalSetting::current()->usersEnabled(), 404);
+        }
         $filters = $request->validate(['member_search' => ['nullable', 'string', 'max:100'], 'member_role' => ['nullable', Rule::enum(OrganizationRole::class)]]);
         $members = $organization->users();
         if ($search = $filters['member_search'] ?? null) {

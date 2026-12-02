@@ -5,9 +5,16 @@ namespace Tests\Feature;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Validation\ValidationException;
+use MM\Aeris\Models\CloudflareDeployment;
+use MM\Aeris\Models\Integration;
 use MM\Aeris\Models\Organization;
 use MM\Aeris\Models\OrganizationDomain;
 use MM\Aeris\Models\User;
+use MM\Aeris\Models\WorkerConnection;
+use MM\Aeris\Services\CloudflareHostnameManager;
+use MM\Aeris\Services\CloudflareOperationException;
+use MM\Aeris\Services\CloudflareRouting;
 use MM\Aeris\Services\DomainDns;
 use Mockery;
 use Tests\Concerns\UsesPortalAuthentication;
@@ -55,14 +62,140 @@ class CloudflareHostnameTest extends TestCase
             && $request->url() === 'https://api.cloudflare.com/client/v4/zones/'.str_repeat('a', 32).'/custom_hostnames'
             && $request->hasHeader('Authorization', 'Bearer test-write-token')
             && $request['hostname'] === 'example.com' && $request['ssl']['method'] === 'txt'
-            && $request['custom_metadata']['aeris_request_id'] === $record->request_key);
-        $this->get("/management/organizations/{$organization->id}")->assertSee($remoteId)->assertDontSee('test-write-token');
+            && ! array_key_exists('custom_metadata', $request->data()));
+        $this->get("/management/organizations/{$organization->id}/domain-tools")->assertSee($remoteId)->assertDontSee('test-write-token');
         $this->delete($path, ['confirmation' => 'wrong'])->assertSessionHasErrors('confirmation');
         $this->delete($path, ['confirmation' => 'example.com'])->assertRedirect()->assertSessionHas('status');
         $this->assertDatabaseCount('cloudflare_hostnames', 0);
         $this->assertDatabaseHas('organization_domains', ['id' => $domain->id]);
         Http::assertSent(fn ($request) => $request->method() === 'DELETE'
             && $request->url() === 'https://api.cloudflare.com/client/v4/zones/'.str_repeat('a', 32).'/custom_hostnames/'.$remoteId);
+    }
+
+    public function test_owner_prepares_a_verified_domain_for_a_specific_environment_and_sees_validation(): void
+    {
+        [$organization, $domain] = $this->verifiedDomain();
+        $user = User::factory()->create();
+        $organization->users()->attach($user, ['role' => 'owner']);
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
+        $site = $organization->sites()->create(['title' => 'Example', 'slug' => 'example']);
+        $environment = $site->environments()->create([
+            'name' => 'development', 'worker_site_slug' => 'example', 'worker_connection_id' => $worker->id,
+            'status' => 'ready', 'worker_claim_confirmed' => true, 'port' => 18082, 'url' => 'https://dev-example.saas.test',
+        ]);
+        Integration::create([
+            'provider' => 'cloudflare', 'enabled' => true,
+            'credentials' => ['token' => 'read-token', 'write_token' => 'write-token'],
+            'settings' => ['account_id' => str_repeat('b', 32), 'zone_id' => str_repeat('a', 32),
+                'base_domain' => 'saas.test', 'automatic_domains' => true, 'instance_id' => 'test'],
+        ]);
+        $deployment = CloudflareDeployment::create([
+            'worker_key' => 'worker:'.$worker->id, 'worker_connection_id' => $worker->id,
+            'account_id' => str_repeat('b', 32), 'zone_id' => str_repeat('a', 32), 'state' => 'running',
+            'name' => 'test', 'tunnel_id' => '12345678-1234-1234-1234-123456789abc',
+        ]);
+        $deployment->routes()->create(['site_environment_id' => $environment->id, 'kind' => 'site',
+            'hostname' => 'dev-example.saas.test', 'origin' => 'http://localhost:18082', 'state' => 'configured']);
+        $this->dnsReturns($domain, 2);
+        $remoteId = '11111111-1111-4111-8111-111111111111';
+        Http::fake(function ($request) use ($remoteId) {
+            if (str_ends_with($request->url(), '/v1/sites/example/address')) {
+                return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 18082,
+                    'url' => $request['public_url'], 'status' => 'ready', 'error' => null]);
+            }
+            if (str_contains($request->url(), '/configurations')) {
+                return Http::response(['success' => true, 'result' => $request->method() === 'GET'
+                    ? ['config' => ['ingress' => [['hostname' => 'dev-example.saas.test', 'service' => 'http://localhost:18082'], ['service' => 'http_status:404']]]]
+                    : $request->data()]);
+            }
+            if ($request->method() === 'POST') {
+                return Http::response(['success' => true, 'result' => ['id' => $remoteId, 'hostname' => 'example.com',
+                    'custom_origin_server' => 'dev-example.saas.test']]);
+            }
+
+            return Http::response(['success' => true, 'result' => ['id' => $remoteId, 'hostname' => 'example.com',
+                'custom_origin_server' => 'dev-example.saas.test', 'status' => 'pending',
+                'ownership_verification' => ['type' => 'txt', 'name' => '_cf-custom-hostname.example.com', 'value' => 'ownership-proof'],
+                'ssl' => ['status' => 'pending_validation', 'validation_records' => [['txt_name' => '_acme-challenge.example.com', 'txt_value' => 'certificate-proof']]]]]);
+        });
+        $path = "/user/organizations/{$organization->id}/domains";
+        $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
+        $this->from($path)->post("$path/{$domain->id}/prepare", ['site_environment_id' => $environment->id])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('cloudflare_hostnames', ['organization_domain_id' => $domain->id,
+            'site_environment_id' => $environment->id, 'target_hostname' => 'dev-example.saas.test', 'state' => 'recorded']);
+        $this->assertDatabaseHas('cloudflare_routes', ['site_environment_id' => $environment->id,
+            'kind' => 'custom', 'hostname' => 'example.com', 'state' => 'configured']);
+        $this->assertSame('https://dev-example.saas.test', $environment->fresh()->url);
+        $vanity = $deployment->routes()->where('kind', 'site')->firstOrFail();
+        try {
+            app(CloudflareRouting::class)->remove($vanity, $vanity->hostname);
+            $this->fail('A vanity route was removed while a custom hostname depended on it.');
+        } catch (CloudflareOperationException $exception) {
+            $this->assertStringContainsString('depends on this vanity route', $exception->getMessage());
+        }
+        $this->assertSame('configured', $vanity->fresh()->state);
+        $this->get("/user/organizations/{$organization->id}/sites/{$site->id}")
+            ->assertOk()->assertDontSee('Hosting details')->assertDontSee('Managed vanity route:')
+            ->assertDontSee('Repair site routing')->assertDontSee('Remove vanity route')
+            ->assertSee('<select name="public_url" required>', false)
+            ->assertSee('<option value="https://dev-example.saas.test" selected>https://dev-example.saas.test (vanity)</option>', false)
+            ->assertSee('https://example.com (custom domain)');
+        Http::assertSent(fn ($request) => $request->method() === 'POST' && str_contains($request->url(), '/custom_hostnames')
+            && $request['custom_origin_server'] === 'dev-example.saas.test'
+            && ! array_key_exists('custom_metadata', $request->data()));
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), '/dns_records'));
+        $this->from($path)->followingRedirects()->post("$path/{$domain->id}/validation")->assertOk()
+            ->assertSee('_cf-custom-hostname.example.com')->assertSee('ownership-proof')
+            ->assertSee('_acme-challenge.example.com')->assertSee('certificate-proof')->assertSee('dev-example.saas.test');
+
+        $addressPath = "/user/organizations/{$organization->id}/sites/{$site->id}/environments/{$environment->id}/address";
+        $this->put($addressPath, ['expected_url' => $environment->url, 'public_url' => 'https://other.example.com',
+            'confirmation' => 'other.example.com', 'routing_ready' => '1'])->assertSessionHasErrors('public_url');
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/address'));
+        $environment->update(['pending_url' => 'https://example.com', 'worker_action_pending' => 'address']);
+        try {
+            app(CloudflareHostnameManager::class)->delete($organization->id, $domain->id, $domain->hostname);
+            $this->fail('A hostname was deleted during a pending cutover.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('domain', $exception->errors());
+        }
+        Http::assertNotSent(fn ($request) => $request->method() === 'DELETE' && str_contains($request->url(), '/custom_hostnames'));
+        $environment->update(['pending_url' => null, 'worker_action_pending' => null]);
+        $this->put($addressPath, ['expected_url' => $environment->url, 'public_url' => 'https://example.com',
+            'confirmation' => 'example.com', 'routing_ready' => '1'])->assertSessionHasNoErrors();
+        $this->assertSame('https://example.com', $environment->fresh()->url);
+        $this->get("/user/organizations/{$organization->id}/sites/{$site->id}")
+            ->assertSee('<option value="https://example.com" selected>https://example.com (custom domain)</option>', false);
+        $this->put($addressPath, ['expected_url' => 'https://example.com', 'public_url' => 'https://dev-example.saas.test',
+            'confirmation' => 'dev-example.saas.test', 'routing_ready' => '1'])->assertSessionHasNoErrors();
+        $this->assertSame('https://dev-example.saas.test', $environment->fresh()->url);
+        $domain->cloudflareHostname->update(['state' => 'deleting']);
+        $this->get("/user/organizations/{$organization->id}/sites/{$site->id}")
+            ->assertDontSee('https://example.com (custom domain)');
+        $this->put($addressPath, ['expected_url' => 'https://dev-example.saas.test', 'public_url' => 'https://example.com',
+            'confirmation' => 'example.com', 'routing_ready' => '1'])->assertSessionHasErrors('public_url');
+    }
+
+    public function test_customer_cannot_prepare_another_organizations_environment(): void
+    {
+        [$organization, $domain] = $this->verifiedDomain();
+        $user = User::factory()->create();
+        $organization->users()->attach($user, ['role' => 'owner']);
+        $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
+        $site = $other->sites()->create(['title' => 'Other', 'slug' => 'other']);
+        $environment = $site->environments()->create(['name' => 'development', 'status' => 'ready']);
+        Integration::create([
+            'provider' => 'cloudflare', 'enabled' => true,
+            'credentials' => ['token' => 'read-token', 'write_token' => 'write-token'],
+            'settings' => ['account_id' => str_repeat('b', 32), 'zone_id' => str_repeat('a', 32), 'automatic_domains' => true],
+        ]);
+        Http::fake();
+        $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()])
+            ->post("/user/organizations/{$organization->id}/domains/{$domain->id}/prepare", ['site_environment_id' => $environment->id])
+            ->assertNotFound();
+        $this->assertDatabaseCount('cloudflare_hostnames', 0);
+        Http::assertNothingSent();
     }
 
     public function test_saved_hostname_status_uses_its_original_zone_and_read_token(): void
@@ -78,7 +211,7 @@ class CloudflareHostnameTest extends TestCase
             'id' => $id, 'hostname' => 'example.com', 'status' => 'active', 'ssl' => ['status' => 'pending_validation'],
         ]])]);
         $path = "/management/organizations/{$organization->id}/domains/{$domain->id}/cloudflare/check";
-        $this->get("/management/organizations/{$organization->id}")->assertSee('Check Cloudflare status');
+        $this->get("/management/organizations/{$organization->id}/domain-tools")->assertSee('Check Cloudflare status');
         $this->post($path)->assertRedirect()->assertSessionHas('status', 'Cloudflare check for example.com: hostname active; certificate pending_validation. This does not verify DNS or site routing.');
         Http::assertSent(fn ($request) => $request->method() === 'GET'
             && $request->url() === 'https://api.cloudflare.com/client/v4/zones/'.str_repeat('a', 32).'/custom_hostnames/'.$id

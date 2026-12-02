@@ -1,17 +1,18 @@
 <div @if ($sites->contains(fn ($site) => $site->developmentEnvironment?->worker_claim_confirmed && $site->developmentEnvironment?->status === 'provisioning')) wire:poll.5s.visible @endif x-data="{ search: '' }">
     <h1>Development sites</h1>
-    <p class="muted">Sites can use the default worker or a saved connection. @if (config('aeris.access_mode') === 'local')Local access mode must remain on localhost.@else Public site routing must be configured separately.@endif</p>
+    <p class="muted">Sites use a registered worker. @if (config('aeris.access_mode') === 'local')Local access mode must remain on localhost.@else Public site routing must be configured separately.@endif</p>
     @if (\MM\Aeris\Models\PortalSetting::current()->localSiteCreationEnabled())
-        <a class="button" href="{{ route('sites.create') }}" wire:navigate>Create a site</a>
+        @if ($hasWorkers)
+            <a class="button" href="{{ route('sites.create') }}" wire:navigate>Create a site</a>
+        @else
+            <p class="notice">Register a <a href="{{ route('workers.index') }}">worker</a> before creating a site.</p>
+        @endif
     @else
         <p class="muted">Local site creation is disabled in portal settings. Existing sites remain manageable.</p>
     @endif
 
     @if ($notice)
         <p class="notice" role="status">{{ $notice }}</p>
-    @endif
-    @if ($workerError)
-        <p class="notice error">Worker unavailable: {{ $workerError }}</p>
     @endif
     @foreach ($remoteWorkerErrors as $remoteWorkerError)
         <p class="notice error">Worker unavailable: {{ $remoteWorkerError }}</p>
@@ -43,7 +44,7 @@
                             <p class="notice error">{{ $environment?->error ?: 'Environment unavailable. Inspect the worker log.' }}</p>
                         @endif
                     </td>
-                    <td>{{ $environment?->worker_connection_id ? ($environment->workerConnection?->name ?? 'Missing connection') : 'Default local worker' }}</td>
+                    <td>{{ $environment?->worker_connection_id ? ($environment->workerConnection?->name ?? 'Missing connection') : 'No worker assigned' }}</td>
                 </tr>
             @empty
                 <tr><td colspan="4">No local sites yet.</td></tr>

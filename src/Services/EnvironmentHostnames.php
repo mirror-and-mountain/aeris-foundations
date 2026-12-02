@@ -35,13 +35,13 @@ class EnvironmentHostnames
             throw new InvalidArgumentException('A valid base domain and DNS-compatible site slug are required.');
         }
         $prefix = match ($environment) {
-            'development' => 'dev.',
-            'staging' => 'stage.',
+            'development' => 'dev-',
+            'staging' => 'stage-',
             'production' => '',
             default => throw new InvalidArgumentException('Unsupported environment name.'),
         };
         $hostname = $prefix.$siteSlug.'.'.$baseDomain;
-        if (strlen($hostname) > 253) {
+        if (strlen($prefix.$siteSlug) > 63 || strlen($hostname) > 253) {
             throw new InvalidArgumentException('The generated hostname is too long.');
         }
 

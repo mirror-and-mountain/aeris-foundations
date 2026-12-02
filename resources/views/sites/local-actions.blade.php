@@ -56,4 +56,4 @@
         </details>
     @endif
 </div>
-<a class="button button-secondary" href="{{ route('sites.environments.index', $site) }}">Environments &amp; SSH</a>
+<a class="button button-secondary" href="{{ route('sites.environments.index', $site) }}">Environments</a>

@@ -7,7 +7,6 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\Models\CloudflareRoute;
@@ -70,7 +69,7 @@ class UserSiteController extends Controller
         });
 
         try {
-            $result = (new AerisWorker($connection->url, $connection->token))->operateSite($slug, $data['action']);
+            $result = AerisWorker::forConnection($connection)->operateSite($slug, $data['action']);
             if ($result['url'] !== $url || $result['port'] !== $port) {
                 throw new RuntimeException('The worker returned a site with an unexpected URL or port.');
             }
@@ -129,7 +128,7 @@ class UserSiteController extends Controller
         abort_if($wordpress && $environment->status !== 'ready', 409);
         $connection = WorkerConnection::query()->findOrFail($environment->worker_connection_id);
         try {
-            $worker = new AerisWorker($connection->url, $connection->token);
+            $worker = AerisWorker::forConnection($connection);
             $result = $wordpress ? $worker->updateSiteInformation($environment->worker_site_slug) : $worker->getSite($environment->worker_site_slug);
             if ((! $wordpress && $result['url'] !== $environment->url) || $result['port'] !== $environment->port) {
                 throw new RuntimeException('The worker returned a site with an unexpected URL or port.');
@@ -210,7 +209,7 @@ class UserSiteController extends Controller
             });
         });
         try {
-            (new AerisWorker($connection->url, $connection->token))->deleteSite($slug, $slug);
+            AerisWorker::forConnection($connection)->deleteSite($slug, $slug);
         } catch (RuntimeException $exception) {
             report($exception);
 
@@ -272,7 +271,7 @@ class UserSiteController extends Controller
         $data = $request->validate([
             'slug' => ['required', 'string', 'regex:/\A[a-z0-9][a-z0-9_-]{0,40}\z/'],
             'title' => ['required', 'string', 'max:160', 'not_regex:/[\r\n]/'],
-            'domain_id' => [Rule::requiredIf(! app(CloudflareApi::class)->automaticDomains()), 'nullable', 'integer', 'min:1'],
+            'domain_id' => ['nullable', 'integer', 'min:1'],
             'worker_connection_id' => $request->routeIs('user.*') ? ['prohibited'] : ['required', 'integer', 'min:1'],
             'admin_user' => ['required', 'string', 'max:60', 'not_regex:/[\r\n]/'],
             'admin_email' => ['required', 'email:rfc', 'max:254'],
@@ -282,6 +281,22 @@ class UserSiteController extends Controller
             if (strlen($data[$field]) > $limit) {
                 throw ValidationException::withMessages([$field => "This field must be at most $limit bytes."]);
             }
+        }
+        $workerId = $request->routeIs('user.*')
+            ? Models::organization()::findOrFail($organization)->workerAssignments()->orderBy('id')->value('worker_connection_id')
+            : (int) $data['worker_connection_id'];
+        abort_if($workerId === null, 404, 'Ask your portal operator to configure a hosting worker.');
+        $workerId = (int) $workerId;
+        if (filled($data['domain_id'] ?? null) && app(CloudflareApi::class)->automaticDomains()) {
+            throw ValidationException::withMessages(['domain_id' => 'Create the site with its vanity domain, then prepare and confirm a custom domain on the site.']);
+        }
+        $organizationRecord = Models::organization()::findOrFail($organization);
+        abort_unless($organizationRecord->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
+        if ($organizationRecord->site_limit !== null && $organizationRecord->sites()->count() >= $organizationRecord->site_limit) {
+            throw ValidationException::withMessages(['site' => 'This organization has reached its site limit. Contact your portal operator.']);
+        }
+        if (Site::where('slug', $data['slug'])->exists()) {
+            throw ValidationException::withMessages(['site' => 'The site slug or domain is already in use.']);
         }
         $claim = filled($data['domain_id'] ?? null) ? OrganizationDomain::query()->where('organization_id', $organization)
             ->whereNotNull('verified_at')->whereColumn('verified_hostname', 'hostname')->findOrFail($data['domain_id']) : null;
@@ -301,19 +316,14 @@ class UserSiteController extends Controller
                 throw ValidationException::withMessages(['domain_id' => 'The domain ownership TXT challenge is no longer visible.']);
             }
         }
-        $workerId = $request->routeIs('user.*')
-            ? Models::organization()::findOrFail($organization)->workerAssignments()->orderBy('id')->value('worker_connection_id')
-            : (int) $data['worker_connection_id'];
-        abort_if($workerId === null, 404, 'Ask your portal operator to configure a hosting worker.');
-        $workerId = (int) $workerId;
         try {
             $publicUrl = $claim !== null ? 'https://'.$claim->hostname : app(CloudflareRouting::class)->siteUrl($data['slug'], 'development', $workerId);
+            if ($claim === null && $publicUrl !== null) {
+                app(CloudflareRouting::class)->ensureWorkerTunnel($workerId);
+            }
         } catch (RuntimeException $exception) {
             report($exception);
             throw ValidationException::withMessages(['domain_id' => $exception->getMessage()]);
-        }
-        if ($publicUrl === null) {
-            throw ValidationException::withMessages(['domain_id' => 'Choose a verified domain or enable automatic vanity domains.']);
         }
         try {
             [$connection, $site] = DB::connection()->transaction(function () use ($request, $data, $organization, $workerId, $access, $claim, $publicUrl): array {
@@ -337,7 +347,9 @@ class UserSiteController extends Controller
                         'status' => 'provisioning', 'worker_claim_confirmed' => false,
                         'pending_url' => $publicUrl,
                     ]);
-                    app(SiteEnvironmentOperations::class)->reserveAddress($environment, $publicUrl);
+                    if ($publicUrl !== null) {
+                        app(SiteEnvironmentOperations::class)->reserveAddress($environment, $publicUrl);
+                    }
 
                     return $site;
                 });
@@ -354,12 +366,16 @@ class UserSiteController extends Controller
         }
 
         try {
-            $worker = new AerisWorker($connection->url, $connection->token);
-            $result = $worker->createSite([
+            $worker = AerisWorker::forConnection($connection);
+            $payload = [
                 'slug' => $data['slug'], 'title' => $data['title'], 'port' => 0, 'auto_port' => true,
-                'public_url' => $publicUrl, 'managed_ingress' => $claim === null, 'admin_user' => $data['admin_user'],
+                'admin_user' => $data['admin_user'],
                 'admin_email' => $data['admin_email'], 'admin_password' => $data['password'],
-            ]);
+            ];
+            if ($publicUrl !== null) {
+                $payload += ['public_url' => $publicUrl, 'managed_ingress' => $claim === null];
+            }
+            $result = $worker->createSite($payload);
         } catch (RuntimeException $exception) {
             report($exception);
             $site->developmentEnvironment()->where('worker_claim_confirmed', false)->update([
@@ -387,7 +403,7 @@ class UserSiteController extends Controller
             ]);
         });
 
-        if ($claim === null) {
+        if ($claim === null && $publicUrl !== null) {
             try {
                 app(CloudflareRouting::class)->publishSite($site->developmentEnvironment()->firstOrFail());
             } catch (RuntimeException $exception) {
@@ -397,9 +413,11 @@ class UserSiteController extends Controller
                 return $request->expectsJson() ? response()->json(['message' => $message], 409) : back()->withErrors(['routing' => $message]);
             }
         }
-        $message = $claim === null
-            ? 'Site provisioning requested. Vanity DNS and tunnel ingress configured; public reachability and TLS were not verified.'
-            : 'Site provisioning requested. DNS, TLS and external routing are not configured or verified.';
+        $message = $publicUrl === null
+            ? 'Site provisioning requested. The site uses a worker-local address; public routing is not configured.'
+            : ($claim === null
+                ? 'Site provisioning requested. Vanity DNS and tunnel ingress configured; public reachability and TLS were not verified.'
+                : 'Site provisioning requested. DNS, TLS and external routing are not configured or verified.');
         if ($request->expectsJson()) {
             return response()->json(['message' => $message], 202);
         }

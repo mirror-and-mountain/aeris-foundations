@@ -11,7 +11,6 @@ use Illuminate\View\View;
 use MM\Aeris\Models\CloudflareRoute;
 use MM\Aeris\Models\PortalSetting;
 use MM\Aeris\Models\Site;
-use MM\Aeris\Services\AerisWorker;
 use MM\Aeris\Services\CreateLocalSite;
 use MM\Aeris\Services\LocalSiteOperations;
 use MM\Aeris\Services\LocalSiteRegistry;
@@ -63,18 +62,17 @@ class SiteController extends Controller
      *
      * @param  Request  $request
      * @param  CreateLocalSite  $creator
-     * @param  AerisWorker  $worker
      * @param  LocalSiteRegistry  $registry
      * @return RedirectResponse
      */
-    public function store(Request $request, CreateLocalSite $creator, AerisWorker $worker, LocalSiteRegistry $registry): RedirectResponse
+    public function store(Request $request, CreateLocalSite $creator, LocalSiteRegistry $registry): RedirectResponse
     {
         $input = $request->all();
         $request->request->remove('theme_repository');
         if ($request->isJson()) {
             $request->json()->remove('theme_repository');
         }
-        $creator->create($input, $worker, $registry);
+        $creator->create($input, $registry);
 
         return $this->sitesRedirect()->with('status', 'Site provisioning has started.');
     }

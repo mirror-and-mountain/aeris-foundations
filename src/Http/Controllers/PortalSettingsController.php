@@ -2,7 +2,6 @@
 
 namespace MM\Aeris\Http\Controllers;
 
-use Closure;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -10,7 +9,6 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 use MM\Aeris\Models\PortalSetting;
-use MM\Aeris\Services\EnvironmentHostnames;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -23,20 +21,9 @@ class PortalSettingsController extends Controller
      */
     public function edit(): View
     {
-        $settings = PortalSetting::current();
-        $baseDomain = $settings->baseDomain();
-        $hostnames = app(EnvironmentHostnames::class);
-        $validBaseDomain = is_string($baseDomain) && $hostnames->validBaseDomain($baseDomain);
-
         return view('aeris::settings.edit', [
-            'settings' => $settings,
+            'settings' => PortalSetting::current(),
             'palettes' => PortalSetting::PALETTES,
-            'baseDomain' => $baseDomain,
-            'domainExamples' => $validBaseDomain && strlen('stage.example.'.$baseDomain) <= 253 ? [
-                'Development' => $hostnames->forSite('example', 'development', $baseDomain),
-                'Staging' => $hostnames->forSite('example', 'staging', $baseDomain),
-                'Production' => $hostnames->forSite('example', 'production', $baseDomain),
-            ] : [],
         ]);
     }
 
@@ -126,33 +113,6 @@ class PortalSettingsController extends Controller
         $settings->saveOrFail();
 
         return redirect()->route('settings.edit')->with('status', 'Feature settings saved.');
-    }
-
-    /**
-     * Save the optional portal-wide base domain.
-     *
-     * @param  Request  $request
-     * @param  EnvironmentHostnames  $hostnames
-     * @return RedirectResponse
-     */
-    public function updateDomain(Request $request, EnvironmentHostnames $hostnames): RedirectResponse
-    {
-        if (is_string($request->input('base_domain'))) {
-            $request->merge(['base_domain' => strtolower(trim($request->input('base_domain')))]);
-        }
-        $data = $request->validate([
-            'base_domain' => ['nullable', 'string', 'max:253', function (string $attribute, mixed $value, Closure $fail) use ($hostnames): void {
-                if (! is_string($value) || ! $hostnames->validBaseDomain($value)) {
-                    $fail('Use a valid ASCII base domain, such as sites.example.com.');
-                }
-            }],
-        ]);
-        $settings = PortalSetting::current();
-        $settings->id = 1;
-        $settings->base_domain = $data['base_domain'] ?? null;
-        $settings->saveOrFail();
-
-        return redirect()->route('settings.edit')->with('status', 'Domain settings saved. DNS and ingress have not been configured.');
     }
 
     /**

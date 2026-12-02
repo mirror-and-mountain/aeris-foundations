@@ -51,11 +51,12 @@ class AuthorizePortalUser
             abort_unless($user->role === PortalRole::OrganizationManager, 403);
             abort_unless($user->organizationAssignments()->where('organization_id', $organizationId)->lockForUpdate()->first() !== null, 404);
             abort_unless($request->routeIs(
-                'organizations.show', 'organizations.sites.show', 'organizations.details.update', 'organizations.destroy', 'organizations.update',
+                'organizations.show', 'organizations.people', 'organizations.people.add', 'organizations.settings', 'organizations.sites.show', 'organizations.details.update', 'organizations.destroy', 'organizations.update',
                 'organizations.members.create', 'organizations.members.update',
                 'organizations.invitations.send', 'organizations.invitations.revoke',
                 'organizations.domains.destroy',
                 'organizations.domains', 'organizations.domains.store', 'organizations.domains.verify',
+                'organizations.domains.prepare', 'organizations.domains.validation',
                 'organizations.sites.create', 'organizations.sites.store', 'organizations.sites.refresh',
                 'organizations.sites.lifecycle', 'organizations.sites.destroy',
                 'organizations.sites.environments.*',

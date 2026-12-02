@@ -4,11 +4,18 @@
 
 @section('content')
     @php($canManageInfrastructure = auth('management')->user()->role === \MM\Aeris\Enums\PortalRole::SuperAdmin)
+    <nav aria-label="Breadcrumb"><a href="{{ route('organizations.index') }}">Organizations</a> / <span aria-current="page">{{ $organization->name }}</span></nav>
     <h1>{{ $organization->name }}</h1>
-    <p><a href="{{ route('organizations.index') }}">All organizations</a></p>
-    @if (session('status')) <p class="notice" role="status">{{ session('status') }}</p> @endif
+    <nav class="section-nav" aria-label="Organization sections">
+        <a href="{{ route('organizations.show', $organization) }}" @if (request()->routeIs('organizations.show')) aria-current="page" @endif>Overview</a>
+        @if ($usersEnabled)<a href="{{ route('organizations.people', $organization) }}" @if (request()->routeIs('organizations.people*')) aria-current="page" @endif>People</a>@endif
+        <a href="{{ route('organizations.domains', $organization) }}">Domains</a>
+        @if ($canManageInfrastructure)<a href="{{ route('organizations.workers', $organization) }}" @if (request()->routeIs('organizations.workers')) aria-current="page" @endif>Workers</a>@endif
+        <a href="{{ route('organizations.settings', $organization) }}" @if (request()->routeIs('organizations.settings')) aria-current="page" @endif>Settings</a>
+    </nav>
     @if ($errors->any()) <div class="notice error" role="alert"><ul>@foreach ($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div> @endif
 
+    @if (request()->routeIs('organizations.show'))
     @if ($canManageInfrastructure)
     @foreach ($onboardingRequests as $onboarding)
         @if ($onboarding->state === 'pending')
@@ -27,13 +34,16 @@
     @endforeach
     @endif
 
+    <div class="dashboard-grid">
+        <section class="card dashboard-stat"><div><h2>Sites</h2><p>{{ $sites->count() }} {{ $sites->count() === 1 ? 'site' : 'sites' }}</p><a href="{{ route('organizations.sites.create', $organization) }}">Create a site</a></div><svg class="nav-icon" aria-hidden="true"><use href="#icon-sites"></use></svg></section>
+        @if ($usersEnabled)<section class="card dashboard-stat"><div><h2>People</h2><p>{{ $members->total() }} {{ $members->total() === 1 ? 'member' : 'members' }}</p><a href="{{ route('organizations.people', $organization) }}">Manage people</a></div><svg class="nav-icon" aria-hidden="true"><use href="#icon-users"></use></svg></section>@endif
+        <section class="card dashboard-stat"><div><h2>Domains</h2><p>{{ $domains->count() }} {{ $domains->count() === 1 ? 'domain' : 'domains' }}</p><a href="{{ route('organizations.domains', $organization) }}">Manage domains</a></div><svg class="nav-icon" aria-hidden="true"><use href="#icon-open-site"></use></svg></section>
+    </div>
     <h2>Sites and environments</h2>
-    @if (in_array(auth('management')->user()->role, [\MM\Aeris\Enums\PortalRole::SuperAdmin, \MM\Aeris\Enums\PortalRole::OrganizationManager], true))
-        <p><a class="button" href="{{ route('organizations.sites.create', $organization) }}">Create a site</a></p>
-    @endif
-    <p><a href="{{ route('organizations.domains', $organization) }}">Manage and verify domains</a></p>
     @include('aeris::sites.organization-table', ['siteTableMode' => 'management'])
+    @endif
 
+    @if (request()->routeIs('organizations.settings'))
     <form class="card" method="post" action="{{ route('organizations.details.update', $organization) }}">
         @csrf @method('PUT')
         <h2>Organization details</h2>
@@ -58,8 +68,31 @@
         <button class="button" type="submit">Save limit</button>
     </form>
     @endif
-
     @if ($usersEnabled)
+    <form class="card" method="post" action="{{ route('organizations.update', $organization) }}">
+        @csrf @method('PUT')
+        <h2>Organization security</h2>
+        <label for="require_mfa">Require two-factor authentication to access organization sites</label>
+        <select id="require_mfa" name="require_mfa">
+            <option value="0" @selected(! $organization->require_mfa)>No</option>
+            <option value="1" @selected($organization->require_mfa)>Yes</option>
+        </select>
+        <button class="button" type="submit">Save security settings</button>
+    </form>
+    @endif
+    <form class="card" method="post" action="{{ route('organizations.destroy', $organization) }}">
+        @csrf @method('DELETE')
+        <h2>Delete organization</h2>
+        <p>Sites, domains and worker assignments must be removed or transferred first. Memberships and invitations will be removed; user accounts remain.</p>
+        <label for="confirmation">Type {{ $organization->slug }} to confirm</label>
+        <input id="confirmation" name="confirmation" required>
+        <button class="button-danger" type="submit">Delete organization</button>
+    </form>
+    @endif
+
+    @if ($usersEnabled && request()->routeIs('organizations.people.add'))
+    <h2>Add people</h2>
+    <p><a href="{{ route('organizations.people', $organization) }}">Back to people</a></p>
     @include('aeris::user.create-account-form', ['action' => route('organizations.members.create', $organization)])
     @if ($canManageInfrastructure)
     <details class="card" @if ($errors->has('user_email') || $errors->has('user_role')) open @endif>
@@ -79,17 +112,6 @@
         </form>
     </details>
     @endif
-    <form class="card" method="post" action="{{ route('organizations.update', $organization) }}">
-        @csrf @method('PUT')
-        <h2>Organization security</h2>
-        <label for="require_mfa">Require MFA to access organization sites</label>
-        <select id="require_mfa" name="require_mfa">
-            <option value="0" @selected(! $organization->require_mfa)>No</option>
-            <option value="1" @selected($organization->require_mfa)>Yes</option>
-        </select>
-        <button class="button" type="submit">Save policy</button>
-    </form>
-
     <form class="card" method="post" action="{{ route('organizations.invitations.send', $organization) }}">
         @csrf
         <h2>Invite a user</h2>
@@ -105,8 +127,11 @@
         </select>
         <button class="button" type="submit">Send invitation</button>
     </form>
+    @endif
 
+    @if ($usersEnabled && request()->routeIs('organizations.people'))
     <h2>Users</h2>
+    <p><a class="button" href="{{ route('organizations.people.add', $organization) }}">Add people</a></p>
     @include('aeris::user.member-filter')
     <div class="card table-scroll">
     <table>
@@ -115,6 +140,7 @@
         @forelse ($members as $member)
             <tr><td>{{ $member->name }}</td><td>{{ $member->email }}</td><td>{{ ucfirst($member->pivot->role->value) }}</td><td>
             <details><summary>Manage membership</summary>
+            <p>Removing a person ends their access to this organization but does not delete their account. An organization must keep an owner.</p>
             <form method="post" action="{{ route('organizations.members.update', [$organization, $member->id]) }}">
                 @csrf @method('PUT')
                 <label for="member-{{ $member->id }}">Change membership</label>
@@ -148,7 +174,7 @@
         @endforelse
     </div>
     @endif
-    @if ($canManageInfrastructure)
+    @if ($canManageInfrastructure && request()->routeIs('organizations.workers'))
     <h2>Assigned workers</h2>
     <p>Assign workers available for this organization's sites. Portal operators choose a worker when creating a site; all its environments stay on that worker.</p>
     @forelse ($workerAssignments as $assignment)
@@ -176,8 +202,9 @@
     </form>
     @endif
 
-    <h2>Organization domains</h2>
-    <p>Cloudflare for SaaS is optional. Creating a hostname does not configure user DNS, a certificate or origin routing.</p>
+    @if ($canManageInfrastructure && request()->routeIs('organizations.domain-tools'))
+    <h2>Domain recovery tools</h2>
+    <p>Use <a href="{{ route('organizations.domains', $organization) }}">domain management</a> to prepare a verified hostname for a site environment.</p>
     @forelse ($domains as $domain)
         <article class="card">
             <h3>{{ $domain->hostname }}</h3>
@@ -194,7 +221,7 @@
                         <button type="submit">Check Cloudflare status</button>
                     </form>
                 @endif
-                @if ($canManageInfrastructure && config('aeris.cloudflare_provisioning_enabled') && $domain->cloudflareHostname->state === 'recorded')
+                @if ($canManageInfrastructure && app(\MM\Aeris\Services\CloudflareApi::class)->provisioningEnabled() && $domain->cloudflareHostname->state === 'recorded')
                     <form method="post" action="{{ route('organizations.domains.cloudflare.destroy', [$organization, $domain->id]) }}">
                         @csrf @method('DELETE')
                         <p>This permanently deletes the hostname and revokes certificates issued for it.</p>
@@ -213,11 +240,6 @@
                     <button type="submit">Release reservation only</button>
                 </form>
                 @endif
-            @elseif ($canManageInfrastructure && $domain->verified_at && config('aeris.cloudflare_provisioning_enabled'))
-                <form method="post" action="{{ route('organizations.domains.cloudflare.store', [$organization, $domain->id]) }}">
-                    @csrf
-                    <button class="button" type="submit">Request Cloudflare hostname</button>
-                </form>
             @endif
             @if (! $domain->cloudflareHostname)
                 <form method="post" action="{{ route('organizations.domains.destroy', [$organization, $domain->id]) }}">
@@ -232,12 +254,5 @@
     @empty
         <p>No domains added.</p>
     @endforelse
-    <form class="card" method="post" action="{{ route('organizations.destroy', $organization) }}">
-        @csrf @method('DELETE')
-        <h2>Delete organization</h2>
-        <p>Sites, domain claims and worker assignments must be removed or transferred first. Memberships and invitations will be removed; user accounts remain.</p>
-        <label for="confirmation">Type {{ $organization->slug }} to confirm</label>
-        <input id="confirmation" name="confirmation" required>
-        <button class="button-danger" type="submit">Delete organization</button>
-    </form>
+    @endif
 @endsection

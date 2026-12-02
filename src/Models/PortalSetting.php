@@ -22,7 +22,7 @@ class PortalSetting extends Model
      */
     protected function casts(): array
     {
-        return ['organizations_enabled' => 'boolean', 'users_enabled' => 'boolean', 'local_site_creation_enabled' => 'boolean'];
+        return ['organizations_enabled' => 'boolean', 'users_enabled' => 'boolean', 'local_site_creation_enabled' => 'boolean', 'setup_completed_at' => 'datetime'];
     }
 
     /**
@@ -63,16 +63,6 @@ class PortalSetting extends Model
     public function localSitesVisible(): bool
     {
         return $this->localSiteCreationEnabled() || Site::whereNull('organization_id')->exists();
-    }
-
-    /**
-     * Resolve the saved base domain or the configured default.
-     *
-     * @return string|null
-     */
-    public function baseDomain(): ?string
-    {
-        return $this->base_domain ?? config('aeris.base_domain');
     }
 
     /**

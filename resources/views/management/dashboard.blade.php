@@ -5,6 +5,7 @@
 @section('content')
     <h1>Management dashboard</h1>
     <p class="muted">An overview of your portal and local development.</p>
+    @if ($showSetup) @include('aeris::management.setup-introduction') @endif
     <div class="dashboard-grid">
     <section class="card">
         <h2>Organizations</h2>

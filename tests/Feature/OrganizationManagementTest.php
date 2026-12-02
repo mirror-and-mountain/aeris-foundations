@@ -197,9 +197,9 @@ class OrganizationManagementTest extends TestCase
             ->assertSee('alice@example.test')->assertDontSee('bob@example.test');
         $this->get("/management/users?q=alice&organization={$second->id}")->assertOk()
             ->assertSee('No users found.')->assertDontSee('alice@example.test');
-        $this->get("/management/organizations/{$first->id}?member_role=viewer")->assertOk()
+        $this->get("/management/organizations/{$first->id}/people?member_role=viewer")->assertOk()
             ->assertDontSee('alice@example.test');
-        $this->get("/management/organizations/{$first->id}?member_search=alice&member_role=owner")->assertOk()
+        $this->get("/management/organizations/{$first->id}/people?member_search=alice&member_role=owner")->assertOk()
             ->assertSee('alice@example.test')->assertDontSee('bob@example.test');
         Livewire::test(OrganizationManager::class)->set('search', 'acme')->assertSee('Acme')->assertDontSee('Bravo');
         Livewire::test(OrganizationManager::class)->set('siteFilter', 'without')->assertSee('Bravo')->assertDontSee('Acme');
@@ -332,7 +332,7 @@ class OrganizationManagementTest extends TestCase
         $organization = Organization::create(['name' => 'Original', 'slug' => 'original']);
         $this->get("/management/organizations/{$organization->id}")->assertRedirect('/management/confirm-password');
         $this->withSession(['auth.password_confirmed_at' => time()]);
-        $this->get("/management/organizations/{$organization->id}")->assertOk()->assertSee('Organization details')->assertDontSee('Invite a user');
+        $this->get("/management/organizations/{$organization->id}/settings")->assertOk()->assertSee('Organization details')->assertDontSee('Invite a user');
         $this->put("/management/organizations/{$organization->id}/details", ['name' => 'Renamed', 'slug' => 'renamed'])->assertRedirect();
         $this->assertDatabaseHas('organizations', ['id' => $organization->id, 'name' => 'Renamed', 'slug' => 'renamed']);
         $this->delete("/management/organizations/{$organization->id}", ['confirmation' => 'original'])->assertSessionHasErrors('confirmation');
@@ -419,7 +419,7 @@ class OrganizationManagementTest extends TestCase
         $this->post("/management/organizations/{$first->id}/workers", ['worker_connection_id' => $worker->id])->assertRedirect();
         $this->post("/management/organizations/{$first->id}/workers", ['worker_connection_id' => $worker->id])->assertSessionHasErrors('worker_connection_id');
         $this->post("/management/organizations/{$second->id}/workers", ['worker_connection_id' => $worker->id])->assertRedirect();
-        $this->get("/management/organizations/{$first->id}")->assertSee('Shared worker')->assertSee('Shared VM');
+        $this->get("/management/organizations/{$first->id}/workers")->assertSee('Shared worker')->assertSee('Shared VM');
         $this->delete("/management/workers/{$worker->id}")->assertSessionHasErrors('worker');
         $this->put("/management/workers/{$worker->id}", [
             'name' => 'Shared worker', 'url' => 'https://other.example', 'password' => str_repeat('b', 32),
@@ -455,7 +455,7 @@ class OrganizationManagementTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $this->post("/management/organizations/{$second->id}/workers", ['worker_connection_id' => 999999])->assertNotFound();
         $this->delete("/management/organizations/{$second->id}/workers/{$worker->id}")->assertNotFound();
-        $this->get("/management/organizations/{$first->id}")->assertOk()->assertSee('Assigned worker');
+        $this->get("/management/organizations/{$first->id}/workers")->assertOk()->assertSee('Assigned worker');
         $this->delete("/management/organizations/{$first->id}/workers/{$worker->id}")->assertRedirect();
         $this->assertDatabaseMissing('organization_worker_assignments', ['organization_id' => $first->id, 'worker_connection_id' => $worker->id]);
     }

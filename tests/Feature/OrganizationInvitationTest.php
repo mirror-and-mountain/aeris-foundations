@@ -41,7 +41,7 @@ class OrganizationInvitationTest extends TestCase
             'password' => 'initial-password', 'password_confirmation' => 'initial-password'];
         $this->post($path, $data)->assertRedirect('/management/confirm-password');
         $this->withSession(['auth.password_confirmed_at' => time()]);
-        $this->get("/management/organizations/{$organization->id}")->assertOk()->assertSee('Create a user account')->assertSee('Invite a user');
+        $this->get("/management/organizations/{$organization->id}/people/add")->assertOk()->assertSee('Create a user account')->assertSee('Invite a user');
         $this->post($path, $data)->assertRedirect()->assertSessionHas('status');
         $user = User::where('email', 'user@example.test')->firstOrFail();
         $this->assertNull($user->email_verified_at);
@@ -65,7 +65,7 @@ class OrganizationInvitationTest extends TestCase
         $data = ['user_email' => 'USER@example.test', 'user_role' => 'member'];
         $this->post($path, $data)->assertRedirect('/management/confirm-password');
         $this->withSession(['auth.password_confirmed_at' => time()]);
-        $this->get("/management/organizations/{$organization->id}")->assertOk()->assertSee('Add an existing user');
+        $this->get("/management/organizations/{$organization->id}/people/add")->assertOk()->assertSee('Add an existing user');
         $this->post($path, $data)->assertRedirect()->assertSessionHas('status');
         $this->assertSame('member', $user->organizations()->whereKey($organization->id)->firstOrFail()->pivot->role->value);
         $this->assertSame('owner', $user->organizations()->whereKey($other->id)->firstOrFail()->pivot->role->value);
@@ -107,7 +107,7 @@ class OrganizationInvitationTest extends TestCase
         $path = "/user/organizations/{$organization->id}/members";
         $this->actingAs($owner, 'web')->post($path, $data)->assertRedirect('/user/confirm-password');
         $this->withSession(['user.password_confirmed_at' => time()]);
-        $this->get($path)->assertOk()->assertSee('Create a user account')->assertSee('Invite a user');
+        $this->get($path.'/add')->assertOk()->assertSee('Create a user account')->assertSee('Invite a user');
         $this->get($path.'?member_role=viewer')->assertOk()->assertSee($viewer->email)->assertDontSee($owner->email);
         $this->post("/user/organizations/{$other->id}/members", $data)->assertNotFound();
         $this->actingAs($admin, 'web')->get($path)->assertOk()->assertDontSee('Create a user account');
@@ -342,7 +342,9 @@ class OrganizationInvitationTest extends TestCase
         $this->post('/user/confirm-password', ['password' => 'user-password'])
             ->assertRedirect("/user/organizations/{$organization->id}/members");
         $this->get("/user/organizations/{$organization->id}/members")->assertOk();
+        $this->get("/user/organizations/{$organization->id}/members/add")->assertForbidden();
         $this->get("/user/organizations/{$other->id}/members")->assertNotFound();
+        $this->get("/user/organizations/{$other->id}/members/add")->assertNotFound();
         $this->post("/user/organizations/{$organization->id}/invitations", ['email' => 'new@example.test', 'role' => 'owner'])
             ->assertForbidden();
         $this->post("/user/organizations/{$organization->id}/invitations", ['email' => 'new@example.test', 'role' => 'member'])
@@ -365,6 +367,7 @@ class OrganizationInvitationTest extends TestCase
         ]);
         $this->actingAs($viewer, 'web')->withSession(['user.password_confirmed_at' => time()]);
         $this->get("/user/organizations/{$organization->id}/members")->assertForbidden();
+        $this->get("/user/organizations/{$organization->id}/members/add")->assertForbidden();
         $this->put("/user/organizations/{$organization->id}/security", ['require_mfa' => 0])->assertForbidden();
         $this->actingAs($admin, 'web')
             ->delete("/user/organizations/{$organization->id}/invitations/{$invitation->id}")->assertForbidden();

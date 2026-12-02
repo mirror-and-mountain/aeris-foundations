@@ -7,11 +7,14 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Livewire\Livewire;
+use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Jobs\ReconcileSiteEnvironment;
 use MM\Aeris\Jobs\RotateSiteSshKey;
 use MM\Aeris\Jobs\RunSiteEnvironmentSync;
 use MM\Aeris\Livewire\SiteList;
+use MM\Aeris\Models\CloudflareDeployment;
 use MM\Aeris\Models\Organization;
+use MM\Aeris\Models\PortalUser;
 use MM\Aeris\Models\Site;
 use MM\Aeris\Models\SiteAddressClaim;
 use MM\Aeris\Models\SiteEnvironment;
@@ -20,6 +23,7 @@ use MM\Aeris\Models\SiteSyncRun;
 use MM\Aeris\Models\User;
 use MM\Aeris\Models\WorkerConnection;
 use MM\Aeris\Services\AerisWorker;
+use MM\Aeris\Services\CloudflareRouting;
 use MM\Aeris\Services\DomainDns;
 use MM\Aeris\Services\SiteEnvironmentOperations;
 use MM\Aeris\Services\SiteEnvironmentSync;
@@ -49,6 +53,7 @@ class SiteEnvironmentsTest extends TestCase
         ]);
         Http::preventStrayRequests();
         Queue::fake();
+        WorkerConnection::create(['name' => 'Local', 'url' => 'http://127.0.0.1:8081', 'token' => str_repeat('w', 32)]);
     }
 
     public function test_new_environment_copies_only_the_theme_on_the_existing_worker_and_is_not_imported_as_a_separate_site(): void
@@ -78,7 +83,7 @@ class SiteEnvironmentsTest extends TestCase
         ])->assertRedirect()->assertSessionHasNoErrors();
         $child = $site->environments()->where('name', 'staging')->firstOrFail();
         $this->assertTrue($child->worker_claim_confirmed);
-        $this->assertNull($child->worker_connection_id);
+        $this->assertSame(WorkerConnection::where('name', 'Local')->value('id'), $child->worker_connection_id);
         $this->assertSame(45679, $child->port);
         Queue::assertPushed(ReconcileSiteEnvironment::class, fn ($job) => $job->siteId === $site->id && $job->environmentId === $child->id);
 
@@ -87,26 +92,223 @@ class SiteEnvironmentsTest extends TestCase
         $this->assertDatabaseCount('site_environments', 2);
     }
 
-    public function test_ssh_enrollment_uses_public_keys_and_the_assigned_worker_only(): void
+    public function test_organization_environment_can_use_worker_localhost_without_cloudflare(): void
+    {
+        [$site, $user] = $this->organizationSite();
+        Http::fake(['worker.example/v1/sites' => fn ($request) => Http::response([
+            'slug' => $request['slug'], 'title' => 'Example', 'port' => 45679,
+            'url' => 'http://localhost:45679', 'status' => 'provisioning',
+        ], 202)]);
+        $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
+        $this->post("/user/organizations/{$site->organization_id}/sites/{$site->id}/environments", [
+            'name' => 'staging', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
+            'password' => 'example-password', 'password_confirmation' => 'example-password',
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $child = $site->environments()->where('name', 'staging')->firstOrFail();
+        $this->assertSame('http://localhost:45679', $child->url);
+        $this->assertFalse(SiteAddressClaim::where('site_environment_id', $child->id)->exists());
+        Http::assertSent(fn ($request) => ! isset($request['public_url']) && $request['managed_ingress'] === false);
+    }
+
+    public function test_local_portal_can_rotate_automation_key_without_enabling_ssh(): void
     {
         $site = $this->site();
         $environment = $site->developmentEnvironment;
-        $key = 'ssh-ed25519 '.base64_encode(str_repeat('x', 64)).' example';
         Http::fake(['127.0.0.1:8081/v1/sites/example/ssh/automation' => function ($request) {
-            return Http::response($this->sshStatus(true) + ['automation_fingerprint' => SiteSshCredential::firstOrFail()->fingerprint]);
-        }, '127.0.0.1:8081/v1/sites/example/ssh' => Http::response([
-            'enabled' => true, 'port' => 45680, 'username' => 'www-data', 'path' => '/var/www/html/public',
-            'host_key' => 'ssh-ed25519 host-public-key', 'fingerprints' => ['SHA256:public-fingerprint'],
-        ])]);
-        $this->get("/management/sites/{$site->id}/environments")->assertRedirect("/management/sites/{$site->id}");
+            $this->assertFalse($request['enable']);
+
+            return Http::response($this->sshStatus() + ['automation_fingerprint' => SiteSshCredential::firstOrFail()->fingerprint]);
+        }]);
+        $path = "/management/sites/{$site->id}/environments/{$environment->id}/ssh";
         $this->get("/management/sites/{$site->id}")->assertOk()
-            ->assertSee('Change site address')->assertSee('Managed synchronization policy')->assertSee('SSH settings')->assertDontSee('name="public_keys"', false);
-        $this->get("/management/sites/{$site->id}/environments/{$environment->id}/ssh")->assertOk()
-            ->assertSee('Breadcrumb')->assertSee('Development SSH settings')->assertSee('name="public_keys"', false);
-        $this->put("/management/sites/{$site->id}/environments/{$environment->id}/ssh", ['public_keys' => $key])
+            ->assertSee('Rotate automation key')->assertDontSee('SSH settings')->assertDontSee('name="public_keys"', false);
+        $this->get($path)->assertNotFound();
+        $this->put($path, ['public_keys' => 'ssh-ed25519 example'])->assertNotFound();
+        $this->delete($path)->assertNotFound();
+        $this->post($path.'/rotate')->assertRedirect()->assertSessionHasNoErrors();
+        Http::assertSentCount(1);
+        $this->assertSame('ready', SiteSshCredential::firstOrFail()->state);
+        SiteSyncRun::create(['site_id' => $site->id, 'source' => 'development', 'destination' => 'staging', 'state' => 'queued']);
+        $this->get("/management/sites/{$site->id}")->assertSee('disabled>Rotate automation key', false);
+        $this->post($path.'/rotate')->assertRedirect()->assertSessionHasErrors('ssh');
+        Http::assertSentCount(1);
+    }
+
+    public function test_organization_owner_can_create_an_administrator_only_in_the_selected_environment(): void
+    {
+        [$site, $user] = $this->organizationSite();
+        $child = $this->stage($site);
+        $path = "/user/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$child->id}/wordpress-administrators";
+        $credentials = ['username' => 'new-admin', 'email' => 'new@example.test',
+            'password' => 'secure-password-123', 'password_confirmation' => 'secure-password-123'];
+        Http::fake(['worker.example/v1/sites/example-stage/wordpress-administrators' => Http::response(['status' => 'created'], 201)]);
+        $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
+        $this->get("/user/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()
+            ->assertSee('aria-label="Add WordPress administrator: Staging"', false);
+        $this->get("$path/create")->assertOk()->assertSee('Example / Staging')->assertSee('full control')
+            ->assertSee('name="password_confirmation"', false);
+        $this->post($path, $credentials)->assertRedirect("/user/organizations/{$site->organization_id}/sites/{$site->id}#environment-{$child->id}")
+            ->assertSessionHas('status')->assertSessionHasNoErrors();
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => $request->method() === 'POST'
+            && str_ends_with($request->url(), '/v1/sites/example-stage/wordpress-administrators')
+            && $request['username'] === $credentials['username'] && $request['email'] === $credentials['email']
+            && $request['password'] === $credentials['password'] && ! isset($request['password_confirmation']));
+        $this->assertStringNotContainsString($credentials['password'], $child->fresh()->toJson());
+    }
+
+    public function test_administrator_creation_checks_access_status_and_feature_flag(): void
+    {
+        [$site, $user] = $this->organizationSite();
+        $environment = $site->developmentEnvironment;
+        $path = "/user/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/wordpress-administrators";
+        $credentials = ['username' => 'new-admin', 'email' => 'new@example.test',
+            'password' => 'secure-password-123', 'password_confirmation' => 'secure-password-123'];
+        Http::fake();
+        $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
+        $user->organizations()->updateExistingPivot($site->organization_id, ['role' => 'viewer']);
+        $this->get("$path/create")->assertForbidden();
+        $this->post($path, $credentials)->assertForbidden();
+        $user->organizations()->updateExistingPivot($site->organization_id, ['role' => 'admin']);
+        config(['aeris.user_site_provisioning_enabled' => false]);
+        $this->get("$path/create")->assertNotFound();
+        $this->post($path, $credentials)->assertNotFound();
+        config(['aeris.user_site_provisioning_enabled' => true]);
+        $other = Site::create(['title' => 'Other', 'slug' => 'other']);
+        $otherEnvironment = $other->environments()->create(['name' => 'development', 'worker_site_slug' => 'other', 'status' => 'ready']);
+        $this->post("/user/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$otherEnvironment->id}/wordpress-administrators", $credentials)->assertNotFound();
+        $environment->update(['status' => 'stopped']);
+        $this->get("$path/create")->assertSee('Start this environment');
+        $this->post($path, $credentials)->assertStatus(409);
+        $environment->update(['status' => 'ready', 'worker_action_pending' => 'stop']);
+        $this->post($path, $credentials)->assertStatus(409);
+        $environment->update(['worker_action_pending' => null]);
+        SiteSyncRun::create(['site_id' => $site->id, 'source' => 'development', 'destination' => 'staging', 'state' => 'running']);
+        $this->get("$path/create")->assertSee('synchronization to finish');
+        $this->post($path, $credentials)->assertStatus(409);
+        Http::assertNothingSent();
+    }
+
+    public function test_administrator_creation_never_repopulates_passwords_and_reports_uncertain_or_duplicate_results(): void
+    {
+        [$site, $user] = $this->organizationSite();
+        $environment = $site->developmentEnvironment;
+        $path = "/user/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/wordpress-administrators";
+        $credentials = ['username' => 'new-admin', 'email' => 'new@example.test',
+            'password' => 'secure-password-123', 'password_confirmation' => 'secure-password-123'];
+        $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
+        $calls = 0;
+        Http::fake(function () use (&$calls) {
+            return match ($calls++) {
+                0 => Http::response(['error' => 'wordpress_user_exists'], 409),
+                1 => Http::response('invalid details', 400),
+                2 => Http::response(['status' => 'unexpected'], 201),
+                default => throw new ConnectionException('timeout'),
+            };
+        });
+        $this->from("$path/create")->post($path, $credentials)->assertRedirect()
+            ->assertSessionHasErrors(['wordpress_admin' => 'That username or email is already in use in this environment. Existing accounts were not changed.'])
+            ->assertSessionMissing('_old_input.password')->assertSessionMissing('_old_input.password_confirmation');
+        $this->from("$path/create")->post($path, $credentials)->assertRedirect()
+            ->assertSessionHasErrors(['wordpress_admin' => 'WordPress did not accept the username or email address. Check the details and try again.']);
+        $this->from("$path/create")->post($path, $credentials)->assertRedirect()
+            ->assertSessionHasErrors(['wordpress_admin' => 'We could not confirm whether the administrator was created. Check WordPress before trying again, or contact your portal administrator for help.']);
+        $this->from("$path/create")->post($path, $credentials)->assertRedirect()
+            ->assertSessionHasErrors(['wordpress_admin' => 'We could not confirm whether the administrator was created. Check WordPress before trying again, or contact your portal administrator for help.'])
+            ->assertSessionMissing('_old_input.password')->assertSessionMissing('_old_input.password_confirmation');
+        $this->from("$path/create")->post($path, array_replace($credentials, ['password_confirmation' => 'different']))->assertSessionHasErrors('password')
+            ->assertSessionMissing('_old_input.password')->assertSessionMissing('_old_input.password_confirmation');
+    }
+
+    public function test_portal_site_managers_are_scoped_for_wordpress_administrator_creation(): void
+    {
+        [$site] = $this->organizationSite();
+        $environment = $site->developmentEnvironment;
+        $path = "/management/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/wordpress-administrators";
+        $credentials = ['username' => 'new-admin', 'email' => 'new@example.test',
+            'password' => 'secure-password-123', 'password_confirmation' => 'secure-password-123'];
+        $manager = PortalUser::create(['name' => 'Assigned', 'email' => 'assigned@example.test',
+            'password' => 'example-password', 'role' => PortalRole::OrganizationManager]);
+        $manager->organizationAssignments()->create(['organization_id' => $site->organization_id]);
+        Http::fake(['worker.example/*' => Http::response(['status' => 'created'], 201)]);
+        $this->actingAs($manager, 'management')->withSession(['auth.password_confirmed_at' => time()]);
+        $this->get("$path/create")->assertOk();
+        $this->post($path, $credentials)->assertRedirect()->assertSessionHasNoErrors();
+        $manager->organizationAssignments()->delete();
+        $this->get("$path/create")->assertNotFound();
+        $this->post($path, $credentials)->assertNotFound();
+        $manager->update(['role' => PortalRole::ViewOnly]);
+        $this->actingAs($manager->fresh(), 'management');
+        $this->get("$path/create")->assertForbidden();
+        $this->post($path, $credentials)->assertForbidden();
+        Http::assertSentCount(1);
+    }
+
+    public function test_super_admin_can_add_an_administrator_to_a_local_environment(): void
+    {
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $path = "/management/sites/{$site->id}/environments/{$environment->id}/wordpress-administrators";
+        Http::fake(['127.0.0.1:8081/*' => Http::response(['status' => 'created'], 201)]);
+        $this->get("$path/create")->assertOk()->assertSee('Example / Development');
+        $this->post($path, ['username' => 'new-admin', 'email' => 'new@example.test',
+            'password' => 'secure-password-123', 'password_confirmation' => 'secure-password-123'])
             ->assertRedirect()->assertSessionHasNoErrors();
-        Http::assertSent(fn ($request) => $request->method() === 'PUT' && str_ends_with($request->url(), '/ssh') && $request['public_keys'] === [$key] && $request['port'] === 0);
-        $this->assertStringNotContainsString($key, $environment->fresh()->toJson());
+        Http::assertSentCount(1);
+    }
+
+    public function test_local_site_hosting_card_and_repair_are_available_to_portal_admins(): void
+    {
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $deployment = CloudflareDeployment::create([
+            'worker_key' => 'default', 'account_id' => str_repeat('a', 32), 'zone_id' => str_repeat('b', 32),
+            'name' => 'test', 'tunnel_id' => '12345678-1234-1234-1234-123456789abc', 'state' => 'running',
+        ]);
+        $route = $deployment->routes()->create([
+            'site_environment_id' => $environment->id, 'kind' => 'site', 'hostname' => 'dev.example.vanity.example',
+            'origin' => 'http://localhost:18082', 'state' => 'configured',
+        ]);
+        $routing = Mockery::mock(CloudflareRouting::class);
+        $routing->shouldReceive('reconcile')->once()->withArgs(fn ($argument) => $argument->id === $route->id);
+        $this->app->instance(CloudflareRouting::class, $routing);
+        $this->get("/management/sites/{$site->id}")->assertOk()->assertSee('Hosting details')
+            ->assertSee('Managed vanity route: dev.example.vanity.example')->assertSee('Repair site routing');
+        $this->post("/management/sites/{$site->id}/environments/{$environment->id}/routes/reconcile")
+            ->assertRedirect()->assertSessionHasNoErrors();
+    }
+
+    public function test_customer_confirms_child_deletion_with_site_name_and_is_directed_to_admin_for_managed_routes(): void
+    {
+        [$site, $user] = $this->organizationSite();
+        $child = $this->stage($site);
+        $deployment = CloudflareDeployment::create([
+            'worker_key' => 'worker:'.$child->worker_connection_id, 'worker_connection_id' => $child->worker_connection_id,
+            'account_id' => str_repeat('a', 32), 'zone_id' => str_repeat('b', 32),
+            'name' => 'test', 'tunnel_id' => '12345678-1234-1234-1234-123456789abc', 'state' => 'running',
+        ]);
+        $route = $deployment->routes()->create([
+            'site_environment_id' => $child->id, 'kind' => 'site', 'hostname' => 'stage.vanity.example',
+            'origin' => 'http://localhost:18083', 'state' => 'configured',
+        ]);
+        config(['aeris.user_site_provisioning_enabled' => true]);
+        Http::fake([
+            'worker.example/v1/sites/example-stage' => Http::response(['status' => 'deleted']),
+            'worker.example/v1/sites/example/environment-config' => Http::response(['configured' => true, 'environments' => ['development'], 'pending' => []]),
+        ]);
+        $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
+        $sitePath = "/user/organizations/{$site->organization_id}/sites/{$site->id}";
+        $deletePath = "$sitePath/environments/{$child->id}";
+        $this->get($sitePath)->assertOk()->assertSee('Type example to confirm')
+            ->assertDontSee('example-stage')->assertSee('Contact your portal administrator if managed routing needs to be removed.');
+        $this->delete($deletePath, ['confirmation' => 'wrong'])->assertSessionHasErrors('confirmation');
+        $this->delete($deletePath, ['confirmation' => $site->slug])->assertSessionHasErrors(['confirmation' => 'Ask your portal administrator to remove managed routing before deleting this environment.']);
+        Http::assertNothingSent();
+        $route->delete();
+        $this->delete($deletePath, ['confirmation' => $site->slug])->assertRedirect()->assertSessionHasNoErrors();
+        Http::assertSent(fn ($request) => $request->method() === 'DELETE'
+            && str_ends_with($request->url(), '/v1/sites/example-stage') && $request['confirmation'] === 'example-stage');
+        $this->assertModelMissing($child);
     }
 
     public function test_domain_change_verifies_ownership_updates_only_the_address_and_retains_the_old_hostname_claim(): void
@@ -206,6 +408,7 @@ class SiteEnvironmentsTest extends TestCase
     {
         $site = $this->site();
         $child = $site->environments()->create(['name' => 'staging', 'worker_site_slug' => 'example-stage',
+            'worker_connection_id' => $site->developmentEnvironment->worker_connection_id,
             'worker_claim_confirmed' => false, 'status' => 'unknown']);
         Http::fakeSequence()->push([$this->workerSite()])->push([
             array_replace($this->workerSite(), ['slug' => 'example-stage']),
@@ -214,6 +417,7 @@ class SiteEnvironmentsTest extends TestCase
             ['confirmation' => 'example-stage', 'inspected' => '1'])->assertRedirect()->assertSessionHasNoErrors();
         $this->assertModelMissing($child);
         $child = $site->environments()->create(['name' => 'staging', 'worker_site_slug' => 'example-stage',
+            'worker_connection_id' => $site->developmentEnvironment->worker_connection_id,
             'worker_claim_confirmed' => false, 'status' => 'unknown']);
         $this->post("/management/sites/{$site->id}/environments/{$child->id}/recover",
             ['confirmation' => 'example-stage', 'inspected' => '1'])->assertRedirect()->assertSessionHasErrors('recovery');
@@ -267,10 +471,10 @@ class SiteEnvironmentsTest extends TestCase
     {
         Http::fake(['127.0.0.1:8081/v1/sites' => Http::response([$this->workerSite() + ['source_site_slug' => null]])]);
         $this->expectException(RuntimeException::class);
-        app(AerisWorker::class)->sites();
+        (new AerisWorker('http://127.0.0.1:8081', str_repeat('w', 32)))->sites();
     }
 
-    public function test_collection_navigation_has_contextual_actions_and_separate_creation_and_ssh_pages(): void
+    public function test_collection_navigation_has_contextual_actions_and_separate_creation_page(): void
     {
         $site = $this->site();
         $child = $this->stage($site);
@@ -278,9 +482,9 @@ class SiteEnvironmentsTest extends TestCase
         $this->get('/management/sites')->assertOk()->assertDontSee('Stop containers')->assertDontSee('Update site information')
             ->assertSee('Staging');
         $this->get("/management/sites/{$site->id}")->assertOk()->assertDontSee('<h2>Site record</h2>', false)
-            ->assertSee("environments/{$child->id}/information")->assertSee("environments/{$child->id}/ssh")
+            ->assertSee("environments/{$child->id}/information")->assertDontSee("environments/{$child->id}/ssh\"")
             ->assertSee('aria-label="Stop containers: Staging"', false)
-            ->assertSee('aria-label="SSH settings: Staging"', false)
+            ->assertDontSee('aria-label="SSH settings: Staging"', false)
             ->assertSee('name="action" value="stop"', false)
             ->assertSee('Stopping containers…')->assertSee('Refreshing worker status…')
             ->assertSee('<dialog', false)->assertSee('Edit synchronization rules')
@@ -381,7 +585,7 @@ class SiteEnvironmentsTest extends TestCase
         $this->assertSame('ready', $credential->fresh()->state);
     }
 
-    public function test_portal_sync_requires_temporary_ssh_consent_then_tracks_one_worker_operation(): void
+    public function test_portal_sync_automatically_allows_temporary_ssh_and_tracks_one_worker_operation(): void
     {
         $site = $this->site();
         $this->stage($site);
@@ -407,11 +611,12 @@ class SiteEnvironmentsTest extends TestCase
             return Http::response($this->sshStatus());
         });
         $path = "/management/sites/{$site->id}/environments/sync/run";
-        $this->post($path, ['source' => 'development', 'destination' => 'staging'])->assertSessionHasErrors('temporary_ssh');
-        $this->assertDatabaseCount('site_sync_runs', 0);
-        $this->post($path, ['source' => 'development', 'destination' => 'staging', 'temporary_ssh' => '1'])
+        $this->get("/management/sites/{$site->id}")->assertOk()
+            ->assertDontSee('name="temporary_ssh"', false)->assertSee('temporarily enables managed SSH if needed');
+        $this->post($path, ['source' => 'development', 'destination' => 'staging'])
             ->assertRedirect()->assertSessionHasNoErrors();
         $run = SiteSyncRun::firstOrFail();
+        $this->assertTrue($run->temporary_ssh);
         Queue::assertPushed(RunSiteEnvironmentSync::class, fn ($job) => $job->runId === $run->id);
         $sync = app(SiteEnvironmentSync::class);
         $this->assertSame('running', $sync->reconcile($run)->state);
@@ -421,11 +626,39 @@ class SiteEnvironmentsTest extends TestCase
         $this->assertFalse(str_contains(serialize(new RunSiteEnvironmentSync($run->id)), SiteSshCredential::firstOrFail()->private_key));
     }
 
+    public function test_customer_sync_allows_temporary_ssh_even_if_endpoints_are_initially_enabled(): void
+    {
+        [$site, $user] = $this->organizationSite();
+        $this->stage($site);
+        $site->forceFill(['sync_templates' => SiteEnvironmentOperations::defaultTemplates(), 'sync_applied_at' => now()])->saveOrFail();
+        Http::fake(function ($request) {
+            if (str_ends_with($request->url(), '/ssh/automation')) {
+                return Http::response($this->sshStatus(true) + ['automation_fingerprint' => SiteSshCredential::firstOrFail()->fingerprint]);
+            }
+            if (str_ends_with($request->url(), '/environment-sync')) {
+                $this->assertTrue($request['temporary_ssh']);
+
+                return Http::response(['operation_id' => $request['operation_id'], 'state' => 'succeeded', 'error' => null, 'ssh_restored' => true]);
+            }
+
+            return Http::response($this->sshStatus(true));
+        });
+        $path = "/user/organizations/{$site->organization_id}/sites/{$site->id}";
+        $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
+        $this->get($path)->assertOk()->assertDontSee('name="temporary_ssh"', false);
+        $this->post("$path/environments/sync/run", ['source' => 'development', 'destination' => 'staging', 'temporary_ssh' => '0'])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $run = SiteSyncRun::firstOrFail();
+        $this->assertTrue($run->temporary_ssh);
+        $this->assertSame('succeeded', app(SiteEnvironmentSync::class)->reconcile($run)->state);
+        $this->assertTrue($run->fresh()->ssh_restored);
+    }
+
     public function test_production_requires_confirmation_and_unresolved_syncs_block_policy_changes(): void
     {
         $site = $this->site();
         $this->post("/management/sites/{$site->id}/environments/sync/run",
-            ['source' => 'staging', 'destination' => 'production', 'temporary_ssh' => '1'])->assertSessionHasErrors('production_confirmation');
+            ['source' => 'staging', 'destination' => 'production'])->assertSessionHasErrors('production_confirmation');
         Http::assertNothingSent();
         $run = SiteSyncRun::create(['site_id' => $site->id, 'source' => 'development', 'destination' => 'staging']);
         (new RunSiteEnvironmentSync($run->id))->failed(new RuntimeException('Lost monitoring'));
@@ -446,8 +679,7 @@ class SiteEnvironmentsTest extends TestCase
             "127.0.0.1:8081/v1/sites/example/environment-sync/{$run->id}/cancel" => Http::response(['operation_id' => $run->id, 'state' => 'failed', 'error' => 'Cancelled.', 'ssh_restored' => true]),
             "127.0.0.1:8081/v1/sites/example/environment-sync/{$run->id}" => Http::response(['operation_id' => $run->id, 'state' => 'failed', 'error' => 'Cancelled.', 'ssh_restored' => true]),
         ]);
-        $this->delete("/management/sites/{$site->id}/environments/{$site->developmentEnvironment->id}/ssh")
-            ->assertRedirect()->assertSessionHasNoErrors();
+        app(SiteEnvironmentSync::class)->disableSsh($site->developmentEnvironment);
         $this->assertSame('failed', $run->fresh()->state);
         $this->assertTrue($run->fresh()->cancel_requested);
         $this->assertTrue($run->fresh()->ssh_restored);
@@ -467,7 +699,8 @@ class SiteEnvironmentsTest extends TestCase
         });
         $sync = app(SiteEnvironmentSync::class);
         $this->assertSame('unknown', $sync->reconcile($run)->state);
-        $this->post("/management/sites/{$site->id}/environments/{$child->id}/lifecycle", ['action' => 'stop'])->assertStatus(409);
+        $this->postJson("/management/sites/{$site->id}/environments/{$child->id}/lifecycle", ['action' => 'stop'])
+            ->assertStatus(409)->assertJsonPath('message', 'Resolve the current synchronization before changing environments. Check its status on the site page.');
         $this->post("/management/sites/{$site->id}/environments/sync/{$run->id}/reconcile", ['restore_ssh' => '1'])
             ->assertRedirect()->assertSessionHasNoErrors();
         $this->assertSame('failed', $run->fresh()->state);
@@ -479,6 +712,7 @@ class SiteEnvironmentsTest extends TestCase
     private function stage(Site $site): SiteEnvironment
     {
         return $site->environments()->create(['name' => 'staging', 'worker_site_slug' => 'example-stage',
+            'worker_connection_id' => $site->developmentEnvironment->worker_connection_id,
             'status' => 'ready', 'worker_claim_confirmed' => true, 'port' => 18083, 'url' => 'https://stage.vanity.example']);
     }
 
@@ -493,6 +727,7 @@ class SiteEnvironmentsTest extends TestCase
         $site = Site::create(['title' => 'Example', 'slug' => 'example']);
         $environment = $site->environments()->create([
             'name' => 'development', 'worker_site_slug' => 'example', 'worker_claim_confirmed' => true,
+            'worker_connection_id' => WorkerConnection::where('name', 'Local')->value('id'),
             'status' => 'ready', 'port' => 18082, 'url' => 'https://dev.example.vanity.example',
         ]);
         SiteAddressClaim::create(['hostname' => 'dev.example.vanity.example', 'site_environment_id' => $environment->id]);

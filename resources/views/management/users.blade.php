@@ -10,23 +10,7 @@
     @endif
     @if ($errors->any()) <div class="notice error" role="alert"><ul>@foreach ($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div> @endif
     @if (auth('management')->user()->role === \MM\Aeris\Enums\PortalRole::SuperAdmin)
-    <details class="card" @if ($errors->any()) open @endif>
-        <summary>Create a user</summary>
-        <form method="post" action="{{ route('management.users.store') }}">
-            @csrf
-            <p>This creates an independent account without an organization. No invitation or email is sent; share the initial password securely. The user must verify their email before creating an organization.</p>
-            <label for="new-user-name">Name</label>
-            <input id="new-user-name" name="name" maxlength="255" value="{{ old('name') }}" required>
-            <label for="new-user-email">Email</label>
-            <input id="new-user-email" name="email" type="email" maxlength="255" value="{{ old('email') }}" required>
-            <label for="new-user-password">Initial password (12 characters minimum, 72 bytes maximum)</label>
-            <input id="new-user-password" name="password" type="password" minlength="12" maxlength="72" autocomplete="new-password" required>
-            <label for="new-user-confirm">Confirm password</label>
-            <input id="new-user-confirm" name="password_confirmation" type="password" minlength="12" maxlength="72" autocomplete="new-password" required>
-            @include('aeris::forms.fields', ['form' => 'user', 'operation' => 'create', 'record' => null])
-            <button type="submit">Create user</button>
-        </form>
-    </details>
+    <p><a class="button" href="{{ route('management.users.create') }}">Create a user</a></p>
     @endif
     <form method="get" class="card directory-filters">
         <div>

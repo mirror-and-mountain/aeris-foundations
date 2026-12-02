@@ -25,6 +25,8 @@ class OrganizationManager extends Component
 
     public string $siteFilter = '';
 
+    public bool $creationOnly = false;
+
     /** @var array<string, mixed> */
     public array $extensionFields = [];
 
@@ -83,10 +85,18 @@ class OrganizationManager extends Component
         ]);
         $extensions = app(FormFields::class)->validate('organization', 'create',
             Request::create('/management/organizations', 'POST', $this->extensionFields));
-        DB::transaction(function () use ($data, $extensions): void {
+        $organization = DB::transaction(function () use ($data, $extensions): Organization {
             $organization = new (Models::organization())($data);
             app(FormFields::class)->save($organization, $extensions);
+
+            return $organization;
         });
+        if ($this->creationOnly) {
+            session()->flash('status', 'Organization created.');
+            $this->redirectRoute('organizations.show', $organization, navigate: true);
+
+            return;
+        }
         $this->reset('name', 'slug', 'extensionFields');
         $this->mount();
         session()->flash('organization_created', 'Organization created.');
@@ -99,6 +109,9 @@ class OrganizationManager extends Component
      */
     public function render(): View
     {
+        if ($this->creationOnly) {
+            return view('aeris::livewire.organization-create');
+        }
         $this->validate(['search' => ['string', 'max:100'], 'siteFilter' => ['in:,with,without']]);
         $query = Models::organization()::query()->withCount('sites');
         if ($this->search !== '') {

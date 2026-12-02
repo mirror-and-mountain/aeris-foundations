@@ -12,7 +12,6 @@ use MM\Aeris\Models\Organization;
 use MM\Aeris\Models\PortalSetting;
 use MM\Aeris\Models\Site;
 use MM\Aeris\Models\WorkerConnection;
-use MM\Aeris\Services\AerisWorker;
 use MM\Aeris\Services\CreateLocalSite;
 use MM\Aeris\Services\LocalSiteRegistry;
 use Tests\Concerns\UsesPortalAuthentication;
@@ -33,7 +32,9 @@ class SiteManagementTest extends TestCase
             'services.aeris_worker.local_portal_enabled' => true,
             'services.aeris_worker.url' => 'http://127.0.0.1:8081',
             'services.aeris_worker.token' => str_repeat('a', 32),
+            'aeris.allow_local_site_links' => true,
         ]);
+        WorkerConnection::create(['name' => 'Local', 'url' => 'http://127.0.0.1:8081', 'token' => str_repeat('a', 32)]);
     }
 
     public function test_creation_sends_the_password_only_to_the_worker(): void
@@ -68,7 +69,10 @@ class SiteManagementTest extends TestCase
         config(['aeris.organizations_enabled' => true]);
         PortalSetting::current()->fill(['local_site_creation_enabled' => false])->saveOrFail();
         $workerSite = array_replace($this->workerSite(), ['status' => 'ready', 'error' => null]);
-        app(LocalSiteRegistry::class)->sync($workerSite);
+        $site = Site::create(['slug' => 'example', 'title' => 'Example']);
+        $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'example',
+            'worker_connection_id' => WorkerConnection::where('name', 'Local')->value('id'),
+            'port' => 8082, 'url' => 'http://localhost:8082', 'status' => 'ready']);
         Http::fake(['127.0.0.1:8081/v1/sites' => Http::response([$workerSite])]);
 
         $this->get('/management/sites')->assertOk()->assertSee('Local site creation is disabled')
@@ -129,7 +133,7 @@ class SiteManagementTest extends TestCase
         unset($input['port']);
 
         $this->post('/management/sites', $input)->assertSessionHasErrors('worker');
-        $this->assertDatabaseCount('sites', 0);
+        $this->assertDatabaseHas('site_environments', ['worker_site_slug' => 'example', 'worker_claim_confirmed' => false, 'status' => 'failed']);
     }
 
     public function test_livewire_site_creation_keeps_credentials_out_of_the_response_and_starts_provisioning(): void
@@ -143,7 +147,7 @@ class SiteManagementTest extends TestCase
                 'snapshot' => html_entity_decode($matches[1], ENT_QUOTES | ENT_HTML5),
                 'updates' => [],
                 'calls' => [['path' => '', 'method' => 'createSite', 'params' => [$this->siteInput() + [
-                    'worker_connection_id' => '', 'theme_source' => 'composer', 'theme_repository' => '', 'theme_ref' => '',
+                    'theme_source' => 'composer', 'theme_repository' => '', 'theme_ref' => '',
                 ]]]],
             ]],
         ]);
@@ -161,7 +165,7 @@ class SiteManagementTest extends TestCase
             ])->assertHasErrors('worker')->assertDontSee('example-password');
         $this->assertStringNotContainsString('example-password', json_encode($component->snapshot));
         $this->assertStringNotContainsString('https://github.com/example/theme.git', json_encode($component->snapshot));
-        $this->assertDatabaseCount('sites', 0);
+        $this->assertDatabaseHas('site_environments', ['worker_site_slug' => 'theme', 'worker_claim_confirmed' => false, 'status' => 'failed']);
     }
 
     public function test_local_creation_accepts_empty_optional_form_fields(): void
@@ -169,10 +173,10 @@ class SiteManagementTest extends TestCase
         Http::fake(['127.0.0.1:8081/v1/sites' => Http::response($this->workerSite(), 202)]);
 
         app(CreateLocalSite::class)->create($this->siteInput() + [
-            'worker_connection_id' => '', 'theme_source' => 'composer', 'theme_repository' => '', 'theme_ref' => '',
-        ], app(AerisWorker::class), app(LocalSiteRegistry::class));
+            'theme_source' => 'composer', 'theme_repository' => '', 'theme_ref' => '',
+        ], app(LocalSiteRegistry::class));
 
-        $this->assertDatabaseHas('site_environments', ['worker_site_slug' => 'example', 'worker_connection_id' => null]);
+        $this->assertDatabaseHas('site_environments', ['worker_site_slug' => 'example', 'worker_connection_id' => WorkerConnection::where('name', 'Local')->value('id')]);
     }
 
     public function test_site_creation_restores_git_selection_after_a_form_validation_failure(): void
@@ -271,7 +275,7 @@ class SiteManagementTest extends TestCase
         Http::assertNothingSent();
     }
 
-    public function test_worker_failures_do_not_flash_passwords_or_create_a_record(): void
+    public function test_worker_failures_do_not_flash_passwords_and_preserve_reservation(): void
     {
         Http::fake(['127.0.0.1:8081/v1/sites' => Http::response([], 409)]);
 
@@ -280,21 +284,58 @@ class SiteManagementTest extends TestCase
         $response->assertSessionHasErrors('worker');
         $this->assertNull(session('_old_input.password'));
         $this->assertNull(session('_old_input.password_confirmation'));
-        $this->assertDatabaseCount('sites', 0);
+        $this->assertDatabaseHas('site_environments', ['worker_site_slug' => 'example', 'worker_claim_confirmed' => false, 'status' => 'failed']);
     }
 
-    public function test_index_imports_sites_created_by_the_cli(): void
+    public function test_index_does_not_import_sites_created_by_the_cli(): void
     {
         Http::fake(['127.0.0.1:8081/v1/sites' => Http::response([$this->workerSite('ready')])]);
 
         $response = $this->get('/management');
-        $response->assertOk()->assertSee('Example')->assertSee('Development')->assertDontSee('Open site')
+        $response->assertOk()->assertDontSee('Example')->assertDontSee('Open site')
             ->assertSee('<table class="site-table">', false)->assertSee('Search sites')
-            ->assertDontSee('name="action"', false)
-            ->assertDontSee('href="'.route('sites.delete', Site::where('slug', 'example')->firstOrFail()).'"', false)
-            ->assertSee('href="'.route('sites.show', Site::where('slug', 'example')->firstOrFail()).'"', false);
-        $this->assertDatabaseHas('sites', ['slug' => 'example']);
-        $this->assertDatabaseHas('site_environments', ['worker_site_slug' => 'example', 'name' => 'development', 'status' => 'ready']);
+            ->assertDontSee('name="action"', false);
+        $this->assertDatabaseMissing('sites', ['slug' => 'example']);
+        Http::assertNothingSent();
+    }
+
+    public function test_no_worker_disables_creation_and_never_uses_environment_defaults(): void
+    {
+        $input = $this->siteInput();
+        unset($input['worker_connection_id']);
+        WorkerConnection::query()->delete();
+        Http::fake();
+
+        $this->get('/management')->assertOk()->assertSee('before creating a site')->assertDontSee('Create a site');
+        $this->get('/management/sites/create')->assertOk()->assertSee('before creating a site')->assertDontSee('name="worker_connection_id"', false);
+        $this->post('/management/sites', $input)->assertSessionHasErrors('worker_connection_id');
+        Livewire::test(CreateLocalSiteForm::class)->call('createSite', $input)->assertHasErrors('worker_connection_id');
+        $this->assertDatabaseCount('sites', 0);
+        Http::assertNothingSent();
+    }
+
+    public function test_local_browser_actions_require_opt_in_and_safe_confirmed_state(): void
+    {
+        config(['aeris.access_mode' => 'hosted', 'aeris.allow_local_site_links' => false,
+            'app.url' => 'https://portal.example.test', 'app.debug' => false, 'session.secure' => true, 'session.http_only' => true]);
+        $site = $this->registeredSite($this->workerSite('ready'));
+        $environment = $site->developmentEnvironment;
+        $url = "https://portal.example.test/management/sites/{$site->id}";
+        $this->get($url)->assertOk()->assertDontSee('href="http://localhost:8082', false);
+        config(['aeris.allow_local_site_links' => true]);
+        $this->get($url)->assertOk()->assertSee('href="http://localhost:8082"', false)
+            ->assertSee('href="http://localhost:8082/wp-admin/"', false)->assertSee('browser on the worker host');
+        foreach ([
+            ['status' => 'stopped'],
+            ['worker_claim_confirmed' => false],
+            ['worker_action_pending' => 'stop'],
+            ['worker_deletion_pending' => true],
+            ['url' => 'http://localhost:9999'],
+        ] as $unsafe) {
+            $environment->update(array_replace(['status' => 'ready', 'worker_claim_confirmed' => true,
+                'worker_action_pending' => null, 'worker_deletion_pending' => false, 'url' => 'http://localhost:8082'], $unsafe));
+            $this->get($url)->assertOk()->assertDontSee('href="http://localhost:', false);
+        }
     }
 
     public function test_local_site_record_shows_reservations_but_never_organization_sites(): void
@@ -318,14 +359,15 @@ class SiteManagementTest extends TestCase
             'session.secure' => true,
             'session.http_only' => true,
             'services.aeris_worker.url' => 'https://worker.example.test',
+            'aeris.allow_local_site_links' => false,
         ]);
-        Http::fake(['worker.example.test/v1/sites' => Http::response([$this->workerSite('ready')])]);
+        $site = $this->registeredSite($this->workerSite('ready'));
+        Http::fake(['127.0.0.1:8081/v1/sites' => Http::response([$this->workerSite('ready')])]);
 
         $this->get('https://portal.example.test/management')->assertOk()
             ->assertDontSee('href="http://localhost:8082', false)
             ->assertDontSee('aria-label="Open site: Example"', false)
             ->assertDontSee('name="action"', false);
-        $site = Site::where('slug', 'example')->firstOrFail();
         $this->get("https://portal.example.test/management/sites/{$site->id}")->assertOk()
             ->assertSee('external ingress is not configured')
             ->assertDontSee('href="http://localhost:8082', false)
@@ -344,12 +386,12 @@ class SiteManagementTest extends TestCase
             'services.aeris_worker.url' => 'https://worker.example.test',
         ]);
         $public = array_replace($this->workerSite('ready'), ['url' => 'https://site.example.test']);
-        Http::fake(['worker.example.test/v1/sites' => Http::response([$public])]);
+        $site = $this->registeredSite($public);
+        Http::fake(['127.0.0.1:8081/v1/sites' => Http::response([$public])]);
         $this->get('https://portal.example.test/management')->assertOk()->assertDontSee('Open site')
             ->assertDontSee('href="https://site.example.test"', false)
             ->assertDontSee('href="https://site.example.test/wp-admin/"', false)->assertSee('>running</span>', false);
         $this->assertDatabaseHas('site_environments', ['worker_site_slug' => 'example', 'url' => 'https://site.example.test']);
-        $site = Site::where('slug', 'example')->firstOrFail();
         $this->get("https://portal.example.test/management/sites/{$site->id}")->assertOk()
             ->assertSee('href="https://site.example.test"', false)
             ->assertSee('href="https://site.example.test/wp-admin/"', false)->assertSee('>running</span>', false);
@@ -359,7 +401,7 @@ class SiteManagementTest extends TestCase
     {
         Http::fake(['127.0.0.1:8081/v1/sites' => Http::response(array_replace($this->workerSite(), ['url' => 'https://site.example.test']), 202)]);
         $this->post('/management/sites', $this->siteInput())->assertSessionHasErrors('worker');
-        $this->assertDatabaseCount('sites', 0);
+        $this->assertDatabaseHas('site_environments', ['worker_site_slug' => 'example', 'worker_claim_confirmed' => false, 'status' => 'failed']);
     }
 
     public function test_local_worker_cannot_overwrite_an_organization_site(): void
@@ -368,7 +410,7 @@ class SiteManagementTest extends TestCase
         $organization->sites()->create(['slug' => 'example', 'title' => 'Organization site']);
         Http::fake(['127.0.0.1:8081/v1/sites' => Http::response([$this->workerSite('ready')])]);
 
-        $this->get('/management')->assertOk()->assertSee('conflicts with an organization-owned site')->assertDontSee('Organization site');
+        $this->get('/management')->assertOk()->assertDontSee('Organization site');
         $this->assertDatabaseHas('sites', ['slug' => 'example', 'title' => 'Organization site', 'organization_id' => $organization->id]);
         $this->assertDatabaseCount('site_environments', 0);
 
@@ -409,6 +451,7 @@ class SiteManagementTest extends TestCase
 
     public function test_livewire_refresh_updates_the_development_environment_status(): void
     {
+        $this->registeredSite($this->workerSite('provisioning'));
         Http::fakeSequence()
             ->push([$this->workerSite('provisioning')])
             ->push([$this->workerSite('ready')]);
@@ -423,13 +466,14 @@ class SiteManagementTest extends TestCase
 
     public function test_saved_worker_creation_and_refresh_do_not_expose_host_local_links(): void
     {
+        config(['aeris.allow_local_site_links' => false]);
         $worker = WorkerConnection::create(['name' => 'Remote', 'url' => 'https://remote.example', 'token' => str_repeat('b', 32)]);
         Http::fake([
             'remote.example/v1/sites' => fn ($request) => $request->method() === 'POST'
                 ? Http::response($this->workerSite(), 202) : Http::response([$this->workerSite('ready')]),
             '127.0.0.1:8081/v1/sites' => Http::response([]),
         ]);
-        $this->post('/management/sites', $this->siteInput() + ['worker_connection_id' => $worker->id])->assertRedirect('/management');
+        $this->post('/management/sites', array_replace($this->siteInput(), ['worker_connection_id' => $worker->id]))->assertRedirect('/management');
         $this->assertDatabaseHas('site_environments', ['worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true]);
         $this->get('/management')->assertOk()->assertSee('Remote')->assertDontSee('Open site');
         $site = Site::where('slug', 'example')->firstOrFail();
@@ -443,7 +487,7 @@ class SiteManagementTest extends TestCase
     {
         $worker = WorkerConnection::create(['name' => 'Remote', 'url' => 'https://remote.example', 'token' => str_repeat('b', 32)]);
         Http::fake(fn () => throw new ConnectionException('timeout'));
-        $this->post('/management/sites', $this->siteInput() + ['worker_connection_id' => $worker->id])->assertSessionHasErrors('worker');
+        $this->post('/management/sites', array_replace($this->siteInput(), ['worker_connection_id' => $worker->id]))->assertSessionHasErrors('worker');
         $site = Site::where('slug', 'example')->firstOrFail();
         $this->assertDatabaseHas('site_environments', ['worker_connection_id' => $worker->id, 'worker_claim_confirmed' => false, 'status' => 'failed']);
         $this->assertNull(session('_old_input.password'));
@@ -482,7 +526,7 @@ class SiteManagementTest extends TestCase
 
             return Http::response([$this->workerSite('ready')]);
         });
-        $this->get('/management')->assertOk()->assertSee('conflicts with a site assigned to another worker')->assertSee('Second:');
+        $this->get('/management')->assertOk()->assertSee('Second:');
         $this->assertDatabaseHas('sites', ['slug' => 'example', 'title' => 'First site']);
         $this->assertDatabaseHas('site_environments', ['worker_connection_id' => $first->id, 'status' => 'missing']);
         $this->assertDatabaseHas('site_environments', ['worker_connection_id' => $second->id, 'status' => 'ready']);
@@ -492,7 +536,7 @@ class SiteManagementTest extends TestCase
         $this->assertDatabaseHas('site_environments', ['worker_connection_id' => $second->id, 'status' => 'missing']);
         $this->assertDatabaseHas('sites', ['slug' => 'example', 'title' => 'Example']);
         Http::fake();
-        $this->post('/management/sites', $this->siteInput() + ['worker_connection_id' => $second->id])->assertSessionHasErrors('slug');
+        $this->post('/management/sites', array_replace($this->siteInput(), ['worker_connection_id' => $second->id]))->assertSessionHasErrors('slug');
         Http::assertNothingSent();
     }
 
@@ -514,6 +558,24 @@ class SiteManagementTest extends TestCase
         $this->assertDatabaseHas('site_environments', ['worker_connection_id' => $worker->id, 'worker_claim_confirmed' => false]);
     }
 
+    /**
+     * Create a confirmed worker placement for refresh tests.
+     *
+     * @param  array<string, mixed>  $data
+     * @return Site
+     */
+    private function registeredSite(array $data): Site
+    {
+        $site = Site::create(['slug' => $data['slug'], 'title' => $data['title']]);
+        $site->environments()->create([
+            'name' => 'development', 'worker_site_slug' => $data['slug'],
+            'worker_connection_id' => WorkerConnection::where('name', 'Local')->value('id'),
+            'worker_claim_confirmed' => true, 'port' => $data['port'], 'url' => $data['url'], 'status' => $data['status'],
+        ]);
+
+        return $site;
+    }
+
     private function siteInput(): array
     {
         return [
@@ -524,6 +586,7 @@ class SiteManagementTest extends TestCase
             'admin_email' => 'admin@example.test',
             'password' => 'example-password',
             'password_confirmation' => 'example-password',
+            'worker_connection_id' => WorkerConnection::where('name', 'Local')->value('id'),
         ];
     }
 

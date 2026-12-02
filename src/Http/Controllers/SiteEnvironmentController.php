@@ -11,12 +11,13 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Jobs\ReconcileSiteEnvironment;
 use MM\Aeris\Models\CloudflareRoute;
 use MM\Aeris\Models\Site;
 use MM\Aeris\Models\SiteEnvironment;
-use MM\Aeris\Models\SiteSshCredential;
 use MM\Aeris\Models\SiteSyncRun;
+use MM\Aeris\Services\CloudflareApi;
 use MM\Aeris\Services\CloudflareRouting;
 use MM\Aeris\Services\DomainDns;
 use MM\Aeris\Services\OrganizationAccess;
@@ -56,29 +57,60 @@ class SiteEnvironmentController extends Controller
     }
 
     /**
-     * Show only the selected environment's SSH status and key controls.
+     * Show the form for adding an administrator to one environment.
      *
      * @param  Request  $request  The scoped environment request.
-     * @param  SiteEnvironmentOperations  $operations  The worker operations service.
-     * @return View The contextual SSH settings page.
+     * @return View The WordPress administrator form.
      */
-    public function sshSettings(Request $request, SiteEnvironmentOperations $operations): View
+    public function createWordPressAdministrator(Request $request): View
     {
+        abort_unless(! $request->routeIs('user.*') || config('aeris.user_site_provisioning_enabled'), 404);
         $environment = $this->environment($request);
-        $connection = null;
-        $workerError = null;
-        try {
-            $connection = $operations->workerFor($environment)->ssh($environment->worker_site_slug);
-        } catch (RuntimeException $exception) {
-            report($exception);
-            $workerError = $exception->getMessage();
-        }
 
-        return view('aeris::sites.environment-ssh', $this->pageData($request, $environment->site) + [
-            'environment' => $environment, 'connection' => $connection, 'workerError' => $workerError,
-            'credential' => SiteSshCredential::where('site_environment_id', $environment->id)->first(),
+        return view('aeris::sites.environment-administrator', $this->pageData($request, $environment->site) + [
+            'environment' => $environment,
             'syncActive' => SiteSyncRun::where('site_id', $environment->site_id)->whereIn('state', ['queued', 'running', 'unknown'])->exists(),
         ]);
+    }
+
+    /**
+     * Create a new administrator without storing its password in the portal.
+     *
+     * @param  Request  $request  The scoped administrator details.
+     * @param  SiteEnvironmentOperations  $operations  The worker operations service.
+     * @return RedirectResponse The confirmed or uncertain creation result.
+     */
+    public function storeWordPressAdministrator(Request $request, SiteEnvironmentOperations $operations): RedirectResponse
+    {
+        abort_unless(! $request->routeIs('user.*') || config('aeris.user_site_provisioning_enabled'), 404);
+        $environment = $this->environment($request);
+        $operations->assertSyncIdle($environment->site);
+        $operations->assertIdle($environment);
+        abort_unless($environment->status === 'ready', 409, 'Start this environment before adding an administrator.');
+        $data = $request->validate([
+            'username' => ['required', 'string', 'max:60', 'not_regex:/[\x00\r\n]/'],
+            'email' => ['required', 'email:rfc', 'max:254'],
+            'password' => ['required', 'string', 'min:12', 'max:256', 'confirmed', 'not_regex:/[\x00\r\n]/'],
+        ]);
+        if (strlen($data['username']) > 60 || strlen($data['email']) > 254 || strlen($data['password']) > 256) {
+            throw ValidationException::withMessages(['username' => 'Administrator details exceed the allowed byte limits.']);
+        }
+        try {
+            $operations->workerFor($environment)->createWordPressAdministrator(
+                $environment->worker_site_slug, $data['username'], $data['email'], $data['password'],
+            );
+        } catch (RuntimeException $exception) {
+            report($exception);
+
+            $message = in_array($exception->getCode(), [400, 409], true)
+                ? $exception->getMessage()
+                : 'We could not confirm whether the administrator was created. Check WordPress before trying again, or contact your portal administrator for help.';
+
+            return back()->withErrors(['wordpress_admin' => $message])->withInput($request->except('password', 'password_confirmation'));
+        }
+
+        return redirect($this->pageData($request, $environment->site)['recordUrl'].'#environment-'.$environment->id)
+            ->with('status', 'WordPress administrator created for '.ucfirst($environment->name).'. Share the password securely.');
     }
 
     /**
@@ -127,17 +159,20 @@ class SiteEnvironmentController extends Controller
         $root = $site->developmentEnvironment;
         abort_unless($root && $root->status === 'ready', 409, 'Start the development environment first.');
         $operations->assertIdle($root);
+        if ($site->environments()->where('name', $data['name'])->exists()) {
+            throw ValidationException::withMessages(['name' => 'This site already has that environment or an unresolved reservation.']);
+        }
         $worker = $operations->workerFor($root);
         $automatic = blank($data['public_url'] ?? null);
         try {
             $url = $automatic ? $routing->siteUrl($site->slug, $data['name'], $root->worker_connection_id) : $this->address($site, $data['public_url']);
+            if ($automatic && $url !== null) {
+                $routing->ensureWorkerTunnel($root->worker_connection_id);
+            }
         } catch (RuntimeException $exception) {
             report($exception);
 
             return back()->withErrors(['public_url' => $exception->getMessage()]);
-        }
-        if ($site->organization_id !== null && $url === null) {
-            throw ValidationException::withMessages(['public_url' => 'Choose an address under a verified organization domain, or ask your operator to enable automatic vanity domains.']);
         }
         if ($url !== null && SiteEnvironment::where('url', $url)->exists()) {
             throw ValidationException::withMessages(['public_url' => 'This address is already assigned to an environment.']);
@@ -284,7 +319,7 @@ class SiteEnvironmentController extends Controller
     /**
      * Delete a child environment only after managed DNS is resolved.
      *
-     * @param  Request  $request  The exact worker-slug confirmation.
+     * @param  Request  $request  The site or worker identifier confirmation.
      * @param  SiteEnvironmentOperations  $operations  The worker operations service.
      * @return RedirectResponse The confirmed or uncertain deletion result.
      */
@@ -296,8 +331,17 @@ class SiteEnvironmentController extends Controller
         $operations->assertIdle($environment);
         abort_unless(in_array($environment->status, ['ready', 'failed', 'stopped', 'removed', 'purge_failed'], true), 409);
         $data = $request->validate(['confirmation' => ['required', 'string']]);
-        if ($data['confirmation'] !== $environment->worker_site_slug || CloudflareRoute::where('site_environment_id', $environment->id)->exists()) {
-            throw ValidationException::withMessages(['confirmation' => 'Confirm the worker slug and remove managed Cloudflare routes before deleting this environment.']);
+        $confirmations = [$environment->worker_site_slug];
+        if ($request->routeIs('user.*')) {
+            $confirmations[] = $environment->site->slug;
+        }
+        if (! in_array($data['confirmation'], $confirmations, true)) {
+            throw ValidationException::withMessages(['confirmation' => 'Enter the requested name to confirm deletion.']);
+        }
+        if (CloudflareRoute::where('site_environment_id', $environment->id)->exists()) {
+            throw ValidationException::withMessages(['confirmation' => $request->routeIs('user.*')
+                ? 'Ask your portal administrator to remove managed routing before deleting this environment.'
+                : 'Remove managed Cloudflare routes before deleting this environment.']);
         }
         $worker = $operations->workerFor($environment);
         DB::transaction(function () use ($environment, $operations): void {
@@ -306,11 +350,13 @@ class SiteEnvironmentController extends Controller
             $current->update(['worker_deletion_pending' => true, 'status_revision' => $current->status_revision + 1]);
         });
         try {
-            $worker->deleteSite($environment->worker_site_slug, $data['confirmation']);
+            $worker->deleteSite($environment->worker_site_slug, $environment->worker_site_slug);
         } catch (RuntimeException $exception) {
             report($exception);
 
-            return back()->withErrors(['worker' => 'Environment deletion was not confirmed. Its reservation and address claims were retained; inspect the worker before releasing them.']);
+            return back()->withErrors(['worker' => $request->routeIs('user.*')
+                ? 'Environment deletion was not confirmed. Contact your portal administrator before retrying.'
+                : 'Environment deletion was not confirmed. Its reservation and address claims were retained; inspect the worker before releasing them.']);
         }
         DB::transaction(function () use ($environment): void {
             $current = SiteEnvironment::lockForUpdate()->findOrFail($environment->id);
@@ -409,6 +455,7 @@ class SiteEnvironmentController extends Controller
      */
     public function reconcileRoute(Request $request, CloudflareRouting $routing): RedirectResponse
     {
+        abort_if($request->routeIs('user.*'), 403);
         $environment = $this->environment($request);
         $route = CloudflareRoute::where('site_environment_id', $environment->id)->where('kind', 'site')->firstOrFail();
         try {
@@ -419,7 +466,7 @@ class SiteEnvironmentController extends Controller
             return back()->withErrors(['routing' => $exception->getMessage()]);
         }
 
-        return back()->with('status', 'Owned vanity DNS and tunnel ingress reconciled.');
+        return back()->with('status', 'Site routing repaired. Public reachability was not checked.');
     }
 
     /**
@@ -431,6 +478,7 @@ class SiteEnvironmentController extends Controller
      */
     public function removeRoute(Request $request, CloudflareRouting $routing): RedirectResponse
     {
+        abort_if($request->routeIs('user.*'), 403);
         $environment = $this->environment($request);
         $data = $request->validate(['confirmation' => ['required', 'string']]);
         $route = CloudflareRoute::where('site_environment_id', $environment->id)->where('kind', 'site')->firstOrFail();
@@ -446,43 +494,6 @@ class SiteEnvironmentController extends Controller
     }
 
     /**
-     * Enable a portal identity and optionally replace human public keys.
-     *
-     * @param  Request  $request  The key enrollment input.
-     * @param  SiteEnvironmentOperations  $operations  The worker operations service.
-     * @param  SiteSshKeys  $keys  The encrypted automation identity manager.
-     * @return RedirectResponse The enrollment result.
-     */
-    public function ssh(Request $request, SiteEnvironmentOperations $operations, SiteSshKeys $keys): RedirectResponse
-    {
-        $environment = $this->environment($request);
-        $operations->assertIdle($environment);
-        $data = $request->validate([
-            'public_keys' => ['nullable', 'string', 'max:131072'],
-            'port' => ['nullable', 'integer', 'between:1024,65535'],
-        ]);
-        $humanKeys = filled($data['public_keys'] ?? null) ? preg_split('/\r?\n/', trim($data['public_keys'])) : [];
-        if ($humanKeys === false || count($humanKeys) > 64 || in_array('', $humanKeys, true)) {
-            throw ValidationException::withMessages(['public_keys' => 'Enter one complete public key per line, up to 64 keys.']);
-        }
-        if ($humanKeys === [] && filled($data['port'] ?? null)) {
-            throw ValidationException::withMessages(['port' => 'A custom human SSH port requires at least one human public key. Leave it blank for the worker-selected port.']);
-        }
-        try {
-            $keys->ensure($environment, true);
-            if ($humanKeys !== []) {
-                $operations->workerFor($environment)->ssh($environment->worker_site_slug, $humanKeys, (int) ($data['port'] ?? 0));
-            }
-        } catch (RuntimeException $exception) {
-            report($exception);
-
-            return back()->withErrors(['ssh' => $exception->getMessage()]);
-        }
-
-        return back()->with('status', 'SSH enabled with an encrypted portal automation identity. Supplied human keys were updated separately.');
-    }
-
-    /**
      * Rotate a portal identity without enabling a disabled SSH endpoint.
      *
      * @param  Request  $request  The scoped rotation request.
@@ -491,8 +502,11 @@ class SiteEnvironmentController extends Controller
      */
     public function rotateSsh(Request $request, SiteSshKeys $keys): RedirectResponse
     {
+        abort_if($request->routeIs('user.*'), 403);
+        abort_unless(in_array($request->user('management')?->role, [PortalRole::SuperAdmin, PortalRole::OrganizationManager], true), 403);
+        $environment = $this->environment($request);
         try {
-            $keys->ensure($this->environment($request), false, true);
+            $keys->ensure($environment, false, true);
         } catch (RuntimeException $exception) {
             report($exception);
 
@@ -503,30 +517,7 @@ class SiteEnvironmentController extends Controller
     }
 
     /**
-     * Stop all SSH sessions for the selected environment.
-     *
-     * @param  Request  $request  The scoped request.
-     * @param  SiteEnvironmentOperations  $operations  The worker operations service.
-     * @param  SiteEnvironmentSync  $sync  The queued synchronization cancellation service.
-     * @return RedirectResponse The revocation result.
-     */
-    public function disableSsh(Request $request, SiteEnvironmentOperations $operations, SiteEnvironmentSync $sync): RedirectResponse
-    {
-        $environment = $this->environment($request);
-        $operations->assertIdle($environment);
-        try {
-            $sync->disableSsh($environment);
-        } catch (RuntimeException $exception) {
-            report($exception);
-
-            return back()->withErrors(['ssh' => $exception->getMessage()]);
-        }
-
-        return back()->with('status', 'SSH disabled and sessions terminated. An active sync was interrupted; future syncs require explicit permission to enable disabled SSH temporarily.');
-    }
-
-    /**
-     * Queue a scoped sync only after explicit production and temporary-SSH consent.
+     * Queue a scoped sync only after explicit production confirmation.
      *
      * @param  Request  $request  The source, destination and acknowledgements.
      * @param  SiteEnvironmentSync  $sync  The asynchronous synchronization service.
@@ -538,14 +529,13 @@ class SiteEnvironmentController extends Controller
         $data = $request->validate([
             'source' => ['required', 'in:development,staging,production'],
             'destination' => ['required', 'in:development,staging,production', 'different:source'],
-            'temporary_ssh' => ['sometimes', 'accepted'],
             'production_confirmation' => ['nullable', 'string'],
         ]);
         if ($data['destination'] === 'production' && ($data['production_confirmation'] ?? null) !== 'production') {
             throw ValidationException::withMessages(['production_confirmation' => 'Type production to approve writing to production.']);
         }
         try {
-            $sync->queue($site, $data['source'], $data['destination'], $request->boolean('temporary_ssh'));
+            $sync->queue($site, $data['source'], $data['destination']);
         } catch (RuntimeException $exception) {
             report($exception);
 
@@ -677,8 +667,13 @@ class SiteEnvironmentController extends Controller
             'confirmation' => ['required', 'string'],
             'routing_ready' => ['accepted'],
         ]);
+        $managed = app(CloudflareApi::class)->automaticDomains();
+        $options = $managed ? $operations->managedAddressOptions($environment) : [];
+        if ($managed && ! isset($options[$data['public_url']])) {
+            throw ValidationException::withMessages(['public_url' => 'Choose a configured address for this environment.']);
+        }
         try {
-            $url = $this->address($environment->site, $data['public_url'], $environment->id);
+            $url = $this->address($environment->site, $data['public_url'], $environment->id, ($options[$data['public_url']] ?? null) === 'vanity');
         } catch (RuntimeException $exception) {
             report($exception);
 
@@ -693,6 +688,9 @@ class SiteEnvironmentController extends Controller
         $revision = DB::transaction(function () use ($environment, $operations, $url): int {
             $current = SiteEnvironment::lockForUpdate()->findOrFail($environment->id);
             $operations->assertSnapshot($current, $environment);
+            if (app(CloudflareApi::class)->automaticDomains() && ! isset($operations->managedAddressOptions($current)[$url])) {
+                throw ValidationException::withMessages(['public_url' => 'This address is no longer configured for this environment.']);
+            }
             $operations->reserveAddress($current, $url);
             $current->update([
                 'worker_action_pending' => 'address', 'pending_url' => $url,
@@ -732,7 +730,7 @@ class SiteEnvironmentController extends Controller
             }
         }
 
-        return back()->with('status', 'WordPress address and stored content references updated. Old vanity DNS was retained; remove its managed route explicitly when no longer needed. DNS, TLS and caches outside the worker were not changed.');
+        return back()->with('status', 'WordPress address and stored content references updated. The vanity route was retained; prepared custom domains depend on it. DNS, TLS and caches outside the worker were not changed.');
     }
 
     /**
@@ -818,9 +816,10 @@ class SiteEnvironmentController extends Controller
      * @param  Site  $site  The authorized logical site.
      * @param  string  $url  The proposed canonical origin.
      * @param  int|null  $environmentId  The current environment when changing its address.
+     * @param  bool  $managedVanity  Whether the address is an owned vanity route.
      * @return string The validated origin without credentials or URL paths.
      */
-    private function address(Site $site, string $url, ?int $environmentId = null): string
+    private function address(Site $site, string $url, ?int $environmentId = null, bool $managedVanity = false): string
     {
         if (! str_starts_with($url, 'https://') || ! SiteUrl::valid($url, 0)) {
             throw ValidationException::withMessages(['public_url' => 'Enter an HTTPS origin without a port, path, credentials or trailing slash.']);
@@ -829,7 +828,7 @@ class SiteEnvironmentController extends Controller
             || SiteEnvironment::where('pending_url', $url)->when($environmentId !== null, fn ($query) => $query->whereKeyNot($environmentId))->exists()) {
             throw ValidationException::withMessages(['public_url' => 'Another environment already uses or is switching to this address.']);
         }
-        if ($site->organization_id !== null) {
+        if ($site->organization_id !== null && ! $managedVanity) {
             $host = parse_url($url, PHP_URL_HOST);
             $domain = $site->organization->domains()->whereNotNull('verified_at')->whereColumn('verified_hostname', 'hostname')->get()
                 ->first(fn ($claim) => $host === $claim->hostname || str_ends_with($host, '.'.$claim->hostname));

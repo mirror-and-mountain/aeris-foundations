@@ -40,7 +40,43 @@ class PortalUserController extends Controller
 
         return view('aeris::management.portal-users', [
             'portalUsers' => $query->orderBy('name')->orderBy('id')->paginate(50)->withQueryString(),
+        ]);
+    }
+
+    /**
+     * Show the portal user creation form.
+     *
+     * @return View The creation page.
+     */
+    public function create(): View
+    {
+        return view('aeris::management.portal-user-form', ['portalUser' => null, 'organizations' => collect()]);
+    }
+
+    /**
+     * Show a portal user's details and assigned organizations.
+     *
+     * @param  int  $user  The portal user identifier.
+     * @return View The edit page.
+     */
+    public function edit(int $user): View
+    {
+        return view('aeris::management.portal-user-form', [
+            'portalUser' => Models::portalUser()::query()->with('organizationAssignments')->findOrFail($user),
             'organizations' => Models::organization()::query()->orderBy('name')->get(['id', 'name']),
+        ]);
+    }
+
+    /**
+     * Show a separate confirmation before deleting a portal user.
+     *
+     * @param  int  $user  The portal user identifier.
+     * @return View The deletion confirmation page.
+     */
+    public function confirmDelete(int $user): View
+    {
+        return view('aeris::management.portal-user-delete', [
+            'portalUser' => Models::portalUser()::query()->findOrFail($user),
         ]);
     }
 
@@ -76,7 +112,7 @@ class PortalUserController extends Controller
             throw ValidationException::withMessages(['email' => 'A portal user already exists for this email.']);
         }
 
-        return back()->with('status', 'Portal user created. Share the initial password securely and ask them to change it.');
+        return redirect()->route('management.portal-users.index')->with('status', 'Portal user created. Share the initial password securely and ask them to change it.');
     }
 
     /**
@@ -88,25 +124,81 @@ class PortalUserController extends Controller
      */
     public function update(Request $request, int $user): RedirectResponse
     {
-        $data = $request->validate(['role' => ['required', Rule::enum(PortalRole::class)]]);
+        $data = $request->validate([
+            'name' => ['sometimes', 'required', 'string', 'max:255'],
+            'email' => ['sometimes', 'required', 'email', 'max:255'],
+            'role' => ['required', Rule::enum(PortalRole::class)],
+        ]);
         $fields = app(FormFields::class);
         $extensions = $fields->validate('portal_user', 'update', $request);
-        DB::connection()->transaction(function () use ($user, $data, $fields, $extensions): void {
+        try {
+            DB::connection()->transaction(function () use ($request, $user, $data, $fields, $extensions): void {
+                $users = Models::portalUser()::query()->orderBy('id')->lockForUpdate()->get();
+                $target = $users->firstWhere('id', $user);
+                abort_if($target === null, 404);
+                if ($target->id === $request->user('management')->id && $data['role'] !== PortalRole::SuperAdmin->value) {
+                    throw ValidationException::withMessages(['role' => 'You cannot remove your own super admin access.']);
+                }
+                if ($target->role === PortalRole::SuperAdmin && $data['role'] !== PortalRole::SuperAdmin->value
+                    && $users->where('role', PortalRole::SuperAdmin)->count() <= 1) {
+                    throw ValidationException::withMessages(['role' => 'The last super admin cannot be demoted.']);
+                }
+                if ($target->role === PortalRole::OrganizationManager && $data['role'] !== PortalRole::OrganizationManager->value) {
+                    $target->organizationAssignments()->delete();
+                }
+                if (isset($data['email'])) {
+                    $email = strtolower($data['email']);
+                    if ($users->contains(fn ($other) => $other->id !== $target->id && strtolower($other->email) === $email)) {
+                        throw ValidationException::withMessages(['email' => 'A portal user already exists for this email.']);
+                    }
+                    if (strtolower($target->email) !== $email) {
+                        $target->email_verified_at = null;
+                    }
+                    $target->email = $email;
+                }
+                if (isset($data['name'])) {
+                    $target->name = $data['name'];
+                }
+                $target->role = $data['role'];
+                $fields->save($target, $extensions);
+            });
+        } catch (UniqueConstraintViolationException $exception) {
+            if (! isset($data['email']) || ! Models::portalUser()::query()->whereKeyNot($user)->whereRaw('LOWER(email) = ?', [strtolower($data['email'])])->exists()) {
+                throw $exception;
+            }
+            throw ValidationException::withMessages(['email' => 'A portal user already exists for this email.']);
+        }
+
+        return back()->with('status', 'Portal user updated.');
+    }
+
+    /**
+     * Delete a confirmed portal user without removing the current or last super admin.
+     *
+     * @param  Request  $request  The deletion confirmation.
+     * @param  int  $user  The target portal user.
+     * @return RedirectResponse The directory page.
+     */
+    public function destroy(Request $request, int $user): RedirectResponse
+    {
+        $data = $request->validate(['confirmation' => ['required', 'string']]);
+        DB::transaction(function () use ($request, $user, $data): void {
             $users = Models::portalUser()::query()->orderBy('id')->lockForUpdate()->get();
             $target = $users->firstWhere('id', $user);
             abort_if($target === null, 404);
-            if ($target->role === PortalRole::SuperAdmin && $data['role'] !== PortalRole::SuperAdmin->value
-                && $users->where('role', PortalRole::SuperAdmin)->count() <= 1) {
-                throw ValidationException::withMessages(['role' => 'The last super admin cannot be demoted.']);
+            if ($target->id === $request->user('management')->id) {
+                throw ValidationException::withMessages(['user' => 'You cannot delete the account you are signed in with.']);
             }
-            if ($target->role === PortalRole::OrganizationManager && $data['role'] !== PortalRole::OrganizationManager->value) {
-                $target->organizationAssignments()->delete();
+            if ($target->role === PortalRole::SuperAdmin && $users->where('role', PortalRole::SuperAdmin)->count() <= 1) {
+                throw ValidationException::withMessages(['user' => 'The last super admin cannot be deleted.']);
             }
-            $target->role = $data['role'];
-            $fields->save($target, $extensions);
+            if (! hash_equals($target->email, $data['confirmation'])) {
+                throw ValidationException::withMessages(['confirmation' => "Enter the portal user's email address to confirm deletion."]);
+            }
+            $target->deleteOrFail();
         });
 
-        return back()->with('status', 'Portal user role updated.');
+        return redirect()->route('management.portal-users.index')->with('status', 'Portal user deleted.');
     }
 
     /**

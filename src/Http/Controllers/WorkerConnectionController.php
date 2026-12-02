@@ -13,6 +13,9 @@ use MM\Aeris\Models\OrganizationWorkerAssignment;
 use MM\Aeris\Models\SiteEnvironment;
 use MM\Aeris\Models\WorkerConnection;
 use MM\Aeris\Services\AerisWorker;
+use MM\Aeris\Services\WorkerReleases;
+use MM\Aeris\Services\WorkerUpdates;
+use MM\Aeris\Services\WorkerVersion;
 use RuntimeException;
 
 class WorkerConnectionController extends Controller
@@ -25,8 +28,25 @@ class WorkerConnectionController extends Controller
     public function index(): View
     {
         return view('aeris::workers.index', [
-            'workers' => WorkerConnection::query()->select(['id', 'name', 'url', 'server_label', 'tags'])
-                ->with('cloudflareTunnel')->orderBy('server_label')->orderBy('name')->get(),
+            'workers' => WorkerConnection::query()->select(['id', 'name', 'url', 'server_label', 'tags', 'installed_version', 'connection_status', 'checked_at', 'last_seen_at', 'update_state', 'update_version'])
+                ->orderBy('server_label')->orderBy('name')->paginate(50),
+        ]);
+    }
+
+    /**
+     * Show worker actions without contacting its API during page rendering.
+     *
+     * @param  WorkerConnection  $worker  Registered worker.
+     * @param  WorkerReleases  $releases  Cached fixed-source discovery.
+     * @return View
+     */
+    public function show(WorkerConnection $worker, WorkerReleases $releases): View
+    {
+        $discovery = $worker->updates_supported && $worker->installed_version !== null ? $releases->tags() : $releases->cached();
+
+        return view('aeris::workers.show', [
+            'worker' => $worker->load('cloudflareTunnel'), 'discovery' => $discovery,
+            'upgrades' => $releases->upgrades($discovery['tags'], $worker->installed_version),
         ]);
     }
 
@@ -80,10 +100,14 @@ class WorkerConnectionController extends Controller
         $data = $this->validated($request, $worker);
         $changed = DB::connection()->transaction(function () use ($worker, $data): bool {
             $worker = WorkerConnection::query()->lockForUpdate()->findOrFail($worker->id);
-            if ($data['url'] !== $worker->url && (SiteEnvironment::where('worker_connection_id', $worker->id)->exists()
+            if ($data['url'] !== $worker->url && ($worker->tls_identity !== null || SiteEnvironment::where('worker_connection_id', $worker->id)->exists()
                 || OrganizationWorkerAssignment::where('worker_connection_id', $worker->id)->exists()
                 || $worker->cloudflareTunnel()->exists() || CloudflareDeployment::where('worker_connection_id', $worker->id)->exists())) {
                 return false;
+            }
+            if ($data['url'] !== $worker->url || isset($data['password'])) {
+                $worker->fill(['connection_status' => 'unknown', 'checked_at' => null, 'last_seen_at' => null,
+                    'installed_version' => null, 'updates_supported' => false, 'updates_unavailable_reason' => null, 'connection_error' => null]);
             }
             $worker->fill(['name' => $data['name'], 'url' => $data['url'], 'server_label' => $data['server_label'], 'tags' => $data['tags']]);
             if (isset($data['password'])) {
@@ -94,7 +118,7 @@ class WorkerConnectionController extends Controller
             return true;
         });
         if (! $changed) {
-            return back()->withErrors(['url' => 'This worker has site environments, organization assignments or a tunnel reservation; its URL cannot be changed.']);
+            return back()->withErrors(['url' => 'This worker has a bundle TLS identity, site environments, organization assignments or a tunnel reservation; its URL cannot be changed.']);
         }
 
         return redirect()->route('workers.index')->with('status', 'Worker connection updated.');
@@ -104,19 +128,51 @@ class WorkerConnectionController extends Controller
      * Test a saved connection using its encrypted credential.
      *
      * @param  WorkerConnection  $worker
+     * @param  WorkerUpdates  $updates  Bounded observation service.
      * @return RedirectResponse
      */
-    public function check(WorkerConnection $worker): RedirectResponse
+    public function check(WorkerConnection $worker, WorkerUpdates $updates): RedirectResponse
     {
-        try {
-            (new AerisWorker($worker->url, $worker->token))->check();
-        } catch (RuntimeException $exception) {
-            report($exception);
-
-            return redirect()->route('workers.index')->withErrors(['worker' => $exception->getMessage()]);
+        $reachable = DB::transaction(function () use ($worker, $updates): bool {
+            return $updates->refresh(WorkerConnection::whereKey($worker->id)->lockForUpdate()->firstOrFail());
+        });
+        if (! $reachable) {
+            return redirect()->route('workers.show', $worker)->withErrors(['worker' => 'Worker connection check failed. Inspect its last-check details before retrying.']);
         }
 
-        return redirect()->route('workers.index')->with('status', 'Worker connection verified.');
+        return redirect()->route('workers.show', $worker)->with('status', 'Worker connection verified.');
+    }
+
+    /**
+     * Explicitly confirm and serialize an authenticated remote update request.
+     *
+     * @param  Request  $request  Superadministrator MFA/password-confirmed request.
+     * @param  WorkerConnection  $worker  Registered target.
+     * @param  WorkerUpdates  $updates  Observed-state coordinator.
+     * @param  WorkerReleases  $releases  Fixed-source tag discovery.
+     * @return RedirectResponse
+     */
+    public function remoteUpdate(Request $request, WorkerConnection $worker, WorkerUpdates $updates, WorkerReleases $releases): RedirectResponse
+    {
+        $data = $request->validate([
+            'confirmation' => ['required', 'string', Rule::in([$worker->name])],
+            'version' => ['required', 'string', 'max:100', function (string $attribute, mixed $value, Closure $fail): void {
+                if (! is_string($value) || ! WorkerVersion::valid($value)) {
+                    $fail('Choose a valid worker release tag.');
+                }
+            }],
+        ]);
+        $result = DB::transaction(function () use ($worker, $updates, $releases, $data): array {
+            $locked = WorkerConnection::whereKey($worker->id)->lockForUpdate()->firstOrFail();
+            try {
+                return ['status' => $updates->start($locked, $data['version'], $releases)];
+            } catch (RuntimeException $exception) {
+                return ['error' => $exception->getMessage()];
+            }
+        });
+        $response = redirect()->route('workers.show', $worker);
+
+        return isset($result['error']) ? $response->withErrors(['worker' => $result['error']]) : $response->with('status', $result['status']);
     }
 
     /**

@@ -2,11 +2,15 @@
 
 namespace Tests\Feature;
 
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
+use MM\Aeris\Models\WorkerConnection;
 use Tests\TestCase;
 
 class WorkerConnectionTest extends TestCase
 {
+    use RefreshDatabase;
+
     public function test_worker_connection_uses_the_configured_token(): void
     {
         config([
@@ -18,7 +22,8 @@ class WorkerConnectionTest extends TestCase
             'api_version' => '1',
         ])]);
 
-        $this->artisan('aeris:worker-check')->assertSuccessful();
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('a', 32)]);
+        $this->artisan('aeris:worker-check', ['worker' => $worker->id])->assertSuccessful();
 
         Http::assertSent(fn ($request) => $request->url() === 'https://worker.example/v1/worker'
             && $request->hasHeader('Authorization', 'Bearer '.str_repeat('a', 32)));
@@ -32,7 +37,8 @@ class WorkerConnectionTest extends TestCase
         ]);
         Http::fake(['worker.example/*' => Http::response([], 401)]);
 
-        $this->artisan('aeris:worker-check')
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('a', 32)]);
+        $this->artisan('aeris:worker-check', ['worker' => $worker->id])
             ->expectsOutput('Worker authentication failed or the worker returned an unexpected response.')
             ->assertFailed();
     }
@@ -45,7 +51,8 @@ class WorkerConnectionTest extends TestCase
         ]);
         Http::fake();
 
-        $this->artisan('aeris:worker-check')->assertFailed();
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'http://worker.example', 'token' => str_repeat('a', 32)]);
+        $this->artisan('aeris:worker-check', ['worker' => $worker->id])->assertFailed();
         Http::assertNothingSent();
     }
 }

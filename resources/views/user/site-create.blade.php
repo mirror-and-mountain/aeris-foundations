@@ -2,12 +2,16 @@
 @section('title', 'Create site')
 @section('content')
     @php($siteRoutePrefix = request()->routeIs('user.*') ? 'user.organizations' : 'organizations')
-    <h1>Create site</h1>
-    <p><a href="{{ route($siteRoutePrefix.'.show', $organization->id) }}">Back to organization</a></p>
-    <p class="notice">For trusted local integration testing only. DNS, TLS, public routing and tenant isolation are not configured or verified. Do not use for production.</p>
+    <nav aria-label="Breadcrumb"><a href="{{ route($siteRoutePrefix.'.show', $organization->id) }}">{{ $organization->name }}</a> / <span aria-current="page">Create a site</span></nav>
+    <h1>Create a site</h1>
+    <p>Tell us about your site and choose its first WordPress administrator. We'll create a development environment to get you started.</p>
+    <p class="notice">For trusted local integration testing only, not production. Public routing and tenant isolation are not verified; check DNS and certificates before sharing a site.</p>
     @if ($errors->any()) <div class="notice error" role="alert"><ul>@foreach ($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div> @endif
+    @if ($workers->isEmpty())
+        <p class="notice">A worker must be assigned to this organization before a site can be created. Contact your portal operator.</p>
+    @else
     <div x-data="{
-        busy: false, complete: false, uncertain: false, message: '', errors: [],
+        busy: false, complete: false, uncertain: false, message: '', errors: [], slugEdited: @js((bool) old('slug')),
         async submit(form) {
             if (this.busy || this.complete || this.uncertain) return
             this.busy = true
@@ -53,18 +57,26 @@
     <form class="card" method="post" action="{{ route($siteRoutePrefix.'.sites.store', $organization->id) }}"
         x-on:submit.prevent="submit($el)" x-show="!complete">
         @csrf
-        <label for="title">Site title</label>
-        <input id="title" name="title" maxlength="160" value="{{ old('title') }}" required>
-        <label for="slug">Theme slug</label>
-        <input id="slug" name="slug" maxlength="41" pattern="[a-z0-9][a-z0-9_\-]*" value="{{ old('slug') }}" required>
-        <small>Used for the theme folder and worker identifier. Lowercase letters, numbers, hyphens and underscores; must be unique.</small>
-        <label for="domain_id">Verified domain</label>
-        <select id="domain_id" name="domain_id" @required(! $automaticDomains)>
-            <option value="">{{ $automaticDomains ? 'Use an automatically provisioned vanity domain' : 'Select a verified domain' }}</option>
-            @foreach ($domains as $domain)
-                <option value="{{ $domain->id }}" @selected(old('domain_id') == $domain->id)>{{ $domain->hostname }}</option>
-            @endforeach
-        </select>
+        <h2>1. Your site</h2>
+        <label for="title">Site name</label>
+        <input id="title" name="title" maxlength="160" value="{{ old('title') }}" required
+            x-on:input="if (!slugEdited) $refs.slug.value = $event.target.value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 41)">
+        <label for="slug">Short name</label>
+        <input id="slug" name="slug" x-ref="slug" x-on:input="slugEdited = true" maxlength="41" pattern="[a-z0-9][a-z0-9_\-]*" value="{{ old('slug') }}" required aria-describedby="site-slug-help">
+        <small id="site-slug-help">A unique name used for the site and theme. Use lowercase letters, numbers, hyphens or underscores.</small>
+        <h2>2. Site address</h2>
+        @if ($automaticDomains)
+            <p>We'll set up a site address for you. You can connect a domain you own and change the address later.</p>
+        @else
+            <label for="domain_id">Verified domain</label>
+            <select id="domain_id" name="domain_id">
+                <option value="">Use a worker-local address</option>
+                @foreach ($domains as $domain)
+                    <option value="{{ $domain->id }}" @selected(old('domain_id') == $domain->id)>{{ $domain->hostname }}</option>
+                @endforeach
+            </select>
+            <small>A worker-local address works in a browser on the worker host. If you choose a domain, ask your portal administrator to configure DNS, TLS and routing for it before you create the site.</small>
+        @endif
         @if ($siteRoutePrefix === 'organizations')
         <label for="worker_connection_id">Assigned worker</label>
         <select id="worker_connection_id" name="worker_connection_id" required>
@@ -74,8 +86,10 @@
             @endforeach
         </select>
         @else
-            <p class="muted">Your portal operator selects the hosting worker. All environments for this site stay on that worker.</p>
+            <p class="muted">Your portal administrator provides the worker that runs this site.</p>
         @endif
+        <h2>3. WordPress administrator</h2>
+        <p>These details are for signing in to WordPress, not the portal.</p>
         <label for="admin_user">WordPress administrator username</label>
         <input id="admin_user" name="admin_user" maxlength="60" value="{{ old('admin_user') }}" required>
         <label for="admin_email">WordPress administrator email</label>
@@ -85,13 +99,14 @@
         <label for="password_confirmation">Confirm password</label>
         <input id="password_confirmation" name="password_confirmation" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
         <button type="submit" :disabled="busy || uncertain">
-            <span x-show="!busy">Request provisioning</span>
-            <span class="spinner" x-cloak x-show="busy">Requesting provisioning…</span>
+            <span x-show="!busy">Create site</span>
+            <span class="spinner" x-cloak x-show="busy">Creating site…</span>
         </button>
         <div x-cloak x-show="busy" role="status">
-            <p class="muted">Checking the domain and contacting the worker. Provisioning continues after the request is accepted.</p>
+            <p class="muted">Checking your choices and contacting the worker. Site creation continues after the request is accepted.</p>
             <div class="progress-track" aria-hidden="true"></div>
         </div>
     </form>
     </div>
+    @endif
 @endsection

@@ -5,6 +5,7 @@
 @section('content')
     <h1>Portal settings</h1>
     <p class="muted">Personalize the name, colours and logo shown in your portal.</p>
+    <p><a href="{{ route('management.setup') }}">Open the portal setup guide</a></p>
 
     @if ($errors->any())
         <div class="notice error" role="alert">
@@ -74,24 +75,4 @@
         <button class="button" type="submit">Save feature settings</button>
     </form>
 
-    <h2>Hostname naming preview</h2>
-    <p>For automatic DNS and site addresses, configure <a href="{{ route('integrations.cloudflare') }}">Integrations &rarr; Cloudflare</a>. The preview below does not enable automatic routing.</p>
-    <p><a href="{{ route('settings.cloudflare') }}">Check Cloudflare hostname or tunnel status</a> (optional).</p>
-    <form class="card" method="post" action="{{ route('settings.domain.update') }}">
-        @csrf
-        @method('PUT')
-        <p class="muted">Set a base domain for future site hostnames. This setting does not create DNS records, configure ingress or enable HTTPS.</p>
-        <label for="base_domain">Base domain</label>
-        <input id="base_domain" name="base_domain" value="{{ old('base_domain', $settings->base_domain) }}" maxlength="253" placeholder="sites.example.com">
-        <small>Leave blank to use AERIS_BASE_DOMAIN if configured. Use lowercase ASCII domain labels.</small>
-        @if ($baseDomain)
-            @if ($domainExamples)
-                <p>Effective base domain: <strong>{{ $baseDomain }}</strong></p>
-                <ul>@foreach ($domainExamples as $environment => $hostname)<li>{{ $environment }}: {{ $hostname }}</li>@endforeach</ul>
-            @else
-                <p class="notice error">The configured base domain is invalid or too long for the example hostnames. Check your environment or saved settings.</p>
-            @endif
-        @endif
-        <button class="button" type="submit">Save domain settings</button>
-    </form>
 @endsection

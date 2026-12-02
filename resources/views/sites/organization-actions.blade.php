@@ -1,7 +1,7 @@
 @php($browserUrl = $environment->browserUrl())
 @php($siteActionPrefix = $siteTableMode === 'user' ? 'user.organizations.sites' : 'organizations.sites')
 @if ($canManageSites && $environment->name === 'development')
-    <a class="button button-secondary" href="{{ route($siteActionPrefix.'.environments.index', [$organization->id, $site->id]) }}">Environments &amp; SSH</a>
+    <a class="button button-secondary" href="{{ route($siteActionPrefix.'.environments.index', [$organization->id, $site->id]) }}">Environments</a>
 @endif
 @if ($browserUrl && ! $canManageSites)
     <div class="site-action-bar">

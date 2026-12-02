@@ -43,10 +43,18 @@
         .mobile-menu-toggle { display: none; }
         main { width: 100%; max-width: 1440px; min-width: 0; padding: 2.25rem; margin: 0 auto; }
         h1 { line-height: 1.15; margin-top: 0; letter-spacing: -.025em; font-size: clamp(1.7rem, 3vw, 2.15rem); }
+        main nav[aria-label="Breadcrumb"] { margin-bottom: 1.25rem; overflow-wrap: anywhere; }
+        .section-nav { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1.25rem 0; }
+        .section-nav a { display: inline-flex; align-items: center; gap: .4rem; border: 1px solid var(--border); border-radius: 8px; padding: .55rem .75rem; background: white; text-decoration: none; }
+        .section-nav a[aria-current="page"], .section-nav a[aria-current="step"] { background: var(--notice); font-weight: 650; }
         h2, h3 { letter-spacing: -.015em; }
         .card { background: white; border: 1px solid var(--border); border-radius: 12px; padding: 1.25rem; margin: 1rem 0; box-shadow: 0 2px 8px rgba(25,40,35,.035); }
         .dashboard-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 1rem; margin-top: 1.5rem; }
         .dashboard-grid .card { margin: 0; }
+        .dashboard-stat { display: flex; align-items: flex-start; justify-content: space-between; gap: .75rem; }
+        .dashboard-stat h2 { margin: 0 0 .4rem; font-size: 1rem; }
+        .dashboard-stat p { margin: 0 0 .65rem; }
+        .dashboard-stat .nav-icon { color: var(--link); }
         .table-scroll { overflow-x: auto; }
         .directory-filters { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
         .directory-filters > div { flex: 1 1 14rem; }
@@ -112,6 +120,8 @@
         .notice { padding: .8rem 1rem; background: var(--notice); border-radius: 6px; }
         .error { background: #fff0ec; color: #752c22; }
         a { color: var(--link); }
+        code { overflow-wrap: anywhere; }
+        pre { max-width: 100%; overflow-x: auto; }
         button, .button { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; border: 1px solid transparent; border-radius: 8px; background: var(--button); color: white; padding: .65rem 1rem; font: inherit; font-weight: 600; line-height: 1.3; text-decoration: none; cursor: pointer; }
         button:hover:not(:disabled), .button:hover { filter: brightness(.92); }
         button:disabled { opacity: .6; cursor: wait; }
@@ -213,6 +223,7 @@
         <symbol id="icon-remove-containers" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h10M7 14h10"/></symbol>
         <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 9a7 7 0 0 1 12-2L20 12M4 12l2.5 5a7 7 0 0 0 12-2"/></symbol>
         <symbol id="icon-information" viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/></symbol>
+        <symbol id="icon-edit" viewBox="0 0 24 24"><path d="M4 20l4-.8L19 8l-3-3L5 16l-1 4ZM14.5 6.5l3 3"/></symbol>
         <symbol id="icon-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8 2 2-2 2 1 1-2 2-1-1-3 3"/></symbol>
         <symbol id="icon-delete" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7M14 10v7"/></symbol>
         <symbol id="icon-more" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></symbol>
@@ -282,7 +293,7 @@
         @endif
         <main>
             @if (session('status'))
-                <p class="notice">{{ session('status') }}</p>
+                <p class="notice" role="status">{{ session('status') }}</p>
             @endif
             @yield('content')
         </main>

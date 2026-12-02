@@ -6,7 +6,6 @@ use Illuminate\View\View;
 use Livewire\Component;
 use MM\Aeris\Models\PortalSetting;
 use MM\Aeris\Models\WorkerConnection;
-use MM\Aeris\Services\AerisWorker;
 use MM\Aeris\Services\CreateLocalSite;
 use MM\Aeris\Services\LocalSiteRegistry;
 
@@ -17,14 +16,13 @@ class CreateLocalSiteForm extends Component
      *
      * @param  array<string, mixed>  $input
      * @param  CreateLocalSite  $creator
-     * @param  AerisWorker  $worker
      * @param  LocalSiteRegistry  $registry
      * @return void
      */
-    public function createSite(array $input, CreateLocalSite $creator, AerisWorker $worker, LocalSiteRegistry $registry): void
+    public function createSite(array $input, CreateLocalSite $creator, LocalSiteRegistry $registry): void
     {
         $this->resetErrorBag();
-        $creator->create($input, $worker, $registry);
+        $creator->create($input, $registry);
         session()->flash('status', 'Site provisioning has started.');
         $this->redirectRoute(PortalSetting::current()->organizationsEnabled() ? 'sites.local' : 'sites.index', navigate: true);
     }

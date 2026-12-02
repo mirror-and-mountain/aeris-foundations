@@ -49,24 +49,7 @@ class SiteList extends Component
      */
     public function render(): View
     {
-        $workerError = null;
         $registry = app(LocalSiteRegistry::class);
-        try {
-            $worker = app(AerisWorker::class);
-            $workerSites = $worker->sites();
-            foreach ($workerSites as $site) {
-                try {
-                    $registry->sync($site);
-                } catch (RuntimeException $exception) {
-                    $workerError = $exception->getMessage();
-                    report($exception);
-                }
-            }
-            $registry->markMissing(array_column($workerSites, 'slug'));
-        } catch (RuntimeException $exception) {
-            $workerError = $exception->getMessage();
-            report($exception);
-        }
         $remoteWorkerErrors = [];
         $workerIds = SiteEnvironment::query()->where('name', 'development')->whereNotNull('worker_connection_id')
             ->whereHas('site', fn ($query) => $query->whereNull('organization_id'))->distinct()->pluck('worker_connection_id');
@@ -81,7 +64,7 @@ class SiteList extends Component
                 $knownSlugs = SiteEnvironment::query()->where('name', 'development')->where('worker_connection_id', $workerId)
                     ->where('worker_claim_confirmed', true)
                     ->whereHas('site', fn ($query) => $query->whereNull('organization_id'))->pluck('worker_site_slug')->all();
-                $workerSites = (new AerisWorker($connection->url, $connection->token))->sites();
+                $workerSites = AerisWorker::forConnection($connection)->sites();
                 foreach ($workerSites as $site) {
                     if (in_array($site['slug'], $knownSlugs, true)) {
                         $registry->sync($site, $workerId);
@@ -96,7 +79,7 @@ class SiteList extends Component
 
         return view('aeris::livewire.site-list', [
             'sites' => Site::whereNull('organization_id')->with('environments', 'developmentEnvironment.workerConnection')->orderBy('title')->get(),
-            'workerError' => $workerError,
+            'hasWorkers' => WorkerConnection::query()->exists(),
             'remoteWorkerErrors' => $remoteWorkerErrors,
         ]);
     }

@@ -6,13 +6,17 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use MM\Aeris\Forms\FormFields;
+use MM\Aeris\Models\WorkerConnection;
 use MM\Aeris\Rules\ValidUserPassword;
 use MM\Aeris\Services\AerisWorker;
+use MM\Aeris\Services\WorkerBundleArchive;
+use MM\Aeris\Services\WorkerStatusMonitor;
 use MM\Aeris\Support\Models;
 
-Artisan::command('aeris:worker-check', function (AerisWorker $worker) {
+Artisan::command('aeris:worker-check {worker : The registered worker ID}', function () {
     try {
-        $worker->check();
+        $connection = WorkerConnection::findOrFail($this->argument('worker'));
+        AerisWorker::forConnection($connection)->check();
     } catch (RuntimeException $exception) {
         $this->error($exception->getMessage());
 
@@ -23,6 +27,26 @@ Artisan::command('aeris:worker-check', function (AerisWorker $worker) {
 
     return 0;
 })->purpose('Verify the configured Aeris worker connection');
+
+Artisan::command('aeris:worker-bundles-clean', function () {
+    app(WorkerBundleArchive::class)->expire();
+    $this->info('Expired worker bundle downloads removed.');
+})->purpose('Expire private worker bundle downloads');
+
+Artisan::command('aeris:workers-monitor', function () {
+    try {
+        $count = app(WorkerStatusMonitor::class)->dispatchDue();
+    } catch (Exception $exception) {
+        $message = 'Worker monitoring could not dispatch ('.class_basename($exception).'). Check queue/cache migrations, durable connection and retry_after greater than 20 seconds.';
+        report(new RuntimeException($message));
+        $this->error($message);
+
+        return 1;
+    }
+    $this->info("Queued {$count} worker status checks.");
+
+    return 0;
+})->purpose('Queue bounded automatic worker connection and update checks');
 
 Artisan::command('aeris:portal-user', function () {
     $name = trim((string) $this->ask('Name'));

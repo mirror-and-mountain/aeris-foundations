@@ -10,7 +10,6 @@ use MM\Aeris\Livewire\SiteList;
 use MM\Aeris\Models\Organization;
 use MM\Aeris\Models\Site;
 use MM\Aeris\Models\WorkerConnection;
-use MM\Aeris\Services\LocalSiteRegistry;
 use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
 
@@ -28,7 +27,9 @@ class SiteLifecycleTest extends TestCase
             'services.aeris_worker.local_portal_enabled' => true,
             'services.aeris_worker.url' => 'http://127.0.0.1:8081',
             'services.aeris_worker.token' => str_repeat('a', 32),
+            'aeris.allow_local_site_links' => true,
         ]);
+        WorkerConnection::create(['name' => 'Local', 'url' => 'http://127.0.0.1:8081', 'token' => str_repeat('a', 32)]);
     }
 
     public function test_stop_remove_and_start_synchronize_worker_state(): void
@@ -262,9 +263,24 @@ class SiteLifecycleTest extends TestCase
             && $request->hasHeader('Authorization', 'Bearer '.str_repeat('b', 32)));
     }
 
+    public function test_unassigned_legacy_site_is_preserved_and_never_uses_default_worker(): void
+    {
+        $site = $this->localSite();
+        $site->developmentEnvironment->update(['worker_connection_id' => null]);
+        Http::fake();
+        $this->post("/management/sites/{$site->id}/lifecycle", ['action' => 'stop'])
+            ->assertRedirect()->assertSessionHasErrors('worker');
+        $this->assertModelExists($site);
+        $this->assertDatabaseHas('site_environments', ['site_id' => $site->id, 'worker_connection_id' => null, 'status' => 'ready']);
+        Http::assertNothingSent();
+    }
+
     private function localSite(): Site
     {
-        app(LocalSiteRegistry::class)->sync($this->workerSite('ready'));
+        $site = Site::create(['slug' => 'example', 'title' => 'Example']);
+        $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'example',
+            'worker_connection_id' => WorkerConnection::where('name', 'Local')->value('id'),
+            'port' => 8082, 'url' => 'http://localhost:8082', 'status' => 'ready']);
 
         return Site::where('slug', 'example')->firstOrFail();
     }

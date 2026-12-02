@@ -1,9 +1,8 @@
 @extends('aeris::sites.layout')
 @section('title', 'Organization members')
 @section('content')
-    <h1>{{ $organization->name }}: members and security</h1>
-    <p><a href="{{ route('user.organizations.show', $organization->id) }}">Back to organization</a></p>
-    @if (session('status')) <p class="notice" role="status">{{ session('status') }}</p> @endif
+    <nav aria-label="Breadcrumb"><a href="{{ route('user.organizations.show', $organization->id) }}">{{ $organization->name }}</a> / <span aria-current="page">People and security</span></nav>
+    <h1>People and security</h1>
     @if ($errors->any()) <div class="notice error" role="alert"><ul>@foreach ($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div> @endif
     <form class="card" method="post" action="{{ route('user.organizations.security', $organization->id) }}">
         @csrf @method('PUT')
@@ -15,28 +14,10 @@
         </select>
         <button class="button" type="submit">Save policy</button>
     </form>
-    @if ($organization->pivot->role === \MM\Aeris\Enums\OrganizationRole::Owner)
-        @include('aeris::user.create-account-form', ['action' => route('user.organizations.members.create', $organization->id)])
-    @endif
-    @if ($organization->pivot->role === \MM\Aeris\Enums\OrganizationRole::Owner)
-    <form class="card" method="post" action="{{ route('user.organizations.invitations.send', $organization->id) }}">
-        @csrf
-        <h2>Invite a user</h2>
-        <label for="email">Email</label>
-        <input id="email" name="email" type="email" maxlength="255" required>
-        <label for="role">Role</label>
-        <select id="role" name="role">
-            <option value="viewer">Viewer</option>
-            <option value="member">Member</option>
-            @if ($organization->pivot->role === \MM\Aeris\Enums\OrganizationRole::Owner)
-                <option value="admin">Admin</option>
-                <option value="owner">Owner</option>
-            @endif
-        </select>
-        <button class="button" type="submit">Send invitation</button>
-    </form>
-    @endif
     <h2>Users</h2>
+    @if ($organization->pivot->role === \MM\Aeris\Enums\OrganizationRole::Owner)
+        <p><a class="button" href="{{ route('user.organizations.members.add', $organization->id) }}">Add people</a></p>
+    @endif
     @include('aeris::user.member-filter')
     <div class="card table-scroll">
     <table>
@@ -46,6 +27,7 @@
             <tr><td>{{ $member->name }}</td><td>{{ $member->email }}</td><td>{{ ucfirst($member->pivot->role->value) }}</td><td>
             @if ($organization->pivot->role === \MM\Aeris\Enums\OrganizationRole::Owner)
                 <details><summary>Manage membership</summary>
+                <p>Removing a person ends their access to this organization but does not delete their account. Your organization must keep an owner.</p>
                 <form method="post" action="{{ route('user.organizations.members.update', [$organization->id, $member->id]) }}">
                     @csrf @method('PUT')
                     <label for="member-{{ $member->id }}">Change membership</label>

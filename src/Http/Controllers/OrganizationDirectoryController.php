@@ -11,6 +11,16 @@ use MM\Aeris\Support\Models;
 class OrganizationDirectoryController extends Controller
 {
     /**
+     * Show the dedicated organization creation page.
+     *
+     * @return View The creation page.
+     */
+    public function create(): View
+    {
+        return view('aeris::organizations.create');
+    }
+
+    /**
      * Show the full directory to super admins and a scoped read-only directory to other portal users.
      *
      * @param  Request  $request

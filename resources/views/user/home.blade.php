@@ -4,7 +4,6 @@
 
 @section('content')
     <h1>Your dashboard</h1>
-    @if (session('status')) <p class="notice" role="status">{{ session('status') }}</p> @endif
     @if ($errors->any()) <div class="notice error" role="alert"><ul>@foreach ($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div> @endif
     @if (auth('web')->user()->email_verified_at === null)
         <form class="card" method="post" action="{{ route('user.verification.send') }}">

@@ -18,11 +18,10 @@ class CreateLocalSite
      * Validate and request a local site without persisting its administrator password.
      *
      * @param  array<string, mixed>  $input
-     * @param  AerisWorker  $worker
      * @param  LocalSiteRegistry  $registry
      * @return void
      */
-    public function create(array $input, AerisWorker $worker, LocalSiteRegistry $registry): void
+    public function create(array $input, LocalSiteRegistry $registry): void
     {
         abort_unless(PortalSetting::current()->localSiteCreationEnabled(), 404);
 
@@ -41,7 +40,7 @@ class CreateLocalSite
             'admin_user' => ['required', 'string', 'max:60', 'not_regex:/[\\r\\n]/'],
             'admin_email' => ['required', 'email:rfc', 'max:254'],
             'password' => ['required', 'string', 'min:12', 'max:256', 'confirmed', 'not_regex:/[\\r\\n]/'],
-            'worker_connection_id' => ['nullable', 'integer', 'min:1'],
+            'worker_connection_id' => ['required', 'integer', 'min:1', Rule::exists('worker_connections', 'id')],
             'theme_source' => ['nullable', Rule::in(['composer', 'git'])],
             'theme_repository' => [
                 Rule::requiredIf(($input['theme_source'] ?? null) === 'git'), 'prohibited_unless:theme_source,git', 'nullable', 'string', 'max:2048',
@@ -81,44 +80,36 @@ class CreateLocalSite
         if (strlen($data['password']) > 256) {
             throw ValidationException::withMessages(['password' => 'The password must be at most 256 bytes.']);
         }
-        $workerId = filled($data['worker_connection_id'] ?? null) ? (int) $data['worker_connection_id'] : null;
+        $workerId = (int) $data['worker_connection_id'];
         $routing = app(CloudflareRouting::class);
+        if (Site::where('slug', $data['slug'])->exists()) {
+            throw ValidationException::withMessages([$gitTheme ? 'theme_repository' : 'slug' => 'That theme slug is already assigned to another site or worker.']);
+        }
         try {
             $publicUrl = $routing->siteUrl($data['slug'], 'development', $workerId);
+            if ($publicUrl !== null) {
+                $routing->ensureWorkerTunnel($workerId);
+            }
         } catch (RuntimeException $exception) {
             report($exception);
             throw ValidationException::withMessages(['worker' => $exception->getMessage()]);
         }
-        if (Site::where('slug', $data['slug'])->whereNotNull('organization_id')->exists()
-            || ($workerId !== null && Site::where('slug', $data['slug'])->exists())
-            || Site::where('slug', $data['slug'])->whereHas('developmentEnvironment', fn ($query) => $query->whereNotNull('worker_connection_id'))->exists()) {
-            throw ValidationException::withMessages([$gitTheme ? 'theme_repository' : 'slug' => 'That theme slug is already assigned to another site or worker.']);
-        }
-        $reserved = null;
-        if ($workerId !== null || $publicUrl !== null) {
-            [$connection, $reserved] = DB::connection()->transaction(function () use ($data, $workerId, $publicUrl): array {
-                $connection = $workerId === null ? null : WorkerConnection::query()->lockForUpdate()->findOrFail($workerId);
-                $site = DB::transaction(function () use ($data, $workerId, $publicUrl): Site {
-                    $site = Site::create(['slug' => $data['slug'], 'title' => $data['title']]);
-                    $environment = $site->environments()->create([
-                        'name' => 'development', 'worker_site_slug' => $data['slug'],
-                        'worker_connection_id' => $workerId, 'status' => 'provisioning',
-                        'worker_claim_confirmed' => false,
-                        'pending_url' => $publicUrl,
-                    ]);
-                    if ($publicUrl !== null) {
-                        app(SiteEnvironmentOperations::class)->reserveAddress($environment, $publicUrl);
-                    }
-
-                    return $site;
-                });
-
-                return [$connection, $site];
-            });
-            if ($connection !== null) {
-                $worker = new AerisWorker($connection->url, $connection->token);
+        [$connection, $reserved] = DB::connection()->transaction(function () use ($data, $workerId, $publicUrl): array {
+            $connection = WorkerConnection::query()->lockForUpdate()->findOrFail($workerId);
+            $site = Site::create(['slug' => $data['slug'], 'title' => $data['title']]);
+            $environment = $site->environments()->create([
+                'name' => 'development', 'worker_site_slug' => $data['slug'],
+                'worker_connection_id' => $workerId, 'status' => 'provisioning',
+                'worker_claim_confirmed' => false,
+                'pending_url' => $publicUrl,
+            ]);
+            if ($publicUrl !== null) {
+                app(SiteEnvironmentOperations::class)->reserveAddress($environment, $publicUrl);
             }
-        }
+
+            return [$connection, $site];
+        });
+        $worker = AerisWorker::forConnection($connection);
         try {
             $workerData = [
                 'slug' => $data['slug'],
@@ -140,16 +131,14 @@ class CreateLocalSite
                 ];
             }
             $site = $worker->createSite($workerData);
-            $registry->sync($site, $workerId, $reserved?->id);
+            $registry->sync($site, $workerId, $reserved->id);
         } catch (RuntimeException $exception) {
             report($exception);
-            if ($reserved !== null) {
-                $reserved->developmentEnvironment()->update([
-                    'status' => 'failed',
-                    'error' => 'The worker request failed or its outcome is unknown. Check the worker before retrying.',
-                ]);
-            }
-            throw ValidationException::withMessages(['worker' => $exception->getMessage().($reserved ? ' The site record was retained; check the worker before retrying.' : '')]);
+            $reserved->developmentEnvironment()->update([
+                'status' => 'failed',
+                'error' => 'The worker request failed or its outcome is unknown. Check the worker before retrying.',
+            ]);
+            throw ValidationException::withMessages(['worker' => $exception->getMessage().' The site record was retained; check the worker before retrying.']);
         }
         if ($publicUrl !== null) {
             $environment = $reserved->developmentEnvironment()->firstOrFail();

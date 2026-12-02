@@ -53,12 +53,13 @@ class FormExtensionsTest extends TestCase
     {
         $operator = ExtendedPortalUser::create(['name' => 'Admin', 'email' => 'admin@example.test', 'password' => 'example-password']);
         $this->actingAs($operator, 'management')->withSession(['auth.password_confirmed_at' => time()]);
-        $this->get('/management/portal-users')->assertOk()->assertSee('Staff reference');
+        $this->get('/management/portal-users/create')->assertOk()->assertSee('Staff reference');
         $data = ['name' => 'Other', 'email' => 'other@example.test', 'password' => 'example-password', 'password_confirmation' => 'example-password', 'role' => 'view_only'];
         $this->post('/management/portal-users', $data)->assertSessionHasErrors('reference');
         $this->assertDatabaseCount('portal_users', 1);
         $this->post('/management/portal-users', $data + ['reference' => 'staff-7'])->assertRedirect();
         $target = ExtendedPortalUser::where('email', $data['email'])->firstOrFail();
+        $this->get('/management/portal-users/'.$target->id.'/edit')->assertOk()->assertSee('Staff reference');
         $this->put('/management/portal-users/'.$target->id, ['role' => 'view_only', 'reference' => 'staff-8', 'is_admin' => true])->assertRedirect();
         $this->assertSame('staff-8', $target->fresh()->reference);
     }
@@ -87,9 +88,20 @@ class FormExtensionsTest extends TestCase
         $organization->users()->attach($user, ['role' => 'owner']);
         $this->assertInstanceOf(ExtendedUser::class, $organization->users()->first());
         $this->assertInstanceOf(ExtendedOrganization::class, $user->organizations()->first());
-        $this->get('/management/organizations/'.$organization->id)->assertOk()->assertSee('Billing reference')->assertSee('billing-7');
+        $this->get('/management/organizations/'.$organization->id.'/settings')->assertOk()->assertSee('Billing reference')->assertSee('billing-7');
         $this->put('/management/organizations/'.$organization->id.'/details', ['name' => 'Edited', 'slug' => 'example', 'reference' => 'billing-8'])->assertRedirect();
         $this->assertSame('billing-8', $organization->fresh()->reference);
+    }
+
+    public function test_dedicated_organization_creation_page_preserves_extension_fields(): void
+    {
+        $operator = ExtendedPortalUser::create(['name' => 'Admin', 'email' => 'admin@example.test', 'password' => 'example-password']);
+        $this->actingAs($operator, 'management')->withSession(['auth.password_confirmed_at' => time()]);
+        $this->get('/management/organizations/create')->assertOk()->assertSee('Billing reference');
+        Livewire::test(OrganizationManager::class, ['creationOnly' => true])
+            ->set('name', 'Example')->set('slug', 'example')->set('extensionFields.reference', 'billing-9')
+            ->call('create')->assertHasNoErrors()->assertRedirect(route('organizations.show', ExtendedOrganization::firstOrFail()));
+        $this->assertSame('billing-9', ExtendedOrganization::firstOrFail()->reference);
     }
 
     public function test_unconfigured_and_realm_restricted_attributes_are_not_written(): void

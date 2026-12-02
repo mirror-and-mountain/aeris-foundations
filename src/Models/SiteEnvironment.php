@@ -25,7 +25,7 @@ class SiteEnvironment extends Model
             return $this->url;
         }
 
-        return config('aeris.access_mode') === 'local' && $this->worker_connection_id === null ? $this->url : null;
+        return config('aeris.allow_local_site_links', false) ? $this->url : null;
     }
 
     /**

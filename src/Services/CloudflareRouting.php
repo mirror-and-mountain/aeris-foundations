@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use MM\Aeris\Models\CloudflareDeployment;
+use MM\Aeris\Models\CloudflareHostname;
 use MM\Aeris\Models\CloudflareRoute;
 use MM\Aeris\Models\SiteEnvironment;
 use MM\Aeris\Models\WorkerConnection;
@@ -17,27 +18,24 @@ class CloudflareRouting
      * Create the service with its dependencies.
      *
      * @param  CloudflareApi  $api
-     * @param  AerisWorker  $defaultWorker
      * @return void
      */
-    public function __construct(private CloudflareApi $api, private AerisWorker $defaultWorker) {}
+    public function __construct(private CloudflareApi $api) {}
 
     /**
      * Reserve and create a separate portal-owned tunnel without importing existing tunnels.
      *
-     * @param  int|null  $workerId  The saved worker, or the default worker.
+     * @param  int  $workerId  The registered worker.
      * @return CloudflareDeployment The durable resource reservation.
      */
-    public function create(?int $workerId): CloudflareDeployment
+    public function create(int $workerId): CloudflareDeployment
     {
         $account = $this->api->identifier($this->api->setting('account_id'), '/\A[a-f0-9]{32}\z/i');
         $zone = $this->api->identifier($this->api->setting('zone_id'), '/\A[a-f0-9]{32}\z/i');
         $this->api->token(true);
-        $key = $workerId === null ? 'default' : 'worker:'.$workerId;
+        $key = 'worker:'.$workerId;
         $record = DB::connection()->transaction(function () use ($key, $workerId, $account, $zone): CloudflareDeployment {
-            if ($workerId !== null) {
-                WorkerConnection::lockForUpdate()->findOrFail($workerId);
-            }
+            WorkerConnection::lockForUpdate()->findOrFail($workerId);
             if (CloudflareDeployment::where('worker_key', $key)->lockForUpdate()->exists()) {
                 throw new CloudflareOperationException('This worker already has a managed tunnel or an unresolved reservation.');
             }
@@ -71,17 +69,16 @@ class CloudflareRouting
      */
     public function start(CloudflareDeployment $deployment): void
     {
-        if ($deployment->tunnel_id === null || $deployment->state === 'deleting') {
-            throw new CloudflareOperationException('Resolve the tunnel reservation before deploying a connector.');
-        }
-        $token = $this->api->tunnelToken($deployment->account_id, $deployment->tunnel_id);
+        $deployment = $this->beginConnectorOperation($deployment, 'starting');
         try {
+            $token = $this->api->tunnelToken($deployment->account_id, $deployment->tunnel_id);
             $this->worker($deployment)->configureConnector($deployment->tunnel_id, $token);
         } catch (RuntimeException $exception) {
-            $deployment->update(['error' => 'The connector could not be confirmed. Inspect the worker before retrying.']);
+            CloudflareDeployment::whereKey($deployment->id)->where('state', 'starting')
+                ->update(['error' => 'Connector startup could not be confirmed. Stop the original request and inspect the worker before recovery.']);
             throw $exception;
         }
-        $deployment->update(['state' => 'running', 'error' => null]);
+        $this->finishConnectorOperation($deployment, 'starting', 'running');
     }
 
     /**
@@ -92,8 +89,93 @@ class CloudflareRouting
      */
     public function stop(CloudflareDeployment $deployment): void
     {
-        $this->worker($deployment)->stopConnector($deployment->tunnel_id);
-        $deployment->update(['state' => 'configured']);
+        $deployment = $this->beginConnectorOperation($deployment, 'stopping');
+        try {
+            $this->worker($deployment)->stopConnector($deployment->tunnel_id);
+        } catch (RuntimeException $exception) {
+            CloudflareDeployment::whereKey($deployment->id)->where('state', 'stopping')
+                ->update(['error' => 'Connector stop could not be confirmed. Stop the original request and inspect the worker before recovery.']);
+            throw $exception;
+        }
+        $this->finishConnectorOperation($deployment, 'stopping', 'configured');
+    }
+
+    /**
+     * Fence connector mutations before making a worker request.
+     *
+     * @param  CloudflareDeployment  $deployment  The expected tunnel.
+     * @param  string  $operation  The pending operation state.
+     * @return CloudflareDeployment The locked and reserved tunnel.
+     */
+    private function beginConnectorOperation(CloudflareDeployment $deployment, string $operation): CloudflareDeployment
+    {
+        return DB::transaction(function () use ($deployment, $operation): CloudflareDeployment {
+            $current = CloudflareDeployment::lockForUpdate()->findOrFail($deployment->id);
+            if ($current->tunnel_id === null || ! in_array($current->state, ['configured', 'running'], true)) {
+                throw new CloudflareOperationException('Resolve the current tunnel operation before changing its connector.');
+            }
+            $current->update(['state' => $operation, 'error' => null]);
+
+            return $current;
+        });
+    }
+
+    /**
+     * Confirm a fenced connector mutation without overwriting a replacement operation.
+     *
+     * @param  CloudflareDeployment  $deployment  The reserved tunnel.
+     * @param  string  $operation  The expected pending state.
+     * @param  string  $state  The confirmed state.
+     * @return void
+     */
+    private function finishConnectorOperation(CloudflareDeployment $deployment, string $operation, string $state): void
+    {
+        $updated = CloudflareDeployment::whereKey($deployment->id)->where('tunnel_id', $deployment->tunnel_id)
+            ->where('state', $operation)->update(['state' => $state, 'error' => null]);
+        if ($updated !== 1) {
+            throw new CloudflareOperationException('The tunnel reservation changed during the operation. Inspect the worker before continuing.');
+        }
+    }
+
+    /**
+     * Create and start the selected worker's managed tunnel when needed.
+     *
+     * @param  int  $workerId  The registered worker.
+     * @return void
+     */
+    public function ensureWorkerTunnel(int $workerId): void
+    {
+        if (! $this->api->automaticDomains()) {
+            return;
+        }
+        $connection = WorkerConnection::findOrFail($workerId);
+        $status = AerisWorker::forConnection($connection)->connectorStatus();
+        if (! $status['available']) {
+            throw new CloudflareOperationException('Install cloudflared on the selected worker before provisioning automatic domains.');
+        }
+        $deployment = CloudflareDeployment::where('worker_key', 'worker:'.$workerId)->first();
+        if ($deployment === null) {
+            if ($status['running'] || $status['tunnel_id'] !== null) {
+                throw new CloudflareOperationException('The worker already has a managed connector. Inspect it before creating another tunnel.');
+            }
+            $deployment = $this->create($workerId);
+        }
+        if ($deployment->tunnel_id === null || ! in_array($deployment->state, ['configured', 'running'], true)) {
+            throw new CloudflareOperationException('Resolve the existing managed tunnel reservation before provisioning a site.');
+        }
+        if ($deployment->account_id !== $this->api->identifier($this->api->setting('account_id'), '/\A[a-f0-9]{32}\z/i')
+            || $deployment->zone_id !== $this->api->identifier($this->api->setting('zone_id'), '/\A[a-f0-9]{32}\z/i')) {
+            throw new CloudflareOperationException('The worker tunnel belongs to a different Cloudflare account or zone.');
+        }
+        if ($status['tunnel_id'] !== null && $status['tunnel_id'] !== $deployment->tunnel_id) {
+            throw new CloudflareOperationException('The worker connector belongs to a different tunnel. Inspect it before provisioning.');
+        }
+        if ($status['running'] && $status['tunnel_id'] !== $deployment->tunnel_id) {
+            throw new CloudflareOperationException('The worker did not identify its running managed tunnel.');
+        }
+        if (! $status['running']) {
+            $this->start($deployment);
+        }
     }
 
     /**
@@ -109,7 +191,9 @@ class CloudflareRouting
         if (! $this->api->automaticDomains()) {
             return null;
         }
-        $this->deployment($workerId);
+        if ($workerId === null) {
+            throw new CloudflareOperationException('This site has no assigned worker.');
+        }
         try {
             $host = app(EnvironmentHostnames::class)->forSite($slug, $environment, (string) $this->api->setting('base_domain'));
         } catch (InvalidArgumentException $exception) {
@@ -162,7 +246,72 @@ class CloudflareRouting
             throw new CloudflareOperationException('The hostname must belong to the configured Cloudflare zone and account.');
         }
 
+        return $this->reserveRoute($deployment, $hostname, $origin, $kind, $environmentId, $originRequest);
+    }
+
+    /**
+     * Reserve a verified customer hostname for ingress without managing its DNS.
+     *
+     * @param  SiteEnvironment  $environment  The selected environment.
+     * @param  string  $hostname  The verified customer hostname.
+     * @return CloudflareRoute The portal-owned ingress reservation.
+     */
+    public function reserveCustomHost(SiteEnvironment $environment, string $hostname): CloudflareRoute
+    {
+        if (! app(EnvironmentHostnames::class)->validBaseDomain($hostname)
+            || ! $environment->worker_claim_confirmed || $environment->worker_deletion_pending
+            || $environment->worker_action_pending || $environment->status !== 'ready'
+            || ! is_int($environment->port) || $environment->port < 1024 || $environment->port > 65535) {
+            throw new CloudflareOperationException('A verified hostname and a ready, confirmed environment are required.');
+        }
+        $deployment = $this->deployment($environment->worker_connection_id);
+
+        return $this->reserveRoute($deployment, $hostname, 'http://localhost:'.$environment->port, 'custom', $environment->id, []);
+    }
+
+    /**
+     * Reconcile a customer hostname's tunnel ingress without changing customer DNS.
+     *
+     * @param  CloudflareRoute  $route  The reserved custom-hostname route.
+     * @return void
+     */
+    public function reconcileCustomHost(CloudflareRoute $route): void
+    {
+        try {
+            DB::transaction(function () use ($route): void {
+                $deployment = CloudflareDeployment::lockForUpdate()->findOrFail($route->cloudflare_deployment_id);
+                $current = CloudflareRoute::lockForUpdate()->findOrFail($route->id);
+                if ($current->kind !== 'custom' || $current->state === 'deleting') {
+                    throw new CloudflareOperationException('This is not an active custom-hostname route.');
+                }
+                $this->ingress($deployment);
+                $current->update(['state' => 'configured', 'error' => null]);
+            });
+        } catch (CloudflareOperationException $exception) {
+            CloudflareRoute::whereKey($route->id)->where('kind', 'custom')->where('state', '!=', 'deleting')
+                ->update(['state' => 'error', 'error' => $exception->getMessage()]);
+            throw $exception;
+        }
+    }
+
+    /**
+     * Reserve a route without adopting an existing hostname reservation.
+     *
+     * @param  CloudflareDeployment  $deployment  The selected worker tunnel.
+     * @param  string  $hostname  The route hostname.
+     * @param  string  $origin  The worker-local origin.
+     * @param  string  $kind  The route type.
+     * @param  int|null  $environmentId  The target environment.
+     * @param  array<string, string>  $originRequest  Verified TLS options.
+     * @return CloudflareRoute The reserved route.
+     */
+    private function reserveRoute(CloudflareDeployment $deployment, string $hostname, string $origin, string $kind, ?int $environmentId, array $originRequest): CloudflareRoute
+    {
         return DB::connection()->transaction(function () use ($deployment, $hostname, $origin, $kind, $environmentId, $originRequest): CloudflareRoute {
+            $current = CloudflareDeployment::lockForUpdate()->findOrFail($deployment->id);
+            if ($current->tunnel_id !== $deployment->tunnel_id || ! in_array($current->state, ['configured', 'running'], true)) {
+                throw new CloudflareOperationException('Resolve the current tunnel operation before reserving a route.');
+            }
             $existing = CloudflareRoute::where('hostname', $hostname)->lockForUpdate()->first();
             if ($existing !== null) {
                 if ($existing->cloudflare_deployment_id !== $deployment->id || $existing->site_environment_id !== $environmentId
@@ -188,41 +337,48 @@ class CloudflareRouting
      */
     public function reconcile(CloudflareRoute $route): void
     {
-        if ($route->state === 'deleting') {
-            throw new CloudflareOperationException('Finish deleting this route rather than recreating its DNS.');
-        }
         try {
-            $deployment = $route->deployment;
-            $records = $this->api->request('GET', "/zones/{$deployment->zone_id}/dns_records", ['name' => $route->hostname]);
-            $marker = 'aeris:'.$this->api->setting('instance_id').':route:'.$route->id;
-            $owned = null;
-            foreach ($records as $record) {
-                if (! is_array($record) || ($record['name'] ?? null) !== $route->hostname
-                    || ($record['comment'] ?? null) !== $marker || ($record['type'] ?? null) !== 'CNAME'
-                    || ($record['content'] ?? null) !== $deployment->tunnel_id.'.cfargotunnel.com') {
-                    throw new CloudflareOperationException('Existing DNS records are not owned by this route. They were not changed.');
+            DB::transaction(function () use ($route): void {
+                $deployment = CloudflareDeployment::lockForUpdate()->findOrFail($route->cloudflare_deployment_id);
+                $route = CloudflareRoute::lockForUpdate()->findOrFail($route->id);
+                if ($route->kind === 'custom') {
+                    throw new CloudflareOperationException('Customer hostname routes must be reconciled through domain onboarding.');
                 }
-                if ($owned !== null) {
-                    throw new CloudflareOperationException('Multiple DNS records require operator inspection.');
+                if ($route->state === 'deleting') {
+                    throw new CloudflareOperationException('Finish deleting this route rather than recreating its DNS.');
                 }
-                $owned = $record;
-            }
-            $this->ingress($deployment);
-            if ($owned === null) {
-                $owned = $this->api->request('POST', "/zones/{$deployment->zone_id}/dns_records", [
-                    'type' => 'CNAME', 'name' => $route->hostname,
-                    'content' => $deployment->tunnel_id.'.cfargotunnel.com', 'proxied' => true, 'ttl' => 1,
-                    'comment' => $marker,
-                ], true);
-            }
-            $id = $this->api->identifier($owned['id'] ?? null, '/\A[a-f0-9]{32}\z/i');
-            if (($owned['name'] ?? null) !== $route->hostname || ($owned['content'] ?? null) !== $deployment->tunnel_id.'.cfargotunnel.com'
-                || ($owned['type'] ?? null) !== 'CNAME' || ($owned['proxied'] ?? null) !== true || ($owned['comment'] ?? null) !== $marker) {
-                throw new CloudflareOperationException('Cloudflare returned an unexpected DNS record. Inspect the retained route.');
-            }
-            $route->update(['dns_id' => $id, 'state' => 'configured', 'error' => null]);
+                $records = $this->api->request('GET', "/zones/{$deployment->zone_id}/dns_records", ['name' => $route->hostname]);
+                $marker = 'aeris:'.$this->api->setting('instance_id').':route:'.$route->id;
+                $owned = null;
+                foreach ($records as $record) {
+                    if (! is_array($record) || ($record['name'] ?? null) !== $route->hostname
+                        || ($record['comment'] ?? null) !== $marker || ($record['type'] ?? null) !== 'CNAME'
+                        || ($record['content'] ?? null) !== $deployment->tunnel_id.'.cfargotunnel.com') {
+                        throw new CloudflareOperationException('Existing DNS records are not owned by this route. They were not changed.');
+                    }
+                    if ($owned !== null) {
+                        throw new CloudflareOperationException('Multiple DNS records require operator inspection.');
+                    }
+                    $owned = $record;
+                }
+                $this->ingress($deployment);
+                if ($owned === null) {
+                    $owned = $this->api->request('POST', "/zones/{$deployment->zone_id}/dns_records", [
+                        'type' => 'CNAME', 'name' => $route->hostname,
+                        'content' => $deployment->tunnel_id.'.cfargotunnel.com', 'proxied' => true, 'ttl' => 1,
+                        'comment' => $marker,
+                    ], true);
+                }
+                $id = $this->api->identifier($owned['id'] ?? null, '/\A[a-f0-9]{32}\z/i');
+                if (($owned['name'] ?? null) !== $route->hostname || ($owned['content'] ?? null) !== $deployment->tunnel_id.'.cfargotunnel.com'
+                    || ($owned['type'] ?? null) !== 'CNAME' || ($owned['proxied'] ?? null) !== true || ($owned['comment'] ?? null) !== $marker) {
+                    throw new CloudflareOperationException('Cloudflare returned an unexpected DNS record. Inspect the retained route.');
+                }
+                $route->update(['dns_id' => $id, 'state' => 'configured', 'error' => null]);
+            });
         } catch (CloudflareOperationException $exception) {
-            $route->update(['state' => 'error', 'error' => $exception->getMessage()]);
+            CloudflareRoute::whereKey($route->id)->where('kind', '!=', 'custom')->where('state', '!=', 'deleting')
+                ->update(['state' => 'error', 'error' => $exception->getMessage()]);
             throw $exception;
         }
     }
@@ -236,9 +392,31 @@ class CloudflareRouting
      */
     public function remove(CloudflareRoute $route, string $confirmation): void
     {
+        if ($route->kind === 'custom') {
+            throw new CloudflareOperationException('Delete the associated custom hostname before removing its route.');
+        }
         if ($confirmation !== $route->hostname) {
             throw new CloudflareOperationException('Confirm the exact hostname before deleting this route.');
         }
+        $route = DB::transaction(function () use ($route): CloudflareRoute {
+            $environment = $route->site_environment_id === null ? null : SiteEnvironment::lockForUpdate()->findOrFail($route->site_environment_id);
+            $deployment = CloudflareDeployment::lockForUpdate()->findOrFail($route->cloudflare_deployment_id);
+            $current = CloudflareRoute::lockForUpdate()->findOrFail($route->id);
+            if (! in_array($deployment->state, ['configured', 'running'], true)) {
+                throw new CloudflareOperationException('Resolve the current tunnel operation before removing its route.');
+            }
+            if ($current->kind === 'site' && CloudflareHostname::where('site_environment_id', $current->site_environment_id)
+                ->where('target_hostname', $current->hostname)->exists()) {
+                throw new CloudflareOperationException('A prepared custom domain depends on this vanity route. Remove the custom hostname first.');
+            }
+            if ($environment !== null && ($environment->url === 'https://'.$current->hostname
+                || $environment->pending_url === 'https://'.$current->hostname)) {
+                throw new CloudflareOperationException('Switch the environment to another address and resolve pending changes before removing this route.');
+            }
+            $current->update(['state' => 'deleting']);
+
+            return $current;
+        });
         $deployment = $route->deployment;
         $records = $this->api->request('GET', "/zones/{$deployment->zone_id}/dns_records", ['name' => $route->hostname]);
         $marker = 'aeris:'.$this->api->setting('instance_id').':route:'.$route->id;
@@ -271,6 +449,26 @@ class CloudflareRouting
     }
 
     /**
+     * Remove custom-hostname ingress after its provider hostname was deleted.
+     *
+     * @param  CloudflareRoute  $route  The custom-hostname route.
+     * @return void
+     */
+    public function removeCustomHost(CloudflareRoute $route): void
+    {
+        DB::transaction(function () use ($route): void {
+            $deployment = CloudflareDeployment::lockForUpdate()->findOrFail($route->cloudflare_deployment_id);
+            $current = CloudflareRoute::lockForUpdate()->findOrFail($route->id);
+            if ($current->kind !== 'custom') {
+                throw new CloudflareOperationException('This is not a custom-hostname route.');
+            }
+            $current->update(['state' => 'deleting']);
+            $this->ingress($deployment);
+            $current->deleteOrFail();
+        });
+    }
+
+    /**
      * Serialize tunnel configuration updates and retain unrelated ingress entries.
      *
      * @param  CloudflareDeployment  $deployment  The managed tunnel.
@@ -280,12 +478,21 @@ class CloudflareRouting
     {
         DB::connection()->transaction(function () use ($deployment): void {
             $current = CloudflareDeployment::lockForUpdate()->findOrFail($deployment->id);
+            if (! in_array($current->state, ['configured', 'running'], true)) {
+                throw new CloudflareOperationException('Resolve the current tunnel operation before changing ingress.');
+            }
             $path = "/accounts/{$current->account_id}/cfd_tunnel/{$current->tunnel_id}/configurations";
             $remote = $this->api->request('GET', $path);
-            if (! is_array($remote['config'] ?? null)) {
+            if (array_key_exists('config', $remote) && $remote['config'] === null
+                && ($remote['version'] ?? null) === 0 && ($remote['tunnel_id'] ?? null) === $current->tunnel_id
+                && ($remote['source'] ?? null) === 'cloudflare') {
+                $config = [];
+            } elseif (is_array($remote['config'] ?? null)) {
+                $config = $remote['config'];
+            } else {
                 throw new CloudflareOperationException('Cloudflare returned an invalid tunnel configuration.');
             }
-            $entries = $remote['config']['ingress'] ?? [];
+            $entries = $config['ingress'] ?? [];
             if (! is_array($entries)) {
                 throw new CloudflareOperationException('Cloudflare returned invalid ingress entries.');
             }
@@ -306,7 +513,6 @@ class CloudflareRouting
             $managed = $owned->where('state', '!=', 'deleting')->map(fn ($route) => array_filter([
                 'hostname' => $route->hostname, 'service' => $route->origin, 'originRequest' => $route->origin_request,
             ], fn ($value) => $value !== null && $value !== []))->all();
-            $config = $remote['config'];
             $config['ingress'] = [...$managed, ...$preserved, ['service' => 'http_status:404']];
             $this->api->request('PUT', $path, ['config' => $config], true);
         });
@@ -320,7 +526,10 @@ class CloudflareRouting
      */
     private function deployment(?int $workerId): CloudflareDeployment
     {
-        $deployment = CloudflareDeployment::where('worker_key', $workerId === null ? 'default' : 'worker:'.$workerId)->first();
+        if ($workerId === null) {
+            throw new CloudflareOperationException('This site has no assigned worker.');
+        }
+        $deployment = CloudflareDeployment::where('worker_key', 'worker:'.$workerId)->first();
         if ($deployment === null || $deployment->tunnel_id === null || ! in_array($deployment->state, ['configured', 'running'], true)) {
             throw new CloudflareOperationException('Configure a managed Cloudflare tunnel for this worker before enabling automatic site domains.');
         }
@@ -337,11 +546,11 @@ class CloudflareRouting
     public function worker(CloudflareDeployment $deployment): AerisWorker
     {
         if ($deployment->worker_connection_id === null) {
-            return $this->defaultWorker;
+            throw new CloudflareOperationException('This tunnel has no assigned worker.');
         }
         $connection = WorkerConnection::findOrFail($deployment->worker_connection_id);
 
-        return new AerisWorker($connection->url, $connection->token);
+        return AerisWorker::forConnection($connection);
     }
 
     /**
@@ -353,16 +562,34 @@ class CloudflareRouting
      */
     public function delete(CloudflareDeployment $deployment, string $confirmation): void
     {
-        if ($deployment->name !== $confirmation || $deployment->routes()->exists() || $deployment->tunnel_id === null) {
-            throw new CloudflareOperationException('Confirm the tunnel name and remove its routes before deleting it.');
+        $this->api->token(true);
+        $deployment = DB::transaction(function () use ($deployment, $confirmation): CloudflareDeployment {
+            $current = CloudflareDeployment::lockForUpdate()->findOrFail($deployment->id);
+            if ($current->name !== $confirmation || $current->routes()->exists() || $current->tunnel_id === null
+                || ! in_array($current->state, ['configured', 'running'], true)) {
+                throw new CloudflareOperationException('Confirm the tunnel name, remove its routes and resolve pending operations before deleting it.');
+            }
+            $current->update(['state' => 'deleting', 'error' => null]);
+
+            return $current;
+        });
+        try {
+            $this->worker($deployment)->stopConnector($deployment->tunnel_id);
+            $result = $this->api->request('DELETE', "/accounts/{$deployment->account_id}/cfd_tunnel/{$deployment->tunnel_id}", write: true);
+            if (($result['id'] ?? null) !== $deployment->tunnel_id) {
+                throw new CloudflareOperationException('Cloudflare did not confirm tunnel deletion. The reservation was retained.');
+            }
+            $this->worker($deployment)->forgetConnector($deployment->tunnel_id);
+        } catch (RuntimeException $exception) {
+            CloudflareDeployment::whereKey($deployment->id)->where('state', 'deleting')
+                ->update(['error' => 'Tunnel deletion could not be confirmed. Stop the original request and inspect Cloudflare and the worker.']);
+            throw $exception;
         }
-        $this->stop($deployment);
-        $deployment->update(['state' => 'deleting']);
-        $result = $this->api->request('DELETE', "/accounts/{$deployment->account_id}/cfd_tunnel/{$deployment->tunnel_id}", write: true);
-        if (($result['id'] ?? null) !== $deployment->tunnel_id) {
-            throw new CloudflareOperationException('Cloudflare did not confirm tunnel deletion. The reservation was retained.');
+        $deleted = CloudflareDeployment::whereKey($deployment->id)->where('tunnel_id', $deployment->tunnel_id)
+            ->where('state', 'deleting')->delete();
+        if ($deleted !== 1) {
+            throw new CloudflareOperationException('The tunnel reservation changed during deletion. Inspect Cloudflare and the worker.');
         }
-        $deployment->deleteOrFail();
     }
 
     /**
@@ -373,14 +600,85 @@ class CloudflareRouting
      */
     public function recover(CloudflareDeployment $deployment): void
     {
-        if ($deployment->tunnel_id !== null) {
-            throw new CloudflareOperationException('This tunnel already has a remote identifier.');
+        if ($deployment->tunnel_id !== null || $deployment->state !== 'uncertain') {
+            throw new CloudflareOperationException('Only an uncertain tunnel creation can be recovered by name.');
         }
         $matches = $this->api->request('GET', "/accounts/{$deployment->account_id}/cfd_tunnel", ['name' => $deployment->name, 'is_deleted' => 'false']);
         if (count($matches) !== 1 || ($matches[0]['name'] ?? null) !== $deployment->name) {
             throw new CloudflareOperationException('Cloudflare did not return exactly one matching tunnel. Inspect the reservation before retrying.');
         }
         $id = $this->api->identifier($matches[0]['id'] ?? null, '/\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/i');
-        $deployment->update(['tunnel_id' => $id, 'state' => 'configured', 'error' => null]);
+        $updated = CloudflareDeployment::whereKey($deployment->id)->whereNull('tunnel_id')->where('state', 'uncertain')
+            ->update(['tunnel_id' => $id, 'state' => 'configured', 'error' => null]);
+        if ($updated !== 1) {
+            throw new CloudflareOperationException('The tunnel reservation changed during recovery. Inspect Cloudflare before continuing.');
+        }
+    }
+
+    /**
+     * Reconcile a connector operation only after the operator stops and inspects it.
+     *
+     * @param  CloudflareDeployment  $deployment  The unresolved tunnel.
+     * @param  string  $confirmation  Its exact recorded name.
+     * @return void
+     */
+    public function recoverConnector(CloudflareDeployment $deployment, string $confirmation): void
+    {
+        DB::transaction(function () use ($deployment, $confirmation): void {
+            $current = CloudflareDeployment::lockForUpdate()->findOrFail($deployment->id);
+            if ($current->name !== $confirmation || $current->tunnel_id === null
+                || ! in_array($current->state, ['starting', 'stopping'], true)) {
+                throw new CloudflareOperationException('Confirm the tunnel name and inspect the unresolved connector operation.');
+            }
+            $status = $this->worker($current)->connectorStatus();
+            if (($status['tunnel_id'] !== null && $status['tunnel_id'] !== $current->tunnel_id)
+                || ($status['running'] && $status['tunnel_id'] !== $current->tunnel_id)) {
+                throw new CloudflareOperationException('The worker reports a different connector. Inspect it before recovery.');
+            }
+            $current->update(['state' => $status['running'] ? 'running' : 'configured', 'error' => null]);
+        });
+    }
+
+    /**
+     * Reconcile an inspected deletion using the provider and worker without repeating it.
+     *
+     * @param  CloudflareDeployment  $deployment  The unresolved tunnel.
+     * @param  string  $confirmation  Its exact recorded name.
+     * @return bool Whether the provider tunnel was confirmed absent.
+     */
+    public function recoverDeletion(CloudflareDeployment $deployment, string $confirmation): bool
+    {
+        return DB::transaction(function () use ($deployment, $confirmation): bool {
+            $current = CloudflareDeployment::lockForUpdate()->findOrFail($deployment->id);
+            if ($current->name !== $confirmation || $current->state !== 'deleting'
+                || $current->tunnel_id === null || $current->routes()->exists()) {
+                throw new CloudflareOperationException('Confirm the empty tunnel name and inspect the unresolved deletion.');
+            }
+            $matches = $this->api->request('GET', "/accounts/{$current->account_id}/cfd_tunnel",
+                ['name' => $current->name, 'is_deleted' => 'false']);
+            if (! array_is_list($matches) || count($matches) > 1 || ($matches !== [] && (($matches[0]['name'] ?? null) !== $current->name
+                || ($matches[0]['id'] ?? null) !== $current->tunnel_id))) {
+                throw new CloudflareOperationException('Cloudflare returned an unexpected tunnel. Inspect it before recovery.');
+            }
+            $status = $this->worker($current)->connectorStatus();
+            if (($status['tunnel_id'] !== null && $status['tunnel_id'] !== $current->tunnel_id)
+                || ($status['running'] && $status['tunnel_id'] !== $current->tunnel_id)) {
+                throw new CloudflareOperationException('The worker reports a different connector. Inspect it before recovery.');
+            }
+            if ($matches !== []) {
+                $current->update(['state' => $status['running'] ? 'running' : 'configured', 'error' => null]);
+
+                return false;
+            }
+            if ($status['running'] || ($status['tunnel_id'] !== null && $status['enabled'] !== false)) {
+                throw new CloudflareOperationException('The tunnel is absent but the worker has not confirmed its connector is disabled. Inspect or update the worker before recovery.');
+            }
+            if ($status['tunnel_id'] !== null) {
+                $this->worker($current)->forgetConnector($current->tunnel_id);
+            }
+            $current->deleteOrFail();
+
+            return true;
+        });
     }
 }

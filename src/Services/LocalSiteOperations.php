@@ -12,11 +12,10 @@ class LocalSiteOperations
     /**
      * Create the service with its dependencies.
      *
-     * @param  AerisWorker  $local
      * @param  LocalSiteRegistry  $registry
      * @return void
      */
-    public function __construct(private AerisWorker $local, private LocalSiteRegistry $registry) {}
+    public function __construct(private LocalSiteRegistry $registry) {}
 
     /**
      * Operate a confirmed local site and synchronize its development environment.
@@ -79,7 +78,7 @@ class LocalSiteOperations
     }
 
     /**
-     * Resolve the saved worker for an associated site, retaining the local default.
+     * Resolve the saved worker for an associated site.
      *
      * @param  Site  $site
      * @return AerisWorker
@@ -88,13 +87,13 @@ class LocalSiteOperations
     {
         $id = $site->developmentEnvironment->worker_connection_id;
         if ($id === null) {
-            return $this->local;
+            throw new RuntimeException('This site has no assigned worker; no operation was performed.');
         }
         $connection = WorkerConnection::find($id);
         if ($connection === null) {
             throw new RuntimeException('The assigned worker connection is missing; no operation was performed.');
         }
 
-        return new AerisWorker($connection->url, $connection->token);
+        return AerisWorker::forConnection($connection);
     }
 }

@@ -57,6 +57,9 @@ class UserOrganizationController extends Controller
         if ($organization->require_mfa && ! $request->user('web')->hasEnabledTwoFactorAuthentication()) {
             return view('aeris::user.organization-mfa', ['organization' => $organization]);
         }
+        if (in_array($organization->pivot->role, [OrganizationRole::Owner, OrganizationRole::Admin], true)) {
+            $organization->loadCount(['users', 'domains']);
+        }
 
         return view('aeris::user.organization', [
             'organization' => $organization,
@@ -112,6 +115,21 @@ class UserOrganizationController extends Controller
             'invitations' => OrganizationInvitation::query()->whereBelongsTo($organization, 'organization')
                 ->whereNull('accepted_at')->where('expires_at', '>', now())->latest()->get(),
         ]);
+    }
+
+    /**
+     * Show the options for adding people to an organization.
+     *
+     * @param  Request  $request  The signed-in user's request.
+     * @param  int  $organization  The organization identifier.
+     * @return View The add-people page.
+     */
+    public function addMember(Request $request, int $organization): View
+    {
+        $organization = $this->managedOrganization($request, $organization);
+        abort_unless($organization->pivot->role === OrganizationRole::Owner, 403);
+
+        return view('aeris::user.organization-add-member', ['organization' => $organization]);
     }
 
     /**

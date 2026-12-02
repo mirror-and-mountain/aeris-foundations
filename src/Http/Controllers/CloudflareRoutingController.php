@@ -21,9 +21,9 @@ class CloudflareRoutingController extends Controller
      */
     public function store(Request $request, CloudflareRouting $routing): RedirectResponse
     {
-        $data = $request->validate(['worker_connection_id' => ['nullable', 'integer', 'min:1']]);
+        $data = $request->validate(['worker_connection_id' => ['required', 'integer', 'min:1', 'exists:worker_connections,id']]);
         try {
-            $routing->create(filled($data['worker_connection_id'] ?? null) ? (int) $data['worker_connection_id'] : null);
+            $routing->create((int) $data['worker_connection_id']);
         } catch (RuntimeException $exception) {
             report($exception);
 
@@ -192,5 +192,51 @@ class CloudflareRoutingController extends Controller
         }
 
         return back()->with('status', 'Tunnel reservation resolved by its unique name.');
+    }
+
+    /**
+     * Reconcile an inspected connector operation without repeating the mutation.
+     *
+     * @param  Request  $request  The operator's inspection confirmation.
+     * @param  CloudflareDeployment  $deployment  The unresolved tunnel.
+     * @param  CloudflareRouting  $routing  The resource manager.
+     * @return RedirectResponse The recovery result.
+     */
+    public function recoverConnector(Request $request, CloudflareDeployment $deployment, CloudflareRouting $routing): RedirectResponse
+    {
+        $data = $request->validate(['confirmation' => ['required', 'string'], 'inspected' => ['accepted']]);
+        try {
+            $routing->recoverConnector($deployment, $data['confirmation']);
+        } catch (RuntimeException $exception) {
+            report($exception);
+
+            return back()->withErrors(['integration' => $exception->getMessage()]);
+        }
+
+        return back()->with('status', 'Connector state reconciled from the worker without repeating the operation.');
+    }
+
+    /**
+     * Reconcile an inspected tunnel deletion without repeating it.
+     *
+     * @param  Request  $request  The operator's inspection confirmation.
+     * @param  CloudflareDeployment  $deployment  The unresolved tunnel.
+     * @param  CloudflareRouting  $routing  The resource manager.
+     * @return RedirectResponse The recovery result.
+     */
+    public function recoverDeletion(Request $request, CloudflareDeployment $deployment, CloudflareRouting $routing): RedirectResponse
+    {
+        $data = $request->validate(['confirmation' => ['required', 'string'], 'inspected' => ['accepted']]);
+        try {
+            $absent = $routing->recoverDeletion($deployment, $data['confirmation']);
+        } catch (RuntimeException $exception) {
+            report($exception);
+
+            return back()->withErrors(['integration' => $exception->getMessage()]);
+        }
+
+        return back()->with('status', $absent
+            ? 'Cloudflare confirmed the tunnel is absent and the worker connector is disabled. The reservation was removed.'
+            : 'The tunnel still exists. Its connector state was reconciled without repeating deletion.');
     }
 }

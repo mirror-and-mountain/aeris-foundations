@@ -16,6 +16,16 @@ use MM\Aeris\Support\Models;
 class UserManagementController extends Controller
 {
     /**
+     * Show the form for creating an independent user account.
+     *
+     * @return View The user creation page.
+     */
+    public function create(): View
+    {
+        return view('aeris::management.user-create');
+    }
+
+    /**
      * List users and their organization memberships for management.
      *
      * @param  Request  $request

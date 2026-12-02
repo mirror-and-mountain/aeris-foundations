@@ -19,7 +19,7 @@ class CloudflareStatus
      *
      * @param  string  $id
      * @param  string|null  $zoneId
-     * @return array{hostname: string, status: string, certificate: string}
+     * @return array{hostname: string, status: string, certificate: string, origin: string|null, validation: list<array{type: string, name: string, value: string}>}
      */
     public function hostname(string $id, ?string $zoneId = null): array
     {
@@ -31,7 +31,32 @@ class CloudflareStatus
             throw new RuntimeException('Cloudflare returned an invalid custom-hostname response.');
         }
 
-        return ['hostname' => $result['hostname'], 'status' => $result['status'], 'certificate' => $result['ssl']['status']];
+        $validation = [];
+        $ownership = $result['ownership_verification'] ?? null;
+        if ($ownership !== null) {
+            if (! is_array($ownership) || ($ownership['type'] ?? null) !== 'txt'
+                || ! is_string($ownership['name'] ?? null) || ! is_string($ownership['value'] ?? null)) {
+                throw new RuntimeException('Cloudflare returned invalid hostname ownership validation.');
+            }
+            $validation[] = ['type' => 'TXT', 'name' => $ownership['name'], 'value' => $ownership['value']];
+        }
+        $records = $result['ssl']['validation_records'] ?? [];
+        if (! is_array($records)) {
+            throw new RuntimeException('Cloudflare returned invalid certificate validation records.');
+        }
+        foreach ($records as $record) {
+            if (! is_array($record) || ! is_string($record['txt_name'] ?? null) || ! is_string($record['txt_value'] ?? null)) {
+                throw new RuntimeException('Cloudflare returned an unsupported certificate validation record.');
+            }
+            $validation[] = ['type' => 'TXT', 'name' => $record['txt_name'], 'value' => $record['txt_value']];
+        }
+
+        if (isset($result['custom_origin_server']) && ! is_string($result['custom_origin_server'])) {
+            throw new RuntimeException('Cloudflare returned an invalid custom origin.');
+        }
+
+        return ['hostname' => $result['hostname'], 'status' => $result['status'], 'certificate' => $result['ssl']['status'],
+            'origin' => $result['custom_origin_server'] ?? null, 'validation' => $validation];
     }
 
     /**

@@ -19,13 +19,12 @@ class SiteEnvironmentSync
      * @param  Site  $site  The authorized collection.
      * @param  string  $source  The source environment name.
      * @param  string  $destination  The destination environment name.
-     * @param  bool  $temporarySsh  Permission to enable disabled endpoints temporarily.
      * @return SiteSyncRun The durable queued operation, containing no credentials.
      */
-    public function queue(Site $site, string $source, string $destination, bool $temporarySsh): SiteSyncRun
+    public function queue(Site $site, string $source, string $destination): SiteSyncRun
     {
         try {
-            return Cache::lock('site-automation:'.$site->id, 240)->block(5, function () use ($site, $source, $destination, $temporarySsh): SiteSyncRun {
+            return Cache::lock('site-automation:'.$site->id, 240)->block(5, function () use ($site, $source, $destination): SiteSyncRun {
                 $site = $site->fresh();
                 abort_unless($site->developmentEnvironment !== null, 409, 'The development environment is missing.');
                 if (SiteSyncRun::where('site_id', $site->id)->whereIn('state', ['queued', 'running', 'unknown'])->exists()) {
@@ -35,20 +34,14 @@ class SiteEnvironmentSync
                     throw ValidationException::withMessages(['sync' => 'Apply the current synchronization policy before running a sync.']);
                 }
                 $operations = app(SiteEnvironmentOperations::class);
-                $disabled = [];
                 foreach ([$source, $destination] as $name) {
                     $environment = $site->environments()->where('name', $name)->firstOrFail();
                     $operations->assertIdle($environment);
                     abort_unless($environment->status === 'ready', 409, 'Both environments must be running.');
-                    $status = $operations->workerFor($environment)->ssh($environment->worker_site_slug);
-                    if (! $status['enabled']) {
-                        $disabled[] = ucfirst($name);
-                    }
+                    $operations->workerFor($environment)->ssh($environment->worker_site_slug);
                 }
-                if ($disabled !== [] && ! $temporarySsh) {
-                    throw ValidationException::withMessages(['temporary_ssh' => 'SSH is disabled on '.implode(' and ', $disabled).'. Explicitly permit temporary SSH access to run this sync; those endpoints will be disabled again afterward.']);
-                }
-                $run = SiteSyncRun::create(['site_id' => $site->id, 'source' => $source, 'destination' => $destination, 'temporary_ssh' => $temporarySsh]);
+                // Endpoint state can change before the worker starts the queued operation.
+                $run = SiteSyncRun::create(['site_id' => $site->id, 'source' => $source, 'destination' => $destination, 'temporary_ssh' => true]);
                 RunSiteEnvironmentSync::dispatch($run->id)->afterCommit();
 
                 return $run;

@@ -36,13 +36,7 @@ return [
     ],
 
     'aeris_worker' => [
-        'url' => env('AERIS_WORKER_URL', 'http://127.0.0.1:8081'),
-        'token' => env('AERIS_WORKER_TOKEN'),
         'local_portal_enabled' => env('AERIS_LOCAL_PORTAL_ENABLED', false),
-        'token_file' => env('AERIS_WORKER_TOKEN_FILE'),
-        'ca_cert' => env('AERIS_WORKER_CA_CERT'),
-        'client_cert' => env('AERIS_WORKER_CLIENT_CERT'),
-        'client_key' => env('AERIS_WORKER_CLIENT_KEY'),
     ],
 
     'cloudflare' => [

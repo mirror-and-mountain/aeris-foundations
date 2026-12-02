@@ -46,7 +46,7 @@ class CloudflareTunnelTest extends TestCase
         $this->assertSame('recorded', $record->state);
         $this->assertSame($id, $record->remote_id);
         $this->assertStringNotContainsString('secret-tunnel-token', json_encode(DB::connection()->table('cloudflare_tunnels')->first()));
-        $this->get('/management/workers')->assertSee($record->name)->assertSee('No connector, DNS or routing')
+        $this->get("/management/workers/{$worker->id}")->assertSee($record->name)->assertSee('No connector, DNS or routing')
             ->assertDontSee('secret-tunnel-token')->assertDontSee('test-write-token');
         Http::assertSent(fn ($request) => $request->method() === 'POST'
             && $request->url() === 'https://api.cloudflare.com/client/v4/accounts/'.str_repeat('b', 32).'/cfd_tunnel'
@@ -73,7 +73,7 @@ class CloudflareTunnelTest extends TestCase
             'id' => $id, 'name' => 'aeris-test-tunnel', 'status' => 'healthy', 'token' => 'do-not-display',
         ]])]);
         $path = "/management/workers/{$worker->id}/cloudflare-tunnel/check";
-        $this->get('/management/workers')->assertSee('Check Cloudflare status')->assertDontSee('read-token');
+        $this->get("/management/workers/{$worker->id}")->assertSee('Check Cloudflare status')->assertDontSee('read-token');
         $this->post($path)->assertRedirect()->assertSessionHas('status', 'Cloudflare check for aeris-test-tunnel: tunnel healthy. This does not verify DNS or site routing.');
         Http::assertSent(fn ($request) => $request->method() === 'GET'
             && $request->url() === 'https://api.cloudflare.com/client/v4/accounts/'.str_repeat('b', 32).'/cfd_tunnel/'.$id

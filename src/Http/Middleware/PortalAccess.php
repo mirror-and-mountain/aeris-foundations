@@ -35,14 +35,12 @@ class PortalAccess
         if ($mode !== 'local') {
             throw new RuntimeException('AERIS_ACCESS_MODE must be local or hosted.');
         }
-        $workerHost = parse_url((string) config('services.aeris_worker.url'), PHP_URL_HOST);
         abort_unless(
             config('services.aeris_worker.local_portal_enabled') === true
             && in_array($request->server('REMOTE_ADDR'), ['127.0.0.1', '::1'], true)
-            && in_array($request->getHost(), ['localhost', '127.0.0.1', '[::1]', '::1'], true)
-            && in_array($workerHost, ['localhost', '127.0.0.1', '[::1]', '::1'], true),
+            && in_array($request->getHost(), ['localhost', '127.0.0.1', '[::1]', '::1'], true),
             403,
-            'Local portal access requires localhost and a local worker.',
+            'Local portal access requires localhost.',
         );
 
         return $next($request);

@@ -6,19 +6,33 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use MM\Aeris\Exceptions\WorkerUpdateRejected;
+use MM\Aeris\Models\WorkerConnection;
 use MM\Aeris\Support\SiteUrl;
 use RuntimeException;
 
 class AerisWorker
 {
     /**
-     * Use a stored connection or the configured local worker.
+     * Use a registered worker connection.
      *
-     * @param  string|null  $url
-     * @param  string|null  $token
+     * @param  string  $url
+     * @param  string  $token
+     * @param  array<string, string>|null  $tlsIdentity  Optional per-worker CA and portal client identity.
      * @return void
      */
-    public function __construct(private ?string $url = null, private ?string $token = null) {}
+    public function __construct(private string $url, #[\SensitiveParameter] private string $token, #[\SensitiveParameter] private ?array $tlsIdentity = null) {}
+
+    /**
+     * Use a saved worker's encrypted token and optional per-worker TLS identity.
+     *
+     * @param  WorkerConnection  $connection  Registered worker.
+     * @return self
+     */
+    public static function forConnection(WorkerConnection $connection): self
+    {
+        return new self($connection->url, $connection->token, $connection->tls_identity);
+    }
 
     /**
      * Check whether a worker URL has an allowed transport and no embedded credentials.
@@ -48,9 +62,66 @@ class AerisWorker
      */
     public function check(): void
     {
-        $response = $this->request('GET', '/v1/worker');
+        $this->identity();
+    }
+
+    /**
+     * Read running identity, tolerating older workers without update support.
+     *
+     * @return array{version: ?string, updates_supported: bool, updates_unavailable_reason: ?string}
+     */
+    public function identity(): array
+    {
+        $response = $this->request('GET', '/v1/worker', timeout: 5);
         if ($response->json('service') !== 'aeris-worker' || $response->json('api_version') !== '1') {
             throw new RuntimeException('Worker authentication failed or the worker returned an unexpected response.');
+        }
+        $version = $response->json('version');
+        $supported = $response->json('updates_supported') === true;
+        $reason = $response->json('updates_unavailable_reason');
+        if (! is_string($reason) || trim($reason) === '') {
+            $reason = 'This worker does not advertise remote update support. Check its installed version and service prerequisites.';
+        } elseif (mb_strlen($reason) > 300 || preg_match('/[\x00-\x1f\x7f]/', $reason)) {
+            $reason = 'The worker supplied an invalid update-support explanation. Inspect its service configuration and logs.';
+        }
+
+        return ['version' => is_string($version) && WorkerVersion::valid($version) ? $version : null,
+            'updates_supported' => $supported, 'updates_unavailable_reason' => $supported ? null : trim($reason)];
+    }
+
+    /**
+     * Read authenticated update state without trusting worker-provided error text.
+     *
+     * @return array{state: string, version: ?string, error: ?string}
+     */
+    public function updateStatus(): array
+    {
+        $data = $this->request('GET', '/v1/worker/updates', timeout: 5)->json();
+        if (! is_array($data) || ! in_array($data['state'] ?? null, ['idle', 'accepted', 'running', 'succeeded', 'failed'], true)
+            || ! array_key_exists('version', $data) || ! array_key_exists('error', $data)
+            || ($data['version'] !== null && (! is_string($data['version']) || ! WorkerVersion::valid($data['version'])))
+            || ($data['error'] !== null && ! is_string($data['error']))) {
+            throw new RuntimeException('The worker returned an invalid update status.');
+        }
+
+        return ['state' => $data['state'], 'version' => $data['version'],
+            'error' => $data['error'] !== null ? 'The worker reported an update error. Inspect its local logs.' : null];
+    }
+
+    /**
+     * Request an update, accepting only an explicit 202 for the exact tag.
+     *
+     * @param  string  $version  Validated fixed-repository release tag.
+     * @return void
+     */
+    public function requestUpdate(string $version): void
+    {
+        if (! WorkerVersion::valid($version)) {
+            throw new RuntimeException('Invalid worker update version.');
+        }
+        $response = $this->request('POST', '/v1/worker/updates', ['version' => $version], 5);
+        if ($response->status() !== 202 || $response->json('state') !== 'accepted' || $response->json('version') !== $version) {
+            throw new RuntimeException('The worker did not confirm acceptance of the requested version.');
         }
     }
 
@@ -106,6 +177,32 @@ class AerisWorker
         }
 
         return $site;
+    }
+
+    /**
+     * Create a new administrator on a single WordPress environment.
+     *
+     * @param  string  $slug  The worker's immutable environment identifier.
+     * @param  string  $username  The new WordPress username.
+     * @param  string  $email  The new WordPress email address.
+     * @param  string  $password  The initial password, never persisted by the portal.
+     * @return void
+     */
+    public function createWordPressAdministrator(string $slug, string $username, string $email, #[\SensitiveParameter] string $password): void
+    {
+        $this->validSlug($slug);
+        $response = $this->request('POST', '/v1/sites/'.$slug.'/wordpress-administrators', [
+            'username' => $username, 'email' => $email, 'password' => $password,
+        ], 45, true);
+        if ($response->status() === 400) {
+            throw new RuntimeException('WordPress did not accept the username or email address. Check the details and try again.', 400);
+        }
+        if ($response->status() === 409) {
+            throw new RuntimeException('That username or email is already in use in this environment. Existing accounts were not changed.', 409);
+        }
+        if ($response->status() !== 201 || $response->json('status') !== 'created') {
+            throw new RuntimeException('The administrator could not be confirmed. Check WordPress before trying again.');
+        }
     }
 
     /**
@@ -174,6 +271,25 @@ class AerisWorker
         if ($response->json('status') !== 'deleted') {
             throw new RuntimeException('The worker returned an unexpected deletion response; check the worker before retrying.');
         }
+    }
+
+    /**
+     * Read the worker's managed connector availability and state.
+     *
+     * @return array{available: bool, running: bool, enabled: bool|null, tunnel_id: string|null} The connector status.
+     */
+    public function connectorStatus(): array
+    {
+        $status = $this->request('GET', '/v1/cloudflare/connector')->json();
+        if (! is_array($status) || ! is_bool($status['available'] ?? null) || ! is_bool($status['running'] ?? null)
+            || (isset($status['tunnel_id']) && ! is_string($status['tunnel_id']))
+            || (array_key_exists('enabled', $status) && ! is_bool($status['enabled']))
+            || ($status['running'] && ($status['enabled'] ?? true) === false)) {
+            throw new RuntimeException('The worker returned an invalid managed connector status.');
+        }
+
+        return ['available' => $status['available'], 'running' => $status['running'],
+            'enabled' => $status['enabled'] ?? null, 'tunnel_id' => $status['tunnel_id'] ?? null];
     }
 
     /**
@@ -400,9 +516,25 @@ class AerisWorker
         if ($tunnelId === null) {
             throw new RuntimeException('Resolve the tunnel reservation before stopping its connector.');
         }
+
         $status = $this->request('DELETE', '/v1/cloudflare/connector', ['tunnel_id' => $tunnelId])->json();
         if (! is_array($status) || ($status['running'] ?? null) !== false || ($status['tunnel_id'] ?? null) !== $tunnelId) {
             throw new RuntimeException('The worker did not confirm the expected managed connector has stopped.');
+        }
+    }
+
+    /**
+     * Forget a disabled connector after its provider tunnel has been removed.
+     *
+     * @param  string  $tunnelId  The deleted owned tunnel UUID.
+     * @return void
+     */
+    public function forgetConnector(string $tunnelId): void
+    {
+        $status = $this->request('POST', '/v1/cloudflare/connector', ['tunnel_id' => $tunnelId])->json();
+        if (! is_array($status) || ($status['running'] ?? null) !== false || ($status['enabled'] ?? null) !== false
+            || isset($status['tunnel_id'])) {
+            throw new RuntimeException('The worker did not confirm removal of the disabled connector configuration.');
         }
     }
 
@@ -431,34 +563,31 @@ class AerisWorker
      * @param  string  $method
      * @param  string  $path
      * @param  int  $timeout
+     * @param  bool  $allowWordPressUserErrors  Return administrator validation and duplicate-account responses.
      * @return Response
      */
-    private function request(string $method, string $path, #[\SensitiveParameter] array $data = [], int $timeout = 10): Response
+    private function request(string $method, string $path, #[\SensitiveParameter] array $data = [], int $timeout = 10, bool $allowWordPressUserErrors = false): Response
     {
-        $url = $this->url ?? config('services.aeris_worker.url');
-        $token = $this->token ?? config('services.aeris_worker.token');
-        if ($this->token === null && filled(config('services.aeris_worker.token_file'))) {
-            if (filled($token)) {
-                throw new RuntimeException('Set only one of AERIS_WORKER_TOKEN or AERIS_WORKER_TOKEN_FILE.');
-            }
-            $file = config('services.aeris_worker.token_file');
-            if (! is_string($file) || ! is_file($file) || ! is_readable($file)) {
-                throw new RuntimeException('The worker token file is not readable.');
-            }
-            $contents = file_get_contents($file);
-            if ($contents === false) {
-                throw new RuntimeException('Could not read the worker token file.');
-            }
-            $token = rtrim($contents, "\r\n");
-        }
-        if (! is_string($url) || ! self::validUrl($url)) {
+        $url = $this->url;
+        $token = $this->token;
+        if (! self::validUrl($url)) {
             throw new RuntimeException('Set an HTTPS worker URL without credentials, query, or fragment. Loopback HTTP is allowed only in local mode.');
         }
-        if (! is_string($token) || strlen($token) < 32 || preg_match('/\s/', $token)) {
+        if (strlen($token) < 32 || preg_match('/\s/', $token)) {
             throw new RuntimeException('Set the worker token to at least 32 characters without whitespace.');
         }
-        $options = $this->tlsOptions();
+        $files = null;
         try {
+            $options = ['verify' => true];
+            if ($this->tlsIdentity !== null) {
+                $files = new WorkerPrivateFiles;
+                foreach (['ca_cert' => 'verify', 'client_cert' => 'cert', 'client_key' => 'ssl_key'] as $setting => $option) {
+                    if (! is_string($this->tlsIdentity[$setting] ?? null) || $this->tlsIdentity[$setting] === '') {
+                        throw new RuntimeException('The worker TLS identity is incomplete.');
+                    }
+                    $options[$option] = $files->write($setting.'.pem', $this->tlsIdentity[$setting]);
+                }
+            }
             $request = Http::acceptJson()->withToken($token)->withOptions($options)->timeout($timeout)->withoutRedirecting();
             $response = match ($method) {
                 'GET' => $request->get(rtrim($url, '/').$path),
@@ -467,14 +596,27 @@ class AerisWorker
                 'DELETE' => $request->delete(rtrim($url, '/').$path, $data),
                 default => throw new RuntimeException('Unsupported worker request method.'),
             };
-        } catch (ConnectionException $exception) {
-            throw new RuntimeException('Could not connect to the worker or the request timed out. Check the worker before retrying; the operation may have completed.', previous: $exception);
+        } catch (ConnectionException) {
+            throw new RuntimeException('Could not connect to the worker or the request timed out. Check the worker before retrying; the operation may have completed.');
+        } finally {
+            $files?->clean();
         }
         if (! $response->successful()) {
+            if ($method === 'POST' && $path === '/v1/worker/updates'
+                && in_array($response->status(), [400, 401, 403, 404, 409, 422, 429], true)
+                && ! in_array($response->json('state'), ['accepted', 'running', 'succeeded'], true)) {
+                throw new WorkerUpdateRejected('Worker rejected this update request (HTTP '.$response->status().'). Refresh status and check the version, permissions and worker prerequisites before retrying.');
+            }
             if ($response->status() === 409) {
+                if ($allowWordPressUserErrors && $response->json('error') === 'wordpress_user_exists') {
+                    return $response;
+                }
                 throw new RuntimeException('The worker cannot perform this operation because the site or port is in use, or the site is busy.');
             }
             if ($response->status() === 400) {
+                if ($allowWordPressUserErrors) {
+                    return $response;
+                }
                 throw new RuntimeException('The worker rejected the site details.');
             }
             if ($response->status() === 404) {
@@ -487,30 +629,6 @@ class AerisWorker
         }
 
         return $response;
-    }
-
-    /**
-     * Verify worker certificates using system trust or a mounted private CA.
-     *
-     * @return array<string, bool|string>
-     */
-    private function tlsOptions(): array
-    {
-        $options = ['verify' => true];
-        foreach (['ca_cert' => 'verify', 'client_cert' => 'cert', 'client_key' => 'ssl_key'] as $setting => $option) {
-            $file = config('services.aeris_worker.'.$setting);
-            if (filled($file)) {
-                if (! is_string($file) || ! is_file($file) || ! is_readable($file)) {
-                    throw new RuntimeException('The worker TLS '.$setting.' file is not readable.');
-                }
-                $options[$option] = $file;
-            }
-        }
-        if (isset($options['cert']) !== isset($options['ssl_key'])) {
-            throw new RuntimeException('Configure both the worker client certificate and private key.');
-        }
-
-        return $options;
     }
 
     /**

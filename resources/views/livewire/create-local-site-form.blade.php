@@ -10,12 +10,15 @@
         </div>
     @endif
 
+    @if ($workers->isEmpty())
+        <p class="notice">Register a <a href="{{ route('workers.index') }}">worker</a> before creating a site.</p>
+    @else
     <form class="card" method="post" action="{{ route('sites.store') }}" x-data="{ busy: false, uncertain: false, themeSource: @js(old('theme_source', 'composer')), customPort: @js(! (bool) old('auto_port', ! filled(old('port')))) }"
         x-on:submit.prevent="if (!busy &amp;&amp; !uncertain) { busy = true; $wire.createSite(Object.fromEntries(new FormData($el))).catch(() => { uncertain = true }).finally(() => { $el.querySelector('#password').value = ''; $el.querySelector('#password_confirmation').value = ''; $el.querySelector('#theme_repository').value = ''; busy = false }) }">
         @csrf
         <label for="worker_connection_id">Worker</label>
-        <select id="worker_connection_id" name="worker_connection_id">
-            <option value="">Default local worker</option>
+        <select id="worker_connection_id" name="worker_connection_id" required>
+            <option value="">Select a worker</option>
             @foreach ($workers as $worker)
                 <option value="{{ $worker->id }}" @selected(old('worker_connection_id') == $worker->id)>{{ $worker->name }}</option>
             @endforeach
@@ -73,4 +76,5 @@
         <p class="muted" wire:loading wire:target="createSite">Contacting the worker. Provisioning continues after the request is accepted.</p>
         <div class="progress-track" wire:loading.block wire:target="createSite" aria-hidden="true"></div>
     </form>
+    @endif
 </div>

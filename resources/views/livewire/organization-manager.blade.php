@@ -6,22 +6,7 @@
         <p class="notice" role="status">{{ session('organization_created') }}</p>
     @endif
 
-    <details class="card" @if ($errors->any()) open @endif>
-    <summary>Create an organization</summary>
-    <form wire:submit="create">
-        <label for="organization-name">Name</label>
-        <input id="organization-name" wire:model="name" maxlength="255" required>
-        @error('name') <p class="error" role="alert">{{ $message }}</p> @enderror
-
-        <label for="organization-slug">Slug</label>
-        <input id="organization-slug" wire:model="slug" maxlength="63" pattern="[a-z0-9]+(-[a-z0-9]+)*" required>
-        <small>Lowercase letters and numbers, separated by single hyphens.</small>
-        @error('slug') <p class="error" role="alert">{{ $message }}</p> @enderror
-
-        @include('aeris::forms.fields', ['form' => 'organization', 'operation' => 'create', 'record' => null, 'livewire' => true])
-        <button class="button" type="submit" wire:loading.attr="disabled">Create organization</button>
-    </form>
-    </details>
+    <p><a class="button" href="{{ route('organizations.create') }}">Create an organization</a></p>
 
     <h2>Existing organizations</h2>
     <div class="card directory-filters">

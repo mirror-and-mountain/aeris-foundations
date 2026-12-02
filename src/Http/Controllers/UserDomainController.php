@@ -2,6 +2,7 @@
 
 namespace MM\Aeris\Http\Controllers;
 
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -9,6 +10,9 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\Models\OrganizationDomain;
+use MM\Aeris\Services\CloudflareApi;
+use MM\Aeris\Services\CloudflareHostnameManager;
+use MM\Aeris\Services\CloudflareStatus;
 use MM\Aeris\Services\DomainDns;
 use MM\Aeris\Services\EnvironmentHostnames;
 use MM\Aeris\Services\OrganizationAccess;
@@ -32,7 +36,65 @@ class UserDomainController extends Controller
         return view('aeris::user.organization-domains', [
             'organization' => $organization,
             'domains' => $organization->domains()->with('cloudflareHostname')->orderBy('hostname')->get(),
+            'sites' => $organization->sites()->with('environments')->orderBy('title')->get(),
+            'automaticDomains' => app(CloudflareApi::class)->automaticDomains(),
         ]);
+    }
+
+    /**
+     * Prepare verified customer-domain routing for an explicitly selected environment.
+     *
+     * @param  Request  $request  The authorized request.
+     * @param  int  $organization  The organization identifier.
+     * @param  int  $domain  The verified domain identifier.
+     * @param  OrganizationAccess  $access  The organization authorization service.
+     * @param  CloudflareHostnameManager  $manager  The custom hostname manager.
+     * @return RedirectResponse The preparation result.
+     */
+    public function prepareCloudflare(Request $request, int $organization, int $domain, OrganizationAccess $access, CloudflareHostnameManager $manager): RedirectResponse
+    {
+        $data = $request->validate(['site_environment_id' => ['required', 'integer', 'min:1']]);
+        try {
+            $manager->prepare($organization, $domain, (int) $data['site_environment_id'], $access->actor($request));
+        } catch (ModelNotFoundException $exception) {
+            throw $exception;
+        } catch (RuntimeException $exception) {
+            report($exception);
+
+            return back()->withErrors(['domain' => $exception->getMessage().' Any unresolved reservation was retained.']);
+        }
+
+        return back()->with('status', 'Cloudflare hostname requested. Check its validation records and configure DNS before confirming a site address change.');
+    }
+
+    /**
+     * Retrieve provider validation records for an authorized domain.
+     *
+     * @param  Request  $request  The authorized request.
+     * @param  int  $organization  The organization identifier.
+     * @param  int  $domain  The domain identifier.
+     * @param  OrganizationAccess  $access  The organization authorization service.
+     * @param  CloudflareStatus  $status  The provider status reader.
+     * @return RedirectResponse The current validation instructions.
+     */
+    public function checkCloudflare(Request $request, int $organization, int $domain, OrganizationAccess $access, CloudflareStatus $status): RedirectResponse
+    {
+        $organization = $access->lockForManagement($organization, $access->actor($request));
+        $claim = $organization->domains()->findOrFail($domain);
+        $record = $claim->cloudflareHostname()->where('state', 'recorded')->whereNotNull('remote_id')->firstOrFail();
+        try {
+            $result = $status->hostname($record->remote_id, $record->zone_id);
+            if ($result['hostname'] !== $claim->hostname
+                || ($record->target_hostname !== null && $result['origin'] !== $record->target_hostname)) {
+                throw new RuntimeException('Cloudflare returned a different hostname or origin. Inspect the resource before proceeding.');
+            }
+        } catch (RuntimeException $exception) {
+            report($exception);
+
+            return back()->withErrors(['domain' => $exception->getMessage()]);
+        }
+
+        return back()->with('cloudflare_validation', ['domain_id' => $claim->id, 'result' => $result]);
     }
 
     /**

@@ -3,7 +3,6 @@
 namespace Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
@@ -17,8 +16,8 @@ class V1SchemaTest extends TestCase
         $this->assertTrue(Schema::hasColumns('users', ['two_factor_secret', 'email_verified_at']));
         $this->assertTrue(Schema::hasColumns('site_environments', ['pending_url', 'worker_action_pending', 'title']));
         $this->assertTrue(Schema::hasColumns('site_sync_runs', ['temporary_ssh', 'cancel_requested']));
+        $this->assertTrue(Schema::hasColumns('cloudflare_hostnames', ['site_environment_id', 'target_hostname']));
         $this->assertFalse(Schema::hasTable('management_users'));
         $this->assertFalse(Schema::hasTable('customer_social_accounts'));
-        $this->assertSame(1, DB::table('migrations')->count());
     }
 }
