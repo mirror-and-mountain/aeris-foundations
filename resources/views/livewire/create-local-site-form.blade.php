@@ -20,7 +20,7 @@
         <select id="worker_connection_id" name="worker_connection_id" required>
             <option value="">Select a worker</option>
             @foreach ($workers as $worker)
-                <option value="{{ $worker->id }}" @selected(old('worker_connection_id') == $worker->id)>{{ $worker->name }}</option>
+                <option value="{{ $worker->id }}" @selected(old('worker_connection_id', $defaultWorkerId) == $worker->id)>{{ $worker->name }}</option>
             @endforeach
         </select>
         <label for="theme_source">Theme source</label>

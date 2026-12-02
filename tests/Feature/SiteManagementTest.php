@@ -52,6 +52,19 @@ class SiteManagementTest extends TestCase
             && $request['port'] === 8082);
     }
 
+    public function test_configured_default_worker_is_selected_unless_the_user_chose_another(): void
+    {
+        $worker = WorkerConnection::create(['name' => 'Development worker', 'url' => 'http://127.0.0.1:8082', 'token' => str_repeat('b', 32)]);
+        config(['aeris.local_default_worker' => $worker->name]);
+
+        $this->get('/management/sites/create')->assertOk()->assertSee('<option value="'.$worker->id.'" selected>', false);
+        $this->withSession(['_old_input' => ['worker_connection_id' => WorkerConnection::where('name', 'Local')->value('id')]])
+            ->get('/management/sites/create')->assertOk()->assertDontSee('<option value="'.$worker->id.'" selected>', false);
+
+        config(['aeris.local_default_worker' => 'Missing worker']);
+        $this->get('/management/sites/create')->assertOk()->assertDontSee('<option value="'.$worker->id.'" selected>', false);
+    }
+
     public function test_disabling_creation_blocks_an_already_open_livewire_form(): void
     {
         Http::fake();

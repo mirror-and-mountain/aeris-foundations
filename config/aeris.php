@@ -36,6 +36,7 @@ return [
     'organizations_enabled' => env('AERIS_ORGANIZATIONS_ENABLED', $hostingFeatures),
     'users_enabled' => env('AERIS_USERS_ENABLED', $hostingFeatures),
     'local_site_creation_enabled' => env('AERIS_LOCAL_SITE_CREATION_ENABLED', true),
+    'local_default_worker' => env('AERIS_LOCAL_DEFAULT_WORKER'),
     'allow_local_site_links' => env('AERIS_ALLOW_LOCAL_SITE_LINKS', false),
     'user_organization_creation_enabled' => env('AERIS_USER_ORGANIZATION_CREATION_ENABLED', true),
     'user_site_provisioning_enabled' => env('AERIS_USER_SITE_PROVISIONING_ENABLED', true),

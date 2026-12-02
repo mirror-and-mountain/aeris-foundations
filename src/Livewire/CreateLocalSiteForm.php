@@ -36,8 +36,12 @@ class CreateLocalSiteForm extends Component
     {
         abort_unless(PortalSetting::current()->localSiteCreationEnabled(), 404);
 
+        $workers = WorkerConnection::query()->orderBy('name')->get(['id', 'name']);
+        $defaultWorker = $workers->firstWhere('name', config('aeris.local_default_worker'));
+
         return view('aeris::livewire.create-local-site-form', [
-            'workers' => WorkerConnection::query()->orderBy('name')->get(['id', 'name']),
+            'workers' => $workers,
+            'defaultWorkerId' => $defaultWorker?->id,
         ]);
     }
 }
