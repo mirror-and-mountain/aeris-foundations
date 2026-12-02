@@ -9,6 +9,7 @@ use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Models\WorkerConnection;
 use MM\Aeris\Rules\ValidUserPassword;
 use MM\Aeris\Services\AerisWorker;
+use MM\Aeris\Services\EnvironmentStatusMonitor;
 use MM\Aeris\Services\WorkerBundleArchive;
 use MM\Aeris\Services\WorkerStatusMonitor;
 use MM\Aeris\Support\Models;
@@ -47,6 +48,21 @@ Artisan::command('aeris:workers-monitor', function () {
 
     return 0;
 })->purpose('Queue bounded automatic worker connection and update checks');
+
+Artisan::command('aeris:environments-monitor', function () {
+    try {
+        $count = app(EnvironmentStatusMonitor::class)->dispatchDue();
+    } catch (Exception $exception) {
+        $message = 'Environment monitoring could not dispatch ('.class_basename($exception).'). Check queue/cache migrations, durable connection and retry_after greater than 20 seconds.';
+        report(new RuntimeException($message));
+        $this->error($message);
+
+        return 1;
+    }
+    $this->info("Queued {$count} environment status checks.");
+
+    return 0;
+})->purpose('Queue bounded automatic environment status checks');
 
 Artisan::command('aeris:portal-user', function () {
     $name = trim((string) $this->ask('Name'));

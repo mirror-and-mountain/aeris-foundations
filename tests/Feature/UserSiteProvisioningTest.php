@@ -46,9 +46,11 @@ class UserSiteProvisioningTest extends TestCase
         $this->get("/user/organizations/{$org->id}/sites/create")
             ->assertOk()->assertSee('example.test')->assertSee('Your portal administrator provides the worker')
             ->assertDontSee('name="worker_connection_id"', false);
-        $this->post("/user/organizations/{$org->id}/sites", $this->input($domain, $worker))
-            ->assertRedirect("/user/organizations/{$org->id}")->assertSessionHas('status');
+        $response = $this->post("/user/organizations/{$org->id}/sites", $this->input($domain, $worker));
         $site = $org->sites()->firstOrFail();
+        $response->assertRedirect("/user/organizations/{$org->id}/sites/{$site->id}")->assertSessionHas('status');
+        $this->get("/user/organizations/{$org->id}/sites/{$site->id}")->assertOk()
+            ->assertSee('status-provisioning')->assertSee('Site provisioning requested.');
         $this->assertSame($domain->id, $site->organization_domain_id);
         $this->assertTrue($site->developmentEnvironment->worker_claim_confirmed);
         $this->assertSame(45678, $site->developmentEnvironment->port);
@@ -93,10 +95,14 @@ class UserSiteProvisioningTest extends TestCase
         $path = "/user/organizations/{$org->id}/sites";
         $this->postJson($path, array_replace($this->input($domain, $worker), ['slug' => 'INVALID']))
             ->assertUnprocessable()->assertJsonValidationErrors('slug')->assertDontSee('example-password');
-        $this->postJson($path, $this->input($domain, $worker))
+        $response = $this->postJson($path, $this->input($domain, $worker));
+        $site = $org->sites()->firstOrFail();
+        $response
             ->assertStatus(202)->assertJsonPath('message', 'Site provisioning requested. DNS, TLS and external routing are not configured or verified.')
+            ->assertJsonPath('redirect_url', route('user.organizations.sites.show', [$org->id, $site->id]))
+            ->assertSessionHas('status')
             ->assertDontSee('example-password');
-        $this->assertTrue($org->sites()->firstOrFail()->developmentEnvironment->worker_claim_confirmed);
+        $this->assertTrue($site->developmentEnvironment->worker_claim_confirmed);
     }
 
     public function test_user_cannot_choose_a_worker_even_if_it_is_assigned(): void
@@ -136,13 +142,34 @@ class UserSiteProvisioningTest extends TestCase
         Http::fake(['second-worker.example/v1/sites' => Http::response($this->workerSite(), 202)]);
 
         $this->get("/management/organizations/{$org->id}/sites/create")->assertOk()
-            ->assertSee('Assigned worker')->assertSee('Second worker');
-        $this->post("/management/organizations/{$org->id}/sites", $this->input($domain, $worker) + ['worker_connection_id' => $secondWorker->id])
-            ->assertRedirect("/management/organizations/{$org->id}")->assertSessionHasNoErrors();
-
-        $this->assertSame($secondWorker->id, $org->sites()->firstOrFail()->developmentEnvironment->worker_connection_id);
+            ->assertSee('Assigned worker')->assertSee('Second worker')
+            ->assertSee('window.location.assign(body.redirect_url)', false)
+            ->assertSee('x-show="uncertain" href=', false);
+        $response = $this->post("/management/organizations/{$org->id}/sites", $this->input($domain, $worker) + ['worker_connection_id' => $secondWorker->id]);
+        $site = $org->sites()->firstOrFail();
+        $response->assertRedirect("/management/organizations/{$org->id}/sites/{$site->id}")->assertSessionHasNoErrors();
+        $this->get("/management/organizations/{$org->id}/sites/{$site->id}")->assertOk()->assertSee('status-provisioning');
+        $this->assertSame($secondWorker->id, $site->developmentEnvironment->worker_connection_id);
         Http::assertSent(fn ($request) => $request->url() === 'https://second-worker.example/v1/sites');
         Http::assertSentCount(1);
+    }
+
+    public function test_async_portal_site_creation_returns_management_site_url(): void
+    {
+        [, $org, $domain, $worker] = $this->fixture();
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->dns($domain);
+        Http::fake(['worker.example/*' => Http::response($this->workerSite(), 202)]);
+
+        $response = $this->postJson("/management/organizations/{$org->id}/sites",
+            $this->input($domain, $worker) + ['worker_connection_id' => $worker->id]);
+        $site = $org->sites()->firstOrFail();
+        $response->assertStatus(202)
+            ->assertJsonPath('redirect_url', route('organizations.sites.show', [$org->id, $site->id]))
+            ->assertSessionHas('status')->assertDontSee('example-password');
+        $this->get("/management/organizations/{$org->id}/sites/{$site->id}")->assertOk()
+            ->assertSee('status-provisioning')->assertSee('Site provisioning requested.');
     }
 
     public function test_async_creation_reports_uncertain_worker_outcome_and_retains_reservation(): void
@@ -168,7 +195,7 @@ class UserSiteProvisioningTest extends TestCase
         $environment->update(['status' => 'ready']);
         $site = $environment->site;
         $record = "/user/organizations/{$org->id}/sites/{$site->id}";
-        $this->get($record)->assertOk()->assertSee('Refresh worker status')->assertSee('Stop containers')
+        $this->get($record)->assertOk()->assertSee('Refresh environment status')->assertSee('Stop containers')
             ->assertSee('Permanently delete site')->assertSee('name="confirmation"', false);
         $response = $this->get("/user/organizations/{$org->id}");
         $response
@@ -192,7 +219,7 @@ class UserSiteProvisioningTest extends TestCase
         $this->get($record)->assertOk()->assertDontSee('Stop containers')->assertDontSee('Permanently delete site');
         $this->actingAs($user, 'web');
         config(['aeris.user_site_provisioning_enabled' => false]);
-        $this->get($record)->assertOk()->assertDontSee('Refresh worker status')->assertDontSee('Permanently delete site');
+        $this->get($record)->assertOk()->assertDontSee('Refresh environment status')->assertDontSee('Permanently delete site');
     }
 
     public function test_feature_role_password_and_organization_boundaries_are_enforced(): void

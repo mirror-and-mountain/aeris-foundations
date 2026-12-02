@@ -13,8 +13,12 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
+use MM\Aeris\Jobs\CheckEnvironmentStatus;
 use MM\Aeris\Jobs\CheckWorkerStatus;
+use MM\Aeris\Models\Site;
+use MM\Aeris\Models\SiteEnvironment;
 use MM\Aeris\Models\WorkerConnection;
+use MM\Aeris\Services\EnvironmentStatusMonitor;
 use MM\Aeris\Services\WorkerStatusMonitor;
 use MM\Aeris\Services\WorkerUpdates;
 use Tests\Concerns\UsesPortalAuthentication;
@@ -67,6 +71,125 @@ class WorkerMonitoringTest extends TestCase
         $this->assertInstanceOf(DatabaseJob::class, $job);
         $this->app->make('queue.worker')->process('database', $job, new WorkerOptions(maxTries: 1, timeout: 180));
         $this->assertTrue($job->isDeleted());
+    }
+
+    private function environment(WorkerConnection $worker): SiteEnvironment
+    {
+        $site = Site::create(['title' => 'Example', 'slug' => 'example']);
+
+        return $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'example',
+            'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true,
+            'port' => 18082, 'url' => 'http://localhost:18082', 'status' => 'provisioning']);
+    }
+
+    public function test_scheduled_environment_checks_update_provisioning_without_user_action(): void
+    {
+        $worker = $this->worker();
+        $environment = $this->environment($worker);
+        $environment->site->environments()->create(['name' => 'staging', 'worker_site_slug' => 'example-stage',
+            'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true,
+            'port' => 18083, 'url' => 'http://localhost:18083', 'status' => 'ready', 'worker_action_pending' => 'stop']);
+        Http::fake(['worker.example.test:8443/v1/sites/example' => Http::response([
+            'slug' => 'example', 'title' => 'Example', 'port' => 18082,
+            'url' => 'http://localhost:18082', 'status' => 'ready', 'error' => null,
+        ])]);
+        $event = collect(app(Schedule::class)->events())->first(fn ($event) => str_contains($event->command ?? '', 'aeris:environments-monitor'));
+        $this->assertNotNull($event);
+        $this->assertSame('* * * * *', $event->expression);
+        $this->assertTrue($event->withoutOverlapping);
+        $this->artisan('aeris:environments-monitor')->expectsOutput('Queued 1 environment status checks.')->assertSuccessful();
+        $this->assertStringNotContainsString($worker->token, DB::table('jobs')->sole()->payload);
+        $this->processCheck();
+        $this->assertSame('ready', $environment->fresh()->status);
+        $this->assertNotNull($environment->fresh()->status_checked_at);
+        $this->assertNull($environment->fresh()->status_check_lease);
+        $this->get("/management/sites/{$environment->site_id}")->assertOk()
+            ->assertSee('status-ready')->assertSee('Refresh environment status')
+            ->assertSee('data-environment-list', false)->assertSee('setInterval(() => this.check(), 30000)', false);
+        Http::assertSentCount(1);
+    }
+
+    public function test_environment_check_failure_preserves_last_status_and_recovery_clears_the_error(): void
+    {
+        $environment = $this->environment($this->worker());
+        $environment->update(['status' => 'ready']);
+        $offline = true;
+        Http::fake(function () use (&$offline) {
+            if ($offline) {
+                throw new ConnectionException('private credentials');
+            }
+
+            return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 18082,
+                'url' => 'http://localhost:18082', 'status' => 'ready', 'error' => null]);
+        });
+        app(EnvironmentStatusMonitor::class)->dispatchDue();
+        $this->processCheck();
+        $this->assertSame('ready', $environment->fresh()->status);
+        $this->assertStringContainsString('Could not check', $environment->fresh()->status_check_error);
+        $this->get("/management/sites/{$environment->site_id}")->assertSee('The status shown is the last recorded state')
+            ->assertDontSee('private credentials');
+        $offline = false;
+        $this->travel(61)->seconds();
+        app(EnvironmentStatusMonitor::class)->dispatchDue();
+        $this->processCheck();
+        $this->assertNull($environment->fresh()->status_check_error);
+    }
+
+    public function test_environment_observations_cannot_overwrite_concurrent_actions_or_changed_credentials(): void
+    {
+        $worker = $this->worker();
+        $environment = $this->environment($worker);
+        $change = 'action';
+        Http::fake(function () use ($environment, $worker, &$change) {
+            if ($change === 'action') {
+                $environment->update(['worker_action_pending' => 'stop', 'status_revision' => 1]);
+            } else {
+                $worker->update(['token' => str_repeat('new-token', 6)]);
+            }
+
+            return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 18082,
+                'url' => 'http://localhost:18082', 'status' => 'ready', 'error' => null]);
+        });
+        app(EnvironmentStatusMonitor::class)->dispatchDue();
+        $this->processCheck();
+        $this->assertSame('provisioning', $environment->fresh()->status);
+        $this->assertNull($environment->fresh()->status_checked_at);
+        $environment->update(['worker_action_pending' => null]);
+        $change = 'credentials';
+        $this->travel(61)->seconds();
+        app(EnvironmentStatusMonitor::class)->dispatchDue();
+        $this->processCheck();
+        $this->assertSame('provisioning', $environment->fresh()->status);
+        $this->assertNull($environment->fresh()->status_checked_at);
+    }
+
+    public function test_environment_checks_obey_backpressure_and_duplicate_deliveries_do_not_overlap(): void
+    {
+        $environment = $this->environment($this->worker());
+        config(['aeris.worker_status_max_pending' => 1]);
+        $monitor = app(EnvironmentStatusMonitor::class);
+        $duplicateChecked = false;
+        Http::fake(function () use ($environment, &$duplicateChecked) {
+            $current = $environment->fresh();
+            (new CheckEnvironmentStatus($current->id, $current->status_check_lease))->handle();
+            $this->assertSame($current->status_check_lease, $environment->fresh()->status_check_lease);
+            $duplicateChecked = true;
+
+            return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 18082,
+                'url' => 'http://localhost:18082', 'status' => 'ready', 'error' => null]);
+        });
+        $this->assertSame(1, $monitor->dispatchDue());
+        $this->assertSame(0, $monitor->dispatchDue());
+        $this->processCheck();
+        $this->assertTrue($duplicateChecked);
+        Http::assertSentCount(1);
+        $this->travel(61)->seconds();
+        $this->assertSame(1, $monitor->dispatchDue());
+        $this->travel(6)->minutes();
+        $this->assertSame(0, $monitor->dispatchDue());
+        $this->processCheck();
+        Http::assertSentCount(1);
+        $this->assertNull($environment->fresh()->status_check_lease);
     }
 
     public function test_schedule_and_default_database_queue_automatically_check_and_confirm_update_outcomes(): void

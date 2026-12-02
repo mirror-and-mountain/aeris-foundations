@@ -31,12 +31,26 @@ class SiteEnvironmentOperations
             'templates' => $site->sync_templates ?? self::defaultTemplates(),
             'managedRoutes' => CloudflareRoute::where('kind', 'site')
                 ->whereIn('site_environment_id', $site->environments->modelKeys())->get()->groupBy('site_environment_id'),
-            'automaticDomains' => app(CloudflareApi::class)->automaticDomains(),
+            'canChangeAddress' => $this->canChangeAddress($site),
             'managedAddresses' => $site->environments->mapWithKeys(fn ($environment) => [
                 $environment->id => $this->managedAddressOptions($environment),
             ]),
             'syncRuns' => SiteSyncRun::where('site_id', $site->id)->latest()->limit(10)->get(),
         ];
+    }
+
+    /**
+     * Determine whether a site's organization can use managed address changes.
+     *
+     * @param  Site  $site  The authorized logical site.
+     * @return bool Whether automatic routing and a verified organization domain are available.
+     */
+    public function canChangeAddress(Site $site): bool
+    {
+        return app(CloudflareApi::class)->automaticDomains()
+            && $site->organization_id !== null
+            && $site->organization()->whereHas('domains', fn ($query) => $query
+                ->whereNotNull('verified_at')->whereColumn('verified_hostname', 'hostname'))->exists();
     }
 
     /**
@@ -178,6 +192,7 @@ class SiteEnvironmentOperations
             $this->assertSnapshot($current, $environment);
             $current->update([
                 'status' => $result['status'], 'error' => $result['error'],
+                'status_checked_at' => now(), 'status_check_error' => null,
                 'status_revision' => $current->status_revision + 1,
             ]);
 

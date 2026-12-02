@@ -48,6 +48,52 @@ class WorkerUpdatesTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_worker_update_section_shows_check_time_and_action_only_for_available_updates(): void
+    {
+        $worker = $this->worker();
+        $this->get(route('workers.show', $worker))->assertOk()->assertSee('Never checked for updates.')
+            ->assertSee('Update support is unknown or unavailable')->assertDontSee('Update available');
+
+        $worker->update(['installed_version' => 'v1.0.0', 'updates_supported' => true, 'update_state' => 'idle']);
+        Http::fake(['api.github.com/*' => Http::response([['name' => 'v1.0.0']])]);
+        $this->get(route('workers.show', $worker))->assertOk()->assertSee('Checked for updates')
+            ->assertSee('seconds ago')->assertDontSee('Update available')->assertDontSee('Update state:')
+            ->assertDontSee('Update status checked:')->assertDontSee('No newer eligible version');
+
+        Cache::flush();
+        Http::swap(new Factory);
+        Http::preventStrayRequests();
+        Http::fake(['api.github.com/*' => Http::response([['name' => 'v1.1.0']])]);
+        $this->get(route('workers.show', $worker))->assertOk()->assertSee('Update available')
+            ->assertSee('v1.1.0')->assertSee(route('workers.updates.store', $worker))
+            ->assertSee('Update worker')->assertSee('Type East to confirm');
+
+        $worker->update(['update_state' => 'uncertain', 'update_version' => 'v1.1.0', 'update_error' => 'Update outcome is unconfirmed.']);
+        $this->get(route('workers.show', $worker))->assertOk()->assertSee('Update uncertain')
+            ->assertSee('Update outcome is unconfirmed.')->assertSee('reload status')
+            ->assertDontSee('Update available')->assertDontSee('Update worker');
+
+        $worker->update(['update_state' => 'idle', 'update_error' => null]);
+        Cache::flush();
+        Http::swap(new Factory);
+        Http::preventStrayRequests();
+        Http::fake(['api.github.com/*' => Http::response([], 429)]);
+        $this->get(route('workers.show', $worker))->assertOk()->assertSee('Checked for updates')
+            ->assertSee('GitHub rate limit')->assertDontSee('Update available')->assertDontSee('Update worker');
+    }
+
+    public function test_worker_certificate_expiry_explains_current_renewal_limitations(): void
+    {
+        $worker = $this->worker();
+        $worker->update(['bundle_platform' => 'darwin/arm64', 'tls_expires_at' => now()->addDays(30)]);
+
+        $this->get(route('workers.show', $worker))->assertOk()
+            ->assertSee('Certificates expire')->assertSee('Certificate renewal is not yet supported')
+            ->assertSee('the portal cannot authenticate to this worker')
+            ->assertSee('Do not remove the connection or install a new bundle over this worker')
+            ->assertDontSee('Reassign environments and organization/tunnel bindings');
+    }
+
     public function test_semver_ordering_handles_prerelease_numeric_identifiers_metadata_and_large_numbers(): void
     {
         $ordered = ['v1.0.0-alpha', 'v1.0.0-alpha.2', 'v1.0.0-alpha.10', 'v1.0.0-beta', 'v1.0.0-rc.1', 'v1.0.0', 'v1.0.1', 'v999999999999999999999.0.0'];

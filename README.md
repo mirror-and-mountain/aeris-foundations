@@ -234,6 +234,15 @@ update during a request causes the old result to be discarded; it cannot overwri
 newer observations or clear update uncertainty. There are no credentials or worker
 models in queue payloads and monitoring never queries GitHub.
 
+The scheduler also runs `aeris:environments-monitor` every minute. It uses the
+same enabled flag, interval, queue and bounded batch/backpressure settings.
+Confirmed environments without a pending operation are checked independently;
+failed checks retain the last recorded state and show a warning. A site page
+checks for changes every 30 seconds while visible and reloads when safe, or asks
+the user to reload if there are unsaved changes or an open form. These checks
+read the worker's recorded state, not public reachability or live container
+health; they do not send alerts.
+
 Use the shared persistent application cache (distributed default: database) for
 scheduler locks, with normal queue/cache migrations applied. If checks remain
 stale, inspect scheduler/queue logs and backlog, then scale queue consumers or tune
@@ -309,7 +318,7 @@ Worker-reported error text is never shown or persisted verbatim; local worker lo
 hold diagnostics. The portal does not implement a TLS bypass, rollback or updater
 fallback. Worker-side build/restart support and prerequisites remain necessary.
 When updates are unavailable, `GET /v1/worker` may provide the safe
-`updates_unavailable_reason` (for example Git/Go missing from the root service
+`updates_unavailable_reason` (for example Git/Go missing from the worker service
 PATH). Monitoring validates this as single-line text up to 300 characters and
 the detail page displays it escaped; malformed/oversized reasons use a safe
 fallback. The explanation is cleared once update support becomes available.
@@ -357,11 +366,12 @@ TLS trust with no custom client certificate; global
 settings are not used.
 
 CA validity is 3650 days; server and portal client certificates expire after
-825 days, displayed on the connection list. Before expiry, re-pair using a new
-bundle/connection and securely reinstall the new credentials. Explicitly
-reassign site environments, organization assignments and tunnel bindings before
-removing an old connection. There is no automatic renewal, trust downgrade or
-URL change for a bundled identity.
+825 days, displayed on the worker details page. After expiry the portal cannot
+authenticate to the worker. Renewal or replacement of a bundled identity on an
+existing connection, and migration of its environments to a new connection,
+are not currently supported. Back up sites and plan maintenance before expiry;
+do not remove the existing connection or install a new bundle over the worker
+until a renewal or migration process is available. Do not disable TLS verification.
 
 Downloads are sensitive and sent with `no-store`/`no-cache`; their authenticated
 POST endpoint is atomically claimable only once and must not pass through a caching proxy. Keep the

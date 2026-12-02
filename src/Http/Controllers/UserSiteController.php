@@ -418,10 +418,13 @@ class UserSiteController extends Controller
             : ($claim === null
                 ? 'Site provisioning requested. Vanity DNS and tunnel ingress configured; public reachability and TLS were not verified.'
                 : 'Site provisioning requested. DNS, TLS and external routing are not configured or verified.');
+        $siteUrl = route($request->routeIs('user.*') ? 'user.organizations.sites.show' : 'organizations.sites.show', [$organization, $site->id]);
         if ($request->expectsJson()) {
-            return response()->json(['message' => $message], 202);
+            $request->session()->flash('status', $message);
+
+            return response()->json(['message' => $message, 'redirect_url' => $siteUrl], 202);
         }
 
-        return redirect()->route($request->routeIs('user.*') ? 'user.organizations.show' : 'organizations.show', $organization)->with('status', $message);
+        return redirect()->to($siteUrl)->with('status', $message);
     }
 }

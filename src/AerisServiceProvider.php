@@ -87,6 +87,7 @@ class AerisServiceProvider extends ServiceProvider
         }
         $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
             $schedule->command('aeris:workers-monitor')->everyMinute()->withoutOverlapping(1);
+            $schedule->command('aeris:environments-monitor')->everyMinute()->withoutOverlapping(1);
             $schedule->command('aeris:worker-bundles-clean')->everyMinute()->withoutOverlapping();
             $schedule->call(function (): void {
                 SiteSshCredential::where(fn ($query) => $query->where('state', 'pending')->orWhereNotNull('error')->orWhere('rotate_after', '<=', now()))

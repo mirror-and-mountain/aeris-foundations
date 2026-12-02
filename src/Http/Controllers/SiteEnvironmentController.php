@@ -17,7 +17,6 @@ use MM\Aeris\Models\CloudflareRoute;
 use MM\Aeris\Models\Site;
 use MM\Aeris\Models\SiteEnvironment;
 use MM\Aeris\Models\SiteSyncRun;
-use MM\Aeris\Services\CloudflareApi;
 use MM\Aeris\Services\CloudflareRouting;
 use MM\Aeris\Services\DomainDns;
 use MM\Aeris\Services\OrganizationAccess;
@@ -260,7 +259,7 @@ class SiteEnvironmentController extends Controller
             return back()->withErrors(['worker' => $exception->getMessage()]);
         }
 
-        return back()->with('status', 'Worker status refreshed.');
+        return back()->with('status', 'Environment status refreshed.');
     }
 
     /**
@@ -667,9 +666,11 @@ class SiteEnvironmentController extends Controller
             'confirmation' => ['required', 'string'],
             'routing_ready' => ['accepted'],
         ]);
-        $managed = app(CloudflareApi::class)->automaticDomains();
-        $options = $managed ? $operations->managedAddressOptions($environment) : [];
-        if ($managed && ! isset($options[$data['public_url']])) {
+        if (! $operations->canChangeAddress($environment->site)) {
+            throw ValidationException::withMessages(['public_url' => 'Enable automatic Cloudflare routing and verify an organization domain before changing this address.']);
+        }
+        $options = $operations->managedAddressOptions($environment);
+        if (! isset($options[$data['public_url']])) {
             throw ValidationException::withMessages(['public_url' => 'Choose a configured address for this environment.']);
         }
         try {
@@ -688,7 +689,7 @@ class SiteEnvironmentController extends Controller
         $revision = DB::transaction(function () use ($environment, $operations, $url): int {
             $current = SiteEnvironment::lockForUpdate()->findOrFail($environment->id);
             $operations->assertSnapshot($current, $environment);
-            if (app(CloudflareApi::class)->automaticDomains() && ! isset($operations->managedAddressOptions($current)[$url])) {
+            if (! $operations->canChangeAddress($current->site) || ! isset($operations->managedAddressOptions($current)[$url])) {
                 throw ValidationException::withMessages(['public_url' => 'This address is no longer configured for this environment.']);
             }
             $operations->reserveAddress($current, $url);

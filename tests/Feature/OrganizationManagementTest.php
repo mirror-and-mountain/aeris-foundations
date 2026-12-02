@@ -416,10 +416,16 @@ class OrganizationManagementTest extends TestCase
         $second = Organization::create(['name' => 'Second', 'slug' => 'second']);
         $worker = WorkerConnection::create(['name' => 'Shared worker', 'url' => 'https://worker.example', 'token' => str_repeat('a', 32), 'server_label' => 'Shared VM']);
         $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->get("/management/organizations/{$first->id}/workers")->assertOk()
+            ->assertSee('<table class="site-table">', false)->assertSee('No workers assigned.');
         $this->post("/management/organizations/{$first->id}/workers", ['worker_connection_id' => $worker->id])->assertRedirect();
         $this->post("/management/organizations/{$first->id}/workers", ['worker_connection_id' => $worker->id])->assertSessionHasErrors('worker_connection_id');
         $this->post("/management/organizations/{$second->id}/workers", ['worker_connection_id' => $worker->id])->assertRedirect();
-        $this->get("/management/organizations/{$first->id}/workers")->assertSee('Shared worker')->assertSee('Shared VM');
+        $this->get("/management/organizations/{$first->id}/workers")->assertOk()
+            ->assertSee('<table class="site-table">', false)->assertSee(route('workers.show', $worker))
+            ->assertSee('Shared worker')->assertSee('Shared VM')
+            ->assertSee(route('organizations.workers.destroy', [$first, $worker->id]))->assertSee('Remove worker assignment')
+            ->assertDontSee('No workers assigned.');
         $this->delete("/management/workers/{$worker->id}")->assertSessionHasErrors('worker');
         $this->put("/management/workers/{$worker->id}", [
             'name' => 'Shared worker', 'url' => 'https://other.example', 'password' => str_repeat('b', 32),

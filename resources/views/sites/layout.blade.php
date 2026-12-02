@@ -12,15 +12,14 @@
         .theme-plum { --background: #f8f4f7; --text: #31232e; --header: #452b40; --link: #71385e; --button: #783f67; --border: #e4d7e0; --muted: #725d6d; --notice: #f2e7ef; }
         .theme-slate { --background: #f4f5f6; --text: #242a30; --header: #29333d; --link: #3a526a; --button: #405b74; --border: #d8dfe4; --muted: #596873; --notice: #e7eef3; }
         * { box-sizing: border-box; }
-        body { margin: 0; background: var(--background); color: var(--text); font: 14px/1.5 system-ui, sans-serif; }
+        body { --header-height: 64px; margin: 0; background: var(--background); color: var(--text); font: 14px/1.5 system-ui, sans-serif; }
         [x-cloak] { display: none !important; }
-        header { min-height: 64px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1.5rem; background: white; border-bottom: 1px solid var(--border); padding: .8rem 1.5rem; }
+        header { position: sticky; top: 0; z-index: 20; min-height: 64px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1.5rem; background: white; border-bottom: 1px solid var(--border); padding: .8rem 1.5rem; }
         .header-brand { display: flex; align-items: center; flex: 1 1 0; min-width: 0; gap: .75rem; }
         header a { color: var(--text); }
         .brand { display: inline-flex; align-items: center; min-width: 0; gap: .75rem; color: inherit; text-decoration: none; font-weight: 700; }
         .brand img { display: block; flex-shrink: 0; max-width: 140px; max-height: 40px; object-fit: contain; border-radius: 4px; }
         .brand span { overflow-wrap: anywhere; }
-        .environment-label { align-self: center; flex-shrink: 0; border: 1px solid var(--border); border-radius: 999px; padding: .1rem .5rem; color: var(--muted); font-size: .75rem; white-space: nowrap; }
         .account-nav { position: relative; flex: 0 0 auto; }
         .account-toggle { display: flex; align-items: center; justify-content: center; width: 42px; height: 42px; border: 1px solid var(--border); border-radius: 50%; color: var(--text); list-style: none; }
         .account-toggle::-webkit-details-marker { display: none; }
@@ -32,7 +31,7 @@
         .shell { display: grid; grid-template-columns: minmax(0, 1fr); min-height: calc(100vh - 64px); }
         .shell.with-navigation { grid-template-columns: 232px minmax(0, 1fr); }
         .shell.with-navigation.is-collapsed { grid-template-columns: 68px minmax(0, 1fr); }
-        .sidebar { background: var(--header); padding: 1.15rem .65rem; min-width: 0; }
+        .sidebar { position: sticky; top: var(--header-height); z-index: 10; align-self: start; height: calc(100vh - var(--header-height)); overflow-y: auto; background: var(--header); padding: 1.15rem .65rem; min-width: 0; }
         .sidebar nav { display: flex; flex-direction: column; gap: .3rem; }
         .sidebar a, .sidebar-toggle { display: flex; align-items: center; gap: .8rem; min-height: 42px; color: #fff; border-radius: 8px; padding: .65rem .8rem; text-decoration: none; }
         .sidebar a:hover, .sidebar a[aria-current="page"], .sidebar-toggle:hover { background: rgba(255,255,255,.16); }
@@ -100,7 +99,8 @@
         .site-record-header h1 { flex: 1 1 12rem; margin-bottom: 0; overflow-wrap: anywhere; }
         .environments-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1rem; margin-top: 1.5rem; }
         .environments-heading h2 { margin: 0; }
-        .environment-title h3 { margin: 0 0 .25rem; }
+        .environment-card > .site-record-header { margin-bottom: 1rem; }
+        .environment-title h3 { margin: 0 0 .5rem; }
         .site-record-actions { flex: 0 1 auto; max-width: min(100%, 24rem); margin-left: auto; }
         .site-record-actions .site-action-bar { justify-content: flex-end; }
         .site-record-actions .environment-actions { flex-wrap: wrap; gap: .25rem; }
@@ -172,10 +172,9 @@
         }
         @media (max-width: 700px) {
             header { padding: .75rem 1rem; }
-            .environment-label { display: none; }
             .mobile-menu-toggle { display: inline-flex; margin: 0; padding: .45rem; color: var(--text); background: transparent; border-color: var(--border); }
             .shell.with-navigation, .shell.with-navigation.is-collapsed { display: block; }
-            .sidebar { padding: .6rem 1rem; }
+            .sidebar { height: auto; max-height: calc(100vh - var(--header-height)); padding: .6rem 1rem; }
             .sidebar.mobile-closed { display: none; }
             .sidebar nav { gap: .2rem; }
             .sidebar-toggle { display: none; }
@@ -192,6 +191,15 @@
     init() {
         try { this.collapsed = localStorage.getItem('aeris-sidebar-collapsed') === 'true' }
         catch (error) { console.warn('Could not read the sidebar preference.', error) }
+        const header = this.$el.querySelector('header')
+        const updateHeaderHeight = () => this.$el.style.setProperty('--header-height', `${header.getBoundingClientRect().height}px`)
+        updateHeaderHeight()
+        const observer = new ResizeObserver(updateHeaderHeight)
+        observer.observe(header)
+        this.stopHeaderObservation = () => observer.disconnect()
+    },
+    destroy() {
+        this.stopHeaderObservation()
     },
     toggleSidebar() {
         this.collapsed = !this.collapsed
@@ -239,7 +247,6 @@
                 @endif
                 <span>{{ $branding->portal_name }}</span>
             </a>
-            <span class="environment-label">Local development</span>
         </div>
         @if ($userSignedIn || $managementSignedIn)
             <nav aria-label="{{ $userSignedIn ? 'User account' : 'Portal user account' }}">

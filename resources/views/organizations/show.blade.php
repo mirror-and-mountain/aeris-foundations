@@ -177,18 +177,33 @@
     @if ($canManageInfrastructure && request()->routeIs('organizations.workers'))
     <h2>Assigned workers</h2>
     <p>Assign workers available for this organization's sites. Portal operators choose a worker when creating a site; all its environments stay on that worker.</p>
-    @forelse ($workerAssignments as $assignment)
-        <div class="card">
-            <p>{{ $assignment->workerConnection?->name ?? 'Missing worker connection '.$assignment->worker_connection_id }}
-                @if ($assignment->workerConnection?->server_label) · {{ $assignment->workerConnection->server_label }} @endif</p>
-            <form method="post" action="{{ route('organizations.workers.destroy', [$organization, $assignment->worker_connection_id]) }}">
-                @csrf @method('DELETE')
-                <button type="submit">Remove worker assignment</button>
-            </form>
-        </div>
-    @empty
-        <p>No workers assigned.</p>
-    @endforelse
+    <div class="card table-scroll">
+        <table class="site-table">
+            <thead><tr><th scope="col">Worker</th><th scope="col">Server</th><th scope="col">Actions</th></tr></thead>
+            <tbody>
+            @forelse ($workerAssignments as $assignment)
+                <tr>
+                    <td>
+                        @if ($assignment->workerConnection)
+                            <a class="site-name" href="{{ route('workers.show', $assignment->workerConnection) }}">{{ $assignment->workerConnection->name }}</a>
+                        @else
+                            Missing worker connection {{ $assignment->worker_connection_id }}
+                        @endif
+                    </td>
+                    <td>{{ $assignment->workerConnection?->server_label ?? 'Not specified' }}</td>
+                    <td>
+                        <form method="post" action="{{ route('organizations.workers.destroy', [$organization, $assignment->worker_connection_id]) }}">
+                            @csrf @method('DELETE')
+                            <button type="submit">Remove worker assignment</button>
+                        </form>
+                    </td>
+                </tr>
+            @empty
+                <tr><td colspan="3">No workers assigned.</td></tr>
+            @endforelse
+            </tbody>
+        </table>
+    </div>
     <form class="card" method="post" action="{{ route('organizations.workers.store', $organization) }}">
         @csrf
         <label for="worker_connection_id">Assign a saved worker</label>

@@ -17,7 +17,7 @@
             @if ($worker->connection_error)<p class="notice error">{{ $worker->connection_error }}</p>@endif
             @if ($worker->tls_expires_at)
                 <p>Bundle: {{ $worker->source_version }} · {{ $worker->bundle_platform }} · Certificates expire {{ $worker->tls_expires_at->format('j M Y') }}.</p>
-                <p>Re-pair before expiry by building a new worker bundle and securely reinstalling its credentials. Reassign environments and organization/tunnel bindings explicitly before removing the old connection; never disable TLS verification.</p>
+                <p>Certificate renewal is not yet supported for an existing connection. Before expiry, back up your sites and plan a maintenance window with your operator. After expiry, the portal cannot authenticate to this worker. Do not remove the connection or install a new bundle over this worker until a renewal or migration process is available.</p>
             @endif
             <p>Server: {{ $worker->server_label ?? 'Not specified' }}</p>
             @if ($worker->tags) <p>Tags: {{ implode(', ', $worker->tags) }}</p> @endif
@@ -27,31 +27,27 @@
                 <button class="button button-secondary" type="submit" :disabled="busy"><span x-show="!busy">Test connection / refresh status</span><span class="spinner" x-cloak x-show="busy">Testing connection…</span></button>
             </form>
             <h2>Worker updates</h2>
-            <p>Update state: <span class="status status-{{ $worker->updateStatusClass() }}">{{ $worker->update_state }}</span> @if ($worker->update_version) · Target: {{ $worker->update_version }} @endif</p>
-            <p>Update status checked: @include('aeris::workers.time', ['at' => $worker->update_checked_at])</p>
-            <p>Background monitoring also verifies update outcomes. <a href="{{ route('workers.show', $worker) }}" wire:navigate>Reload recorded status</a> without triggering another worker check.</p>
+            <p>@if ($discovery['checked_at']) Checked for updates @include('aeris::workers.time', ['at' => \Illuminate\Support\Carbon::parse($discovery['checked_at'])]) @else Never checked for updates. @endif</p>
             @if ($worker->update_error)<p class="notice error">{{ $worker->update_error }}</p>@endif
-            <p>GitHub tags checked: @include('aeris::workers.time', ['at' => $discovery['checked_at'] ? \Illuminate\Support\Carbon::parse($discovery['checked_at']) : null]). Discovery is cached; only newer tags appropriate for this worker's release channel are offered.</p>
             @if ($discovery['error'])<p class="notice error">{{ $discovery['error'] }}</p>@endif
-            @if (! $worker->updates_supported)
+            @if (in_array($worker->update_state, ['accepted', 'running', 'uncertain'], true))
+                <p>Update {{ $worker->update_state }}@if ($worker->update_version): {{ $worker->update_version }}@endif. The worker may restart; <a href="{{ route('workers.show', $worker) }}" wire:navigate>reload status</a> or refresh the connection before retrying.</p>
+            @elseif (! $worker->updates_supported)
                 <p>Update support is unknown or unavailable. Refresh status; older workers may require a manual upgrade.</p>
                 @if ($worker->updates_unavailable_reason)<p>{{ $worker->updates_unavailable_reason }}</p>@endif
             @elseif ($worker->installed_version === null)
                 <p>The running version is unknown; remote updates are disabled.</p>
-            @elseif (in_array($worker->update_state, ['accepted', 'running', 'uncertain']))
-                <p>The update is active or unconfirmed. The worker may go offline while restarting. Refresh status to confirm its running version and final outcome; do not retry blindly.</p>
             @elseif (count($upgrades))
+                <p><strong>Update available</strong></p>
                 <form method="post" action="{{ route('workers.updates.store', $worker) }}">
                     @csrf
-                    <label for="version">Newer GitHub worker version</label>
+                    <label for="version">Version</label>
                     <select id="version" name="version">@foreach ($upgrades as $version)<option value="{{ $version }}">{{ $version }}</option>@endforeach</select>
-                    <p>This changes the worker binary and may interrupt its API during restart. A 202 response is acceptance only, not success. Ensure worker-side prerequisites and backups are in place.</p>
-                    <label for="confirmation">Type {{ $worker->name }} to confirm this remote update</label>
+                    <p>The worker may restart and temporarily go offline. Back up its data before updating.</p>
+                    <label for="confirmation">Type {{ $worker->name }} to confirm</label>
                     <input id="confirmation" name="confirmation" required autocomplete="off">
-                    <button type="submit">Request remote update</button>
+                    <button type="submit">Update worker</button>
                 </form>
-            @else
-                <p>No newer eligible version found in the cached GitHub tag snapshot.</p>
             @endif
             @if ($worker->cloudflareTunnel)
                 @php($tunnel = $worker->cloudflareTunnel)

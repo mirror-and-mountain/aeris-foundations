@@ -120,6 +120,15 @@ class CloudflareHostnameTest extends TestCase
         });
         $path = "/user/organizations/{$organization->id}/domains";
         $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
+        $sitePath = "/user/organizations/{$organization->id}/sites/{$site->id}";
+        $addressPath = "$sitePath/environments/{$environment->id}/address";
+        $domain->forceFill(['verified_at' => null])->saveOrFail();
+        $this->get($sitePath)->assertOk()->assertDontSee('Change site address');
+        $this->put($addressPath, ['expected_url' => $environment->url, 'public_url' => 'https://dev-example.saas.test',
+            'confirmation' => 'dev-example.saas.test', 'routing_ready' => '1'])->assertSessionHasErrors('public_url');
+        $domain->forceFill(['verified_at' => now()])->saveOrFail();
+        $this->get($sitePath)->assertOk()->assertSee('Change site address')
+            ->assertSee('https://dev-example.saas.test (vanity)')->assertDontSee('https://example.com (custom domain)');
         $this->from($path)->post("$path/{$domain->id}/prepare", ['site_environment_id' => $environment->id])
             ->assertRedirect()->assertSessionHasNoErrors();
         $this->assertDatabaseHas('cloudflare_hostnames', ['organization_domain_id' => $domain->id,
@@ -149,7 +158,6 @@ class CloudflareHostnameTest extends TestCase
             ->assertSee('_cf-custom-hostname.example.com')->assertSee('ownership-proof')
             ->assertSee('_acme-challenge.example.com')->assertSee('certificate-proof')->assertSee('dev-example.saas.test');
 
-        $addressPath = "/user/organizations/{$organization->id}/sites/{$site->id}/environments/{$environment->id}/address";
         $this->put($addressPath, ['expected_url' => $environment->url, 'public_url' => 'https://other.example.com',
             'confirmation' => 'other.example.com', 'routing_ready' => '1'])->assertSessionHasErrors('public_url');
         Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/address'));

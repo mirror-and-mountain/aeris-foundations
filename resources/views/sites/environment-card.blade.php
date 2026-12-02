@@ -2,7 +2,7 @@
     $parameters = $routeParameters + ['environment' => $environment->id];
     $idle = $environment->worker_claim_confirmed && ! $environment->worker_action_pending && ! $environment->worker_deletion_pending;
 @endphp
-<section class="card environment-card" id="environment-{{ $environment->id }}" x-data="{ busy: null }" x-on:pageshow.window="if ($event.persisted) busy = null">
+<section class="card environment-card" id="environment-{{ $environment->id }}" data-environment-status="{{ json_encode([$environment->status, $environment->status_check_error, $environment->error, $environment->worker_claim_confirmed, $environment->worker_action_pending, $environment->worker_deletion_pending]) }}" x-data="{ busy: null }" x-on:pageshow.window="if ($event.persisted) busy = null">
     <div class="site-record-header">
         <div class="environment-title"><h3>{{ ucfirst($environment->name) }}</h3><span class="status status-{{ $environment->status }}">{{ $environment->statusLabel() }}</span></div>
         <div class="site-record-actions">
@@ -32,9 +32,9 @@
                         </form>
                     @endif
                     <form method="post" action="{{ route($routePrefix.'.refresh', $parameters) }}" x-on:submit="if (busy) $event.preventDefault(); else busy = 'refresh'">
-                        @csrf<button class="icon-action" type="submit" :disabled="busy !== null" title="Refresh worker status" aria-label="Refresh worker status: {{ ucfirst($environment->name) }}">
+                        @csrf<button class="icon-action" type="submit" :disabled="busy !== null" title="Refresh environment status" aria-label="Refresh environment status: {{ ucfirst($environment->name) }}">
                             <svg class="site-action-icon" aria-hidden="true" x-show="busy !== 'refresh'"><use href="#icon-refresh"></use></svg>
-                            <span class="site-action-spinner" role="status" x-cloak x-show="busy === 'refresh'"><span class="sr-only">Refreshing worker status…</span></span>
+                            <span class="site-action-spinner" role="status" x-cloak x-show="busy === 'refresh'"><span class="sr-only">Refreshing environment status…</span></span>
                         </button>
                     </form>
                 @endif
@@ -44,6 +44,7 @@
                     @endif
                 @endif
             </div>
+            @if ($environment->status_check_error)<p class="notice error">{{ $environment->status_check_error }}</p>@endif
         </div>
     </div>
     <dl class="site-record-details">
@@ -92,7 +93,7 @@
                 </form>
             </details>
         @endif
-        @if ($idle && ! $syncActive && $environment->status === 'ready')
+        @if ($canChangeAddress && $idle && ! $syncActive && $environment->status === 'ready')
             <details>
                 <summary>Change site address</summary>
                 <p>Changing this address updates WordPress and links stored in its database. First, make sure the new address is connected to this environment and works publicly. A private database backup is made before the change; back up any other important data too.</p>
@@ -100,44 +101,30 @@
                 <form method="post" action="{{ route($routePrefix.'.address', $parameters) }}">
                     @csrf @method('PUT')
                     <input type="hidden" name="expected_url" value="{{ $environment->url }}">
-                    @if ($automaticDomains)
-                        <label>New site address
-                            <select name="public_url" required>
-                                <option value="">Select a configured address</option>
-                                @foreach ($managedAddresses->get($environment->id, []) as $address => $type)
-                                    <option value="{{ $address }}" @selected($environment->url === $address)>{{ $address }} ({{ $type === 'vanity' ? 'vanity' : 'custom domain' }})</option>
-                                @endforeach
-                            </select>
-                        </label>
-                        <small>@if (! $localSite)To use your own domain, first connect it on the <a href="{{ route($userRecord ? 'user.organizations.domains' : 'organizations.domains', $organization->id) }}">domains page</a>. @endif Check DNS, certificate and public routing before switching.</small>
-                    @else
-                        <label>New site address<input name="public_url" type="url" placeholder="https://www.example.com" required></label>
-                        <small>Your portal administrator must configure DNS, a certificate and routing to this environment first.</small>
-                    @endif
+                    <label>New site address
+                        <select name="public_url" required>
+                            <option value="">Select a configured address</option>
+                            @foreach ($managedAddresses->get($environment->id, []) as $address => $type)
+                                <option value="{{ $address }}" @selected($environment->url === $address)>{{ $address }} ({{ $type === 'vanity' ? 'vanity' : 'custom domain' }})</option>
+                            @endforeach
+                        </select>
+                    </label>
+                    <small>To use your own domain, first connect it on the <a href="{{ route($userRecord ? 'user.organizations.domains' : 'organizations.domains', $organization->id) }}">domains page</a>. Check DNS, certificate and public routing before switching.</small>
                     <label>Type the new hostname to confirm<input name="confirmation" required></label>
                     <label class="checkbox-label"><input name="routing_ready" type="checkbox" value="1" required> I have checked the new address, DNS and certificate, and backed up any external data.</label>
                     <button>Confirm address change</button>
                 </form>
             </details>
         @endif
-        @if ($idle && ! $syncActive && in_array($environment->status, ['ready', 'failed', 'stopped', 'removed', 'purge_failed'], true))
+        @if ($idle && ! $syncActive && in_array($environment->status, ['ready', 'failed', 'stopped', 'removed', 'purge_failed'], true) && ($environment->name !== 'development' || $site->environments->count() === 1))
             <details>
-                <summary>Remove containers or environment</summary>
-                @if (in_array($environment->status, ['ready', 'failed', 'stopped'], true))
-                    <form method="post" action="{{ route($routePrefix.'.lifecycle', $parameters) }}" x-on:submit="if (busy) $event.preventDefault(); else busy = 'remove'">
-                        @csrf<input type="hidden" name="action" value="remove">
-                        <button type="submit" :disabled="busy !== null">
-                            <span x-show="busy !== 'remove'">Remove containers (keep data)</span>
-                            <span class="spinner" role="status" x-cloak x-show="busy === 'remove'">Removing containers…</span>
-                        </button>
-                    </form>
-                @endif
+                <summary>Remove environment</summary>
                 @if ($environment->name !== 'development')
                     <form method="post" action="{{ route($routePrefix.'.destroy', $parameters) }}">
                         @csrf @method('DELETE')
-                        <p>This irreversibly deletes this environment's files and database. Back up any data first. @if ($userRecord)Contact your portal administrator if managed routing needs to be removed.@else Remove managed DNS first.@endif</p>
+                        <p>This irreversibly deletes this environment's files and database, not the other environments or site record. Back up any data first. @if ($userRecord)Contact your portal administrator if managed routing needs to be removed.@else Remove managed DNS first.@endif</p>
                         <label>Type {{ $userRecord ? $site->slug : $environment->worker_site_slug }} to confirm<input name="confirmation" required></label>
-                        <button class="button button-danger">Permanently delete environment</button>
+                        <button class="button button-danger">Permanently delete site</button>
                     </form>
                 @elseif ($site->environments->count() === 1)
                     @if ($localSite)

@@ -24,9 +24,9 @@
                 })
                 const json = response.headers.get('content-type')?.includes('application/json')
                 const body = json ? await response.json() : null
-                if (response.status === 202 && typeof body?.message === 'string') {
-                    this.message = body.message
+                if (response.status === 202 && typeof body?.redirect_url === 'string' && body.redirect_url) {
                     this.complete = true
+                    window.location.assign(body.redirect_url)
                 } else if (response.status === 422 && body?.errors) {
                     this.errors = Object.values(body.errors).flat()
                 } else {
@@ -48,7 +48,7 @@
     }">
     <div class="notice" x-cloak x-show="message" :class="{ 'error': uncertain }" role="status">
         <p x-text="message"></p>
-        <a href="{{ route($siteRoutePrefix.'.show', $organization->id) }}">Return to organization</a>
+        <a x-show="uncertain" href="{{ route($siteRoutePrefix.'.show', $organization->id) }}">Return to organization</a>
     </div>
     <div class="notice error" x-cloak x-show="errors.length" role="alert">
         <strong>Could not create the site.</strong>

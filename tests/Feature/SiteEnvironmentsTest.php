@@ -13,6 +13,7 @@ use MM\Aeris\Jobs\RotateSiteSshKey;
 use MM\Aeris\Jobs\RunSiteEnvironmentSync;
 use MM\Aeris\Livewire\SiteList;
 use MM\Aeris\Models\CloudflareDeployment;
+use MM\Aeris\Models\Integration;
 use MM\Aeris\Models\Organization;
 use MM\Aeris\Models\PortalUser;
 use MM\Aeris\Models\Site;
@@ -108,6 +109,32 @@ class SiteEnvironmentsTest extends TestCase
         $this->assertSame('http://localhost:45679', $child->url);
         $this->assertFalse(SiteAddressClaim::where('site_environment_id', $child->id)->exists());
         Http::assertSent(fn ($request) => ! isset($request['public_url']) && $request['managed_ingress'] === false);
+    }
+
+    public function test_environment_removal_controls_only_offer_confirmed_permanent_deletion(): void
+    {
+        [$site, $user] = $this->organizationSite();
+        config(['aeris.user_site_provisioning_enabled' => true]);
+        $managementPath = "/management/organizations/{$site->organization_id}/sites/{$site->id}";
+        $this->get($managementPath)->assertOk()
+            ->assertSee('<summary>Remove environment</summary>', false)
+            ->assertSee('Type example to confirm')->assertSee('name="confirmation" required', false)
+            ->assertSee('Permanently delete site')->assertDontSee('Remove containers (keep data)');
+
+        $site->environments()->create([
+            'name' => 'staging', 'worker_site_slug' => 'example-stage', 'worker_claim_confirmed' => true,
+            'worker_connection_id' => $site->developmentEnvironment->worker_connection_id,
+            'status' => 'ready', 'port' => 18083, 'url' => 'https://staging.example.test',
+        ]);
+        $response = $this->get($managementPath)->assertOk()
+            ->assertSee('Type example-stage to confirm')->assertSee('Permanently delete site')
+            ->assertSee('not the other environments or site record')->assertDontSee('Remove containers (keep data)');
+        $this->assertSame(1, substr_count($response->getContent(), '<summary>Remove environment</summary>'));
+
+        $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()])
+            ->get("/user/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()
+            ->assertSee('Type example to confirm')->assertSee('Permanently delete site')
+            ->assertDontSee('Remove containers (keep data)');
     }
 
     public function test_local_portal_can_rotate_automation_key_without_enabling_ssh(): void
@@ -311,34 +338,46 @@ class SiteEnvironmentsTest extends TestCase
         $this->assertModelMissing($child);
     }
 
-    public function test_domain_change_verifies_ownership_updates_only_the_address_and_retains_the_old_hostname_claim(): void
+    public function test_address_change_is_unavailable_without_automatic_cloudflare_routing(): void
     {
-        [$site, $user, $domain] = $this->organizationSite();
+        [$site, $user] = $this->organizationSite();
         $environment = $site->developmentEnvironment;
-        $this->dns($domain);
-        Http::fake(['worker.example/v1/sites/example/address' => Http::response(array_replace($this->workerSite(), ['url' => 'https://www.user.example']))]);
+        Http::fake();
         $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
-        $this->put("/user/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/address", [
+        $sitePath = "/user/organizations/{$site->organization_id}/sites/{$site->id}";
+        $input = [
             'expected_url' => $environment->url, 'public_url' => 'https://www.user.example',
             'confirmation' => 'www.user.example', 'routing_ready' => '1',
-        ])->assertRedirect()->assertSessionHasNoErrors();
+        ];
+        $integration = Integration::create(['provider' => 'cloudflare', 'enabled' => false, 'settings' => ['automatic_domains' => true]]);
+        foreach ([false, true] as $enabled) {
+            $integration->update(['enabled' => $enabled, 'settings' => ['automatic_domains' => ! $enabled]]);
+            $this->get($sitePath)->assertOk()->assertDontSee('Change site address');
+            $this->put("$sitePath/environments/{$environment->id}/address", $input)
+                ->assertRedirect()->assertSessionHasErrors('public_url');
+        }
         $environment->refresh();
-        $this->assertSame('https://www.user.example', $environment->url);
-        $this->assertSame(18082, $environment->port);
-        $this->assertSame('example', $environment->worker_site_slug);
+        $this->assertSame('https://dev.example.vanity.example', $environment->url);
         $this->assertNull($environment->worker_action_pending);
-        $this->assertNull($environment->pending_url);
         $this->assertDatabaseHas('site_address_claims', ['hostname' => 'dev.example.vanity.example', 'site_environment_id' => $environment->id]);
-        $this->assertDatabaseHas('site_address_claims', ['hostname' => 'www.user.example', 'site_environment_id' => $environment->id]);
-        $this->delete("/user/organizations/{$site->organization_id}/domains/{$domain->id}")->assertSessionHasErrors('domain');
+        $this->assertDatabaseMissing('site_address_claims', ['hostname' => 'www.user.example']);
+        Http::assertNothingSent();
     }
 
     public function test_lost_address_response_retains_the_reservation_and_can_be_confirmed_without_repeating_the_mutation(): void
     {
-        $site = $this->site();
+        [$site] = $this->organizationSite();
         $environment = $site->developmentEnvironment;
-        Http::fake(['127.0.0.1:8081/v1/sites/example/address' => fn () => throw new ConnectionException('timeout')]);
-        $path = "/management/sites/{$site->id}/environments/{$environment->id}/address";
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => ['automatic_domains' => true]]);
+        $deployment = CloudflareDeployment::create([
+            'worker_key' => 'worker:'.$environment->worker_connection_id, 'worker_connection_id' => $environment->worker_connection_id,
+            'account_id' => str_repeat('b', 32), 'zone_id' => str_repeat('a', 32), 'state' => 'running',
+            'name' => 'test', 'tunnel_id' => '12345678-1234-1234-1234-123456789abc',
+        ]);
+        $deployment->routes()->create(['site_environment_id' => $environment->id, 'kind' => 'site',
+            'hostname' => 'custom.example', 'origin' => 'http://localhost:18082', 'state' => 'configured']);
+        Http::fake(['worker.example/v1/sites/example/address' => fn () => throw new ConnectionException('timeout')]);
+        $path = "/management/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/address";
         $this->put($path, [
             'expected_url' => $environment->url, 'public_url' => 'https://custom.example',
             'confirmation' => 'custom.example', 'routing_ready' => '1',
@@ -347,7 +386,7 @@ class SiteEnvironmentsTest extends TestCase
         $this->assertSame('address', $environment->worker_action_pending);
         $this->assertSame('https://custom.example', $environment->pending_url);
         $this->assertSame('https://dev.example.vanity.example', $environment->url);
-        Http::fake(['127.0.0.1:8081/v1/sites/example' => Http::response(array_replace($this->workerSite(), ['url' => 'https://custom.example']))]);
+        Http::fake(['worker.example/v1/sites/example' => Http::response(array_replace($this->workerSite(), ['url' => 'https://custom.example']))]);
         $this->post($path.'/reconcile')->assertRedirect()->assertSessionHas('status');
         $this->assertSame('https://custom.example', $environment->fresh()->url);
         $this->assertNull($environment->fresh()->worker_action_pending);
@@ -486,7 +525,7 @@ class SiteEnvironmentsTest extends TestCase
             ->assertSee('aria-label="Stop containers: Staging"', false)
             ->assertDontSee('aria-label="SSH settings: Staging"', false)
             ->assertSee('name="action" value="stop"', false)
-            ->assertSee('Stopping containers…')->assertSee('Refreshing worker status…')
+            ->assertSee('Stopping containers…')->assertSee('Refreshing environment status…')
             ->assertSee('<dialog', false)->assertSee('Edit synchronization rules')
             ->assertSee('Managed synchronization policy')->assertDontSee('name="public_keys"', false)
             ->assertDontSee('name="admin_user"', false);
