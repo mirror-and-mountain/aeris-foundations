@@ -3,10 +3,12 @@
 namespace MM\Aeris\Services;
 
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Models\CloudflareHostname;
 use MM\Aeris\Models\CloudflareRoute;
+use MM\Aeris\Models\OrganizationDomain;
 use MM\Aeris\Models\Site;
 use MM\Aeris\Models\SiteAddressClaim;
 use MM\Aeris\Models\SiteBackup;
@@ -18,6 +20,38 @@ use RuntimeException;
 
 class SiteEnvironmentOperations
 {
+    /**
+     * Resolve automatic addresses and unused verified domains for new environments.
+     *
+     * @param  Site  $site  The authorized logical site.
+     * @return array{vanity: array<string, string|null>, custom: Collection<int, OrganizationDomain>} Available addresses.
+     */
+    public function creationAddresses(Site $site): array
+    {
+        $vanity = [];
+        foreach (['staging', 'production'] as $name) {
+            if (! $site->environments->contains('name', $name)) {
+                $vanity[$name] = app(CloudflareRouting::class)->siteUrl($site->slug, $name, $site->developmentEnvironment?->worker_connection_id);
+            }
+        }
+        $domains = collect();
+        if ($site->organization_id !== null && array_filter($vanity) !== []) {
+            $domains = $site->organization->domains()->whereNotNull('verified_at')
+                ->whereColumn('verified_hostname', 'hostname')
+                ->whereNotIn('id', Site::whereNotNull('organization_domain_id')->select('organization_domain_id'))
+                ->whereNotIn('hostname', SiteAddressClaim::select('hostname'))
+                ->whereNotIn('hostname', CloudflareRoute::select('hostname'))
+                ->whereDoesntHave('cloudflareHostname')
+                ->orderBy('hostname')->get();
+            $urls = $domains->map(fn ($domain) => 'https://'.$domain->hostname);
+            $usedUrls = SiteEnvironment::whereIn('url', $urls)->orWhereIn('pending_url', $urls)
+                ->get(['url', 'pending_url'])->flatMap(fn ($environment) => [$environment->url, $environment->pending_url]);
+            $domains = $domains->reject(fn ($domain) => $usedUrls->contains('https://'.$domain->hostname))->values();
+        }
+
+        return ['vanity' => $vanity, 'custom' => $domains];
+    }
+
     /**
      * Load shared collection data without contacting each environment's SSH service.
      *

@@ -69,14 +69,28 @@ class SiteEnvironmentController extends Controller
      * Show creation in the context of an authorized logical site.
      *
      * @param  Request  $request  The scoped site request.
+     * @param  SiteEnvironmentOperations  $operations  Available environment addresses.
      * @return View The separate environment creation page.
      */
-    public function create(Request $request): View
+    public function create(Request $request, SiteEnvironmentOperations $operations): View
     {
         $site = $this->site($request);
         abort_unless($site->environments->count() < 3, 409);
 
-        return view('aeris::sites.environment-create', $this->pageData($request, $site));
+        $addressError = null;
+        try {
+            $addresses = $operations->creationAddresses($site);
+        } catch (RuntimeException $exception) {
+            report($exception);
+            $addressError = $request->routeIs('user.*')
+                ? 'Site addresses are unavailable. Please contact your portal administrator.'
+                : $exception->getMessage();
+            $addresses = ['vanity' => [], 'custom' => collect()];
+        }
+
+        return view('aeris::sites.environment-create', $this->pageData($request, $site) + [
+            'creationAddresses' => $addresses, 'addressError' => $addressError,
+        ]);
     }
 
     /**
@@ -188,7 +202,11 @@ class SiteEnvironmentController extends Controller
         $worker = $operations->workerFor($root);
         $automatic = blank($data['public_url'] ?? null);
         try {
-            $url = $automatic ? $routing->siteUrl($site->slug, $data['name'], $root->worker_connection_id) : $this->address($site, $data['public_url']);
+            $addresses = $operations->creationAddresses($site);
+            if (! $automatic && ! $addresses['custom']->contains(fn ($domain) => 'https://'.$domain->hostname === $data['public_url'])) {
+                throw ValidationException::withMessages(['public_url' => 'Choose one of the available site addresses.']);
+            }
+            $url = $automatic ? $addresses['vanity'][$data['name']] : $this->address($site, $data['public_url']);
             if ($automatic && $url !== null) {
                 $routing->ensureWorkerTunnel($root->worker_connection_id);
             }

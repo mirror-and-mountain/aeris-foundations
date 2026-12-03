@@ -71,7 +71,8 @@ class SiteLifecycleTest extends TestCase
             '127.0.0.1:8081/v1/sites/example/start' => Http::response([], 409),
         ]);
         $this->get("/management/sites/{$site->id}")->assertOk()
-            ->assertSee('Open site')->assertSee('Stop containers')->assertSee('Permanently delete site');
+            ->assertSee('Open site')->assertSee('Stop containers')->assertSee('aria-label="Delete site: Development"', false)
+            ->assertSee('href="'.route('sites.delete', $site).'"', false);
         Livewire::test(LocalSiteRecord::class, ['siteId' => $site->id])
             ->call('operate', $site->id, 'stop')->assertHasNoErrors()
             ->assertSee('Site operation completed.')->assertSee('stopped')->assertSee('Start containers')

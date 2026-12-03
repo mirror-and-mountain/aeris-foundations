@@ -2,6 +2,10 @@
     $parameters = $routeParameters + ['environment' => $environment->id];
     $idle = $environment->worker_claim_confirmed && ! $environment->worker_action_pending && ! $environment->worker_deletion_pending;
     $currentBackup = \MM\Aeris\Models\SiteBackup::where('site_environment_id', $environment->id)->latest()->first();
+    $canDeleteEnvironment = $canManageSites && $idle && ! $syncActive
+        && in_array($environment->status, ['ready', 'failed', 'stopped', 'removed', 'purge_failed'], true)
+        && ($environment->name !== 'development' || $site->environments->count() === 1);
+    $deleteLabel = $environment->name === 'development' ? 'Delete site' : 'Delete environment';
 @endphp
 <section class="card environment-card" id="environment-{{ $environment->id }}" data-environment-status="{{ hash('sha256', json_encode([$environment->status, $environment->status_check_error, $environment->error, $environment->worker_claim_confirmed, $environment->worker_action_pending, $environment->worker_deletion_pending, $currentBackup?->state, $currentBackup?->phase])) }}" x-data="{ busy: null }" x-on:pageshow.window="if ($event.persisted) busy = null">
     <div class="site-record-header">
@@ -44,6 +48,16 @@
                 @if ($canManageSites)
                     @if ($idle && ! $syncActive && $environment->status === 'ready')
                         <a class="icon-action" href="{{ route($routePrefix.'.wordpress-administrators.create', $parameters) }}" title="Add WordPress administrator" aria-label="Add WordPress administrator: {{ ucfirst($environment->name) }}"><svg class="site-action-icon" aria-hidden="true"><use href="#icon-users"></use></svg></a>
+                    @endif
+                    @if (! $canDeleteEnvironment)
+                        <button class="icon-action danger" type="button" disabled title="{{ $environment->name === 'development' && $site->environments->count() > 1 ? 'Remove other environments first.' : 'Deletion is not available for this environment yet.' }}" aria-label="{{ $deleteLabel }}: {{ ucfirst($environment->name) }}"><svg class="site-action-icon" aria-hidden="true"><use href="#icon-delete"></use></svg></button>
+                    @elseif ($localSite && $environment->name === 'development')
+                        <a class="icon-action danger" href="{{ route('sites.delete', $site) }}" title="{{ $deleteLabel }}" aria-label="{{ $deleteLabel }}: {{ ucfirst($environment->name) }}" x-on:click="if (busy !== null) $event.preventDefault()" :aria-disabled="busy !== null"><svg class="site-action-icon" aria-hidden="true"><use href="#icon-delete"></use></svg></a>
+                    @else
+                        <button class="icon-action danger" type="button" x-cloak x-on:click="$refs.confirmDelete.showModal()" :disabled="busy !== null" title="{{ $deleteLabel }}" aria-label="{{ $deleteLabel }}: {{ ucfirst($environment->name) }}">
+                            <svg class="site-action-icon" aria-hidden="true" x-show="busy !== 'delete'"><use href="#icon-delete"></use></svg>
+                            <span class="site-action-spinner" role="status" x-cloak x-show="busy === 'delete'"><span class="sr-only">{{ $environment->name === 'development' ? 'Deleting site…' : 'Deleting environment…' }}</span></span>
+                        </button>
                     @endif
                 @endif
             </div>
@@ -185,17 +199,13 @@
                 </form>
             </details>
         @endif
-        @if ($idle && ! $syncActive && in_array($environment->status, ['ready', 'failed', 'stopped', 'removed', 'purge_failed'], true) && ($environment->name !== 'development' || $site->environments->count() === 1))
-            @if ($localSite && $environment->name === 'development')
-                <a class="button button-danger" href="{{ route('sites.delete', $site) }}">Permanently delete site</a>
-            @else
-                <button type="button" class="button button-danger" x-cloak x-on:click="$refs.confirmDelete.showModal()" :disabled="busy !== null">Remove environment</button>
-                <dialog class="policy-dialog confirmation-dialog" x-ref="confirmDelete" aria-labelledby="delete-heading-{{ $environment->id }}" x-on:keydown.escape.capture.stop.prevent="if (busy === null) $refs.confirmDelete.close()">
-                    <div class="policy-dialog-header">
-                        <h3 id="delete-heading-{{ $environment->id }}">{{ $environment->name === 'development' ? 'Delete site?' : 'Delete environment?' }}</h3>
-                        <button type="button" class="policy-close" aria-label="Close" x-on:click="$refs.confirmDelete.close()" :disabled="busy !== null">×</button>
-                    </div>
-                    @if ($environment->name !== 'development')
+        @if ($canDeleteEnvironment && ! ($localSite && $environment->name === 'development'))
+            <dialog class="policy-dialog confirmation-dialog" x-ref="confirmDelete" aria-labelledby="delete-heading-{{ $environment->id }}" x-on:keydown.escape.capture.stop.prevent="if (busy === null) $refs.confirmDelete.close()">
+                <div class="policy-dialog-header">
+                    <h3 id="delete-heading-{{ $environment->id }}">{{ $environment->name === 'development' ? 'Delete site?' : 'Delete environment?' }}</h3>
+                    <button type="button" class="policy-close" aria-label="Close" x-on:click="$refs.confirmDelete.close()" :disabled="busy !== null">×</button>
+                </div>
+                @if ($environment->name !== 'development')
                     <form method="post" action="{{ route($routePrefix.'.destroy', $parameters) }}" x-on:submit="if (busy !== null) $event.preventDefault(); else busy = 'delete'">
                         @csrf @method('DELETE')
                         <p>This irreversibly deletes this environment's files and database, not the other environments or site record. Back up any data first. @if ($userRecord)Contact your portal administrator if managed routing needs to be removed.@else Remove managed DNS first.@endif</p>
@@ -206,20 +216,19 @@
                             <button class="button button-danger" :disabled="busy !== null" x-text="busy === 'delete' ? 'Deleting…' : 'Delete environment'">Delete environment</button>
                         </div>
                     </form>
-                    @else
-                        <form method="post" action="{{ route($userRecord ? 'user.organizations.sites.destroy' : 'organizations.sites.destroy', $routeParameters) }}" x-on:submit="if (busy !== null) $event.preventDefault(); else busy = 'delete'">
-                            @csrf @method('DELETE')
-                            <p>This deletes the final environment and its site record. Back up files and databases first. @if ($userRecord)Contact your portal administrator if managed routing needs to be removed.@else Remove managed routing first.@endif</p>
-                            <label>Type {{ $site->slug }} to confirm<input name="confirmation" required></label>
-                            <div class="policy-dialog-actions">
-                                <button type="button" class="button-secondary" x-on:click="$refs.confirmDelete.close()" :disabled="busy !== null">Cancel</button>
-                                <span class="site-action-spinner" role="status" x-cloak x-show="busy === 'delete'"><span class="sr-only">Deleting site…</span></span>
-                                <button class="button button-danger" :disabled="busy !== null" x-text="busy === 'delete' ? 'Deleting…' : 'Permanently delete site'">Permanently delete site</button>
-                            </div>
-                        </form>
-                    @endif
-                </dialog>
-            @endif
+                @else
+                    <form method="post" action="{{ route($userRecord ? 'user.organizations.sites.destroy' : 'organizations.sites.destroy', $routeParameters) }}" x-on:submit="if (busy !== null) $event.preventDefault(); else busy = 'delete'">
+                        @csrf @method('DELETE')
+                        <p>This deletes the final environment and its site record. Back up files and databases first. @if ($userRecord)Contact your portal administrator if managed routing needs to be removed.@else Remove managed routing first.@endif</p>
+                        <label>Type {{ $site->slug }} to confirm<input name="confirmation" required></label>
+                        <div class="policy-dialog-actions">
+                            <button type="button" class="button-secondary" x-on:click="$refs.confirmDelete.close()" :disabled="busy !== null">Cancel</button>
+                            <span class="site-action-spinner" role="status" x-cloak x-show="busy === 'delete'"><span class="sr-only">Deleting site…</span></span>
+                            <button class="button button-danger" :disabled="busy !== null" x-text="busy === 'delete' ? 'Deleting…' : 'Permanently delete site'">Permanently delete site</button>
+                        </div>
+                    </form>
+                @endif
+            </dialog>
         @endif
     @endif
 </section>

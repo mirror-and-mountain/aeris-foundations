@@ -261,6 +261,137 @@ class SiteEnvironmentsTest extends TestCase
         Http::assertSent(fn ($request) => ! isset($request['public_url']) && $request['managed_ingress'] === false);
     }
 
+    public function test_environment_creation_shows_a_localhost_label_without_automatic_domains(): void
+    {
+        [$site, $user] = $this->organizationSite();
+        $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
+        $this->get("/user/organizations/{$site->organization_id}/sites/{$site->id}/environments/create")->assertOk()
+            ->assertSee('http://localhost (port assigned when created)')
+            ->assertDontSee('name="public_url"', false)->assertDontSee('https://user.example');
+        Http::assertNothingSent();
+    }
+
+    public function test_environment_creation_shows_vanity_as_a_label_when_no_custom_domain_is_available(): void
+    {
+        $site = $this->site();
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true,
+            'settings' => ['automatic_domains' => true, 'base_domain' => 'vanity.example']]);
+        $path = "/management/sites/{$site->id}/environments/create";
+        $this->get($path)->assertOk()->assertSee('https://stage-example.vanity.example</span>', false)
+            ->assertDontSee('name="public_url"', false);
+        $this->stage($site);
+        $this->get($path)->assertOk()->assertSee('https://example.vanity.example</span>', false)
+            ->assertDontSee('name="public_url"', false);
+        Http::assertNothingSent();
+    }
+
+    public function test_environment_address_dropdown_only_offers_unused_verified_organization_domains(): void
+    {
+        [$site, $user, $available] = $this->organizationSite();
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true,
+            'settings' => ['automatic_domains' => true, 'base_domain' => 'vanity.example']]);
+        foreach (['unverified', 'changed', 'claimed', 'reserved', 'assigned', 'pending'] as $name) {
+            $domain = $site->organization->domains()->create(['hostname' => $name.'.example', 'verification_token' => str_repeat('v', 64)]);
+            if ($name !== 'unverified') {
+                $domain->forceFill(['verified_at' => now(), 'verified_hostname' => $name === 'changed' ? 'old.example' : $domain->hostname])->saveOrFail();
+            }
+            if ($name === 'claimed') {
+                SiteAddressClaim::create(['hostname' => $domain->hostname, 'site_environment_id' => $site->developmentEnvironment->id]);
+            } elseif ($name === 'reserved') {
+                $domain->cloudflareHostname()->create(['zone_id' => str_repeat('b', 32), 'request_key' => '11111111-1111-4111-8111-111111111111', 'state' => 'creating']);
+            } elseif ($name === 'assigned' || $name === 'pending') {
+                $other = $site->organization->sites()->create(['slug' => $name, 'title' => $name]);
+                $other->environments()->create(['name' => 'development', 'worker_site_slug' => $name, 'status' => 'provisioning',
+                    $name === 'assigned' ? 'url' : 'pending_url' => 'https://'.$domain->hostname]);
+            }
+        }
+        $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
+        $domain = $other->domains()->create(['hostname' => 'foreign.example', 'verification_token' => str_repeat('v', 64)]);
+        $domain->forceFill(['verified_at' => now(), 'verified_hostname' => $domain->hostname])->saveOrFail();
+        $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
+        $page = $this->get("/user/organizations/{$site->organization_id}/sites/{$site->id}/environments/create")->assertOk()
+            ->assertSee('select name="public_url"', false)->assertDontSee('input name="public_url"', false)
+            ->assertSee('value="https://'.$available->hostname.'"', false)
+            ->assertSee('https://stage-example.vanity.example</option>', false);
+        foreach (['unverified', 'changed', 'claimed', 'reserved', 'assigned', 'pending', 'foreign'] as $name) {
+            $page->assertDontSee('https://'.$name.'.example');
+        }
+        Http::assertNothingSent();
+    }
+
+    public function test_environment_creation_rejects_forged_custom_addresses_before_provisioning(): void
+    {
+        [$site, $user] = $this->organizationSite();
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true,
+            'settings' => ['automatic_domains' => true, 'base_domain' => 'vanity.example']]);
+        $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
+        $path = "/user/organizations/{$site->organization_id}/sites/{$site->id}/environments";
+        foreach (['https://unverified.example', 'https://user.example/path', 'https://elsewhere.example'] as $url) {
+            $this->post($path, ['name' => 'staging', 'public_url' => $url,
+                'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
+                'password' => 'example-password', 'password_confirmation' => 'example-password'])
+                ->assertSessionHasErrors('public_url');
+        }
+        $this->assertDatabaseCount('site_environments', 1);
+        Http::assertNothingSent();
+    }
+
+    public function test_environment_creation_uses_the_selected_verified_custom_address(): void
+    {
+        [$site, $user, $domain] = $this->organizationSite();
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true,
+            'settings' => ['automatic_domains' => true, 'base_domain' => 'vanity.example']]);
+        $this->dns($domain);
+        Http::fake(['worker.example/v1/sites' => fn ($request) => Http::response([
+            'slug' => $request['slug'], 'title' => 'Example', 'port' => 45679,
+            'url' => $request['public_url'], 'status' => 'provisioning',
+        ], 202)]);
+        $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
+        $this->post("/user/organizations/{$site->organization_id}/sites/{$site->id}/environments", [
+            'name' => 'staging', 'public_url' => 'https://'.$domain->hostname,
+            'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
+            'password' => 'example-password', 'password_confirmation' => 'example-password',
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $child = $site->environments()->where('name', 'staging')->firstOrFail();
+        $this->assertSame('https://'.$domain->hostname, $child->url);
+        $this->assertDatabaseHas('site_address_claims', ['hostname' => $domain->hostname, 'site_environment_id' => $child->id]);
+        Http::assertSent(fn ($request) => $request['public_url'] === 'https://'.$domain->hostname && $request['managed_ingress'] === false);
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), 'api.cloudflare.com'));
+    }
+
+    public function test_environment_creation_defaults_to_the_selected_environments_vanity_address(): void
+    {
+        $site = $this->site();
+        $workerId = $site->developmentEnvironment->worker_connection_id;
+        $routing = Mockery::mock(CloudflareRouting::class);
+        $routing->shouldReceive('siteUrl')->with('example', 'staging', $workerId)->andReturn('https://stage-example.vanity.example');
+        $routing->shouldReceive('siteUrl')->with('example', 'production', $workerId)->andReturn('https://example.vanity.example');
+        $routing->shouldReceive('ensureWorkerTunnel')->once()->with($workerId);
+        $routing->shouldReceive('publishSite')->once()->withArgs(fn ($environment) => $environment->name === 'production'
+            && $environment->url === 'https://example.vanity.example' && $environment->worker_claim_confirmed);
+        $this->app->instance(CloudflareRouting::class, $routing);
+        Http::fake(['127.0.0.1:8081/v1/sites' => fn ($request) => Http::response([
+            'slug' => $request['slug'], 'title' => 'Example', 'port' => 45679,
+            'url' => $request['public_url'], 'status' => 'provisioning',
+        ], 202)]);
+        $this->post("/management/sites/{$site->id}/environments", [
+            'name' => 'production', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
+            'password' => 'example-password', 'password_confirmation' => 'example-password',
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        Http::assertSent(fn ($request) => $request['public_url'] === 'https://example.vanity.example' && $request['managed_ingress'] === true);
+    }
+
+    public function test_invalid_vanity_configuration_disables_creation_instead_of_showing_localhost(): void
+    {
+        $site = $this->site();
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true,
+            'settings' => ['automatic_domains' => true, 'base_domain' => 'invalid_domain']]);
+        $this->get("/management/sites/{$site->id}/environments/create")->assertOk()
+            ->assertSee('Site address: unavailable')->assertSee('<fieldset disabled>', false)
+            ->assertDontSee('Start development')->assertDontSee('http://localhost (port assigned when created)</span>', false);
+        Http::assertNothingSent();
+    }
+
     public function test_environment_removal_controls_only_offer_confirmed_permanent_deletion(): void
     {
         [$site, $user] = $this->organizationSite();
@@ -280,6 +411,23 @@ class SiteEnvironmentsTest extends TestCase
             ->assertSee('Type example-stage to confirm')->assertSee('Delete environment')
             ->assertSee('not the other environments or site record')->assertDontSee('Remove containers (keep data)');
         $this->assertSame(1, substr_count($response->getContent(), 'x-ref="confirmDelete"'));
+        $document = new \DOMDocument;
+        $previous = libxml_use_internal_errors(true);
+        try {
+            $this->assertTrue($document->loadHTML($response->getContent()));
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+        $xpath = new \DOMXPath($document);
+        $rootDelete = $xpath->query("//section[@id='environment-{$site->developmentEnvironment->id}']//div[contains(@class, 'environment-actions')]/button[@aria-label='Delete site: Development']");
+        $childDelete = $xpath->query("//div[contains(@class, 'environment-actions')]/button[@aria-label='Delete environment: Staging']");
+        $this->assertCount(1, $rootDelete);
+        $this->assertCount(1, $childDelete);
+        $this->assertTrue($rootDelete->item(0)->hasAttribute('disabled'));
+        $this->assertSame('Remove other environments first.', $rootDelete->item(0)->getAttribute('title'));
+        $this->assertFalse($childDelete->item(0)->hasAttribute('disabled'));
+        $response->assertDontSee('>Remove environment</button>', false);
 
         $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()])
             ->get("/user/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()

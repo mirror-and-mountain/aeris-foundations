@@ -49,8 +49,10 @@ to their portal administrator. Site pages
 show dismissible error notices; organization users see plain-language messages,
 while portal operators retain diagnostic details. Queue retry failures are shown
 immediately, and progress indicators resume when monitoring succeeds.
-Environment deletion uses a confirmation modal with a busy indicator and
-duplicate-submit protection. Confirmed deletion returns to the site page,
+Red delete icons in the environment action bars open deletion confirmation.
+Development's icon is disabled until its other environments are removed.
+Deletion has a busy indicator and duplicate-submit protection. Confirmed
+environment deletion returns to the site page,
 including when updating the remaining environment settings needs attention.
 
 Register at least one worker in the portal before provisioning sites. Organization
@@ -81,6 +83,15 @@ then use the environment's **Change site address** action. Organization domains
 must first pass the portal's DNS ownership challenge. The operator is responsible
 for securing the origin, preserving the public hostname and confirming routing
 before switching WordPress; Aeris does not configure external providers.
+
+New staging and production environments show their generated vanity address
+when automatic domains are enabled, or a localhost label otherwise (the worker
+assigns the port during creation). The address is read-only unless vanity
+domains and unused, verified organization domains are both available; then a
+dropdown offers those choices. Custom addresses still require separate DNS
+and routing setup. Submitted custom addresses are checked against the current
+choices and their DNS ownership challenge before provisioning.
+
 When automatic Cloudflare domains are enabled, the address selector instead
 offers the environment's configured vanity route and prepared custom domains.
 Confirm DNS, certificate validation and public routing before changing WordPress.
