@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use MM\Aeris\Models\SiteBackup;
 use MM\Aeris\Enums\OrganizationRole;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Models\Organization;
@@ -104,6 +105,9 @@ class OrganizationLifecycle
                 }
                 if ($organization->sites()->exists() || $organization->domains()->exists() || $organization->workerAssignments()->exists()) {
                     throw ValidationException::withMessages(['organization' => 'Remove or transfer all site, domain and worker assignment records before deleting this organization.']);
+                }
+                if (SiteBackup::where('organization_id', $organization->id)->exists()) {
+                    throw ValidationException::withMessages(['organization' => 'Delete retained site backups before deleting this organization.']);
                 }
                 if ($organization->onboardingRequests()->where('state', 'pending')->exists()) {
                     throw ValidationException::withMessages(['organization' => 'Review the unresolved onboarding delivery before deleting this organization.']);

@@ -114,6 +114,42 @@ class PortalSettingsTest extends TestCase
         $this->get('/branding/logo')->assertNotFound();
     }
 
+    public function test_optional_support_contacts_can_be_saved_independently_and_cleared(): void
+    {
+        foreach ([
+            ['support_email' => 'help@example.test', 'support_url' => ''],
+            ['support_email' => '', 'support_url' => 'https://support.example.test/help'],
+            ['support_email' => 'help@example.test', 'support_url' => 'https://support.example.test/help'],
+            ['support_email' => '', 'support_url' => ''],
+        ] as $contacts) {
+            $this->put('/management/settings', $contacts + ['portal_name' => 'Example', 'palette' => 'forest'])
+                ->assertRedirect('/management/settings')->assertSessionHasNoErrors();
+            $settings = PortalSetting::current();
+            $this->assertSame($contacts['support_email'] ?: null, $settings->support_email);
+            $this->assertSame($contacts['support_url'] ?: null, $settings->support_url);
+        }
+    }
+
+    public function test_invalid_support_email_and_non_web_support_links_are_rejected_without_changing_settings(): void
+    {
+        PortalSetting::create(['id' => 1, 'portal_name' => 'Example', 'palette' => 'forest', 'support_email' => 'help@example.test']);
+        foreach (['javascript:alert(1)', 'data:text/html,help', 'ftp://example.test/help', 'not a link'] as $url) {
+            $this->put('/management/settings', [
+                'portal_name' => 'Example', 'palette' => 'forest', 'support_email' => 'not an email', 'support_url' => $url,
+            ])->assertSessionHasErrors(['support_email', 'support_url']);
+            $this->assertSame('help@example.test', PortalSetting::current()->support_email);
+            $this->assertNull(PortalSetting::current()->support_url);
+        }
+    }
+
+    public function test_legacy_branding_updates_do_not_clear_support_contacts(): void
+    {
+        PortalSetting::create(['id' => 1, 'portal_name' => 'Example', 'palette' => 'forest',
+            'support_email' => 'help@example.test', 'support_url' => 'https://support.example.test']);
+        $this->put('/management/settings', ['portal_name' => 'New name', 'palette' => 'ocean'])->assertSessionHasNoErrors();
+        $this->get('/management/settings')->assertOk()->assertSee('help@example.test')->assertSee('https://support.example.test');
+    }
+
     public function test_invalid_branding_and_unsafe_logo_are_rejected(): void
     {
         $this->put('/management/settings', [

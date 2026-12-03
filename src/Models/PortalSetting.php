@@ -13,7 +13,7 @@ class PortalSetting extends Model
         'slate' => 'Slate',
     ];
 
-    protected $fillable = ['portal_name', 'palette', 'logo_path', 'organizations_enabled', 'users_enabled', 'local_site_creation_enabled', 'base_domain'];
+    protected $fillable = ['portal_name', 'palette', 'logo_path', 'support_email', 'support_url', 'organizations_enabled', 'users_enabled', 'local_site_creation_enabled', 'base_domain'];
 
     /**
      * Cast feature settings to their native types.

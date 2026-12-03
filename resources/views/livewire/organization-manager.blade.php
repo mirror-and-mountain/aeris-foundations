@@ -28,7 +28,7 @@
         <tbody>
     @forelse ($organizations as $organization)
         <tr wire:key="organization-{{ $organization->id }}">
-            <td>{{ $organization->name }}</td><td>{{ $organization->slug }}</td><td>{{ $organization->sites_count }}</td>
+            <td><a href="{{ route('organizations.show', $organization) }}">{{ $organization->name }}</a></td><td>{{ $organization->slug }}</td><td>{{ $organization->sites_count }}</td>
             <td><a href="{{ route('organizations.show', $organization) }}">Manage organization</a></td>
         </tr>
     @empty

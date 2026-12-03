@@ -557,6 +557,194 @@ class AerisWorker
     }
 
     /**
+     * Start or inspect an idempotent worker backup.
+     *
+     * @param  string  $slug  Confirmed worker site identifier.
+     * @param  string  $id  Backup operation UUID.
+     * @param  bool  $start  Whether to submit the operation.
+     * @param  bool  $keepStopped  Keep migration sources paused after their snapshot.
+     * @return array<string, mixed> Validated worker status.
+     */
+    public function backupStatus(string $slug, string $id, bool $start = false, bool $keepStopped = false): array
+    {
+        $this->validateBackupIdentity($slug, $id);
+        $data = $this->request($start ? 'POST' : 'GET', '/v1/sites/'.$slug.'/backups'.($start ? '' : '/'.$id),
+            $start ? ['operation_id' => $id, 'keep_stopped' => $keepStopped] : [], 15)->json();
+        if (! is_array($data) || ($data['operation_id'] ?? null) !== $id || ($data['site_slug'] ?? null) !== $slug
+            || ! in_array($data['state'] ?? null, ['queued', 'running', 'succeeded', 'failed', 'deleted'], true)
+            || ! is_string($data['phase'] ?? null) || ! is_int($data['size'] ?? null)
+            || $data['size'] < 0 || ! array_key_exists('error', $data)
+            || ($data['error'] !== null && ! is_string($data['error']))
+            || ($data['state'] === 'succeeded' && ($data['size'] < 1 || ! is_string($data['sha256'] ?? null)
+                || ! preg_match('/\A[a-f0-9]{64}\z/', $data['sha256'])))) {
+            throw new RuntimeException('The worker returned invalid backup status.');
+        }
+
+        return $data;
+    }
+
+    /**
+     * Upload verified archive bytes to private worker staging.
+     *
+     * @param  string  $id  Restore operation UUID.
+     * @param  resource  $source  Private archive stream.
+     * @param  int  $size  Verified byte count.
+     * @param  string  $sha256  Verified digest.
+     * @return void
+     */
+    public function uploadRestore(string $id, $source, int $size, string $sha256): void
+    {
+        $this->validateBackupIdentity('restore', $id);
+        if (! is_resource($source) || $size < 1 || ! preg_match('/\A[a-f0-9]{64}\z/', $sha256)) {
+            throw new RuntimeException('Invalid restore archive.');
+        }
+        $data = $this->request('PUT', '/v1/restores/'.$id.'/bundle', timeout: 900, requestOptions: [
+            'body' => $source, 'headers' => ['Content-Type' => 'application/gzip', 'Content-Length' => (string) $size,
+                'X-Backup-Size' => (string) $size, 'X-Backup-SHA256' => $sha256],
+        ])->json();
+        if (! is_array($data) || ($data['operation_id'] ?? null) !== $id
+            || ($data['size'] ?? null) !== $size || ($data['sha256'] ?? null) !== $sha256) {
+            throw new RuntimeException('The worker did not confirm the uploaded backup.');
+        }
+    }
+
+    /**
+     * Start or poll one idempotent restoration without replaying a completed import.
+     *
+     * @param  string  $slug  Destination worker identity.
+     * @param  string  $id  Restore operation UUID.
+     * @param  int  $size  Verified archive size.
+     * @param  string  $sha256  Verified archive digest.
+     * @param  array<string, mixed>|null  $create  New destination infrastructure, never source credentials.
+     * @return array<string, mixed> Validated worker progress.
+     */
+    public function restoreStatus(string $slug, string $id, int $size, string $sha256, ?array $create = null): array
+    {
+        $this->validateBackupIdentity($slug, $id);
+        $payload = ['operation_id' => $id, 'size' => $size, 'sha256' => $sha256];
+        if ($create !== null) {
+            $payload['create'] = $create;
+        }
+        $data = $this->request('POST', '/v1/sites/'.$slug.'/restores', $payload, 15)->json();
+
+        return $this->restoreResult($slug, $id, $data);
+    }
+
+    /**
+     * Inspect an operation without starting or repeating a restore.
+     *
+     * @param  string  $slug  Destination worker identity.
+     * @param  string  $id  Original operation UUID.
+     * @return array<string, mixed>|null Settled or active status, or confirmed absence.
+     */
+    public function inspectRestore(string $slug, string $id): ?array
+    {
+        $this->validateBackupIdentity($slug, $id);
+        try {
+            $data = $this->request('GET', '/v1/sites/'.$slug.'/restores/'.$id, timeout: 15)->json();
+        } catch (RuntimeException $exception) {
+            if ($exception->getCode() !== 404) {
+                throw $exception;
+            }
+
+            return null;
+        }
+
+        return $this->restoreResult($slug, $id, $data);
+    }
+
+    /**
+     * Validate restore progress consistently for mutation and inspection responses.
+     *
+     * @param  string  $slug  Expected destination identity.
+     * @param  string  $id  Expected operation UUID.
+     * @param  mixed  $data  Worker response.
+     * @return array<string, mixed> Validated progress.
+     */
+    private function restoreResult(string $slug, string $id, mixed $data): array
+    {
+        if (! is_array($data) || ($data['operation_id'] ?? null) !== $id || ($data['site_slug'] ?? null) !== $slug
+            || ! in_array($data['state'] ?? null, ['queued', 'running', 'succeeded', 'failed'], true)
+            || ! is_string($data['phase'] ?? null) || ! array_key_exists('error', $data)
+            || ($data['error'] !== null && ! is_string($data['error']))) {
+            throw new RuntimeException('The worker returned invalid restoration status.');
+        }
+
+        return $data;
+    }
+
+    /**
+     * Remove only a settled worker-side restore upload.
+     *
+     * @param  string  $id  Restore operation UUID.
+     * @return void
+     */
+    public function deleteRestoreUpload(string $id): void
+    {
+        $this->validateBackupIdentity('restore', $id);
+        $this->request('DELETE', '/v1/restores/'.$id.'/bundle');
+    }
+
+    /**
+     * Reject older destinations before taking safety backups or pausing migration sources.
+     *
+     * @param  bool  $pausedBackups  Require support for migration snapshots that stay paused.
+     * @return void
+     */
+    public function checkRecoverySupport(bool $pausedBackups = false): void
+    {
+        $data = $this->request('GET', '/v1/worker', timeout: 5)->json();
+        if (! is_array($data) || ($data['service'] ?? null) !== 'aeris-worker' || ($data['api_version'] ?? null) !== '1'
+            || ($data[$pausedBackups ? 'backup_keep_stopped_supported' : 'restores_supported'] ?? null) !== true) {
+            throw new RuntimeException('Update the worker before restoring or moving this site.');
+        }
+    }
+
+    /**
+     * Stream a completed bundle to a private file without loading it into memory.
+     *
+     * @param  string  $slug  Confirmed worker site identifier.
+     * @param  string  $id  Backup operation UUID.
+     * @param  resource  $destination  Writable private stream.
+     * @return void
+     */
+    public function downloadBackup(string $slug, string $id, $destination): void
+    {
+        $this->validateBackupIdentity($slug, $id);
+        if (! is_resource($destination)) {
+            throw new RuntimeException('A writable backup destination is required.');
+        }
+        $this->request('GET', '/v1/sites/'.$slug.'/backups/'.$id.'/bundle', timeout: 900, requestOptions: ['sink' => $destination]);
+    }
+
+    /**
+     * Delete a transferred worker-side temporary backup.
+     *
+     * @param  string  $slug  Confirmed worker site identifier.
+     * @param  string  $id  Backup operation UUID.
+     * @return void
+     */
+    public function deleteWorkerBackup(string $slug, string $id): void
+    {
+        $this->validateBackupIdentity($slug, $id);
+        $this->request('DELETE', '/v1/sites/'.$slug.'/backups/'.$id);
+    }
+
+    /**
+     * Validate worker path components before sending backup requests.
+     *
+     * @param  string  $slug  Worker site identifier.
+     * @param  string  $id  Backup operation UUID.
+     * @return void
+     */
+    private function validateBackupIdentity(string $slug, string $id): void
+    {
+        if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug) || ! Str::isUuid($id) || strtolower($id) !== $id) {
+            throw new RuntimeException('Invalid backup identity.');
+        }
+    }
+
+    /**
      * Send an authenticated request to the configured worker.
      *
      * @param  array<string, mixed>  $data
@@ -564,9 +752,10 @@ class AerisWorker
      * @param  string  $path
      * @param  int  $timeout
      * @param  bool  $allowWordPressUserErrors  Return administrator validation and duplicate-account responses.
+     * @param  array<string, mixed>  $requestOptions  Additional HTTP client options.
      * @return Response
      */
-    private function request(string $method, string $path, #[\SensitiveParameter] array $data = [], int $timeout = 10, bool $allowWordPressUserErrors = false): Response
+    private function request(string $method, string $path, #[\SensitiveParameter] array $data = [], int $timeout = 10, bool $allowWordPressUserErrors = false, array $requestOptions = []): Response
     {
         $url = $this->url;
         $token = $this->token;
@@ -588,7 +777,10 @@ class AerisWorker
                     $options[$option] = $files->write($setting.'.pem', $this->tlsIdentity[$setting]);
                 }
             }
-            $request = Http::acceptJson()->withToken($token)->withOptions($options)->timeout($timeout)->withoutRedirecting();
+            $request = Http::acceptJson()->withToken($token)->withOptions(array_merge($options, $requestOptions))->timeout($timeout)->withoutRedirecting();
+            if (isset($requestOptions['body'])) {
+                $request->withBody($requestOptions['body'], 'application/gzip');
+            }
             $response = match ($method) {
                 'GET' => $request->get(rtrim($url, '/').$path),
                 'POST' => $request->post(rtrim($url, '/').$path, $data),

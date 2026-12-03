@@ -5,12 +5,14 @@ namespace Tests\Feature;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Storage;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Mail\OrganizationInvitationMail;
 use MM\Aeris\Models\CloudflareDeployment;
 use MM\Aeris\Models\Organization;
 use MM\Aeris\Models\PortalSetting;
 use MM\Aeris\Models\PortalUser;
+use MM\Aeris\Models\SiteBackup;
 use MM\Aeris\Models\SiteSshCredential;
 use MM\Aeris\Models\User;
 use MM\Aeris\Models\WorkerConnection;
@@ -36,6 +38,114 @@ class PortalUserAccessTest extends TestCase
             'aeris.users_enabled' => true,
             'aeris.management_require_mfa' => false,
         ]);
+    }
+
+    public function test_backup_inventory_retains_source_details_and_scopes_portal_access(): void
+    {
+        $assigned = Organization::create(['name' => 'Assigned organization', 'slug' => 'assigned']);
+        $other = Organization::create(['name' => 'Other organization', 'slug' => 'other']);
+        foreach ([
+            [$assigned->id, 'retained-site', 'production'],
+            [$other->id, 'other-site', 'staging'],
+            [null, 'local-site', 'development'],
+        ] as [$organizationId, $slug, $environment]) {
+            SiteBackup::create([
+                'organization_id' => $organizationId, 'site_slug' => $slug, 'worker_site_slug' => $slug,
+                'environment' => $environment, 'state' => 'ready', 'size' => 1234,
+            ]);
+        }
+        SiteBackup::create(['organization_id' => $assigned->id, 'site_slug' => 'running-site',
+            'worker_site_slug' => 'running-site', 'environment' => 'production', 'state' => 'running', 'phase' => 'packaging']);
+        $this->get('/management/backups')->assertRedirect();
+        $operator = $this->signInManager();
+        $this->get('/management/backups')->assertOk()->assertSee('retained-site')->assertSee('Production')
+            ->assertSee('Assigned organization')->assertSee('Site removed')->assertSee('Environment removed')
+            ->assertSee('1,234 bytes')->assertSee('other-site')->assertSee('local-site')->assertSee('Packaging')
+            ->assertSee('Backup in progress')->assertSee('x-ref="confirmDeletion"', false)
+            ->assertDontSee('<summary>Delete</summary>', false);
+
+        $operator->update(['role' => PortalRole::OrganizationManager]);
+        $operator->organizationAssignments()->create(['organization_id' => $assigned->id]);
+        $this->get('/management/backups')->assertOk()->assertSee('retained-site')
+            ->assertDontSee('other-site')->assertDontSee('local-site');
+
+        $operator->update(['role' => PortalRole::ViewOnly]);
+        $this->get('/management/backups')->assertOk()->assertSee('retained-site')->assertSee('other-site')
+            ->assertDontSee('local-site')->assertDontSee('x-ref="confirmDeletion"', false);
+    }
+
+    public function test_backup_deletion_requires_management_access_and_confirmation(): void
+    {
+        Storage::fake('local');
+        $assigned = Organization::create(['name' => 'Assigned', 'slug' => 'assigned']);
+        $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
+        $backup = SiteBackup::create(['organization_id' => $assigned->id, 'site_slug' => 'old-site',
+            'worker_site_slug' => 'old-site', 'environment' => 'production', 'state' => 'ready']);
+        $otherBackup = SiteBackup::create(['organization_id' => $other->id, 'site_slug' => 'other-site',
+            'worker_site_slug' => 'other-site', 'environment' => 'staging', 'state' => 'ready']);
+        Storage::disk('local')->put('site-backups/'.$backup->id.'.tar.gz', 'private');
+        $operator = $this->signInManager();
+        $operator->update(['role' => PortalRole::OrganizationManager]);
+        $operator->organizationAssignments()->create(['organization_id' => $assigned->id]);
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->delete("/management/backups/{$otherBackup->id}", ['confirmation' => 'delete'])->assertNotFound();
+        $this->delete("/management/backups/{$backup->id}", ['confirmation' => 'incorrect'])->assertSessionHasErrors('confirmation');
+        Storage::disk('local')->assertExists('site-backups/'.$backup->id.'.tar.gz');
+        $this->delete("/management/backups/{$backup->id}", ['confirmation' => 'delete'])->assertRedirect('/management/backups');
+        Storage::disk('local')->assertMissing('site-backups/'.$backup->id.'.tar.gz');
+        $this->assertDatabaseMissing('site_backups', ['id' => $backup->id]);
+        $operator->update(['role' => PortalRole::ViewOnly]);
+        $this->delete("/management/backups/{$otherBackup->id}", ['confirmation' => 'delete'])->assertForbidden();
+    }
+
+    public function test_backup_lookup_links_target_live_records_and_survive_source_deletion(): void
+    {
+        $this->signInManager();
+        $organization = Organization::create(['name' => 'Example organization', 'slug' => 'example']);
+        $site = $organization->sites()->create(['title' => 'Example', 'slug' => 'example']);
+        $environment = $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'example-production', 'status' => 'ready']);
+        SiteBackup::create(['organization_id' => $organization->id, 'site_id' => $site->id,
+            'site_environment_id' => $environment->id, 'site_slug' => $site->slug,
+            'worker_site_slug' => $environment->worker_site_slug, 'environment' => $environment->name, 'state' => 'ready']);
+        $siteUrl = route('organizations.sites.show', [$organization->id, $site->id]);
+        $organizationUrl = route('organizations.show', $organization);
+        $environmentUrl = $siteUrl.'#environment-'.$environment->id;
+        $this->get('/management/backups')->assertOk()->assertSee('href="'.$siteUrl.'"', false)
+            ->assertSee('href="'.$environmentUrl.'"', false)->assertSee('href="'.$organizationUrl.'"', false);
+        $environment->delete();
+        $this->get('/management/backups')->assertOk()->assertSee('href="'.$siteUrl.'"', false)
+            ->assertDontSee('href="'.$environmentUrl.'"', false)->assertSee('Environment removed');
+        $site->delete();
+        $this->get('/management/backups')->assertOk()->assertDontSee('href="'.$siteUrl.'"', false)
+            ->assertSee('href="'.$organizationUrl.'"', false)->assertSee('Site removed');
+        PortalSetting::create(['id' => 1, 'portal_name' => 'Aeris', 'palette' => 'forest', 'organizations_enabled' => false]);
+        $this->get('/management/backups')->assertOk()->assertDontSee('href="'.$organizationUrl.'"', false)
+            ->assertSee('Example organization');
+    }
+
+    public function test_global_backup_search_and_filters_stay_within_assigned_organizations(): void
+    {
+        $organization = Organization::create(['name' => 'Searchable organization', 'slug' => 'searchable']);
+        $other = Organization::create(['name' => 'Other organization', 'slug' => 'other']);
+        foreach ([
+            [$organization->id, 'match-site', 'production', 'ready'],
+            [$organization->id, 'match-staging', 'staging', 'ready'],
+            [$organization->id, 'match-failed', 'production', 'failed'],
+            [$other->id, 'match-hidden', 'production', 'ready'],
+        ] as [$organizationId, $slug, $environment, $state]) {
+            SiteBackup::create(['organization_id' => $organizationId, 'site_slug' => $slug,
+                'worker_site_slug' => $slug, 'environment' => $environment, 'state' => $state]);
+        }
+        $manager = $this->signInManager();
+        $manager->update(['role' => PortalRole::OrganizationManager]);
+        $manager->organizationAssignments()->create(['organization_id' => $organization->id]);
+        $this->get('/management/backups?q=match&environment=production&state=ready')->assertOk()
+            ->assertViewHas('backups', fn ($backups) => $backups->total() === 1)
+            ->assertSee('match-site')->assertDontSee('match-staging')->assertDontSee('match-failed')->assertDontSee('match-hidden')
+            ->assertSee('class="status status-ready">Complete</span>', false)->assertDontSee('>Ready</span>', false);
+        $this->get('/management/backups?q=Searchable')->assertOk()
+            ->assertViewHas('backups', fn ($backups) => $backups->total() === 3);
+        $this->get('/management/backups?environment=invalid')->assertSessionHasErrors('environment');
     }
 
     public function test_portal_user_directory_filters_by_search_and_role(): void

@@ -42,6 +42,17 @@ Set `AERIS_NAME` (default **Aeris**) and `APP_URL` in the host `.env`. Saved
 branding in portal settings overrides the initial name. See `config/aeris.php`
 and the starter's `.env.example` for feature flags.
 
+Optional **Portal support email** and **Portal support link** fields in Portal
+settings add contacts to user-facing operation errors. Supply either, both, or
+neither; support links must use HTTP or HTTPS. With neither, users are directed
+to their portal administrator. Site pages
+show dismissible error notices; organization users see plain-language messages,
+while portal operators retain diagnostic details. Queue retry failures are shown
+immediately, and progress indicators resume when monitoring succeeds.
+Environment deletion uses a confirmation modal with a busy indicator and
+duplicate-submit protection. Confirmed deletion returns to the site page,
+including when updating the remaining environment settings needs attention.
+
 Register at least one worker in the portal before provisioning sites. Organization
 sites also require a worker assignment. Existing sites without an assigned worker
 remain in the portal but cannot be operated until their placement is resolved.
@@ -217,6 +228,114 @@ Normal checks are due after 60 seconds; accepted/running/uncertain updates after
 the bounded batch. New workers are automatically eligible without manual checks.
 Checks confirm updates only when both running version and succeeded status
 match; a later idle response never clears an ambiguous outcome.
+
+### Site backup inventory
+
+The Backups page lists retained environment backups, including those whose source
+site or environment has been deleted. Super administrators see local and
+organization backups; organization managers see their assigned organizations;
+view-only portal users can inspect organization backup metadata but cannot delete
+backups. Deletion requires password confirmation and removes the private portal
+copy and any outstanding worker copy.
+
+Creating a backup temporarily stops the environment's WordPress, development and
+SSH services. Stop external writers separately; a transactional database dump
+cannot guarantee consistency for non-transactional tables changed externally.
+Bundles contain sensitive site configuration and database contents, and are kept
+in `storage/app/private/site-backups` with private file permissions. Monitor disk
+space: quotas and retention policies are not yet enforced.
+
+Backups use the default database or Redis queue. Its `retry_after` must exceed
+the 1050-second backup job timeout (1200 seconds is recommended), and a queue
+worker must run continuously. Backup jobs override the worker's default timeout.
+Portal and queue processes must share the private storage directory and an
+atomic cache-lock backend; use a shared backend when running multiple hosts.
+Failures or unconfirmed outcomes leave the environment fenced for inspection;
+an outstanding temporary worker copy must be cleaned up before deleting its
+inventory record. Scheduled backups and quotas are not implemented yet.
+
+Site records refresh backup progress every ten seconds while visible and remove
+the progress notice when finished, without discarding unsaved edits. In a
+devcontainer, backup files live in its storage volume, not the host checkout.
+Create backups using the environment action icon; creation and deletion use
+confirmation modals rather than inline dropdown forms.
+Backup table organization, site and environment names link to their records;
+deleted sources remain readable without broken links. Environment links open
+the matching section of the site record.
+
+Every site record includes a Backups card covering all of its environments,
+including removed environments. Organization owners/admins and authorized portal
+managers can delete settled backups using the confirmation modal; members and
+view-only users cannot. Global inventory search covers site/environment names
+and organizations, with environment and status filters applied before pagination.
+Site cards have the same search and filters across all backups belonging to that
+site. Progress refresh preserves filter selections and pauses during confirmation.
+
+### Restoration, cloning and whole-site moves
+
+Apply the recovery migration, deploy an updated worker, and restart any
+long-running portal queue workers before using these actions. Destinations must
+advertise `restores_supported`; migration sources must also advertise
+`backup_keep_stopped_supported`. The portal checks these capabilities before
+taking safety snapshots or pausing sources. Recovery jobs use the same private
+storage, shared atomic cache locks and database/Redis queue requirements as
+backups (`retry_after=1200`, job timeout 1050 seconds).
+
+The restore icon in a site's Backups card restores a completed backup into an
+**existing environment of that source site only**. Organization owners/admins
+and authorized portal managers can restore; members and view-only users cannot.
+All destination files and its database are replaced. A mandatory safety backup
+is saved first, and the destination address, credentials and worker placement
+are preserved. The source WordPress table prefix is retained and stored URLs are
+rewritten with serialization-aware WordPress tools. Source application keys are
+retained for encrypted application data; worker infrastructure and automation
+credentials are not copied from the source archive.
+
+The clone icon on an environment copies all files and its database into another
+environment of the **same site and worker**. Existing destinations are overwritten
+after a safety backup. An unused development, staging or production slot can be
+created; only one of each is allowed. Customer creation of a new slot follows the
+existing site-provisioning feature flag. Cloning does not apply selective sync
+policies; theme/plugin/database/table-selective sync is a separate workflow.
+
+**Move site** is portal-only and moves every environment together to a different
+worker. Organization sites can move only to a worker already assigned to their
+organization. All environments must initially be running and idle, and routing
+reservations must be settled; remove managed SSH routes first. Each migration
+snapshot keeps its source environment stopped, including SSH, so no site writes
+resume after the snapshot. All destinations are restored before switching any
+routing or atomically changing the portal's environment placements.
+
+Portal-owned vanity DNS and custom-hostname ingress are moved between managed
+Cloudflare tunnels in the same account and zone. Ownership markers and original
+DNS IDs are verified; unrelated routes are preserved. Interrupted cutovers can
+resume using the same ownership snapshots without adopting foreign DNS or
+repeating completed imports. Manually managed addresses require an explicit
+portal routing confirmation after the destination is ready. A restored
+environment's current custom address and its owned vanity ingress hostname are
+kept separately. Destination SSH starts disabled; old portal automation
+credentials are invalidated, and the sync policy must be reapplied.
+
+Original worker data remains stopped, not deleted, after a move; its snapshots
+stay in private portal storage. Retained local source copies are not re-imported
+into the portal inventory. Backups involved in unfinished recoveries cannot be
+deleted. The whole site is fenced while a recovery runs. Failures retain those
+fences, archives and safety snapshots for operator inspection rather than
+silently restarting partially restored sites. Uncertain monitoring can be resumed
+by a portal operator using the original operation IDs; a worker-reported failure
+requires inspecting and resolving the partial destination first.
+After stopping related jobs and confirming stable worker data, a portal operator
+can release a failed operation without replaying imports or deleting worker data.
+Failed migrations require the original managed DNS and ingress to be restored
+and verified before release; active worker restores cannot be released. This
+does not roll back overwritten content: use the retained safety backup after
+repairing the destination, or clean up a disposable failed destination explicitly.
+
+Progress appears on the site record and disappears after successful completion.
+Confirmation dialogs warn about overwrites and downtime. As with backups, stop
+external host/database writers separately; the portal cannot fence them.
+Backups whose source site has been deleted remain retained, but are not accepted
+as input to an unrelated site's restore or clone action.
 
 Default limits are ten dispatches per tick and twenty outstanding checks.
 Both **total default queue depth** (including reserved/unrelated jobs) and active

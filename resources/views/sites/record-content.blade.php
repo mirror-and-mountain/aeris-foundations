@@ -6,14 +6,19 @@
         ? config('aeris.user_site_provisioning_enabled') && in_array($organization->pivot->role, [\MM\Aeris\Enums\OrganizationRole::Owner, \MM\Aeris\Enums\OrganizationRole::Admin], true)
         : in_array(auth('management')->user()->role, [\MM\Aeris\Enums\PortalRole::SuperAdmin, \MM\Aeris\Enums\PortalRole::OrganizationManager], true));
     $syncActive = $syncRuns->contains(fn ($run) => in_array($run->state, ['queued', 'running', 'unknown'], true));
+    $recoveryActive = $siteRecoveries->contains(fn ($run) => in_array($run->state, ['queued', 'running', 'unknown', 'failed'], true));
+    $siteRoutePrefix = str_replace('.environments', '', $routePrefix);
+    $canRecover = $localSite || ($userRecord
+        ? in_array($organization->pivot->role, [\MM\Aeris\Enums\OrganizationRole::Owner, \MM\Aeris\Enums\OrganizationRole::Admin], true)
+        : in_array(auth('management')->user()->role, [\MM\Aeris\Enums\PortalRole::SuperAdmin, \MM\Aeris\Enums\PortalRole::OrganizationManager], true));
 @endphp
 <div data-environment-list x-data="{
-    timer: null, checking: false, dirty: false, changed: false, unavailable: false,
+    timer: null, checking: false, dirty: false, changed: false, unavailable: false, dismissedIssues: [],
     snapshot(root) {
         return JSON.stringify(Array.from(root.querySelectorAll('[data-environment-status]'), element => [element.id, element.dataset.environmentStatus]))
     },
     async check() {
-        if (document.hidden || this.checking || this.changed) return
+        if (document.hidden || this.checking || (this.changed && !this.$el.querySelector('[data-backup-active], [data-recovery-active]'))) return
         this.checking = true
         try {
             const response = await fetch(window.location.href, { headers: { 'Accept': 'text/html' }, cache: 'no-store' })
@@ -22,8 +27,18 @@
             const latest = page.querySelector('[data-environment-list]')
             if (!latest) throw new Error('Status page is unavailable')
             this.unavailable = false
+            const notices = this.$el.querySelector('[data-operation-notices]')
+            const updatedNotices = latest.querySelector('[data-operation-notices]')
+            if (notices &amp;&amp; updatedNotices) notices.replaceWith(document.importNode(updatedNotices, true))
+            for (const status of this.$el.querySelectorAll('[data-backup-status]')) {
+                const updated = latest.querySelector(`[data-backup-status='${status.dataset.backupStatus}']`)
+                if (updated) status.replaceWith(document.importNode(updated, true))
+            }
+            const recoveryStatus = this.$el.querySelector('[data-recovery-status]')
+            const updatedRecovery = latest.querySelector('[data-recovery-status]')
+            if (recoveryStatus &amp;&amp; updatedRecovery &amp;&amp; !recoveryStatus.querySelector('dialog[open]') &amp;&amp; !recoveryStatus.contains(document.activeElement)) recoveryStatus.replaceWith(document.importNode(updatedRecovery, true))
             if (this.snapshot(this.$el) !== this.snapshot(latest)) {
-                if (this.dirty || this.$el.querySelector('details[open]') || this.$el.contains(document.activeElement) && document.activeElement.matches('input, select, textarea, button')) {
+                if (this.dirty || this.$el.querySelector('details[open], dialog[open]') || this.$el.contains(document.activeElement) && document.activeElement.matches('input, select, textarea, button')) {
                     this.changed = true
                 } else {
                     window.location.reload()
@@ -36,20 +51,21 @@
             this.checking = false
         }
     },
-    init() { this.timer = setInterval(() => this.check(), 30000) },
+    init() { this.timer = setInterval(() => this.check(), 10000) },
     destroy() { clearInterval(this.timer) }
 }" x-on:input="dirty = true" x-on:change="dirty = true" x-on:submit="dirty = true">
 <nav aria-label="Breadcrumb"><a href="{{ $backUrl }}">{{ $localSite ? 'Sites' : $organization->name }}</a> / <span aria-current="page">{{ $site->title }}</span></nav>
 @if (! empty($notice)) <p class="notice" role="status">{{ $notice }}</p> @endif
-@if ($errors->any()) <div class="notice error" role="alert"><ul>@foreach ($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div> @endif
+@include('aeris::sites.operation-notices')
 <p class="notice" x-cloak x-show="changed" role="status">Environment status changed. <a href="{{ url()->current() }}">Reload this page</a> when you are ready; unsaved changes will be lost.</p>
 <p class="notice error" x-cloak x-show="unavailable" role="status">Automatic status refresh is unavailable. Reload the page to try again.</p>
 <div class="site-record-header">
     <div><h1>{{ $site->title }}</h1><p class="muted">Manage this site's environments. Actions apply only to the environment selected below.</p></div>
 </div>
+@include('aeris::sites.recovery-status')
 <div class="environments-heading">
     <h2>Environments</h2>
-    @if ($canManageSites && ! $syncActive && $site->environments->count() < 3)
+    @if ($canManageSites && ! $syncActive && ! $recoveryActive && $site->environments->count() < 3)
         <a class="button" href="{{ route($routePrefix.'.create', $routeParameters) }}">Create an environment</a>
     @endif
 </div>
@@ -59,6 +75,19 @@
 @empty
     <p>No environments yet.</p>
 @endforelse
+<section class="card" id="backups">
+    <h2>Backups</h2>
+    @include('aeris::backups.table', [
+        'backups' => $siteBackups, 'tableId' => 'site-'.$site->id, 'localFilters' => true, 'userArea' => $userRecord,
+        'canDeleteBackups' => ! $recoveryActive && ($localSite || ($userRecord
+            ? in_array($organization->pivot->role, [\MM\Aeris\Enums\OrganizationRole::Owner, \MM\Aeris\Enums\OrganizationRole::Admin], true)
+            : in_array(auth('management')->user()->role, [\MM\Aeris\Enums\PortalRole::SuperAdmin, \MM\Aeris\Enums\PortalRole::OrganizationManager], true))),
+        'deleteRoute' => str_replace('.environments', '', $routePrefix).'.backups.destroy',
+        'deleteParameters' => $routeParameters,
+        'restoreRoute' => $siteRoutePrefix.'.backups.restore',
+        'restoreEnvironments' => $site->environments->filter(fn ($target) => $target->status === 'ready' && $target->worker_claim_confirmed && ! $target->worker_action_pending && ! $target->worker_deletion_pending),
+    ])
+</section>
 @if (! $userRecord && $site->environments->isNotEmpty())
     <section class="card">
         <h2>Hosting details</h2>

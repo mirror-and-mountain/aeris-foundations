@@ -214,6 +214,7 @@ class CloudflareHostnameManager
             }
             if ($record->site_environment_id !== null) {
                 $environment = SiteEnvironment::lockForUpdate()->findOrFail($record->site_environment_id);
+                abort_if(str_starts_with($environment->worker_action_pending ?? '', 'recovery:'), 409, 'Wait for the site restore or move to finish.');
                 if ($environment->url === 'https://'.$domain->hostname || $environment->pending_url === 'https://'.$domain->hostname) {
                     throw ValidationException::withMessages(['domain' => 'Switch the environment to another address and resolve pending changes before deleting this hostname.']);
                 }

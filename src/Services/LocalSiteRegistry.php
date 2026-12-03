@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Models\Site;
 use MM\Aeris\Models\SiteEnvironment;
+use MM\Aeris\Models\SiteRecovery;
 use RuntimeException;
 
 class LocalSiteRegistry
@@ -20,6 +21,15 @@ class LocalSiteRegistry
      */
     public function sync(array $data, ?int $workerId = null, ?int $reservationId = null): void
     {
+        $retained = SiteRecovery::where('kind', 'migration')->where('state', 'ready')->where('destination_worker_id', '!=', $workerId)->get()
+            ->contains(fn ($recovery) => collect($recovery->environments)->contains(fn ($entry) => $entry['worker_id'] === $workerId && $entry['slug'] === $data['slug']));
+        if ($retained) {
+            if ($data['status'] !== 'stopped') {
+                throw new RuntimeException('A retained migration source is no longer stopped. Inspect it before refreshing the site inventory.');
+            }
+
+            return;
+        }
         DB::transaction(function () use ($data, $workerId, $reservationId): void {
             if (isset($data['source_site_slug'])) {
                 $environment = SiteEnvironment::where('worker_site_slug', $data['slug'])
@@ -94,6 +104,7 @@ class LocalSiteRegistry
             ->whereNotNull('worker_site_slug')
             ->where('worker_connection_id', $workerId)
             ->where('worker_claim_confirmed', true)
+            ->whereNull('worker_action_pending')->where('worker_deletion_pending', false)
             ->whereHas('site', fn ($query) => $query->whereNull('organization_id'))
             ->whereNotIn('worker_site_slug', $slugs)
             ->update([

@@ -5,6 +5,7 @@ use Illuminate\Support\Facades\Route;
 use Laravel\Fortify\Http\Controllers\AuthenticatedSessionController;
 use Laravel\Fortify\Http\Controllers\ConfirmablePasswordController;
 use Laravel\Fortify\Http\Controllers\TwoFactorAuthenticatedSessionController;
+use MM\Aeris\Http\Controllers\BackupController;
 use MM\Aeris\Http\Controllers\CloudflareHostnameController;
 use MM\Aeris\Http\Controllers\CloudflareRoutingController;
 use MM\Aeris\Http\Controllers\CloudflareStatusController;
@@ -21,6 +22,7 @@ use MM\Aeris\Http\Controllers\PortalSetupController;
 use MM\Aeris\Http\Controllers\PortalUserController;
 use MM\Aeris\Http\Controllers\SiteController;
 use MM\Aeris\Http\Controllers\SiteEnvironmentController;
+use MM\Aeris\Http\Controllers\SiteRecoveryController;
 use MM\Aeris\Http\Controllers\UserChallengeController;
 use MM\Aeris\Http\Controllers\UserDomainController;
 use MM\Aeris\Http\Controllers\UserEmailVerificationController;
@@ -94,6 +96,9 @@ Route::middleware(PortalAccess::class)->group(function (): void {
             Route::post('/user/confirm-password', [UserSecurityController::class, 'confirmPassword'])
                 ->middleware('throttle:6,1')->name('user.password.confirm.submit');
             Route::middleware(RequireUserPassword::class)->group(function (): void {
+                Route::delete('/user/organizations/{organization}/sites/{site}/backups/{backup}', [BackupController::class, 'destroyForSite'])->name('user.organizations.sites.backups.destroy');
+                Route::post('/user/organizations/{organization}/sites/{site}/backups/{backup}/restore', [SiteRecoveryController::class, 'restore'])->name('user.organizations.sites.backups.restore');
+                Route::post('/user/organizations/{organization}/sites/{site}/clone', [SiteRecoveryController::class, 'clone'])->name('user.organizations.sites.clone');
                 Route::post('/user/organizations', [UserOrganizationSettingsController::class, 'store'])
                     ->middleware(RequireOrganizationsEnabled::class)->name('user.organizations.store');
                 Route::get('/user/organizations/{organization}/settings', [UserOrganizationSettingsController::class, 'edit'])
@@ -112,6 +117,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     ->middleware('throttle:10,1')->name('user.organizations.members.create');
                 Route::get('/user/organizations/{organization}/domains', [UserDomainController::class, 'index'])->name('user.organizations.domains');
                 Route::prefix('/user/organizations/{organization}/sites/{site}/environments')->name('user.organizations.sites.environments.')->group(function (): void {
+                    Route::post('/{environment}/backup', [SiteEnvironmentController::class, 'backup'])->name('backup');
                     Route::post('/sync/{run}/reconcile', [SiteEnvironmentController::class, 'reconcileSync'])->name('sync.reconcile');
                     Route::get('/create', [SiteEnvironmentController::class, 'create'])->name('create');
                     Route::post('/sync/run', [SiteEnvironmentController::class, 'syncRun'])->name('sync.run');
@@ -185,6 +191,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
 
         Route::middleware([RequireManagementMfa::class, AuthorizePortalUser::class])->group(function (): void {
             Route::get('/management', [ManagementDashboardController::class, 'show'])->name('sites.index');
+            Route::get('/management/backups', [BackupController::class, 'index'])->name('backups.index');
             Route::get('/management/setup', [PortalSetupController::class, 'show'])->name('management.setup');
             Route::post('/management/setup/finish', [PortalSetupController::class, 'finish'])->name('management.setup.finish');
             Route::get('/management/sites', [SiteController::class, 'index'])->name('sites.local');
@@ -193,7 +200,16 @@ Route::middleware(PortalAccess::class)->group(function (): void {
             Route::post('/management/sites', [SiteController::class, 'store'])->name('sites.store');
             Route::post('/management/sites/{site}/lifecycle', [SiteController::class, 'lifecycle'])->name('sites.lifecycle');
             Route::middleware('password.confirm')->group(function (): void {
+                Route::delete('/management/backups/{backup}', [BackupController::class, 'destroy'])->name('backups.destroy');
+                Route::delete('/management/sites/{site}/backups/{backup}', [BackupController::class, 'destroyForSite'])->name('sites.backups.destroy');
+                Route::post('/management/sites/{site}/backups/{backup}/restore', [SiteRecoveryController::class, 'restore'])->name('sites.backups.restore');
+                Route::post('/management/sites/{site}/clone', [SiteRecoveryController::class, 'clone'])->name('sites.clone');
+                Route::post('/management/sites/{site}/migrate', [SiteRecoveryController::class, 'migrate'])->name('sites.migrate');
+                Route::post('/management/sites/{site}/recoveries/{recovery}/routing', [SiteRecoveryController::class, 'confirmRouting'])->name('sites.recoveries.routing');
+                Route::post('/management/sites/{site}/recoveries/{recovery}/resume', [SiteRecoveryController::class, 'resume'])->name('sites.recoveries.resume');
+                Route::post('/management/sites/{site}/recoveries/{recovery}/release', [SiteRecoveryController::class, 'release'])->name('sites.recoveries.release');
                 Route::prefix('/management/sites/{site}/environments')->name('sites.environments.')->group(function (): void {
+                    Route::post('/{environment}/backup', [SiteEnvironmentController::class, 'backup'])->name('backup');
                     Route::post('/sync/{run}/reconcile', [SiteEnvironmentController::class, 'reconcileSync'])->name('sync.reconcile');
                     Route::get('/create', [SiteEnvironmentController::class, 'create'])->name('create');
                     Route::post('/sync/run', [SiteEnvironmentController::class, 'syncRun'])->name('sync.run');
@@ -250,7 +266,15 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::post('/management/cloudflare/check', [CloudflareStatusController::class, 'check'])
                     ->middleware('throttle:10,1')->name('settings.cloudflare.check');
                 Route::middleware(RequireOrganizationsEnabled::class)->group(function (): void {
+                    Route::delete('/management/organizations/{organization}/sites/{site}/backups/{backup}', [BackupController::class, 'destroyForSite'])->name('organizations.sites.backups.destroy');
+                    Route::post('/management/organizations/{organization}/sites/{site}/backups/{backup}/restore', [SiteRecoveryController::class, 'restore'])->name('organizations.sites.backups.restore');
+                    Route::post('/management/organizations/{organization}/sites/{site}/clone', [SiteRecoveryController::class, 'clone'])->name('organizations.sites.clone');
+                    Route::post('/management/organizations/{organization}/sites/{site}/migrate', [SiteRecoveryController::class, 'migrate'])->name('organizations.sites.migrate');
+                    Route::post('/management/organizations/{organization}/sites/{site}/recoveries/{recovery}/routing', [SiteRecoveryController::class, 'confirmRouting'])->name('organizations.sites.recoveries.routing');
+                    Route::post('/management/organizations/{organization}/sites/{site}/recoveries/{recovery}/resume', [SiteRecoveryController::class, 'resume'])->name('organizations.sites.recoveries.resume');
+                    Route::post('/management/organizations/{organization}/sites/{site}/recoveries/{recovery}/release', [SiteRecoveryController::class, 'release'])->name('organizations.sites.recoveries.release');
                     Route::prefix('/management/organizations/{organization}/sites/{site}/environments')->name('organizations.sites.environments.')->group(function (): void {
+                        Route::post('/{environment}/backup', [SiteEnvironmentController::class, 'backup'])->name('backup');
                         Route::post('/sync/{run}/reconcile', [SiteEnvironmentController::class, 'reconcileSync'])->name('sync.reconcile');
                         Route::get('/create', [SiteEnvironmentController::class, 'create'])->name('create');
                         Route::post('/sync/run', [SiteEnvironmentController::class, 'syncRun'])->name('sync.run');

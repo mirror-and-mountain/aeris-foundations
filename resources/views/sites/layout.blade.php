@@ -75,7 +75,7 @@
         .site-action-bar form { margin: 0; }
         .card > .site-action-bar { flex-wrap: wrap; gap: .5rem; }
         fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-        .site-action-bar .icon-action { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; margin: 0; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--link); text-decoration: none; cursor: pointer; list-style: none; }
+        .site-action-bar .icon-action { display: inline-flex; align-items: center; justify-content: center; width: 40px; margin: 0; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--link); text-decoration: none; cursor: pointer; list-style: none; }
         .site-action-bar .icon-action::-webkit-details-marker { display: none; }
         .site-action-bar .icon-action:hover { background: var(--notice); }
         .site-action-bar .icon-action.danger { color: #b13638; }
@@ -148,6 +148,7 @@
         .site-record-details dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
         .policy-dialog { width: min(900px, calc(100% - 2rem)); max-width: none; max-height: calc(100% - 2rem); padding: 1.5rem; border: 1px solid var(--border); border-radius: 12px; color: var(--text); box-shadow: 0 12px 40px rgba(25,40,35,.25); }
         .policy-dialog::backdrop { background: rgba(15, 30, 25, .6); }
+        .confirmation-dialog { width: min(480px, calc(100% - 2rem)); }
         .policy-dialog-header, .policy-dialog-actions { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
         .policy-dialog-header h3 { margin: 0; }
         .policy-close { margin: 0; padding: .25rem .55rem; background: transparent; color: var(--muted); font-size: 1.7rem; }
@@ -223,6 +224,9 @@
         <symbol id="icon-sites" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M7 6.5h.01M10 6.5h.01"/></symbol>
         <symbol id="icon-portal-users" viewBox="0 0 24 24"><path d="M12 3 4 6v5c0 5 3 8 8 10 5-2 8-5 8-10V6l-8-3Z"/><circle cx="12" cy="10" r="2"/><path d="M8.5 16a3.5 3.5 0 0 1 7 0"/></symbol>
         <symbol id="icon-workers" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6"/></symbol>
+        <symbol id="icon-backup" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 9h16M9 13h6M12 11v6"/></symbol>
+        <symbol id="icon-restore" viewBox="0 0 24 24"><path d="M4 10V4m0 6h6M4 10a8 8 0 1 1 0 6M12 8v5l3 2"/></symbol>
+        <symbol id="icon-clone" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V3H3v13h5"/></symbol>
         <symbol id="icon-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19 13.5v-3l-2-.5a6 6 0 0 0-.6-1.4l1-1.8-2.2-2.2-1.8 1a6 6 0 0 0-1.4-.6l-.5-2h-3l-.5 2a6 6 0 0 0-1.4.6l-1.8-1-2.2 2.2 1 1.8a6 6 0 0 0-.6 1.4l-2 .5v3l2 .5a6 6 0 0 0 .6 1.4l-1 1.8 2.2 2.2 1.8-1a6 6 0 0 0 1.4.6l.5 2h3l.5-2a6 6 0 0 0 1.4-.6l1.8 1 2.2-2.2-1-1.8a6 6 0 0 0 .6-1.4l2-.5Z" transform="translate(2 0)"/></symbol>
         <symbol id="icon-collapse" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M16 9l-3 3 3 3"/></symbol>
         <symbol id="icon-open-site" viewBox="0 0 24 24"><path d="M13 5h6v6M19 5l-9 9"/><path d="M19 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h4"/></symbol>
@@ -288,6 +292,7 @@
                     @elseif ($superAdmin && $branding->localSitesVisible())
                         @include('aeris::sites.navigation-link', ['href' => route('sites.index'), 'current' => request()->routeIs('sites.*'), 'icon' => 'sites', 'label' => 'Sites', 'navigate' => true])
                     @endif
+                    @include('aeris::sites.navigation-link', ['href' => route('backups.index'), 'current' => request()->routeIs('backups.*'), 'icon' => 'backup', 'label' => 'Backups', 'navigate' => true])
                     @if ($superAdmin)
                     @include('aeris::sites.navigation-link', ['href' => route('management.portal-users.index'), 'current' => request()->routeIs('management.portal-users.*'), 'icon' => 'portal-users', 'label' => 'Portal users', 'navigate' => false])
                     @include('aeris::sites.navigation-link', ['href' => route('workers.index'), 'current' => request()->routeIs('workers.*'), 'icon' => 'workers', 'label' => 'Workers', 'navigate' => true])

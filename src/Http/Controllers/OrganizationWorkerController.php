@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Models\Organization;
 use MM\Aeris\Models\SiteEnvironment;
+use MM\Aeris\Models\SiteRecovery;
 use MM\Aeris\Models\WorkerConnection;
 use MM\Aeris\Services\OrganizationAccess;
 
@@ -55,7 +56,9 @@ class OrganizationWorkerController extends Controller
                 $organization = $access->lockForManagement($organization->id, null);
                 $assignment = $organization->workerAssignments()->where('worker_connection_id', $worker)->lockForUpdate()->firstOrFail();
                 if (SiteEnvironment::where('worker_connection_id', $worker)
-                    ->whereHas('site', fn ($query) => $query->where('organization_id', $organization->id))->exists()) {
+                    ->whereHas('site', fn ($query) => $query->where('organization_id', $organization->id))->exists()
+                    || SiteRecovery::where('destination_worker_id', $worker)->whereIn('site_id', $organization->sites()->select('id'))
+                        ->whereIn('state', ['queued', 'running', 'unknown', 'failed'])->exists()) {
                     throw ValidationException::withMessages(['worker_connection_id' => 'This organization still has environments assigned to the worker.']);
                 }
                 $assignment->deleteOrFail();

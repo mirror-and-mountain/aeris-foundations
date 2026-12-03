@@ -7,6 +7,7 @@ use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Log;
 use MM\Aeris\Models\SiteSyncRun;
 use MM\Aeris\Services\SiteEnvironmentSync;
+use RuntimeException;
 use Throwable;
 
 class RunSiteEnvironmentSync implements ShouldQueue
@@ -44,8 +45,15 @@ class RunSiteEnvironmentSync implements ShouldQueue
         if (! in_array($run->state, ['queued', 'running'], true)) {
             return;
         }
-        $run = $sync->reconcile($run);
+        try {
+            $run = $sync->reconcile($run);
+        } catch (Throwable $exception) {
+            $run->update(['error' => $exception instanceof RuntimeException ? $exception->getMessage()
+                : 'Synchronization could not continue. We will retry automatically. Contact a portal administrator if it keeps failing.']);
+            throw $exception;
+        }
         if (in_array($run->state, ['queued', 'running'], true)) {
+            $run->update(['error' => null]);
             $this->release(10);
         }
     }

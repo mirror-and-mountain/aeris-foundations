@@ -9,7 +9,9 @@ use MM\Aeris\Models\CloudflareHostname;
 use MM\Aeris\Models\CloudflareRoute;
 use MM\Aeris\Models\Site;
 use MM\Aeris\Models\SiteAddressClaim;
+use MM\Aeris\Models\SiteBackup;
 use MM\Aeris\Models\SiteEnvironment;
+use MM\Aeris\Models\SiteRecovery;
 use MM\Aeris\Models\SiteSyncRun;
 use MM\Aeris\Models\WorkerConnection;
 use RuntimeException;
@@ -20,11 +22,15 @@ class SiteEnvironmentOperations
      * Load shared collection data without contacting each environment's SSH service.
      *
      * @param  Site  $site  The authorized logical site.
-     * @return array<string, mixed> The collection's cards, policies and recent sync results.
+     * @return array<string, mixed> The collection's cards, backups, policies and recent sync results.
      */
     public function recordData(Site $site): array
     {
         $site->load('environments.workerConnection', 'developmentEnvironment');
+        $workers = WorkerConnection::where('id', '!=', $site->developmentEnvironment?->worker_connection_id);
+        if ($site->organization_id !== null) {
+            $workers->whereIn('id', $site->organization->workerAssignments()->select('worker_connection_id'));
+        }
 
         return [
             'site' => $site,
@@ -36,6 +42,10 @@ class SiteEnvironmentOperations
                 $environment->id => $this->managedAddressOptions($environment),
             ]),
             'syncRuns' => SiteSyncRun::where('site_id', $site->id)->latest()->limit(10)->get(),
+            'siteBackups' => SiteBackup::where('site_id', $site->id)->where('organization_id', $site->organization_id)
+                ->with('organization', 'site')->latest()->orderByDesc('id')->get(),
+            'siteRecoveries' => SiteRecovery::where('site_id', $site->id)->latest()->orderByDesc('id')->limit(10)->get(),
+            'migrationWorkers' => request()->routeIs('user.*') ? collect() : $workers->orderBy('name')->get(['id', 'name']),
         ];
     }
 
@@ -245,13 +255,15 @@ class SiteEnvironmentOperations
     }
 
     /**
-     * Keep queued and unresolved synchronization isolated from instance mutations.
+     * Keep queued and unresolved data operations isolated from instance mutations.
      *
      * @param  Site  $site  The logical collection.
      * @return void
      */
     public function assertSyncIdle(Site $site): void
     {
+        abort_if(SiteRecovery::where('site_id', $site->id)->whereIn('state', ['queued', 'running', 'unknown', 'failed'])->exists(),
+            409, 'Wait for the site restore or move to finish, or ask a portal administrator to inspect it.');
         abort_if(SiteSyncRun::where('site_id', $site->id)->whereIn('state', ['queued', 'running', 'unknown'])->exists(),
             409, 'Resolve the current synchronization before changing environments. Check its status on the site page.');
     }

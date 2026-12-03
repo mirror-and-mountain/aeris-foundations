@@ -11,7 +11,7 @@
             @forelse ($sites as $site)
                 <tr data-search="{{ mb_strtolower($site->title.' '.$site->slug) }}" x-show="$el.dataset.search.includes(search.trim().toLowerCase())">
                     <td><a class="site-name" href="{{ $userTable ? route('user.organizations.sites.show', [$organization->id, $site->id]) : route('organizations.sites.show', [$organization->id, $site->id]) }}">{{ $site->title }}</a><span class="site-meta">{{ $site->slug }}</span></td>
-                    <td>@forelse ($site->environments as $environment)<p>{{ ucfirst($environment->name) }}</p>@empty No environments yet. @endforelse</td>
+                    <td>@forelse ($site->environments as $environment)<p><a href="{{ route($userTable ? 'user.organizations.sites.show' : 'organizations.sites.show', [$organization->id, $site->id]) }}#environment-{{ $environment->id }}">{{ ucfirst($environment->name) }}</a></p>@empty No environments yet. @endforelse</td>
                     <td>
                         @foreach ($site->environments as $environment)
                             <p><span class="site-meta">{{ ucfirst($environment->name) }}</span><span class="status status-{{ $environment->status }}">{{ $environment->statusLabel() }}</span></p>

@@ -40,6 +40,12 @@ class AuthorizePortalUser
             if ($request->routeIs('organizations.index', 'management.users.index')) {
                 return $next($request);
             }
+            if ($request->routeIs('backups.index')) {
+                return $next($request);
+            }
+            if ($request->routeIs('backups.destroy') && $user->role === PortalRole::OrganizationManager) {
+                return $next($request);
+            }
             $organization = $request->route('organization');
             $organizationId = $organization instanceof Organization ? $organization->id : $organization;
             if (! is_numeric($organizationId)) {
@@ -58,7 +64,8 @@ class AuthorizePortalUser
                 'organizations.domains', 'organizations.domains.store', 'organizations.domains.verify',
                 'organizations.domains.prepare', 'organizations.domains.validation',
                 'organizations.sites.create', 'organizations.sites.store', 'organizations.sites.refresh',
-                'organizations.sites.lifecycle', 'organizations.sites.destroy',
+                'organizations.sites.lifecycle', 'organizations.sites.destroy', 'organizations.sites.backups.destroy', 'organizations.sites.backups.restore',
+                'organizations.sites.clone', 'organizations.sites.migrate', 'organizations.sites.recoveries.routing', 'organizations.sites.recoveries.resume', 'organizations.sites.recoveries.release',
                 'organizations.sites.environments.*',
             ), 403);
 

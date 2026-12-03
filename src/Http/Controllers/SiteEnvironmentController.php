@@ -20,6 +20,7 @@ use MM\Aeris\Models\SiteSyncRun;
 use MM\Aeris\Services\CloudflareRouting;
 use MM\Aeris\Services\DomainDns;
 use MM\Aeris\Services\OrganizationAccess;
+use MM\Aeris\Services\SiteBackups;
 use MM\Aeris\Services\SiteEnvironmentOperations;
 use MM\Aeris\Services\SiteEnvironmentSync;
 use MM\Aeris\Services\SiteSshKeys;
@@ -28,6 +29,29 @@ use RuntimeException;
 
 class SiteEnvironmentController extends Controller
 {
+    /**
+     * Reserve a backup of an authorized environment after downtime confirmation.
+     *
+     * @param  Request  $request  Scoped and confirmed environment request.
+     * @param  SiteBackups  $backups  Backup service.
+     * @return RedirectResponse Queue result.
+     */
+    public function backup(Request $request, SiteBackups $backups): RedirectResponse
+    {
+        abort_unless(! $request->routeIs('user.*') || config('aeris.user_site_provisioning_enabled'), 404);
+        $environment = $this->environment($request);
+        $request->validate(['downtime' => ['accepted']]);
+        try {
+            $backups->queue($environment);
+        } catch (RuntimeException $exception) {
+            report($exception);
+
+            return back()->withErrors(['backup' => $exception->getMessage()]);
+        }
+
+        return back()->with('status', 'Backup request recorded. Check its status; the environment will be temporarily unavailable while it is created.');
+    }
+
     /**
      * Keep old overview links pointing at the logical site record.
      *
@@ -368,10 +392,12 @@ class SiteEnvironmentController extends Controller
         } catch (RuntimeException $exception) {
             report($exception);
 
-            return back()->withErrors(['sync_templates' => 'The environment was deleted. Reapply managed configuration after the remaining environments are running.']);
+            return redirect($this->pageData($request, $environment->site)['recordUrl'])->withErrors(['sync_templates' => $request->routeIs('user.*')
+                ? 'The environment was deleted, but some settings could not be updated. Please get help before trying another operation.'
+                : 'The environment was deleted. Reapply managed configuration after the remaining environments are running.']);
         }
 
-        return back()->with('status', 'Child environment and worker data deleted. Remaining managed configuration reconciled.');
+        return redirect($this->pageData($request, $environment->site)['recordUrl'])->with('status', 'Environment deleted.');
     }
 
     /**
@@ -386,6 +412,7 @@ class SiteEnvironmentController extends Controller
         abort_if($request->routeIs('user.*'), 403);
         $environment = $this->environment($request);
         $data = $request->validate(['confirmation' => ['required', 'string'], 'inspected' => ['accepted']]);
+        abort_if(str_starts_with($environment->worker_action_pending ?? '', 'recovery:'), 409, 'Use the site recovery controls; this operation covers the whole site.');
         abort_unless($data['confirmation'] === $environment->worker_site_slug, 422);
         abort_unless(! $environment->worker_claim_confirmed || $environment->worker_action_pending || $environment->worker_deletion_pending, 409);
         $root = $environment->site->developmentEnvironment;
@@ -456,6 +483,7 @@ class SiteEnvironmentController extends Controller
     {
         abort_if($request->routeIs('user.*'), 403);
         $environment = $this->environment($request);
+        abort_if(str_starts_with($environment->worker_action_pending ?? '', 'recovery:'), 409, 'Wait for the site restore or move to finish.');
         $route = CloudflareRoute::where('site_environment_id', $environment->id)->where('kind', 'site')->firstOrFail();
         try {
             $routing->reconcile($route);

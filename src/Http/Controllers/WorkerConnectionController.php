@@ -11,6 +11,7 @@ use Illuminate\View\View;
 use MM\Aeris\Models\CloudflareDeployment;
 use MM\Aeris\Models\OrganizationWorkerAssignment;
 use MM\Aeris\Models\SiteEnvironment;
+use MM\Aeris\Models\SiteRecovery;
 use MM\Aeris\Models\WorkerConnection;
 use MM\Aeris\Services\AerisWorker;
 use MM\Aeris\Services\WorkerReleases;
@@ -101,6 +102,7 @@ class WorkerConnectionController extends Controller
         $changed = DB::connection()->transaction(function () use ($worker, $data): bool {
             $worker = WorkerConnection::query()->lockForUpdate()->findOrFail($worker->id);
             if ($data['url'] !== $worker->url && ($worker->tls_identity !== null || SiteEnvironment::where('worker_connection_id', $worker->id)->exists()
+                || SiteRecovery::where('destination_worker_id', $worker->id)->whereIn('state', ['queued', 'running', 'unknown', 'failed'])->exists()
                 || OrganizationWorkerAssignment::where('worker_connection_id', $worker->id)->exists()
                 || $worker->cloudflareTunnel()->exists() || CloudflareDeployment::where('worker_connection_id', $worker->id)->exists())) {
                 return false;
@@ -186,6 +188,7 @@ class WorkerConnectionController extends Controller
         $deleted = DB::connection()->transaction(function () use ($worker): bool {
             $worker = WorkerConnection::query()->lockForUpdate()->findOrFail($worker->id);
             if (SiteEnvironment::where('worker_connection_id', $worker->id)->exists()
+                || SiteRecovery::where('destination_worker_id', $worker->id)->whereIn('state', ['queued', 'running', 'unknown', 'failed'])->exists()
                 || OrganizationWorkerAssignment::where('worker_connection_id', $worker->id)->exists()
                 || $worker->cloudflareTunnel()->exists() || CloudflareDeployment::where('worker_connection_id', $worker->id)->exists()) {
                 return false;
@@ -195,7 +198,7 @@ class WorkerConnectionController extends Controller
             return true;
         });
         if (! $deleted) {
-            return redirect()->route('workers.index')->withErrors(['worker' => 'This worker has site environments, organization assignments or a tunnel reservation and cannot be removed.']);
+            return redirect()->route('workers.index')->withErrors(['worker' => 'This worker has site environments, an unfinished recovery, organization assignments or a tunnel reservation and cannot be removed.']);
         }
 
         return redirect()->route('workers.index')->with('status', 'Worker connection removed. No sites were changed.');

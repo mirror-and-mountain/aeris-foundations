@@ -21,7 +21,7 @@
         <thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Role</th><th scope="col">Actions</th></tr></thead>
         <tbody>
         @forelse ($portalUsers as $portalUser)
-        <tr><td>{{ $portalUser->name }}</td><td>{{ $portalUser->email }}</td><td>{{ match ($portalUser->role) {
+        <tr><td><a href="{{ route('management.portal-users.edit', $portalUser->id) }}">{{ $portalUser->name }}</a></td><td>{{ $portalUser->email }}</td><td>{{ match ($portalUser->role) {
             \MM\Aeris\Enums\PortalRole::SuperAdmin => 'Super admin',
             \MM\Aeris\Enums\PortalRole::OrganizationManager => 'Organization manager',
             \MM\Aeris\Enums\PortalRole::ViewOnly => 'View only',

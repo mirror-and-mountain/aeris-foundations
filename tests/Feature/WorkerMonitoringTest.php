@@ -105,7 +105,7 @@ class WorkerMonitoringTest extends TestCase
         $this->assertNull($environment->fresh()->status_check_lease);
         $this->get("/management/sites/{$environment->site_id}")->assertOk()
             ->assertSee('status-ready')->assertSee('Refresh environment status')
-            ->assertSee('data-environment-list', false)->assertSee('setInterval(() => this.check(), 30000)', false);
+            ->assertSee('data-environment-list', false)->assertSee('setInterval(() => this.check(), 10000)', false);
         Http::assertSentCount(1);
     }
 

@@ -6,6 +6,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Jobs\ReconcileSiteEnvironment;
@@ -18,6 +19,7 @@ use MM\Aeris\Models\Organization;
 use MM\Aeris\Models\PortalUser;
 use MM\Aeris\Models\Site;
 use MM\Aeris\Models\SiteAddressClaim;
+use MM\Aeris\Models\SiteBackup;
 use MM\Aeris\Models\SiteEnvironment;
 use MM\Aeris\Models\SiteSshCredential;
 use MM\Aeris\Models\SiteSyncRun;
@@ -26,6 +28,7 @@ use MM\Aeris\Models\WorkerConnection;
 use MM\Aeris\Services\AerisWorker;
 use MM\Aeris\Services\CloudflareRouting;
 use MM\Aeris\Services\DomainDns;
+use MM\Aeris\Services\SiteBackups;
 use MM\Aeris\Services\SiteEnvironmentOperations;
 use MM\Aeris\Services\SiteEnvironmentSync;
 use MM\Aeris\Services\SiteSshKeys;
@@ -55,6 +58,153 @@ class SiteEnvironmentsTest extends TestCase
         Http::preventStrayRequests();
         Queue::fake();
         WorkerConnection::create(['name' => 'Local', 'url' => 'http://127.0.0.1:8081', 'token' => str_repeat('w', 32)]);
+    }
+
+    public function test_backup_requires_downtime_confirmation_and_transfers_verified_worker_bundle(): void
+    {
+        Storage::fake('local');
+        config(['queue.default' => 'database', 'queue.connections.database.retry_after' => 1200]);
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $page = $this->get("/management/sites/{$site->id}")->assertOk();
+        $document = new \DOMDocument;
+        $previous = libxml_use_internal_errors(true);
+        try {
+            $this->assertTrue($document->loadHTML($page->getContent()));
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+        $xpath = new \DOMXPath($document);
+        $this->assertSame(1, $xpath->query('//div[contains(@class, "environment-actions")]//button[@title="Create backup"]')->length);
+        $this->assertSame(0, $xpath->query('//div[contains(@class, "environment-actions")]//details')->length);
+        $this->assertSame(1, $xpath->query('//dialog[@x-ref="confirmBackup"]//input[@name="downtime" and @value="1"]')->length);
+        Livewire::test(SiteList::class)->assertSee('href="'.route('sites.show', $site).'#environment-'.$environment->id.'"', false)
+            ->assertSee('href="'.route('workers.show', $environment->worker_connection_id).'"', false);
+        $path = "/management/sites/{$site->id}/environments/{$environment->id}/backup";
+        $this->post($path)->assertSessionHasErrors('downtime');
+        $this->assertDatabaseCount('site_backups', 0);
+        $this->post($path, ['downtime' => '1'])->assertSessionHasNoErrors();
+        $backup = SiteBackup::firstOrFail();
+        $this->assertSame('backup', $environment->fresh()->worker_action_pending);
+        $this->get("/management/sites/{$site->id}")->assertOk()->assertSee('Backup queued')->assertSee('Backup in progress');
+        $body = 'example archive bytes';
+        Http::fake(function ($request, $options) use ($backup, $body) {
+            if ($request->method() === 'POST') {
+                return Http::response(['operation_id' => $backup->id, 'site_slug' => 'example', 'state' => 'succeeded',
+                    'phase' => 'complete', 'size' => strlen($body), 'sha256' => hash('sha256', $body), 'error' => null]);
+            }
+            if ($request->method() === 'DELETE') {
+                return Http::response('', 204);
+            }
+            if (str_ends_with($request->url(), '/bundle')) {
+                fwrite($options['sink'], $body);
+
+                return Http::response('', 200);
+            }
+
+            return Http::response($this->workerSite());
+        });
+        app(SiteBackups::class)->reconcile($backup);
+        $this->assertSame('ready', $backup->fresh()->state);
+        $this->assertNull($environment->fresh()->worker_action_pending);
+        $this->assertFalse($backup->fresh()->worker_cleanup_pending);
+        $this->assertSame($body, Storage::disk('local')->get('site-backups/'.$backup->id.'.tar.gz'));
+        $this->get("/management/sites/{$site->id}")->assertOk()->assertDontSee('Backup complete.')
+            ->assertDontSee('Backup in progress')->assertDontSee('Backup queued.');
+    }
+
+    public function test_backup_integrity_failure_keeps_environment_fenced(): void
+    {
+        Storage::fake('local');
+        config(['queue.default' => 'database', 'queue.connections.database.retry_after' => 1200]);
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $this->post("/management/sites/{$site->id}/environments/{$environment->id}/backup", ['downtime' => '1'])->assertSessionHasNoErrors();
+        $backup = SiteBackup::firstOrFail();
+        Http::fake(function ($request, $options) use ($backup) {
+            if ($request->method() === 'POST') {
+                return Http::response(['operation_id' => $backup->id, 'site_slug' => 'example', 'state' => 'succeeded',
+                    'phase' => 'complete', 'size' => 5, 'sha256' => hash('sha256', 'right'), 'error' => null]);
+            }
+            fwrite($options['sink'], 'wrong');
+
+            return Http::response('', 200);
+        });
+        try {
+            app(SiteBackups::class)->reconcile($backup);
+            $this->fail('A corrupt transfer must fail.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('integrity validation', $exception->getMessage());
+        }
+        $this->assertSame('backup', $environment->fresh()->worker_action_pending);
+        $this->assertSame('transferring', $backup->fresh()->state);
+        Storage::disk('local')->assertMissing('site-backups/'.$backup->id.'.tar.gz');
+    }
+
+    public function test_backup_rejects_an_inline_or_short_retry_queue_without_reserving_the_environment(): void
+    {
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $path = "/management/sites/{$site->id}/environments/{$environment->id}/backup";
+        $this->post($path, ['downtime' => '1'])->assertSessionHasErrors('backup');
+        config(['queue.default' => 'database', 'queue.connections.database.retry_after' => 1050]);
+        $this->post($path, ['downtime' => '1'])->assertSessionHasErrors('backup');
+        $this->assertNull($environment->fresh()->worker_action_pending);
+        $this->assertDatabaseCount('site_backups', 0);
+    }
+
+    public function test_site_backup_card_lists_all_environments_and_allows_organization_admin_deletion(): void
+    {
+        Storage::fake('local');
+        [$site, $user] = $this->organizationSite();
+        $user->organizations()->updateExistingPivot($site->organization_id, ['role' => 'admin']);
+        $production = $site->environments()->create(['name' => 'production', 'status' => 'ready', 'worker_site_slug' => 'example-production']);
+        $backups = [];
+        foreach ([$site->developmentEnvironment, $production] as $environment) {
+            $backups[] = SiteBackup::create(['organization_id' => $site->organization_id, 'site_id' => $site->id,
+                'site_environment_id' => $environment->id, 'worker_site_slug' => $environment->worker_site_slug,
+                'site_slug' => $site->slug, 'environment' => $environment->name, 'state' => 'ready']);
+        }
+        $otherSite = $site->organization->sites()->create(['slug' => 'other-site', 'title' => 'Other']);
+        $other = SiteBackup::create(['organization_id' => $site->organization_id, 'site_id' => $otherSite->id,
+            'worker_site_slug' => 'other-site', 'site_slug' => 'other-site', 'environment' => 'development', 'state' => 'ready']);
+        $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
+        $page = route('user.organizations.sites.show', [$site->organization_id, $site->id]);
+        $delete = $page.'/backups/'.$backups[1]->id;
+        $this->get($page)->assertOk()->assertSee('id="backups"', false)
+            ->assertSee('Search backups')->assertSee($backups[0]->id)->assertSee($backups[1]->id)
+            ->assertDontSee($other->id)->assertSee('action="'.$delete.'"', false);
+        $this->delete($page.'/backups/'.$other->id, ['confirmation' => 'delete'])->assertNotFound();
+        $production->delete();
+        Storage::disk('local')->put('site-backups/'.$backups[1]->id.'.tar.gz', 'private');
+        $this->delete($delete, ['confirmation' => 'delete'])->assertRedirect($page.'#backups');
+        $this->assertDatabaseMissing('site_backups', ['id' => $backups[1]->id]);
+        Storage::disk('local')->assertMissing('site-backups/'.$backups[1]->id.'.tar.gz');
+        $this->assertDatabaseHas('site_backups', ['id' => $other->id]);
+    }
+
+    public function test_site_backup_deletion_is_denied_to_members_and_unassigned_portal_managers(): void
+    {
+        [$site, $user] = $this->organizationSite();
+        $backup = SiteBackup::create(['organization_id' => $site->organization_id, 'site_id' => $site->id,
+            'site_environment_id' => $site->developmentEnvironment->id, 'worker_site_slug' => 'example',
+            'site_slug' => $site->slug, 'environment' => 'development', 'state' => 'ready']);
+        $user->organizations()->updateExistingPivot($site->organization_id, ['role' => 'member']);
+        $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
+        $page = route('user.organizations.sites.show', [$site->organization_id, $site->id]);
+        $this->get($page)->assertOk()->assertDontSee('x-ref="confirmDeletion"', false);
+        $this->delete($page.'/backups/'.$backup->id, ['confirmation' => 'delete'])->assertForbidden();
+        $manager = PortalUser::firstOrFail();
+        $manager->update(['role' => PortalRole::OrganizationManager]);
+        $this->actingAs($manager, 'management');
+        $portalPage = route('organizations.sites.show', [$site->organization_id, $site->id]);
+        $this->delete($portalPage.'/backups/'.$backup->id, ['confirmation' => 'delete'])->assertNotFound();
+        $manager->organizationAssignments()->create(['organization_id' => $site->organization_id]);
+        $this->get($portalPage)->assertOk()->assertSee('action="'.$portalPage.'/backups/'.$backup->id.'"', false);
+        $manager->update(['role' => PortalRole::ViewOnly]);
+        $this->delete($portalPage.'/backups/'.$backup->id, ['confirmation' => 'delete'])->assertForbidden();
+        $this->assertDatabaseHas('site_backups', ['id' => $backup->id]);
     }
 
     public function test_new_environment_copies_only_the_theme_on_the_existing_worker_and_is_not_imported_as_a_separate_site(): void
@@ -117,7 +267,7 @@ class SiteEnvironmentsTest extends TestCase
         config(['aeris.user_site_provisioning_enabled' => true]);
         $managementPath = "/management/organizations/{$site->organization_id}/sites/{$site->id}";
         $this->get($managementPath)->assertOk()
-            ->assertSee('<summary>Remove environment</summary>', false)
+            ->assertSee('x-ref="confirmDelete"', false)
             ->assertSee('Type example to confirm')->assertSee('name="confirmation" required', false)
             ->assertSee('Permanently delete site')->assertDontSee('Remove containers (keep data)');
 
@@ -127,13 +277,13 @@ class SiteEnvironmentsTest extends TestCase
             'status' => 'ready', 'port' => 18083, 'url' => 'https://staging.example.test',
         ]);
         $response = $this->get($managementPath)->assertOk()
-            ->assertSee('Type example-stage to confirm')->assertSee('Permanently delete site')
+            ->assertSee('Type example-stage to confirm')->assertSee('Delete environment')
             ->assertSee('not the other environments or site record')->assertDontSee('Remove containers (keep data)');
-        $this->assertSame(1, substr_count($response->getContent(), '<summary>Remove environment</summary>'));
+        $this->assertSame(1, substr_count($response->getContent(), 'x-ref="confirmDelete"'));
 
         $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()])
             ->get("/user/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()
-            ->assertSee('Type example to confirm')->assertSee('Permanently delete site')
+            ->assertSee('Type example to confirm')->assertSee('Delete environment')
             ->assertDontSee('Remove containers (keep data)');
     }
 
@@ -332,10 +482,26 @@ class SiteEnvironmentsTest extends TestCase
         $this->delete($deletePath, ['confirmation' => $site->slug])->assertSessionHasErrors(['confirmation' => 'Ask your portal administrator to remove managed routing before deleting this environment.']);
         Http::assertNothingSent();
         $route->delete();
-        $this->delete($deletePath, ['confirmation' => $site->slug])->assertRedirect()->assertSessionHasNoErrors();
+        $this->from($deletePath)->delete($deletePath, ['confirmation' => $site->slug])->assertRedirect($sitePath)->assertSessionHasNoErrors();
         Http::assertSent(fn ($request) => $request->method() === 'DELETE'
             && str_ends_with($request->url(), '/v1/sites/example-stage') && $request['confirmation'] === 'example-stage');
         $this->assertModelMissing($child);
+    }
+
+    public function test_child_deletion_redirects_to_the_site_when_remaining_configuration_cannot_be_updated(): void
+    {
+        $site = $this->site();
+        $child = $this->stage($site);
+        Http::fake([
+            '*/v1/sites/example-stage' => Http::response(['status' => 'deleted']),
+            '*/v1/sites/example/environment-config' => Http::response(['message' => 'Configuration unavailable'], 503),
+        ]);
+        $path = "/management/sites/{$site->id}";
+        $this->from("$path/environments/{$child->id}")
+            ->delete("$path/environments/{$child->id}", ['confirmation' => $child->worker_site_slug])
+            ->assertRedirect($path)->assertSessionHasErrors('sync_templates');
+        $this->assertModelMissing($child);
+        $this->get($path)->assertOk();
     }
 
     public function test_address_change_is_unavailable_without_automatic_cloudflare_routing(): void

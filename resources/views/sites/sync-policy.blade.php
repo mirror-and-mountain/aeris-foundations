@@ -1,7 +1,7 @@
 <section class="card">
     <h2>Managed synchronization policy</h2>
     <p>Policies apply across this site's environments. Forward defaults select only the theme. Tables, options, plugins, uploads and other files require explicit selection. Saving configuration never copies site data or enables disabled SSH.</p>
-    @if ($site->sync_error)<p class="notice error">{{ $site->sync_error }}</p>@endif
+    @if ($site->sync_error)<p class="notice error">{{ $userRecord ? 'Synchronization needs attention. Check the message above.' : $site->sync_error }}</p>@endif
     @if ($site->sync_applied_at)<p>Configuration last applied {{ $site->sync_applied_at->toDateTimeString() }}.</p>@endif
     @if ($canManageSites)
         @php($policyError = session('sync_policy_error') ?: ($errors->first('sync_templates') ?: (old('sync_templates') !== null ? 'The policy could not be applied. Review the rules and try again.' : null)))
@@ -49,7 +49,7 @@
                 @if ($run->finished_at) &middot; {{ $run->finished_at->toDateTimeString() }} @endif
                 @if ($run->ssh_restored) &middot; Temporary SSH restored @endif
             </p>
-            @if ($run->error)<p class="notice error">{{ $run->error }}</p>@endif
+            @if ($run->error)<p class="notice error">{{ $userRecord ? 'Synchronization needs attention.' : $run->error }}</p>@endif
             @if ($canManageSites && in_array($run->state, ['queued', 'running', 'unknown'], true))
                 <form method="post" action="{{ route($routePrefix.'.sync.reconcile', $routeParameters + ['run' => $run->id]) }}">
                     @csrf

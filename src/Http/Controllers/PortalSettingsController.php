@@ -37,6 +37,8 @@ class PortalSettingsController extends Controller
     {
         $data = $request->validate([
             'portal_name' => ['required', 'string', 'max:80'],
+            'support_email' => ['nullable', 'string', 'email:rfc', 'max:254'],
+            'support_url' => ['nullable', 'string', 'url:http,https', 'max:2048'],
             'palette' => ['required', Rule::in(array_keys(PortalSetting::PALETTES))],
             'logo' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048', 'dimensions:max_width=4096,max_height=4096', 'prohibited_if:remove_logo,1'],
             'remove_logo' => ['nullable', 'boolean'],
@@ -54,6 +56,12 @@ class PortalSettingsController extends Controller
 
         $settings->id = 1;
         $settings->portal_name = $data['portal_name'];
+        if (array_key_exists('support_email', $data)) {
+            $settings->support_email = $data['support_email'];
+        }
+        if (array_key_exists('support_url', $data)) {
+            $settings->support_url = $data['support_url'];
+        }
         $settings->palette = $data['palette'];
         $settings->logo_path = $newLogo ?? ($request->boolean('remove_logo') ? null : $oldLogo);
 

@@ -21,6 +21,14 @@
         <label for="portal_name">Portal name</label>
         <input id="portal_name" name="portal_name" value="{{ old('portal_name', $settings->portal_name) }}" maxlength="80" required>
 
+        <label for="support_email">Portal support email</label>
+        <input id="support_email" name="support_email" type="email" value="{{ old('support_email', $settings->support_email) }}" maxlength="254" aria-describedby="support-email-help">
+        <small id="support-email-help">Shown when users need help with an error. Leave blank to hide the contact link.</small>
+
+        <label for="support_url">Portal support link</label>
+        <input id="support_url" name="support_url" type="url" value="{{ old('support_url', $settings->support_url) }}" maxlength="2048" aria-describedby="support-link-help">
+        <small id="support-link-help">A help desk or support page, starting with https:// or http://. Supply either contact, both, or neither.</small>
+
         <fieldset>
             <legend>Colour scheme</legend>
             <div class="palette-options">

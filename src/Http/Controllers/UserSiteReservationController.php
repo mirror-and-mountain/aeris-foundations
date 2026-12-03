@@ -34,6 +34,7 @@ class UserSiteReservationController extends Controller
             abort_unless($environment->worker_claim_confirmed
                 && ! $environment->worker_deletion_pending && $environment->worker_action_pending !== null
                 && $environment->worker_action_pending !== 'address', 409);
+            abort_if(str_starts_with($environment->worker_action_pending, 'recovery:'), 409, 'Use the site recovery controls; this operation covers the whole site.');
             $environment->update([
                 'worker_action_pending' => null,
                 'status' => 'unknown',

@@ -15,6 +15,233 @@ use RuntimeException;
 class CloudflareRouting
 {
     /**
+     * Check destination routing prerequisites before any migration source is paused.
+     *
+     * @param  array<int, array<string, mixed>>  $snapshots  Retained source ownership.
+     * @param  int  $workerId  Destination placement.
+     * @return void
+     */
+    public function prepareSiteMoveRoutes(array $snapshots, int $workerId): void
+    {
+        if ($snapshots === []) {
+            return;
+        }
+        $this->api->token(true);
+        $this->assertSourceRoutes($snapshots);
+        $this->ensureWorkerTunnel($workerId);
+        $target = $this->deployment($workerId);
+        foreach (array_unique(array_column($snapshots, 'cloudflare_deployment_id')) as $id) {
+            $source = CloudflareDeployment::findOrFail($id);
+            if ($source->account_id !== $target->account_id || $source->zone_id !== $target->zone_id
+                || ! in_array($source->state, ['configured', 'running'], true)) {
+                throw new CloudflareOperationException('Both migration tunnels must be settled in the same Cloudflare account and zone.');
+            }
+        }
+        $status = $this->worker($target)->connectorStatus();
+        if (! $status['running'] || $status['tunnel_id'] !== $target->tunnel_id) {
+            throw new CloudflareOperationException('Start the destination managed connector before moving this site.');
+        }
+    }
+
+    /**
+     * Confirm source routing is intact before releasing an inspected failed migration.
+     *
+     * @param  array<int, array<string, mixed>>  $snapshots  Original managed route ownership.
+     * @return void
+     */
+    public function assertSourceRoutes(array $snapshots): void
+    {
+        foreach ($snapshots as $snapshot) {
+            $route = CloudflareRoute::findOrFail($snapshot['id']);
+            if ($route->cloudflare_deployment_id !== $snapshot['cloudflare_deployment_id'] || $route->origin !== $snapshot['origin']
+                || $route->dns_id !== $snapshot['dns_id'] || $route->state !== 'configured') {
+                throw new CloudflareOperationException('Restore the original routing before releasing this move.');
+            }
+            $deployment = $route->deployment;
+            $config = $this->api->request('GET', "/accounts/{$deployment->account_id}/cfd_tunnel/{$deployment->tunnel_id}/configurations");
+            $entries = collect($config['config']['ingress'] ?? [])->where('hostname', $snapshot['hostname']);
+            if ($entries->count() !== 1 || ($entries->first()['service'] ?? null) !== $snapshot['origin']
+                || ($entries->first()['originRequest'] ?? []) !== ($snapshot['origin_request'] ?? [])) {
+                throw new CloudflareOperationException('The original ingress has not been restored. The move remains fenced.');
+            }
+            if ($snapshot['kind'] === 'site') {
+                $id = $this->api->identifier($snapshot['dns_id'], '/\A[a-f0-9]{32}\z/i');
+                $dns = $this->api->request('GET', "/zones/{$deployment->zone_id}/dns_records/$id");
+                if (($dns['id'] ?? null) !== $id || ($dns['name'] ?? null) !== $snapshot['hostname']
+                    || ($dns['type'] ?? null) !== 'CNAME' || ($dns['proxied'] ?? null) !== true
+                    || ($dns['content'] ?? null) !== $deployment->tunnel_id.'.cfargotunnel.com'
+                    || ($dns['comment'] ?? null) !== 'aeris:'.$this->api->setting('instance_id').':route:'.$route->id) {
+                    throw new CloudflareOperationException('The original DNS routing has not been restored. The move remains fenced.');
+                }
+            }
+        }
+    }
+
+    /**
+     * Move only retained, portal-owned site routes after every destination is restored.
+     *
+     * @param  array<int, array<string, mixed>>  $snapshots  Immutable source route ownership.
+     * @param  int  $workerId  Confirmed destination worker.
+     * @param  array<int, int>  $ports  Restored ports keyed by environment ID.
+     * @return void
+     */
+    public function moveSiteRoutes(array $snapshots, int $workerId, array $ports): void
+    {
+        if ($snapshots === []) {
+            return;
+        }
+        $destination = $this->deployment($workerId);
+        $sourceIds = array_unique(array_column($snapshots, 'cloudflare_deployment_id'));
+        if (count($sourceIds) !== 1 || $sourceIds[0] === $destination->id) {
+            throw new CloudflareOperationException('The migration routes do not belong to one different source tunnel.');
+        }
+        DB::transaction(function () use ($snapshots, $destination, $sourceIds, $ports): void {
+            $deployments = CloudflareDeployment::whereIn('id', [$sourceIds[0], $destination->id])->orderBy('id')->lockForUpdate()->get();
+            $source = $deployments->firstWhere('id', $sourceIds[0]);
+            $target = $deployments->firstWhere('id', $destination->id);
+            if (! $source || ! $target || $source->account_id !== $target->account_id || $source->zone_id !== $target->zone_id
+                || ! in_array($source->state, ['configured', 'running'], true) || ! in_array($target->state, ['configured', 'running'], true)) {
+                throw new CloudflareOperationException('Both migration tunnels must be settled in the same Cloudflare account and zone.');
+            }
+            $routes = CloudflareRoute::whereIn('id', array_column($snapshots, 'id'))->orderBy('id')->lockForUpdate()->get();
+            $dns = [];
+            foreach ($snapshots as $snapshot) {
+                $route = $routes->firstWhere('id', $snapshot['id']);
+                $port = $ports[$snapshot['site_environment_id']] ?? null;
+                if (! $route || ! is_int($port) || $port < 1024 || $port > 65535
+                    || $route->hostname !== $snapshot['hostname'] || $route->kind !== $snapshot['kind']
+                    || $route->site_environment_id !== $snapshot['site_environment_id'] || $route->dns_id !== $snapshot['dns_id']
+                    || ! in_array($route->cloudflare_deployment_id, [$source->id, $target->id], true)
+                    || $route->origin !== ($route->cloudflare_deployment_id === $source->id ? $snapshot['origin'] : 'http://localhost:'.$port)
+                    || $route->state !== 'configured') {
+                    throw new CloudflareOperationException('A migration route changed. Inspect it before switching traffic.');
+                }
+                if ($snapshot['kind'] === 'site') {
+                    $id = $this->api->identifier($snapshot['dns_id'], '/\A[a-f0-9]{32}\z/i');
+                    $remote = $this->api->request('GET', "/zones/{$source->zone_id}/dns_records/$id");
+                    $marker = 'aeris:'.$this->api->setting('instance_id').':route:'.$route->id;
+                    if (($remote['id'] ?? null) !== $id || ($remote['name'] ?? null) !== $snapshot['hostname']
+                        || ($remote['type'] ?? null) !== 'CNAME' || ($remote['comment'] ?? null) !== $marker
+                        || ($remote['proxied'] ?? null) !== true
+                        || ! in_array($remote['content'] ?? null, [$source->tunnel_id.'.cfargotunnel.com', $target->tunnel_id.'.cfargotunnel.com'], true)) {
+                        throw new CloudflareOperationException('The migration DNS record is no longer owned by this portal. It was not changed.');
+                    }
+                    $dns[$route->id] = $remote;
+                }
+            }
+            $sourceConfig = $this->migrationIngress($source, $snapshots, $ports, false);
+            $targetConfig = $this->migrationIngress($target, $snapshots, $ports, true);
+            $this->writeMigrationIngress($target, $targetConfig);
+            foreach ($dns as $routeId => $remote) {
+                $expected = $target->tunnel_id.'.cfargotunnel.com';
+                if ($remote['content'] !== $expected) {
+                    $data = array_intersect_key($remote, array_flip(['type', 'name', 'content', 'proxied', 'ttl', 'comment', 'tags', 'settings']));
+                    $data['content'] = $expected;
+                    $remote = $this->api->request('PUT', "/zones/{$source->zone_id}/dns_records/{$remote['id']}", $data, true);
+                }
+                $route = $routes->firstWhere('id', $routeId);
+                if (($remote['id'] ?? null) !== $route->dns_id || ($remote['name'] ?? null) !== $route->hostname
+                    || ($remote['content'] ?? null) !== $expected || ($remote['type'] ?? null) !== 'CNAME'
+                    || ($remote['proxied'] ?? null) !== true || ($remote['comment'] ?? null) !== 'aeris:'.$this->api->setting('instance_id').':route:'.$route->id) {
+                    throw new CloudflareOperationException('The migration DNS change was not confirmed. Both destinations and reservations were retained.');
+                }
+            }
+            $this->writeMigrationIngress($source, $sourceConfig);
+            foreach ($snapshots as $snapshot) {
+                $routes->firstWhere('id', $snapshot['id'])->update(['cloudflare_deployment_id' => $target->id,
+                    'origin' => 'http://localhost:'.$ports[$snapshot['site_environment_id']], 'error' => null]);
+            }
+        });
+    }
+
+    /**
+     * Prepare a migration configuration while accepting only its own idempotent changes.
+     *
+     * @param  CloudflareDeployment  $deployment  Locked source or destination tunnel.
+     * @param  array<int, array<string, mixed>>  $snapshots  Retained source ownership.
+     * @param  array<int, int>  $ports  Confirmed destination ports.
+     * @param  bool  $destination  Whether to add the restored ingress entries.
+     * @return array<string, mixed> Configuration preserving unrelated routes.
+     */
+    private function migrationIngress(CloudflareDeployment $deployment, array $snapshots, array $ports, bool $destination): array
+    {
+        $remote = $this->api->request('GET', "/accounts/{$deployment->account_id}/cfd_tunnel/{$deployment->tunnel_id}/configurations");
+        if (($remote['config'] ?? null) === null && ($remote['version'] ?? null) === 0
+            && ($remote['tunnel_id'] ?? null) === $deployment->tunnel_id && ($remote['source'] ?? null) === 'cloudflare') {
+            $config = [];
+        } elseif (is_array($remote['config'] ?? null)) {
+            $config = $remote['config'];
+        } else {
+            throw new CloudflareOperationException('The migration tunnel configuration is invalid.');
+        }
+        $entries = $config['ingress'] ?? [];
+        if (! is_array($entries) || ! array_is_list($entries)) {
+            throw new CloudflareOperationException('The migration ingress entries are invalid.');
+        }
+        $moving = collect($snapshots)->keyBy('hostname');
+        $owned = $deployment->routes()->get()->keyBy('hostname');
+        $preserved = [];
+        $seen = [];
+        foreach ($entries as $entry) {
+            if (! is_array($entry) || (! isset($entry['hostname']) && ($entry['service'] ?? null) !== 'http_status:404')) {
+                throw new CloudflareOperationException('An unrecognized catch-all route was not overwritten.');
+            }
+            $hostname = $entry['hostname'] ?? null;
+            if ($hostname === null) {
+                continue;
+            }
+            if (! is_string($hostname) || isset($seen[$hostname])) {
+                throw new CloudflareOperationException('Duplicate or invalid migration hostnames require inspection.');
+            }
+            $seen[$hostname] = true;
+            $snapshot = $moving->get($hostname);
+            $route = $owned->get($hostname);
+            if ($snapshot !== null) {
+                $origin = $destination ? 'http://localhost:'.$ports[$snapshot['site_environment_id']] : $snapshot['origin'];
+                if (($entry['service'] ?? null) !== $origin || ($entry['originRequest'] ?? []) !== ($snapshot['origin_request'] ?? [])) {
+                    throw new CloudflareOperationException('A migration ingress entry changed outside this portal. It was not overwritten.');
+                }
+            } elseif ($route !== null) {
+                if (($entry['service'] ?? null) !== $route->origin || ($entry['originRequest'] ?? []) !== ($route->origin_request ?? [])) {
+                    throw new CloudflareOperationException('An unrelated managed ingress entry changed outside this portal.');
+                }
+            } else {
+                $preserved[] = $entry;
+            }
+        }
+        $managed = $owned->reject(fn ($route) => $moving->has($route->hostname) || $route->state === 'deleting')
+            ->map(fn ($route) => array_filter(['hostname' => $route->hostname, 'service' => $route->origin, 'originRequest' => $route->origin_request],
+                fn ($value) => $value !== null && $value !== []))->values()->all();
+        if ($destination) {
+            foreach ($snapshots as $snapshot) {
+                $managed[] = array_filter(['hostname' => $snapshot['hostname'],
+                    'service' => 'http://localhost:'.$ports[$snapshot['site_environment_id']], 'originRequest' => $snapshot['origin_request']],
+                    fn ($value) => $value !== null && $value !== []);
+            }
+        }
+        $config['ingress'] = [...$managed, ...$preserved, ['service' => 'http_status:404']];
+
+        return $config;
+    }
+
+    /**
+     * Confirm the complete configuration after a possibly interrupted provider write.
+     *
+     * @param  CloudflareDeployment  $deployment  Locked managed tunnel.
+     * @param  array<string, mixed>  $config  Validated migration configuration.
+     * @return void
+     */
+    private function writeMigrationIngress(CloudflareDeployment $deployment, array $config): void
+    {
+        $path = "/accounts/{$deployment->account_id}/cfd_tunnel/{$deployment->tunnel_id}/configurations";
+        $this->api->request('PUT', $path, ['config' => $config], true);
+        $confirmed = $this->api->request('GET', $path);
+        if (($confirmed['config'] ?? null) !== $config) {
+            throw new CloudflareOperationException('The tunnel configuration change was not confirmed.');
+        }
+    }
+
+    /**
      * Create the service with its dependencies.
      *
      * @param  CloudflareApi  $api

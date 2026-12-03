@@ -33,7 +33,7 @@
                 @php($environment = $site->developmentEnvironment)
                 <tr wire:key="site-{{ $site->id }}" data-search="{{ mb_strtolower($site->title.' '.$site->slug) }}" x-show="$el.dataset.search.includes(search.trim().toLowerCase())">
                     <td><a class="site-name" href="{{ route('sites.show', $site) }}" wire:navigate>{{ $site->title }}</a><span class="site-meta">{{ $site->slug }}</span></td>
-                    <td>@forelse ($site->environments as $instance)<p>{{ ucfirst($instance->name) }}</p>@empty No environments yet. @endforelse</td>
+                    <td>@forelse ($site->environments as $instance)<p><a href="{{ route('sites.show', $site) }}#environment-{{ $instance->id }}" wire:navigate>{{ ucfirst($instance->name) }}</a></p>@empty No environments yet. @endforelse</td>
                     <td>
                         @foreach ($site->environments as $instance)<p><span class="site-meta">{{ ucfirst($instance->name) }}</span><span class="status status-{{ $instance->status }}">{{ $instance->statusLabel() }}</span></p>@endforeach
                         @if ($environment && ! $environment->worker_claim_confirmed)
@@ -44,7 +44,7 @@
                             <p class="notice error">{{ $environment?->error ?: 'Environment unavailable. Inspect the worker log.' }}</p>
                         @endif
                     </td>
-                    <td>{{ $environment?->worker_connection_id ? ($environment->workerConnection?->name ?? 'Missing connection') : 'No worker assigned' }}</td>
+                    <td>@if ($environment?->workerConnection)<a href="{{ route('workers.show', $environment->workerConnection) }}" wire:navigate>{{ $environment->workerConnection->name }}</a>@else{{ $environment?->worker_connection_id ? 'Missing connection' : 'No worker assigned' }}@endif</td>
                 </tr>
             @empty
                 <tr><td colspan="4">No local sites yet.</td></tr>

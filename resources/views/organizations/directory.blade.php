@@ -20,7 +20,7 @@
         <thead><tr><th scope="col">Organization</th><th scope="col">Slug</th><th scope="col">Sites</th><th scope="col">Actions</th></tr></thead>
         <tbody>
         @forelse ($organizations as $organization)
-            <tr><td>{{ $organization->name }}</td><td>{{ $organization->slug }}</td><td>{{ $organization->sites_count }}</td>
+            <tr><td><a href="{{ route('organizations.show', $organization) }}">{{ $organization->name }}</a></td><td>{{ $organization->slug }}</td><td>{{ $organization->sites_count }}</td>
                 <td><a href="{{ route('organizations.show', $organization) }}">View organization</a></td></tr>
         @empty
             <tr><td colspan="4">No organizations found.</td></tr>
