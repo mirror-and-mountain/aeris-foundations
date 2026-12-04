@@ -13,7 +13,7 @@ class SiteBackup extends Model
 
     protected $fillable = ['organization_id', 'site_id', 'site_environment_id', 'worker_connection_id', 'worker_site_slug', 'site_slug', 'environment',
         'state', 'phase', 'size', 'sha256', 'worker_cleanup_pending', 'error', 'finished_at',
-        'reservation_action', 'keep_stopped', 'site_recovery_id'];
+        'reservation_action', 'keep_stopped', 'site_recovery_id', 'storage_disk'];
 
     /**
      * Cast storage and completion metadata.

@@ -11,6 +11,7 @@ use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Models\Organization;
 use MM\Aeris\Models\User;
 use MM\Aeris\Services\CreateUserAccount;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 
 class UserManagementController extends Controller
@@ -71,7 +72,7 @@ class UserManagementController extends Controller
         $creator->create($request);
 
         return redirect()->route('management.users.index')
-            ->with('status', 'User created. Share the initial password securely and ask them to change it.');
+            ->with('status', Copy::text('messages.user-management-controller.user-created-share-the-initial-password-securely-c18b053'));
     }
 
     /**
@@ -87,14 +88,14 @@ class UserManagementController extends Controller
         DB::transaction(function () use ($user, $data): void {
             $user = Models::user()::query()->lockForUpdate()->findOrFail($user);
             if ($user->hasOrganizationsForUpdate()) {
-                throw ValidationException::withMessages(['user' => 'This account belongs to an organization. Manage its memberships instead.']);
+                throw ValidationException::withMessages(['user' => Copy::text('messages.user-management-controller.this-account-belongs-to-an-organization-manage-a458ba7')]);
             }
             if (! hash_equals($user->email, $data['confirmation'])) {
-                throw ValidationException::withMessages(['confirmation' => 'Enter the user email address to confirm deletion.']);
+                throw ValidationException::withMessages(['confirmation' => Copy::text('messages.user-management-controller.enter-the-user-email-address-to-confirm-58df676')]);
             }
             $user->deleteOrFail();
         });
 
-        return redirect()->route('management.users.index')->with('status', 'Unattached user account deleted.');
+        return redirect()->route('management.users.index')->with('status', Copy::text('messages.user-management-controller.unattached-user-account-deleted-1a0858b'));
     }
 }

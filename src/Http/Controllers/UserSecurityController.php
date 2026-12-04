@@ -16,6 +16,7 @@ use Laravel\Fortify\Actions\EnableTwoFactorAuthentication;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Rules\ValidUserPassword;
 use MM\Aeris\Services\UpdateAccountDetails;
+use MM\Aeris\Support\Copy;
 
 class UserSecurityController extends Controller
 {
@@ -36,8 +37,8 @@ class UserSecurityController extends Controller
         $emailChanged = $updater->update($request->user('web'), $data, $extensions);
 
         return redirect()->route('user.security')->with('status', $emailChanged
-            ? 'Account updated. Verify your new email address to create organizations or accept invitations.'
-            : 'Account updated.');
+            ? Copy::text('messages.user-security-controller.account-updated-verify-your-new-email-address-493d35d')
+            : Copy::text('messages.user-security-controller.account-updated-b24f7a0'));
     }
 
     /**
@@ -54,13 +55,13 @@ class UserSecurityController extends Controller
         ]);
         $user = $request->user('web');
         if (! Hash::check($data['current_password'], $user->password)) {
-            throw ValidationException::withMessages(['current_password' => 'The current password was incorrect.']);
+            throw ValidationException::withMessages(['current_password' => Copy::text('messages.user-security-controller.the-current-password-was-incorrect-f101110')]);
         }
         $user->forceFill(['password' => $data['password']])->saveOrFail();
         $request->session()->regenerate();
         $request->session()->forget('user.password_confirmed_at');
 
-        return redirect()->route('user.security')->with('status', 'Password changed. Confirm your new password to continue.');
+        return redirect()->route('user.security')->with('status', Copy::text('messages.user-security-controller.password-changed-confirm-your-new-password-to-1a63206'));
     }
 
     /**
@@ -84,7 +85,7 @@ class UserSecurityController extends Controller
     {
         $data = $request->validate(['password' => ['required', 'string']]);
         if (! $confirm(Auth::guard('web'), $request->user('web'), $data['password'])) {
-            return back()->withErrors(['password' => 'The password was incorrect.']);
+            return back()->withErrors(['password' => Copy::text('messages.user-security-controller.the-password-was-incorrect-e8b16f8')]);
         }
         $request->session()->put('user.password_confirmed_at', time());
 
@@ -121,7 +122,7 @@ class UserSecurityController extends Controller
     {
         $enable($request->user('web'));
 
-        return redirect()->route('user.security')->with('status', 'Scan the code and confirm setup.');
+        return redirect()->route('user.security')->with('status', Copy::text('messages.user-security-controller.scan-the-code-and-confirm-setup-534b385'));
     }
 
     /**
@@ -138,7 +139,7 @@ class UserSecurityController extends Controller
         $confirm($user, $data['code']);
         $request->session()->put('user_mfa_proof', $user->mfaSessionProof());
 
-        return redirect()->route('user.security')->with('status', 'Two-factor authentication enabled.');
+        return redirect()->route('user.security')->with('status', Copy::text('messages.user-security-controller.two-factor-authentication-enabled-b37250d'));
     }
 
     /**
@@ -150,10 +151,10 @@ class UserSecurityController extends Controller
      */
     public function disable(Request $request, DisableTwoFactorAuthentication $disable): RedirectResponse
     {
-        abort_if($request->user('web')->organizations()->where('require_mfa', true)->exists(), 403, 'An organization requires two-factor authentication.');
+        abort_if($request->user('web')->organizations()->where('require_mfa', true)->exists(), 403, Copy::text('messages.guards.an-organization-requires-two-factor-authentication-51e1efa'));
         $disable($request->user('web'));
         $request->session()->forget('user_mfa_proof');
 
-        return redirect()->route('user.security')->with('status', 'Two-factor authentication disabled.');
+        return redirect()->route('user.security')->with('status', Copy::text('messages.user-security-controller.two-factor-authentication-disabled-73f6aab'));
     }
 }

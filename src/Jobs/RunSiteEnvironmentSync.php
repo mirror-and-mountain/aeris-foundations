@@ -7,6 +7,7 @@ use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Log;
 use MM\Aeris\Models\SiteSyncRun;
 use MM\Aeris\Services\SiteEnvironmentSync;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 use Throwable;
 
@@ -16,7 +17,7 @@ class RunSiteEnvironmentSync implements ShouldQueue
 
     public int $tries = 360;
 
-    public int $timeout = 180;
+    public int $timeout = 1050;
 
     public int $backoff = 15;
 
@@ -49,7 +50,7 @@ class RunSiteEnvironmentSync implements ShouldQueue
             $run = $sync->reconcile($run);
         } catch (Throwable $exception) {
             $run->update(['error' => $exception instanceof RuntimeException ? $exception->getMessage()
-                : 'Synchronization could not continue. We will retry automatically. Contact a portal administrator if it keeps failing.']);
+                : Copy::text('messages.run-site-environment-sync.synchronization-could-not-continue-we-will-retry-1ccbbc2')]);
             throw $exception;
         }
         if (in_array($run->state, ['queued', 'running'], true)) {
@@ -67,7 +68,7 @@ class RunSiteEnvironmentSync implements ShouldQueue
     public function failed(?Throwable $exception): void
     {
         SiteSyncRun::whereKey($this->runId)->whereIn('state', ['queued', 'running'])->update([
-            'state' => 'unknown', 'error' => 'Portal monitoring could not confirm the worker outcome. Reconcile this operation before starting another sync.',
+            'state' => 'unknown', 'error' => Copy::text('messages.run-site-environment-sync.portal-monitoring-could-not-confirm-the-worker-74a1f34'),
         ]);
     }
 }

@@ -12,6 +12,7 @@ use MM\Aeris\Enums\OrganizationRole;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Models\User;
 use MM\Aeris\Rules\ValidUserPassword;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 
 class CreateOrganizationUser
@@ -49,7 +50,7 @@ class CreateOrganizationUser
                 $organization = $this->access->lockForManagement($organizationId, $actor);
                 abort_if($actor !== null && $organization->pivot->role !== OrganizationRole::Owner, 403);
                 if (Models::user()::query()->whereRaw('LOWER(email) = ?', [$email])->exists()) {
-                    throw ValidationException::withMessages(['email' => 'A user account already exists for this email; direct creation cannot add an existing account.']);
+                    throw ValidationException::withMessages(['email' => Copy::text('messages.create-organization-user.a-user-account-already-exists-for-this-7d89c57')]);
                 }
 
                 $user = new (Models::user())(['name' => $data['name'], 'email' => $email, 'password' => $data['password']]);
@@ -61,7 +62,7 @@ class CreateOrganizationUser
                 throw $exception;
             }
 
-            throw ValidationException::withMessages(['email' => 'A user account already exists for this email; direct creation cannot add an existing account.']);
+            throw ValidationException::withMessages(['email' => Copy::text('messages.create-organization-user.a-user-account-already-exists-for-this-7d89c57')]);
         }
     }
 }

@@ -3,6 +3,7 @@
 namespace MM\Aeris\Services;
 
 use InvalidArgumentException;
+use MM\Aeris\Support\Copy;
 
 final class WorkerVersion
 {
@@ -36,7 +37,7 @@ final class WorkerVersion
     public static function compare(string $left, string $right): int
     {
         if (! self::valid($left) || ! self::valid($right)) {
-            throw new InvalidArgumentException('Cannot compare invalid worker versions.');
+            throw new InvalidArgumentException(Copy::text('messages.worker-version.cannot-compare-invalid-worker-versions-e8ae2fe'));
         }
         $split = static function (string $version): array {
             $parts = explode('-', explode('+', substr($version, 1), 2)[0], 2);

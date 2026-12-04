@@ -2,6 +2,7 @@
 
 namespace MM\Aeris\Services;
 
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 
 class CloudflareStatus
@@ -28,7 +29,7 @@ class CloudflareStatus
         $result = $this->api->request('GET', "/zones/$zone/custom_hostnames/$id");
         if (($result['id'] ?? null) !== $id || ! is_string($result['hostname'] ?? null)
             || ! is_string($result['status'] ?? null) || ! is_string($result['ssl']['status'] ?? null)) {
-            throw new RuntimeException('Cloudflare returned an invalid custom-hostname response.');
+            throw new RuntimeException(Copy::text('messages.cloudflare-status.cloudflare-returned-an-invalid-custom-hostname-response-535cc60'));
         }
 
         $validation = [];
@@ -36,23 +37,23 @@ class CloudflareStatus
         if ($ownership !== null) {
             if (! is_array($ownership) || ($ownership['type'] ?? null) !== 'txt'
                 || ! is_string($ownership['name'] ?? null) || ! is_string($ownership['value'] ?? null)) {
-                throw new RuntimeException('Cloudflare returned invalid hostname ownership validation.');
+                throw new RuntimeException(Copy::text('messages.cloudflare-status.cloudflare-returned-invalid-hostname-ownership-validation-985cd75'));
             }
             $validation[] = ['type' => 'TXT', 'name' => $ownership['name'], 'value' => $ownership['value']];
         }
         $records = $result['ssl']['validation_records'] ?? [];
         if (! is_array($records)) {
-            throw new RuntimeException('Cloudflare returned invalid certificate validation records.');
+            throw new RuntimeException(Copy::text('messages.cloudflare-status.cloudflare-returned-invalid-certificate-validation-records-d3e775a'));
         }
         foreach ($records as $record) {
             if (! is_array($record) || ! is_string($record['txt_name'] ?? null) || ! is_string($record['txt_value'] ?? null)) {
-                throw new RuntimeException('Cloudflare returned an unsupported certificate validation record.');
+                throw new RuntimeException(Copy::text('messages.cloudflare-status.cloudflare-returned-an-unsupported-certificate-validation-record-d3bad92'));
             }
             $validation[] = ['type' => 'TXT', 'name' => $record['txt_name'], 'value' => $record['txt_value']];
         }
 
         if (isset($result['custom_origin_server']) && ! is_string($result['custom_origin_server'])) {
-            throw new RuntimeException('Cloudflare returned an invalid custom origin.');
+            throw new RuntimeException(Copy::text('messages.cloudflare-status.cloudflare-returned-an-invalid-custom-origin-4dffb3a'));
         }
 
         return ['hostname' => $result['hostname'], 'status' => $result['status'], 'certificate' => $result['ssl']['status'],
@@ -72,7 +73,7 @@ class CloudflareStatus
         $id = $this->api->identifier($id, '/\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/i');
         $result = $this->api->request('GET', "/accounts/$account/cfd_tunnel/$id");
         if (($result['id'] ?? null) !== $id || ! is_string($result['name'] ?? null) || ! is_string($result['status'] ?? null)) {
-            throw new RuntimeException('Cloudflare returned an invalid tunnel response.');
+            throw new RuntimeException(Copy::text('messages.cloudflare-status.cloudflare-returned-an-invalid-tunnel-response-5b5c172'));
         }
 
         return ['name' => $result['name'], 'status' => $result['status']];

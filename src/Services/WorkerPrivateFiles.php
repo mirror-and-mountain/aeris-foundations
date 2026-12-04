@@ -5,6 +5,7 @@ namespace MM\Aeris\Services;
 use FilesystemIterator;
 use Illuminate\Filesystem\Filesystem;
 use MM\Aeris\Exceptions\WorkerBundleFailure;
+use MM\Aeris\Support\Copy;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 
@@ -21,11 +22,11 @@ final class WorkerPrivateFiles
     {
         $root = storage_path('app/private/worker-bundles');
         if (is_link(storage_path('app/private')) || is_link($root) || (! is_dir($root) && ! mkdir($root, 0700, true)) || ! chmod($root, 0700)) {
-            throw new WorkerBundleFailure('Private worker storage is unavailable. Check queue worker storage permissions.');
+            throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.private-worker-storage-is-unavailable-check-queue-379c879'));
         }
         $this->path = $root.'/'.bin2hex(random_bytes(24));
         if (! mkdir($this->path, 0700)) {
-            throw new WorkerBundleFailure('Private worker storage is unavailable. Check queue worker storage permissions.');
+            throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.private-worker-storage-is-unavailable-check-queue-379c879'));
         }
         register_shutdown_function(fn () => $this->clean());
     }
@@ -42,7 +43,7 @@ final class WorkerPrivateFiles
     {
         $path = $this->path.'/'.$name;
         if (file_put_contents($path, $contents, LOCK_EX) === false || ! chmod($path, $mode)) {
-            throw new WorkerBundleFailure('Could not write private worker files. Check disk space and queue worker storage permissions.');
+            throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.could-not-write-private-worker-files-check-593c80e'));
         }
 
         return $path;

@@ -1,21 +1,21 @@
 @extends('aeris::sites.layout')
-@section('title', 'Worker bundle status')
+@section('title', \MM\Aeris\Support\Copy::text('workers.bundle-status.text-worker-bundle-status'))
 @section('content')
-    <h1>Worker bundle: {{ $build->parameters['name'] }}</h1>
+    <h1>@copy('workers.bundle-status.h1-worker-bundle') {{ $build->parameters['name'] }}</h1>
     @if ($build->expires_at->isPast())
-        <p>This build/download expired. Remove its unused worker connection, if present, before requesting a new bundle.</p>
+        <p>@copy('workers.bundle-status.p-this-build-download-expired-remove-its-unused')</p>
     @elseif (in_array($build->state, ['queued', 'building']))
-        <p>State: {{ $build->state }}. This page checks progress every five seconds. If it stays queued, ask an operator to check the worker-bundles queue.</p>
+        <p>@copy('workers.bundle-status.p-state') {{ $build->state }}@copy('workers.bundle-status.p-this-page-checks-progress-every-five-seconds')</p>
         <script>setTimeout(() => window.location.reload(), 5000);</script>
     @elseif ($build->state === 'ready')
-        <p>Ready. This private download expires {{ $build->expires_at->format('j M Y, H:i T') }} and can be claimed only once. Protect the archive and run install.sh on the worker host.</p>
+        <p>@copy('workers.bundle-status.p-ready-this-private-download-expires') {{ $build->expires_at->format('j M Y, H:i T') }} @copy('workers.bundle-status.p-and-can-be-claimed-only-once-protect')</p>
         <form method="post" action="{{ route('workers.bundle.download', $build) }}">
             @csrf
-            <button type="submit">Download private bundle once</button>
+            <button type="submit">@copy('workers.bundle-status.button-download-private-bundle-once')</button>
         </form>
     @else
-        <p>State: {{ $build->state }}. {{ $build->error }}</p>
-        <p>A consumed or interrupted download cannot be replayed. Remove its unused worker connection and rebuild if necessary.</p>
+        <p>@copy('workers.bundle-status.p-state') {{ $build->state }}. {{ $build->error }}</p>
+        <p>@copy('workers.bundle-status.p-a-consumed-or-interrupted-download-cannot-be')</p>
     @endif
-    <p><a href="{{ route('workers.index') }}">Worker connections and connection check</a></p>
+    <p><a href="{{ route('workers.index') }}">@copy('workers.bundle-status.a-worker-connections-and-connection-check')</a></p>
 @endsection

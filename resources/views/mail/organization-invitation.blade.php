@@ -1,6 +1,6 @@
-You have been invited to join {{ $organizationName }} in Aeris.
+@copy('mail.organization-invitation.you-have-been-invited-to-join-value1', ['value1' => $organizationName])
 
-Open this link to accept the invitation:
+@copy('mail.organization-invitation.open-this-link-to-accept-the-invitation')
 {{ $invitationUrl }}
 
-The invitation expires in 48 hours and can be used once. If you already have a user account, sign in before accepting it. Do not share this link.
+@copy('mail.organization-invitation.the-invitation-expires-in-48-hours-and')

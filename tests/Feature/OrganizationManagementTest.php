@@ -6,11 +6,13 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Mail;
 use Livewire\Livewire;
+use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Livewire\OrganizationManager;
 use MM\Aeris\Models\Organization;
 use MM\Aeris\Models\PortalSetting;
 use MM\Aeris\Models\PortalUser;
 use MM\Aeris\Models\Site;
+use MM\Aeris\Models\SiteRecovery;
 use MM\Aeris\Models\User;
 use MM\Aeris\Models\WorkerConnection;
 use Symfony\Component\Process\Process;
@@ -39,7 +41,7 @@ class OrganizationManagementTest extends TestCase
         $this->get('/management/settings')->assertOk()->assertDontSee('href="http://localhost/management/organizations"', false);
         $this->get('/management/organizations')->assertNotFound();
 
-        $this->put('/management/settings/features', ['organizations_enabled' => 'enabled'])->assertRedirect('/management/settings');
+        $this->put('/management/settings/features', ['organizations_enabled' => 'enabled'])->assertRedirect('/management/settings/features');
         $this->assertTrue(PortalSetting::current()->organizationsEnabled());
         $this->get('/management/settings')->assertOk()->assertSee('Organizations');
         $this->get('/management/organizations')->assertOk()->assertSee('Create an organization');
@@ -75,6 +77,25 @@ class OrganizationManagementTest extends TestCase
         $this->get('/management')->assertOk()->assertDontSee('User accounts:');
     }
 
+    public function test_worker_dashboard_card_respects_management_access_in_both_profiles(): void
+    {
+        WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('a', 32)]);
+        foreach ([false, true] as $enabled) {
+            config(['aeris.organizations_enabled' => $enabled]);
+            $this->get('/management')->assertOk()->assertSee('Worker connections:')->assertSee('Manage workers')
+                ->assertSee(route('workers.index'));
+        }
+        $this->get('/management/workers')->assertRedirect('/management/confirm-password');
+        $this->withSession(['auth.password_confirmed_at' => time()])->get('/management/workers')->assertOk()
+            ->assertSee('Retire a worker')->assertSee('sudo aeris decommission');
+        auth('management')->user()->update(['role' => PortalRole::ViewOnly]);
+        $this->get('/management')->assertRedirect('/management/organizations');
+        $this->get('/management/workers')->assertForbidden();
+        auth('management')->logout();
+        config(['aeris.users_enabled' => true]);
+        $this->actingAs(User::factory()->create(), 'web')->get('/user')->assertOk()->assertDontSee('Manage workers');
+    }
+
     public function test_feature_profiles_set_defaults_without_overriding_explicit_flags(): void
     {
         $script = 'require "vendor/autoload.php"; echo json_encode(require "config/aeris.php");';
@@ -93,7 +114,7 @@ class OrganizationManagementTest extends TestCase
             $this->assertSame($expectedOrganizations, $config['organizations_enabled']);
             $this->assertSame($expectedUsers, $config['users_enabled']);
         }
-        $invalid = new Process([PHP_BINARY, '-r', $script], dirname(__DIR__, 2), ['AERIS_FEATURE_PROFILE' => 'invalid']);
+        $invalid = new Process([PHP_BINARY, '-d', 'display_errors=stderr', '-r', $script], dirname(__DIR__, 2), ['AERIS_FEATURE_PROFILE' => 'invalid']);
         $invalid->run();
         $this->assertFalse($invalid->isSuccessful());
         $this->assertStringContainsString('AERIS_FEATURE_PROFILE must be local or hosting', $invalid->getErrorOutput());
@@ -225,7 +246,7 @@ class OrganizationManagementTest extends TestCase
     {
         config(['aeris.users_enabled' => false]);
         $user = User::factory()->create();
-        $this->get('/management/settings')->assertOk()->assertSee('User sign-in')->assertDontSee('Experimental user sign-in');
+        $this->get('/management/settings/features')->assertOk()->assertSee('User sign-in')->assertDontSee('Experimental user sign-in');
         $this->put('/management/settings/features', [
             'organizations_enabled' => 'enabled',
             'users_enabled' => 'enabled',
@@ -425,16 +446,44 @@ class OrganizationManagementTest extends TestCase
             ->assertSee('<table class="site-table">', false)->assertSee(route('workers.show', $worker))
             ->assertSee('Shared worker')->assertSee('Shared VM')
             ->assertSee(route('organizations.workers.destroy', [$first, $worker->id]))->assertSee('Remove worker assignment')
+            ->assertSee('$refs.removeWorker.showModal()', false)
             ->assertDontSee('No workers assigned.');
         $this->delete("/management/workers/{$worker->id}")->assertSessionHasErrors('worker');
         $this->put("/management/workers/{$worker->id}", [
             'name' => 'Shared worker', 'url' => 'https://other.example', 'password' => str_repeat('b', 32),
         ])->assertSessionHasErrors('url');
         $this->delete("/management/organizations/{$first->id}", ['confirmation' => 'first'])->assertSessionHasErrors('organization');
-        $this->delete("/management/organizations/{$first->id}/workers/{$worker->id}")->assertRedirect();
+        $this->delete("/management/organizations/{$first->id}/workers/{$worker->id}")->assertSessionHasErrors('confirmation');
+        $this->assertDatabaseHas('organization_worker_assignments', ['organization_id' => $first->id, 'worker_connection_id' => $worker->id]);
+        $this->delete("/management/organizations/{$first->id}/workers/{$worker->id}", ['confirmation' => '1'])->assertSessionHasNoErrors();
         $this->delete("/management/workers/{$worker->id}")->assertSessionHasErrors('worker');
-        $this->delete("/management/organizations/{$second->id}/workers/{$worker->id}")->assertRedirect();
+        $this->delete("/management/organizations/{$second->id}/workers/{$worker->id}", ['confirmation' => '1'])->assertSessionHasNoErrors();
         $this->delete("/management/workers/{$worker->id}")->assertRedirect('/management/workers');
+    }
+
+    public function test_worker_assignment_removal_form_submits_confirmation(): void
+    {
+        config(['aeris.organizations_enabled' => true]);
+        $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('a', 32)]);
+        $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $markup = $this->get("/management/organizations/{$organization->id}/workers")->assertOk()->getContent();
+        $document = new \DOMDocument;
+        $this->assertTrue($document->loadHTML($markup, LIBXML_NOERROR | LIBXML_NOWARNING));
+        $xpath = new \DOMXPath($document);
+        $action = route('organizations.workers.destroy', [$organization, $worker->id]);
+        $forms = $xpath->query('//form[@action="'.$action.'"]');
+        $this->assertCount(1, $forms);
+        $inputs = $xpath->query('.//input[@type="hidden" and @name and not(@disabled)]', $forms->item(0));
+        $payload = [];
+        foreach ($inputs as $input) {
+            $payload[$input->getAttribute('name')] = $input->getAttribute('value');
+        }
+        $this->assertSame('DELETE', $payload['_method'] ?? null);
+        $this->assertSame('1', $payload['confirmation'] ?? null);
+        $this->post($action, $payload)->assertSessionHasNoErrors();
+        $this->assertDatabaseMissing('organization_worker_assignments', ['organization_id' => $organization->id, 'worker_connection_id' => $worker->id]);
     }
 
     public function test_assignment_cannot_be_removed_while_an_organization_environment_uses_the_worker(): void
@@ -444,10 +493,42 @@ class OrganizationManagementTest extends TestCase
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('a', 32)]);
         $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
         $site = $organization->sites()->create(['title' => 'Site', 'slug' => 'site']);
-        $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'site', 'worker_connection_id' => $worker->id, 'status' => 'ready']);
+        $environment = $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'site', 'worker_connection_id' => $worker->id,
+            'status' => 'provisioning', 'worker_claim_confirmed' => false]);
+        $this->withSession(['auth.password_confirmed_at' => time()])->get("/management/organizations/{$organization->id}/workers")->assertOk()
+            ->assertSee('Sites or unfinished site operations still use this worker.')
+            ->assertSee('disabled aria-label="Remove worker assignment"', false)
+            ->assertDontSee(route('organizations.workers.destroy', [$organization, $worker->id]));
         $this->withSession(['auth.password_confirmed_at' => time()])
-            ->delete("/management/organizations/{$organization->id}/workers/{$worker->id}")->assertSessionHasErrors('worker_connection_id');
+            ->delete("/management/organizations/{$organization->id}/workers/{$worker->id}", ['confirmation' => '1'])->assertSessionHasErrors('worker_connection_id');
+        $environment->update(['status' => 'ready', 'worker_claim_confirmed' => true, 'worker_deletion_pending' => true]);
+        $this->delete("/management/organizations/{$organization->id}/workers/{$worker->id}", ['confirmation' => '1'])->assertSessionHasErrors('worker_connection_id');
+        $this->delete("/management/workers/{$worker->id}")->assertSessionHasErrors('worker');
         $this->assertDatabaseHas('organization_worker_assignments', ['organization_id' => $organization->id, 'worker_connection_id' => $worker->id]);
+    }
+
+    public function test_worker_assignment_is_blocked_by_organization_recovery_source_and_destination_only(): void
+    {
+        config(['aeris.organizations_enabled' => true]);
+        $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
+        $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
+        $source = WorkerConnection::create(['name' => 'Source', 'url' => 'https://source.example', 'token' => str_repeat('a', 32)]);
+        $destination = WorkerConnection::create(['name' => 'Destination', 'url' => 'https://destination.example', 'token' => str_repeat('b', 32)]);
+        foreach ([$source, $destination] as $worker) {
+            $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
+            $other->workerAssignments()->create(['worker_connection_id' => $worker->id]);
+        }
+        $site = $organization->sites()->create(['title' => 'Site', 'slug' => 'site']);
+        $recovery = SiteRecovery::create(['site_id' => $site->id, 'kind' => 'migration', 'state' => 'unknown',
+            'destination_worker_id' => $destination->id, 'environments' => [['worker_id' => $source->id]], 'routing' => []]);
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        foreach ([$source, $destination] as $worker) {
+            $this->delete("/management/organizations/{$organization->id}/workers/{$worker->id}", ['confirmation' => '1'])->assertSessionHasErrors('worker_connection_id');
+            $this->delete("/management/organizations/{$other->id}/workers/{$worker->id}", ['confirmation' => '1'])->assertSessionHasNoErrors();
+        }
+        $this->get("/management/organizations/{$organization->id}/workers")->assertSee('Sites or unfinished site operations still use this worker.');
+        $recovery->update(['state' => 'ready']);
+        $this->delete("/management/organizations/{$organization->id}/workers/{$source->id}", ['confirmation' => '1'])->assertSessionHasNoErrors();
     }
 
     public function test_worker_assignment_removal_is_scoped_to_its_organization(): void
@@ -462,7 +543,7 @@ class OrganizationManagementTest extends TestCase
         $this->post("/management/organizations/{$second->id}/workers", ['worker_connection_id' => 999999])->assertNotFound();
         $this->delete("/management/organizations/{$second->id}/workers/{$worker->id}")->assertNotFound();
         $this->get("/management/organizations/{$first->id}/workers")->assertOk()->assertSee('Assigned worker');
-        $this->delete("/management/organizations/{$first->id}/workers/{$worker->id}")->assertRedirect();
+        $this->delete("/management/organizations/{$first->id}/workers/{$worker->id}", ['confirmation' => '1'])->assertSessionHasNoErrors();
         $this->assertDatabaseMissing('organization_worker_assignments', ['organization_id' => $first->id, 'worker_connection_id' => $worker->id]);
     }
 }

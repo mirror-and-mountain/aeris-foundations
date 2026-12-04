@@ -61,4 +61,14 @@ class Site extends Model
     {
         return $this->hasOne(SiteEnvironment::class)->where('name', 'development');
     }
+
+    /**
+     * Get the first environment that anchors this site's worker collection.
+     *
+     * @return HasOne The original environment, independent of its type.
+     */
+    public function rootEnvironment(): HasOne
+    {
+        return $this->hasOne(SiteEnvironment::class)->oldestOfMany();
+    }
 }

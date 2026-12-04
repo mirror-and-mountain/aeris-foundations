@@ -4,6 +4,8 @@ namespace Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use MM\Aeris\Enums\PortalRole;
+use MM\Aeris\Models\Integration;
 use MM\Aeris\Models\Organization;
 use MM\Aeris\Models\OrganizationDomain;
 use MM\Aeris\Models\User;
@@ -28,6 +30,42 @@ class UserDomainsTest extends TestCase
             'aeris.organizations_enabled' => true,
             'aeris.users_enabled' => true,
         ]);
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true,
+            'credentials' => ['token' => 'connected-test-token'],
+            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32), 'domains_enabled' => true]]);
+    }
+
+    /**
+     * Hide new claims and reject direct requests whenever the domains service is unavailable.
+     *
+     * @return void
+     */
+    public function test_new_domains_require_a_connected_and_enabled_domains_service_for_users_and_operators(): void
+    {
+        [$user, $organization] = $this->organization('owner');
+        $manager = $this->signInManager();
+        $manager->update(['role' => PortalRole::SuperAdmin]);
+        $this->actingAs($user, 'web')->withSession([
+            'user.password_confirmed_at' => time(), 'auth.password_confirmed_at' => time(),
+        ]);
+        $integration = Integration::firstOrFail();
+        foreach ([
+            ['enabled' => false, 'settings' => ['connected' => true, 'domains_enabled' => false]],
+            ['enabled' => true, 'settings' => ['connected' => true, 'domains_enabled' => false, 'storage_enabled' => true]],
+            ['enabled' => true, 'settings' => ['connected' => false, 'domains_enabled' => true]],
+        ] as $state) {
+            $integration->update($state);
+            foreach (['/user', '/management'] as $prefix) {
+                $path = "$prefix/organizations/{$organization->id}/domains";
+                $this->get($path)->assertOk()->assertSee('local-only mode')->assertDontSee('name="hostname"', false);
+                $this->post($path, ['hostname' => 'example.com'])->assertSessionHasErrors('hostname');
+            }
+        }
+        $integration->delete();
+        $path = "/user/organizations/{$organization->id}/domains";
+        $this->get($path)->assertOk()->assertDontSee('name="hostname"', false);
+        $this->post($path, ['hostname' => 'example.com'])->assertSessionHasErrors('hostname');
+        $this->assertDatabaseCount('organization_domains', 0);
     }
 
     public function test_owner_can_add_and_verify_a_domain_without_configuring_routing(): void
@@ -59,10 +97,12 @@ class UserDomainsTest extends TestCase
         $claim = $organization->domains()->create(['hostname' => 'example.com', 'verification_token' => str_repeat('a', 64)]);
         $this->actingAs($user, 'web')->withSession(['user.password_confirmed_at' => time()]);
         $dns = Mockery::mock(DomainDns::class);
-        $dns->shouldReceive('txtRecords')->once()->andReturn(['aeris-domain-verification=wrong'])->ordered();
-        $dns->shouldReceive('txtRecords')->once()->andThrow(new RuntimeException('DNS lookup failed.'))->ordered();
+        $dns->shouldReceive('txtRecords')->once()->with('_aeris-verification.example.com')->andReturn(['aeris-domain-verification=wrong'])->ordered();
+        $dns->shouldReceive('txtRecords')->once()->with('_aeris-verification.example.com')->andThrow(new RuntimeException('DNS lookup failed.'))->ordered();
         $this->app->instance(DomainDns::class, $dns);
-        $this->post("/user/organizations/{$organization->id}/domains/{$claim->id}/verify")->assertSessionHasErrors('domain');
+        $this->post("/user/organizations/{$organization->id}/domains/{$claim->id}/verify")->assertSessionHasErrors([
+            'domain' => 'The ownership TXT record at _aeris-verification.example.com does not yet match. If it was just added or changed, allow time for DNS caches to refresh, then try again.',
+        ]);
         $this->post("/user/organizations/{$organization->id}/domains/{$claim->id}/verify")->assertSessionHasErrors('domain');
         $this->assertNull($claim->fresh()->verified_at);
     }

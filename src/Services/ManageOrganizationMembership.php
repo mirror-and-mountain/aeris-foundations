@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Enums\OrganizationRole;
 use MM\Aeris\Models\User;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 
 class ManageOrganizationMembership
@@ -32,14 +33,14 @@ class ManageOrganizationMembership
             $organization = $this->access->lockForManagement($organizationId, null);
             $users = Models::user()::query()->whereRaw('LOWER(email) = ?', [strtolower($email)])->lockForUpdate()->get();
             if ($users->isEmpty()) {
-                throw ValidationException::withMessages(['user_email' => 'No user account was found for this email.']);
+                throw ValidationException::withMessages(['user_email' => Copy::text('messages.manage-organization-membership.no-user-account-was-found-for-this-44417b3')]);
             }
             if ($users->count() !== 1) {
-                throw ValidationException::withMessages(['user_email' => 'Multiple accounts match this email. Resolve the duplicate accounts first.']);
+                throw ValidationException::withMessages(['user_email' => Copy::text('messages.manage-organization-membership.multiple-accounts-match-this-email-resolve-the-8480008')]);
             }
             $user = $users->first();
             if ($organization->users()->whereKey($user->id)->exists()) {
-                throw ValidationException::withMessages(['user_email' => 'This user is already a member of the organization.']);
+                throw ValidationException::withMessages(['user_email' => Copy::text('messages.manage-organization-membership.this-user-is-already-a-member-of-359be30')]);
             }
             $organization->users()->attach($user->id, ['role' => $role->value]);
         });
@@ -62,7 +63,7 @@ class ManageOrganizationMembership
             abort_if($actor !== null && $organization->pivot->role !== OrganizationRole::Owner, 403);
             if ($member->pivot->role === OrganizationRole::Owner && $role !== OrganizationRole::Owner
                 && $organization->users()->wherePivot('role', OrganizationRole::Owner->value)->count() <= 1) {
-                throw ValidationException::withMessages(['role' => 'The last owner cannot be removed or demoted.']);
+                throw ValidationException::withMessages(['role' => Copy::text('messages.manage-organization-membership.the-last-owner-cannot-be-removed-or-3a966b7')]);
             }
             if ($role === null) {
                 Models::user()::query()->lockForUpdate()->findOrFail($member->id);

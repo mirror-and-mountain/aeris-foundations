@@ -10,6 +10,7 @@ use MM\Aeris\Mail\OrganizationInvitationMail;
 use MM\Aeris\Models\Organization;
 use MM\Aeris\Models\OrganizationInvitation;
 use MM\Aeris\Models\User;
+use MM\Aeris\Support\Copy;
 
 class SendOrganizationInvitation
 {
@@ -33,7 +34,7 @@ class SendOrganizationInvitation
     public function send(Organization $organization, string $email, string $role, ?User $actor = null): void
     {
         if (! in_array(config('mail.mailers.'.config('mail.default').'.transport'), ['smtp', 'ses', 'ses-v2', 'postmark', 'resend', 'mailgun'], true)) {
-            throw ValidationException::withMessages(['email' => 'Configure a non-logging mail delivery transport before sending invitations.']);
+            throw ValidationException::withMessages(['email' => Copy::text('messages.send-organization-invitation.configure-a-non-logging-mail-delivery-transport-d297c04')]);
         }
 
         $token = bin2hex(random_bytes(32));

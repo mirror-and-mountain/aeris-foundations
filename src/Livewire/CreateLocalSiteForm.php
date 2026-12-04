@@ -8,6 +8,7 @@ use MM\Aeris\Models\PortalSetting;
 use MM\Aeris\Models\WorkerConnection;
 use MM\Aeris\Services\CreateLocalSite;
 use MM\Aeris\Services\LocalSiteRegistry;
+use MM\Aeris\Support\Copy;
 
 class CreateLocalSiteForm extends Component
 {
@@ -23,7 +24,7 @@ class CreateLocalSiteForm extends Component
     {
         $this->resetErrorBag();
         $creator->create($input, $registry);
-        session()->flash('status', 'Site provisioning has started.');
+        session()->flash('status', Copy::text('messages.runtime.site-provisioning-started'));
         $this->redirectRoute(PortalSetting::current()->organizationsEnabled() ? 'sites.local' : 'sites.index', navigate: true);
     }
 
@@ -36,7 +37,7 @@ class CreateLocalSiteForm extends Component
     {
         abort_unless(PortalSetting::current()->localSiteCreationEnabled(), 404);
 
-        $workers = WorkerConnection::query()->orderBy('name')->get(['id', 'name']);
+        $workers = WorkerConnection::query()->orderBy('name')->get();
         $defaultWorker = $workers->firstWhere('name', config('aeris.local_default_worker'));
 
         return view('aeris::livewire.create-local-site-form', [

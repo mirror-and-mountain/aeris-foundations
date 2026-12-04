@@ -1,0 +1,2 @@
+<p class="muted">@copy('sites.record-content.guide.environments.manage-this-site-s-environments-actions-apply-only-to-the-environment-se')</p>
+<p class="muted">{{ $userRecord ? \MM\Aeris\Support\Copy::text('sites.record-content.guide.environments.status-shows-the-last-recorded-state-of-each-environment') : \MM\Aeris\Support\Copy::text('sites.record-content.guide.environments.status-is-the-last-recorded-worker-status-all-environments-stay-on-the-s') }}</p>

@@ -10,6 +10,7 @@ use Illuminate\Validation\ValidationException;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Models\User;
 use MM\Aeris\Rules\ValidUserPassword;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 
 class CreateUserAccount
@@ -31,7 +32,7 @@ class CreateUserAccount
         $fields = app(FormFields::class);
         $extensions = $fields->validate('user', 'create', $request);
         if (Models::user()::query()->whereRaw('LOWER(email) = ?', [$email])->exists()) {
-            throw ValidationException::withMessages(['email' => 'An account already exists for this email.']);
+            throw ValidationException::withMessages(['email' => Copy::text('messages.create-user-account.an-account-already-exists-for-this-email-1bdf039')]);
         }
         try {
             return DB::transaction(function () use ($data, $email, $fields, $extensions): User {
@@ -44,7 +45,7 @@ class CreateUserAccount
             if (! Models::user()::query()->whereRaw('LOWER(email) = ?', [$email])->exists()) {
                 throw $exception;
             }
-            throw ValidationException::withMessages(['email' => 'An account already exists for this email.']);
+            throw ValidationException::withMessages(['email' => Copy::text('messages.create-user-account.an-account-already-exists-for-this-email-1bdf039')]);
         }
     }
 }

@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\URL;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Mail\UserEmailVerificationMail;
 use MM\Aeris\Models\User;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 
 class UserEmailVerificationController extends Controller
@@ -25,17 +26,17 @@ class UserEmailVerificationController extends Controller
     {
         $user = $request->user('web');
         if ($user->email_verified_at !== null) {
-            return back()->with('status', 'Email is already verified.');
+            return back()->with('status', Copy::text('messages.user-email-verification-controller.email-is-already-verified-1699b1b'));
         }
         if (! in_array(config('mail.mailers.'.config('mail.default').'.transport'), ['smtp', 'ses', 'ses-v2', 'postmark', 'resend', 'mailgun'], true)) {
-            throw ValidationException::withMessages(['email' => 'Configure a non-logging mail delivery transport before verifying email.']);
+            throw ValidationException::withMessages(['email' => Copy::text('messages.user-email-verification-controller.configure-a-non-logging-mail-delivery-transport-e5973ae')]);
         }
         $url = URL::temporarySignedRoute('user.verification.verify', now()->addHour(), [
             'user' => $user->id, 'hash' => sha1($user->email),
         ]);
         Mail::to($user->email)->send(new UserEmailVerificationMail($url));
 
-        return back()->with('status', 'Verification email sent. Sign in before opening the link.');
+        return back()->with('status', Copy::text('messages.user-email-verification-controller.verification-email-sent-sign-in-before-opening-dc85ffb'));
     }
 
     /**
@@ -60,6 +61,6 @@ class UserEmailVerificationController extends Controller
         });
         Auth::guard('web')->setUser($verified);
 
-        return redirect()->route('user.home')->with('status', 'Email verified.');
+        return redirect()->route('user.home')->with('status', Copy::text('messages.user-email-verification-controller.email-verified-9075189'));
     }
 }

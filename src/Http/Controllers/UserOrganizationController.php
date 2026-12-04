@@ -15,6 +15,7 @@ use MM\Aeris\Services\ManageOrganizationMembership;
 use MM\Aeris\Services\OrganizationAccess;
 use MM\Aeris\Services\SendOrganizationInvitation;
 use MM\Aeris\Services\SiteEnvironmentOperations;
+use MM\Aeris\Support\Copy;
 
 class UserOrganizationController extends Controller
 {
@@ -30,7 +31,7 @@ class UserOrganizationController extends Controller
     {
         $creator->create($request, $organization, $request->user('web'));
 
-        return back()->with('status', 'User created. Share the initial password securely and ask them to change it.');
+        return back()->with('status', Copy::text('messages.user-organization-controller.user-created-share-the-initial-password-securely-c18b053'));
     }
 
     /**
@@ -150,7 +151,7 @@ class UserOrganizationController extends Controller
         ]);
         $sender->send($organization, $data['email'], $data['role'], $request->user('web'));
 
-        return back()->with('status', 'Invitation sent.');
+        return back()->with('status', Copy::text('messages.user-organization-controller.invitation-sent-96a2966'));
     }
 
     /**
@@ -173,7 +174,7 @@ class UserOrganizationController extends Controller
             $invitation->delete();
         });
 
-        return back()->with('status', 'Invitation revoked.');
+        return back()->with('status', Copy::text('messages.user-organization-controller.invitation-revoked-460e213'));
     }
 
     /**
@@ -189,14 +190,14 @@ class UserOrganizationController extends Controller
         $organization = $this->managedOrganization($request, $organization);
         $data = $request->validate(['require_mfa' => ['required', 'boolean']]);
         if ($data['require_mfa'] && ! $request->user('web')->hasEnabledTwoFactorAuthentication()) {
-            return back()->withErrors(['require_mfa' => 'Set up your own two-factor authentication before requiring it for the organization.']);
+            return back()->withErrors(['require_mfa' => Copy::text('messages.user-organization-controller.set-up-your-own-two-factor-authentication-8414f89')]);
         }
         DB::transaction(function () use ($request, $organization, $data, $access): void {
             $locked = $access->lockForManagement($organization->id, $request->user('web'));
             $locked->update(['require_mfa' => $data['require_mfa']]);
         });
 
-        return back()->with('status', 'Organization security policy saved.');
+        return back()->with('status', Copy::text('messages.user-organization-controller.organization-security-policy-saved-26ecc50'));
     }
 
     /**
@@ -214,7 +215,7 @@ class UserOrganizationController extends Controller
         $data = $request->validate(['role' => ['required', Rule::in(array_merge(array_column(OrganizationRole::cases(), 'value'), ['remove']))], 'delete_last_account' => ['prohibited']]);
         $memberships->change($organization, $user, $data['role'] === 'remove' ? null : OrganizationRole::from($data['role']), $request->user('web'));
 
-        return redirect()->route('user.home')->with('status', 'Membership updated.');
+        return redirect()->route('user.home')->with('status', Copy::text('messages.user-organization-controller.membership-updated-bd24bfc'));
     }
 
     /**
@@ -227,7 +228,7 @@ class UserOrganizationController extends Controller
     private function managedOrganization(Request $request, int $id): Organization
     {
         $organization = $request->user('web')->organizations()->whereKey($id)->firstOrFail();
-        abort_if($organization->require_mfa && ! $request->user('web')->hasEnabledTwoFactorAuthentication(), 403, 'Two-factor authentication is required.');
+        abort_if($organization->require_mfa && ! $request->user('web')->hasEnabledTwoFactorAuthentication(), 403, Copy::text('messages.guards.two-factor-authentication-is-required-dde0a82'));
         abort_unless(in_array($organization->pivot->role, [OrganizationRole::Owner, OrganizationRole::Admin], true), 403);
 
         return $organization;

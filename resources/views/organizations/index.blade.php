@@ -1,6 +1,6 @@
 @extends('aeris::sites.layout')
 
-@section('title', 'Organizations')
+@section('title', \MM\Aeris\Support\Copy::text('organizations.index.organizations'))
 
 @section('content')
     <livewire:organization-manager />

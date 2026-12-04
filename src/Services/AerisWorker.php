@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use MM\Aeris\Exceptions\WorkerUpdateRejected;
 use MM\Aeris\Models\WorkerConnection;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\SiteUrl;
 use RuntimeException;
 
@@ -74,15 +75,15 @@ class AerisWorker
     {
         $response = $this->request('GET', '/v1/worker', timeout: 5);
         if ($response->json('service') !== 'aeris-worker' || $response->json('api_version') !== '1') {
-            throw new RuntimeException('Worker authentication failed or the worker returned an unexpected response.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.worker-authentication-failed-or-the-worker-returned-8e90f51'));
         }
         $version = $response->json('version');
         $supported = $response->json('updates_supported') === true;
         $reason = $response->json('updates_unavailable_reason');
         if (! is_string($reason) || trim($reason) === '') {
-            $reason = 'This worker does not advertise remote update support. Check its installed version and service prerequisites.';
+            $reason = Copy::text('messages.runtime.update-unsupported');
         } elseif (mb_strlen($reason) > 300 || preg_match('/[\x00-\x1f\x7f]/', $reason)) {
-            $reason = 'The worker supplied an invalid update-support explanation. Inspect its service configuration and logs.';
+            $reason = Copy::text('messages.runtime.update-reason-invalid');
         }
 
         return ['version' => is_string($version) && WorkerVersion::valid($version) ? $version : null,
@@ -101,11 +102,11 @@ class AerisWorker
             || ! array_key_exists('version', $data) || ! array_key_exists('error', $data)
             || ($data['version'] !== null && (! is_string($data['version']) || ! WorkerVersion::valid($data['version'])))
             || ($data['error'] !== null && ! is_string($data['error']))) {
-            throw new RuntimeException('The worker returned an invalid update status.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-an-invalid-update-status-4abd7f9'));
         }
 
         return ['state' => $data['state'], 'version' => $data['version'],
-            'error' => $data['error'] !== null ? 'The worker reported an update error. Inspect its local logs.' : null];
+            'error' => $data['error'] !== null ? Copy::text('messages.aeris-worker.the-worker-reported-an-update-error-inspect-498d43a') : null];
     }
 
     /**
@@ -117,11 +118,11 @@ class AerisWorker
     public function requestUpdate(string $version): void
     {
         if (! WorkerVersion::valid($version)) {
-            throw new RuntimeException('Invalid worker update version.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.invalid-worker-update-version-db2d145'));
         }
         $response = $this->request('POST', '/v1/worker/updates', ['version' => $version], 5);
         if ($response->status() !== 202 || $response->json('state') !== 'accepted' || $response->json('version') !== $version) {
-            throw new RuntimeException('The worker did not confirm acceptance of the requested version.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-did-not-confirm-acceptance-of-9f4f53e'));
         }
     }
 
@@ -134,7 +135,7 @@ class AerisWorker
     {
         $data = $this->request('GET', '/v1/sites')->json();
         if (! is_array($data) || ! array_is_list($data)) {
-            throw new RuntimeException('The worker returned an invalid site list.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-an-invalid-site-list-2b5e573'));
         }
 
         return array_map(fn ($site) => $this->site($site), $data);
@@ -149,11 +150,11 @@ class AerisWorker
     public function getSite(string $slug): array
     {
         if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug)) {
-            throw new RuntimeException('Invalid site identifier.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.invalid-site-identifier-c0cc2a3'));
         }
         $site = $this->site($this->request('GET', '/v1/sites/'.$slug)->json());
         if ($site['slug'] !== $slug) {
-            throw new RuntimeException('The worker returned an unexpected site.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-an-unexpected-site-0493e65'));
         }
 
         return $site;
@@ -168,12 +169,12 @@ class AerisWorker
     public function updateSiteInformation(string $slug): array
     {
         if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug)) {
-            throw new RuntimeException('Invalid site identifier.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.invalid-site-identifier-c0cc2a3'));
         }
         $site = $this->site($this->request('POST', '/v1/sites/'.$slug.'/refresh-wordpress', timeout: 15)->json());
         if ($site['slug'] !== $slug || $site['status'] !== 'ready'
             || trim($site['title']) === '' || strlen($site['title']) > 160 || strpbrk($site['title'], "\r\n") !== false) {
-            throw new RuntimeException('The worker returned invalid WordPress site details.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-invalid-wordpress-site-details-83890c1'));
         }
 
         return $site;
@@ -195,13 +196,13 @@ class AerisWorker
             'username' => $username, 'email' => $email, 'password' => $password,
         ], 45, true);
         if ($response->status() === 400) {
-            throw new RuntimeException('WordPress did not accept the username or email address. Check the details and try again.', 400);
+            throw new RuntimeException(Copy::text('messages.aeris-worker.wordpress-did-not-accept-the-username-or-c12c79f'), 400);
         }
         if ($response->status() === 409) {
-            throw new RuntimeException('That username or email is already in use in this environment. Existing accounts were not changed.', 409);
+            throw new RuntimeException(Copy::text('messages.aeris-worker.that-username-or-email-is-already-in-22a33d6'), 409);
         }
         if ($response->status() !== 201 || $response->json('status') !== 'created') {
-            throw new RuntimeException('The administrator could not be confirmed. Check WordPress before trying again.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-administrator-could-not-be-confirmed-check-7331c98'));
         }
     }
 
@@ -219,17 +220,17 @@ class AerisWorker
     {
         $response = $this->request('POST', '/v1/sites', $data);
         if ($response->status() !== 202) {
-            throw new RuntimeException('The worker returned an unexpected creation response.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-an-unexpected-creation-response-b612562'));
         }
 
         $site = $this->site($response->json());
         if ($site['slug'] !== $data['slug']) {
-            throw new RuntimeException('The worker returned an unexpected site.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-an-unexpected-site-0493e65'));
         }
         $expectedPort = empty($data['auto_port']) ? $data['port'] : $site['port'];
         $expectedUrl = $data['public_url'] ?? ('http://localhost:'.$expectedPort);
         if ($site['url'] !== $expectedUrl || (empty($data['auto_port']) && $site['port'] !== $data['port'])) {
-            throw new RuntimeException('The worker returned an unexpected site URL.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-an-unexpected-site-url-15b1a19'));
         }
 
         return $site;
@@ -245,11 +246,11 @@ class AerisWorker
     public function operateSite(string $slug, string $action): array
     {
         if (! preg_match('/^[a-z0-9][a-z0-9_-]{0,40}$/D', $slug) || ! in_array($action, ['start', 'stop', 'remove'], true)) {
-            throw new RuntimeException('Invalid site lifecycle request.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.invalid-site-lifecycle-request-d710633'));
         }
         $site = $this->site($this->request('POST', '/v1/sites/'.$slug.'/'.$action, timeout: 150)->json());
         if ($site['slug'] !== $slug) {
-            throw new RuntimeException('The worker returned an unexpected site.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-an-unexpected-site-0493e65'));
         }
 
         return $site;
@@ -265,11 +266,11 @@ class AerisWorker
     public function deleteSite(string $slug, string $confirmation): void
     {
         if (! preg_match('/^[a-z0-9][a-z0-9_-]{0,40}$/D', $slug) || $confirmation !== $slug) {
-            throw new RuntimeException('Site deletion confirmation does not match.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.site-deletion-confirmation-does-not-match-acd71b0'));
         }
         $response = $this->request('DELETE', '/v1/sites/'.$slug, ['confirmation' => $confirmation], 150);
         if ($response->json('status') !== 'deleted') {
-            throw new RuntimeException('The worker returned an unexpected deletion response; check the worker before retrying.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-an-unexpected-deletion-response-baa89e0'));
         }
     }
 
@@ -285,7 +286,7 @@ class AerisWorker
             || (isset($status['tunnel_id']) && ! is_string($status['tunnel_id']))
             || (array_key_exists('enabled', $status) && ! is_bool($status['enabled']))
             || ($status['running'] && ($status['enabled'] ?? true) === false)) {
-            throw new RuntimeException('The worker returned an invalid managed connector status.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-an-invalid-managed-connector-a71c87a'));
         }
 
         return ['available' => $status['available'], 'running' => $status['running'],
@@ -303,7 +304,7 @@ class AerisWorker
     {
         $status = $this->request('PUT', '/v1/cloudflare/connector', ['tunnel_id' => $tunnelId, 'token' => $token])->json();
         if (! is_array($status) || ($status['running'] ?? null) !== true || ($status['tunnel_id'] ?? null) !== $tunnelId) {
-            throw new RuntimeException('The worker did not confirm the expected managed connector is running.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-did-not-confirm-the-expected-eb2f75b'));
         }
     }
 
@@ -326,10 +327,109 @@ class AerisWorker
             || ($result['enabled'] && ($result['port'] < 1024 || $result['port'] > 65535
                 || ! preg_match('/\A[a-z_][a-z0-9_-]*\z/', $result['username']) || ! str_starts_with($result['path'], '/')
                 || ! str_starts_with($result['host_key'], 'ssh-ed25519 ')))) {
-            throw new RuntimeException('The worker returned invalid SSH connection details.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-invalid-ssh-connection-details-a4c56b7'));
         }
 
         return $result;
+    }
+
+    /**
+     * Read or manage an isolated development theme workspace.
+     *
+     * @param  string  $slug  Confirmed worker environment identifier.
+     * @param  string  $action  Status, start, stop or desktop enrollment.
+     * @param  string|null  $publicKey  A developer's public key, never a private key.
+     * @return array<string, mixed> Validated workspace and public connection metadata.
+     */
+    public function themeEditor(string $slug, string $action = 'status', ?string $publicKey = null): array
+    {
+        $this->validSlug($slug);
+        [$method, $suffix] = match ($action) {
+            'status' => ['GET', ''], 'start' => ['POST', ''], 'stop' => ['DELETE', ''],
+            'desktop' => ['POST', '/desktop'],
+            default => throw new RuntimeException(Copy::text('messages.aeris-worker.invalid-theme-editor-operation-4342e11')),
+        };
+        $data = $this->request($method, '/v1/sites/'.$slug.'/theme-editor'.$suffix,
+            $publicKey === null ? [] : ['public_key' => $publicKey], $action === 'status' ? 10 : 150)->json();
+        if (! is_array($data) || ! in_array($data['state'] ?? null, ['stopped', 'starting', 'ready', 'failed'], true)
+            || ! is_string($data['theme_path'] ?? null)
+            || ! preg_match('#\A/var/www/html/public/wp-content/themes/[a-z0-9][a-z0-9_-]{0,40}\z#', $data['theme_path'])
+            || ! is_bool($data['browser_available'] ?? null) || ! is_bool($data['desktop_available'] ?? null)
+            || ! is_string($data['ssh_host'] ?? null)
+            || (! filter_var($data['ssh_host'], FILTER_VALIDATE_IP)
+                && ! preg_match('/\A[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?\z/', $data['ssh_host']))) {
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-invalid-theme-editor-details-a48ea41'));
+        }
+        foreach (['error', 'browser_unavailable_reason', 'desktop_unavailable_reason'] as $field) {
+            if (! array_key_exists($field, $data) || ($data[$field] !== null && (! is_string($data[$field]) || strlen($data[$field]) > 2000))) {
+                throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-invalid-theme-editor-status-a86a224'));
+            }
+        }
+        if (array_key_exists('idle_timeout_seconds', $data)
+            && (! is_int($data['idle_timeout_seconds']) || $data['idle_timeout_seconds'] <= 0
+                || ! is_int($data['idle_warning_seconds'] ?? null) || $data['idle_warning_seconds'] <= 0
+                || $data['idle_warning_seconds'] >= $data['idle_timeout_seconds']
+                || (isset($data['idle_expires_at']) && (! is_string($data['idle_expires_at'])
+                    || ! preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\z/', $data['idle_expires_at'])
+                    || strtotime($data['idle_expires_at']) === false)))) {
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-invalid-theme-editor-idle-868d5d4'));
+        }
+        $ssh = $data['ssh'] ?? null;
+        if ($ssh !== null && (! is_array($ssh) || ! is_bool($ssh['enabled'] ?? null)
+            || ! is_int($ssh['port'] ?? null) || ! is_string($ssh['username'] ?? null)
+            || ! is_string($ssh['host_key'] ?? null)
+            || ($ssh['enabled'] && ($ssh['port'] < 1024 || $ssh['port'] > 65535
+                || ! preg_match('/\A[a-z_][a-z0-9_-]*\z/', $ssh['username'])
+                || ! preg_match('/\Assh-ed25519 [A-Za-z0-9+\/]+={0,2}\z/', trim($ssh['host_key'])))))) {
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-invalid-theme-editor-connection-7cd3937'));
+        }
+
+        return $data;
+    }
+
+    /**
+     * Reject queued data operations while a supported development workspace is open.
+     *
+     * @param  string  $slug  Confirmed development environment identifier.
+     * @return void
+     */
+    public function assertThemeEditingClosed(string $slug): void
+    {
+        $this->validSlug($slug);
+        $data = $this->request('GET', '/v1/worker', timeout: 5)->json();
+        if (! is_array($data) || ($data['service'] ?? null) !== 'aeris-worker' || ($data['api_version'] ?? null) !== '1') {
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-an-unexpected-response-while-c510b1d'));
+        }
+        if (($data['theme_editor_supported'] ?? false) === true && $this->themeEditor($slug)['state'] !== 'stopped') {
+            throw new RuntimeException(Copy::text('messages.aeris-worker.close-theme-editing-in-the-development-environment-8a7f2f8'));
+        }
+    }
+
+    /**
+     * Mint a short-lived browser handoff without exposing worker credentials.
+     *
+     * @param  string  $slug  Confirmed development environment identifier.
+     * @return array{url: string, ticket: string} Single-use form target and opaque ticket.
+     */
+    public function themeEditorBrowser(string $slug): array
+    {
+        $this->validSlug($slug);
+        $data = $this->request('POST', '/v1/sites/'.$slug.'/theme-editor/browser')->json();
+        $url = is_array($data) ? ($data['url'] ?? null) : null;
+        $parts = is_string($url) ? parse_url($url) : false;
+        if (! is_array($data) || ! is_string($data['ticket'] ?? null)
+            || ! preg_match('/\A[A-Za-z0-9_-]{32,256}\z/', $data['ticket'])
+            || ! is_array($parts) || ! is_string($parts['host'] ?? null)
+            || filter_var($url, FILTER_VALIDATE_URL) === false
+            || preg_match('/[\x00-\x20\x7f]/', $url)
+            || isset($parts['user']) || isset($parts['pass'])
+            || isset($parts['query']) || isset($parts['fragment'])
+            || (($parts['scheme'] ?? null) !== 'https'
+                && ! (($parts['scheme'] ?? null) === 'http' && in_array($parts['host'], ['localhost', '127.0.0.1', '[::1]'], true)))) {
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-an-invalid-browser-editor-b331c3c'));
+        }
+
+        return ['url' => $url, 'ticket' => $data['ticket']];
     }
 
     /**
@@ -343,7 +443,7 @@ class AerisWorker
         $this->validSlug($slug);
         $result = $this->request('DELETE', '/v1/sites/'.$slug.'/ssh', timeout: 45)->json();
         if (! is_array($result) || ($result['enabled'] ?? null) !== false) {
-            throw new RuntimeException('The worker did not confirm SSH is disabled.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-did-not-confirm-ssh-is-619d042'));
         }
     }
 
@@ -362,7 +462,7 @@ class AerisWorker
         if (! is_array($result) || ! is_bool($result['enabled'] ?? null)
             || ! is_string($result['automation_fingerprint'] ?? null)
             || ! preg_match('/\ASHA256:[A-Za-z0-9+\/]{43}\z/', $result['automation_fingerprint'])) {
-            throw new RuntimeException('The worker returned invalid portal SSH identity confirmation.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-invalid-portal-ssh-identity-9af7a03'));
         }
 
         return $result;
@@ -391,6 +491,64 @@ class AerisWorker
     }
 
     /**
+     * Start a worker-owned sync without enabling SSH or loading theme commands.
+     *
+     * @param  string  $slug  Collection anchor on this worker.
+     * @param  string  $id  Durable approved operation UUID.
+     * @param  string  $source  Source environment name.
+     * @param  string  $destination  Destination environment name.
+     * @param  array<string, mixed>  $selection  Explicit content selection.
+     * @return array<string, mixed> Validated worker progress.
+     */
+    public function startSelectiveEnvironmentSync(string $slug, string $id, string $source, string $destination, array $selection): array
+    {
+        $this->validSlug($slug);
+
+        return $this->syncStatus($id, $this->request('POST', '/v1/sites/'.$slug.'/environment-sync', [
+            'operation_id' => $id, 'source' => $source, 'destination' => $destination, 'selection' => $selection,
+        ], 45)->json());
+    }
+
+    /**
+     * Reject legacy workers before reserving backups or changing destination data.
+     *
+     * @return void
+     */
+    public function checkSelectiveSyncSupport(): void
+    {
+        $data = $this->request('GET', '/v1/worker', timeout: 5)->json();
+        if (! is_array($data) || ($data['service'] ?? null) !== 'aeris-worker' || ($data['api_version'] ?? null) !== '1'
+            || ($data['selective_sync_supported'] ?? null) !== true) {
+            throw new RuntimeException(Copy::text('messages.aeris-worker.update-the-worker-before-synchronizing-environments-1eb05fb'));
+        }
+    }
+
+    /**
+     * Read exact source table identifiers for the selective-sync chooser.
+     *
+     * @param  string  $slug  Confirmed source worker placement.
+     * @return array<int, string> Available WordPress database table names.
+     */
+    public function databaseTables(string $slug): array
+    {
+        $this->validSlug($slug);
+        $data = $this->request('GET', '/v1/sites/'.$slug.'/tables', timeout: 30)->json();
+        if (! is_array($data) || ! is_array($data['tables'] ?? null) || ! array_is_list($data['tables']) || count($data['tables']) > 500) {
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-an-invalid-database-table-377b2f4'));
+        }
+        foreach ($data['tables'] as $table) {
+            if (! is_string($table) || ! preg_match('/\A[A-Za-z0-9_]{1,64}\z/', $table)) {
+                throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-an-invalid-database-table-973c6e0'));
+            }
+        }
+        if (count(array_unique($data['tables'])) !== count($data['tables'])) {
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-duplicate-database-table-names-63c88b3'));
+        }
+
+        return $data['tables'];
+    }
+
+    /**
      * Inspect an existing operation, optionally retrying only SSH-state restoration.
      *
      * @param  string  $slug  The development root identifier.
@@ -402,7 +560,7 @@ class AerisWorker
     {
         $this->validSlug($slug);
         if (! Str::isUuid($id)) {
-            throw new RuntimeException('Invalid sync operation identifier.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.invalid-sync-operation-identifier-4aed30c'));
         }
         $result = $this->request($restore ? 'POST' : 'GET', '/v1/sites/'.$slug.'/environment-sync/'.$id.($restore ? '/restore' : ''), timeout: $restore ? 90 : 15)->json();
 
@@ -422,7 +580,7 @@ class AerisWorker
     {
         $this->validSlug($slug);
         if (! Str::isUuid($id)) {
-            throw new RuntimeException('Invalid sync operation identifier.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.invalid-sync-operation-identifier-4aed30c'));
         }
 
         return $this->syncStatus($id, $this->request('POST', '/v1/sites/'.$slug.'/environment-sync/'.$id.'/cancel', [
@@ -444,7 +602,7 @@ class AerisWorker
             || ! is_bool($result['ssh_restored'] ?? null) || ! array_key_exists('error', $result)
             || ($result['error'] !== null && (! is_string($result['error']) || strlen($result['error']) > 4096))
             || ($result['state'] === 'failed' && blank($result['error']))) {
-            throw new RuntimeException('The worker returned an invalid sync operation status.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-an-invalid-sync-operation-0ba298e'));
         }
 
         return array_intersect_key($result, array_flip(['operation_id', 'state', 'ssh_restored', 'error']));
@@ -467,7 +625,7 @@ class AerisWorker
             || array_filter([...$result['environments'], ...$result['pending']], fn ($name) => ! is_string($name))
             || (! $result['configured'] && $result['pending'] === [])
             || array_diff([...$result['environments'], ...$result['pending']], ['development', 'staging', 'production'])) {
-            throw new RuntimeException('The worker returned an invalid managed environment result.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-an-invalid-managed-environment-dbb6cd1'));
         }
 
         return $result;
@@ -486,7 +644,7 @@ class AerisWorker
         $this->validSlug($slug);
         $result = $this->site($this->request('POST', '/v1/sites/'.$slug.'/address', ['expected_url' => $expectedUrl, 'public_url' => $newUrl], 150)->json());
         if ($result['slug'] !== $slug || $result['url'] !== $newUrl || $result['status'] !== 'ready') {
-            throw new RuntimeException('The worker did not confirm the requested site address. Inspect WordPress before retrying.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-did-not-confirm-the-requested-7e0c70a'));
         }
 
         return $result;
@@ -501,7 +659,7 @@ class AerisWorker
     private function validSlug(string $slug): void
     {
         if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug)) {
-            throw new RuntimeException('Invalid site identifier.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.invalid-site-identifier-c0cc2a3'));
         }
     }
 
@@ -514,12 +672,12 @@ class AerisWorker
     public function stopConnector(?string $tunnelId): void
     {
         if ($tunnelId === null) {
-            throw new RuntimeException('Resolve the tunnel reservation before stopping its connector.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.resolve-the-tunnel-reservation-before-stopping-its-272bc78'));
         }
 
         $status = $this->request('DELETE', '/v1/cloudflare/connector', ['tunnel_id' => $tunnelId])->json();
         if (! is_array($status) || ($status['running'] ?? null) !== false || ($status['tunnel_id'] ?? null) !== $tunnelId) {
-            throw new RuntimeException('The worker did not confirm the expected managed connector has stopped.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-did-not-confirm-the-expected-71bc32b'));
         }
     }
 
@@ -534,7 +692,7 @@ class AerisWorker
         $status = $this->request('POST', '/v1/cloudflare/connector', ['tunnel_id' => $tunnelId])->json();
         if (! is_array($status) || ($status['running'] ?? null) !== false || ($status['enabled'] ?? null) !== false
             || isset($status['tunnel_id'])) {
-            throw new RuntimeException('The worker did not confirm removal of the disabled connector configuration.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-did-not-confirm-removal-of-4f28d25'));
         }
     }
 
@@ -548,11 +706,11 @@ class AerisWorker
     public function releaseManagedIngress(string $slug, string $hostname): void
     {
         if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug)) {
-            throw new RuntimeException('Invalid site identifier.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.invalid-site-identifier-c0cc2a3'));
         }
         $result = $this->request('DELETE', '/v1/sites/'.$slug.'/ingress', ['hostname' => $hostname, 'confirmed_removed' => true])->json();
         if (! is_array($result) || ($result['status'] ?? null) !== 'released') {
-            throw new RuntimeException('The worker did not confirm release of the managed ingress reservation.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-did-not-confirm-release-of-7389676'));
         }
     }
 
@@ -577,7 +735,7 @@ class AerisWorker
             || ($data['error'] !== null && ! is_string($data['error']))
             || ($data['state'] === 'succeeded' && ($data['size'] < 1 || ! is_string($data['sha256'] ?? null)
                 || ! preg_match('/\A[a-f0-9]{64}\z/', $data['sha256'])))) {
-            throw new RuntimeException('The worker returned invalid backup status.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-invalid-backup-status-a474703'));
         }
 
         return $data;
@@ -596,7 +754,7 @@ class AerisWorker
     {
         $this->validateBackupIdentity('restore', $id);
         if (! is_resource($source) || $size < 1 || ! preg_match('/\A[a-f0-9]{64}\z/', $sha256)) {
-            throw new RuntimeException('Invalid restore archive.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.invalid-restore-archive-e9aba4f'));
         }
         $data = $this->request('PUT', '/v1/restores/'.$id.'/bundle', timeout: 900, requestOptions: [
             'body' => $source, 'headers' => ['Content-Type' => 'application/gzip', 'Content-Length' => (string) $size,
@@ -604,7 +762,7 @@ class AerisWorker
         ])->json();
         if (! is_array($data) || ($data['operation_id'] ?? null) !== $id
             || ($data['size'] ?? null) !== $size || ($data['sha256'] ?? null) !== $sha256) {
-            throw new RuntimeException('The worker did not confirm the uploaded backup.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-did-not-confirm-the-uploaded-1f8ea94'));
         }
     }
 
@@ -667,7 +825,7 @@ class AerisWorker
             || ! in_array($data['state'] ?? null, ['queued', 'running', 'succeeded', 'failed'], true)
             || ! is_string($data['phase'] ?? null) || ! array_key_exists('error', $data)
             || ($data['error'] !== null && ! is_string($data['error']))) {
-            throw new RuntimeException('The worker returned invalid restoration status.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-invalid-restoration-status-f17bdbc'));
         }
 
         return $data;
@@ -696,7 +854,7 @@ class AerisWorker
         $data = $this->request('GET', '/v1/worker', timeout: 5)->json();
         if (! is_array($data) || ($data['service'] ?? null) !== 'aeris-worker' || ($data['api_version'] ?? null) !== '1'
             || ($data[$pausedBackups ? 'backup_keep_stopped_supported' : 'restores_supported'] ?? null) !== true) {
-            throw new RuntimeException('Update the worker before restoring or moving this site.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.update-the-worker-before-restoring-or-moving-d40b87f'));
         }
     }
 
@@ -712,7 +870,7 @@ class AerisWorker
     {
         $this->validateBackupIdentity($slug, $id);
         if (! is_resource($destination)) {
-            throw new RuntimeException('A writable backup destination is required.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.a-writable-backup-destination-is-required-5cde2af'));
         }
         $this->request('GET', '/v1/sites/'.$slug.'/backups/'.$id.'/bundle', timeout: 900, requestOptions: ['sink' => $destination]);
     }
@@ -740,7 +898,7 @@ class AerisWorker
     private function validateBackupIdentity(string $slug, string $id): void
     {
         if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug) || ! Str::isUuid($id) || strtolower($id) !== $id) {
-            throw new RuntimeException('Invalid backup identity.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.invalid-backup-identity-94fae74'));
         }
     }
 
@@ -760,10 +918,10 @@ class AerisWorker
         $url = $this->url;
         $token = $this->token;
         if (! self::validUrl($url)) {
-            throw new RuntimeException('Set an HTTPS worker URL without credentials, query, or fragment. Loopback HTTP is allowed only in local mode.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.set-an-https-worker-url-without-credentials-32d3e31'));
         }
         if (strlen($token) < 32 || preg_match('/\s/', $token)) {
-            throw new RuntimeException('Set the worker token to at least 32 characters without whitespace.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.set-the-worker-token-to-at-least-5ab044d'));
         }
         $files = null;
         try {
@@ -772,7 +930,7 @@ class AerisWorker
                 $files = new WorkerPrivateFiles;
                 foreach (['ca_cert' => 'verify', 'client_cert' => 'cert', 'client_key' => 'ssl_key'] as $setting => $option) {
                     if (! is_string($this->tlsIdentity[$setting] ?? null) || $this->tlsIdentity[$setting] === '') {
-                        throw new RuntimeException('The worker TLS identity is incomplete.');
+                        throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-tls-identity-is-incomplete-a379ceb'));
                     }
                     $options[$option] = $files->write($setting.'.pem', $this->tlsIdentity[$setting]);
                 }
@@ -786,10 +944,10 @@ class AerisWorker
                 'POST' => $request->post(rtrim($url, '/').$path, $data),
                 'PUT' => $request->put(rtrim($url, '/').$path, $data),
                 'DELETE' => $request->delete(rtrim($url, '/').$path, $data),
-                default => throw new RuntimeException('Unsupported worker request method.'),
+                default => throw new RuntimeException(Copy::text('messages.aeris-worker.unsupported-worker-request-method-890a633')),
             };
         } catch (ConnectionException) {
-            throw new RuntimeException('Could not connect to the worker or the request timed out. Check the worker before retrying; the operation may have completed.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.could-not-connect-to-the-worker-or-56c9416'));
         } finally {
             $files?->clean();
         }
@@ -803,21 +961,21 @@ class AerisWorker
                 if ($allowWordPressUserErrors && $response->json('error') === 'wordpress_user_exists') {
                     return $response;
                 }
-                throw new RuntimeException('The worker cannot perform this operation because the site or port is in use, or the site is busy.');
+                throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-cannot-perform-this-operation-because-09038ad'));
             }
             if ($response->status() === 400) {
                 if ($allowWordPressUserErrors) {
                     return $response;
                 }
-                throw new RuntimeException('The worker rejected the site details.');
+                throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-rejected-the-site-details-c65f6c8'));
             }
             if ($response->status() === 404) {
-                throw new RuntimeException('The worker could not find this site.', 404);
+                throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-could-not-find-this-site-1cbf7d9'), 404);
             }
             if ($response->serverError()) {
-                throw new RuntimeException('The worker operation failed. Inspect the worker logs and site state before retrying.');
+                throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-operation-failed-inspect-the-worker-f9a1c5e'));
             }
-            throw new RuntimeException('Worker authentication failed or the worker returned an unexpected response.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.worker-authentication-failed-or-the-worker-returned-8e90f51'));
         }
 
         return $response;
@@ -838,15 +996,15 @@ class AerisWorker
             ! SiteUrl::valid($value['url'] ?? null, $value['port']) ||
             ! in_array($value['status'] ?? null, ['provisioning', 'operating', 'ready', 'failed', 'stopped', 'removed', 'purging', 'purge_failed'], true) ||
             (isset($value['error']) && ! is_string($value['error']))) {
-            throw new RuntimeException('The worker returned invalid site data.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-invalid-site-data-ede3eef'));
         }
         foreach (['theme_slug', 'source_site_slug'] as $field) {
             if (array_key_exists($field, $value) && (! is_string($value[$field]) || ! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $value[$field]))) {
-                throw new RuntimeException('The worker returned invalid environment identity.');
+                throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-invalid-environment-identity-fb9ba4e'));
             }
         }
         if (array_key_exists('environment', $value) && ! in_array($value['environment'], ['development', 'staging', 'production'], true)) {
-            throw new RuntimeException('The worker returned an invalid environment name.');
+            throw new RuntimeException(Copy::text('messages.aeris-worker.the-worker-returned-an-invalid-environment-name-91db839'));
         }
 
         return [

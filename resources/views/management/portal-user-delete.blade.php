@@ -1,20 +1,19 @@
 @extends('aeris::sites.layout')
-@section('title', 'Delete portal user')
+@section('title', \MM\Aeris\Support\Copy::text('management.portal-user-delete.delete-portal-user'))
 @section('content')
-    <nav aria-label="Breadcrumb"><a href="{{ route('management.portal-users.index') }}">Portal users</a> / <a href="{{ route('management.portal-users.edit', $portalUser->id) }}">{{ $portalUser->name }}</a> / <span aria-current="page">Delete</span></nav>
-    <h1>Delete portal user</h1>
-    @if ($errors->any()) <div class="notice error" role="alert"><ul>@foreach ($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div> @endif
+    <nav aria-label="@copy('management.portal-user-delete.breadcrumb')"><a href="{{ route('management.portal-users.index') }}">@copy('management.portal-user-delete.portal-users')</a> / <a href="{{ route('management.portal-users.edit', $portalUser->id) }}">{{ $portalUser->name }}</a> / <span aria-current="page">@copy('management.portal-user-delete.delete')</span></nav>
+    <h1>@copy('management.portal-user-delete.delete-portal-user')</h1>
     <div class="card">
         @if ($portalUser->id === auth('management')->id())
-            <p>You cannot delete the account you are signed in with.</p>
+            <p>@copy('management.portal-user-delete.you-cannot-delete-the-account-you-are')</p>
         @else
-            <p>Deleting {{ $portalUser->name }} removes their access to the portal and their organization assignments. Organizations, sites and their users will not be deleted. This cannot be undone.</p>
+            <p>@copy('management.portal-user-delete.deleting') {{ $portalUser->name }} @copy('management.portal-user-delete.removes-their-access-to-the-portal-and')</p>
             <form method="post" action="{{ route('management.portal-users.destroy', $portalUser->id) }}">
                 @csrf @method('DELETE')
-                <label for="confirmation">Type {{ $portalUser->email }} to confirm</label>
+                <label for="confirmation">@copy('management.portal-user-delete.type') {{ $portalUser->email }} @copy('management.portal-user-delete.to-confirm')</label>
                 <input id="confirmation" name="confirmation" required>
-                <button class="button button-danger" type="submit">Delete portal user</button>
-                <a href="{{ route('management.portal-users.edit', $portalUser->id) }}">Cancel</a>
+                <button class="button button-danger" type="submit">@copy('management.portal-user-delete.delete-portal-user')</button>
+                <a href="{{ route('management.portal-users.edit', $portalUser->id) }}">@copy('management.portal-user-delete.cancel')</a>
             </form>
         @endif
     </div>

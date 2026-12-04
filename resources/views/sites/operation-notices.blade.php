@@ -1,20 +1,24 @@
 @php
-    $userIssueMessage = "We couldn't confirm this operation completed. Please get help before trying again.";
+    $userIssueMessage = \MM\Aeris\Support\Copy::text('sites.operation-notices.we-couldn-t-confirm-this-operation-completed-please-get-help-before-tryi');
     $operationIssues = collect();
+    $requestMessages = [];
     foreach ($errors->getMessages() as $field => $messages) {
         foreach ($messages as $index => $message) {
-            $operationIssues->put('request-'.$field.'-'.$index.'-'.hash('sha256', $message), $userRecord && in_array($field, ['worker', 'recovery', 'backup', 'routing', 'ssh', 'address'], true) ? $userIssueMessage : $message);
+            $requestMessages[] = $userRecord && in_array($field, ['worker', 'recovery', 'backup', 'routing', 'ssh', 'address'], true) ? $userIssueMessage : $message;
         }
     }
     foreach ($site->environments as $instance) {
         foreach (['error', 'status_check_error'] as $field) {
             if ($instance->{$field}) $operationIssues->put('environment-'.$instance->id.'-'.$field.'-'.hash('sha256', $instance->{$field}), $userRecord ? $userIssueMessage : $instance->{$field});
         }
-        $creating = $siteRecoveries->contains(fn ($operation) => $instance->worker_action_pending === 'recovery:'.$operation->id && in_array($operation->state, ['queued', 'running'], true) && ! $operation->error);
+        $creating = $siteRecoveries->contains(fn ($operation) => $instance->worker_action_pending === 'recovery:'.$operation->id);
         if (! $instance->worker_claim_confirmed && ! $creating) {
-            $operationIssues->put('environment-'.$instance->id.'-reservation', $userRecord
-                ? "We couldn't confirm this environment is ready. Please get help before trying again."
-                : 'The creation outcome is unconfirmed. Inspect the worker and site data before releasing this reservation.');
+            $operationIssues->put('environment-'.$instance->id.'-reservation', \MM\Aeris\Support\Copy::text('common.notices.reservation'));
+        }
+        if (($instance->worker_action_pending || $instance->worker_deletion_pending) && ! $instance->error
+            && ! str_starts_with($instance->worker_action_pending ?? '', 'recovery:') && ! str_starts_with($instance->worker_action_pending ?? '', 'sync:')
+            && $instance->worker_action_pending !== 'backup' && ! in_array($instance->status, ['provisioning', 'operating', 'purging'], true)) {
+            $operationIssues->put('environment-'.$instance->id.'-pending', \MM\Aeris\Support\Copy::text('common.notices.uncertain'));
         }
         $backup = $siteBackups->firstWhere('site_environment_id', $instance->id);
         if ($backup?->error && ($backup->state !== 'ready' || $backup->worker_cleanup_pending)) $operationIssues->put('backup-'.$backup->id.'-'.hash('sha256', $backup->error), $userRecord ? $userIssueMessage : $backup->error);
@@ -29,17 +33,5 @@
         if ($route->error) $operationIssues->put('route-'.$route->id.'-'.hash('sha256', $route->error), $userRecord ? $userIssueMessage : $route->error);
     }
     if ($site->sync_error) $operationIssues->put('sync-policy-'.hash('sha256', $site->sync_error), $userRecord ? $userIssueMessage : $site->sync_error);
-    $issueKey = hash('sha256', $operationIssues->toJson());
 @endphp
-<div data-operation-notices>
-    @if ($operationIssues->isNotEmpty())
-        <div class="notice error" role="alert" x-show="!dismissedIssues.includes(@js($issueKey))">
-            <div class="policy-dialog-header">
-                <strong>Something needs attention</strong>
-                <button type="button" class="policy-close" aria-label="Dismiss error" x-on:click="dismissedIssues.push(@js($issueKey))">×</button>
-            </div>
-            <ul>@foreach ($operationIssues->unique() as $message)<li>{{ $message }}</li>@endforeach</ul>
-            @if ($userRecord) @include('aeris::components.support-contact') @endif
-        </div>
-    @endif
-</div>
+@include('aeris::components.notice-source', ['modelMessages' => $operationIssues, 'noticeSource' => 'site'])

@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Auth;
 use Laravel\Socialite\Facades\Socialite;
 use Laravel\Socialite\Two\InvalidStateException;
 use MM\Aeris\Models\UserSocialAccount;
+use MM\Aeris\Support\Copy;
 
 class UserSocialController extends Controller
 {
@@ -71,25 +72,25 @@ class UserSocialController extends Controller
             $identity = Socialite::driver($provider)->user();
         } catch (InvalidStateException|GuzzleException $exception) {
             return redirect()->route($intent['mode'] === 'link' ? 'user.security' : 'user.login')
-                ->withErrors(['social' => 'Social authentication failed. Please try again.']);
+                ->withErrors(['social' => Copy::text('messages.user-social-controller.social-authentication-failed-please-try-again-c9e82ec')]);
         }
         $subject = $identity->getId();
         if (is_int($subject) && $subject > 0) {
             $subject = (string) $subject;
         }
-        abort_unless(is_string($subject) && $subject !== '' && strlen($subject) <= 255, 422, 'The identity provider returned an invalid account identifier.');
+        abort_unless(is_string($subject) && $subject !== '' && strlen($subject) <= 255, 422, Copy::text('messages.guards.the-identity-provider-returned-an-invalid-account-cf65c93'));
         if ($intent['mode'] === 'link') {
             if (UserSocialAccount::query()->where('provider', $provider)->where('provider_id', $subject)->exists()
                 || $user->socialAccounts()->where('provider', $provider)->exists()) {
-                return redirect()->route('user.security')->withErrors(['social' => 'This identity or provider is already linked.']);
+                return redirect()->route('user.security')->withErrors(['social' => Copy::text('messages.user-social-controller.this-identity-or-provider-is-already-linked-bdba9dc')]);
             }
             $user->socialAccounts()->create(['provider' => $provider, 'provider_id' => $subject]);
 
-            return redirect()->route('user.security')->with('status', 'Social identity linked.');
+            return redirect()->route('user.security')->with('status', Copy::text('messages.user-social-controller.social-identity-linked-9e7b71a'));
         }
         $account = UserSocialAccount::query()->where('provider', $provider)->where('provider_id', $subject)->first();
         if ($account === null) {
-            return redirect()->route('user.login')->withErrors(['email' => 'This social identity is not linked to a user account.']);
+            return redirect()->route('user.login')->withErrors(['email' => Copy::text('messages.user-social-controller.this-social-identity-is-not-linked-to-887ca7c')]);
         }
         $user = $account->user()->firstOrFail();
         $request->session()->forget(['user_mfa_proof', 'user.password_confirmed_at', 'user.password_intended', 'user.fortify_challenge']);
@@ -116,7 +117,7 @@ class UserSocialController extends Controller
         abort_unless(in_array($provider, ['google', 'microsoft', 'github'], true), 404);
         $request->user('web')->socialAccounts()->where('provider', $provider)->delete();
 
-        return redirect()->route('user.security')->with('status', 'Social identity unlinked.');
+        return redirect()->route('user.security')->with('status', Copy::text('messages.user-social-controller.social-identity-unlinked-8f7f490'));
     }
 
     /**
@@ -134,6 +135,6 @@ class UserSocialController extends Controller
         $redirect = config('services.'.$provider.'.redirect');
         abort_unless(is_string($id) && $id !== '' && is_string($secret) && $secret !== ''
             && is_string($redirect) && hash_equals(route('user.social.callback', ['provider' => $provider]), $redirect),
-            503, 'Configure the provider credentials and the exact callback URL for this portal.');
+            503, Copy::text('messages.guards.configure-the-provider-credentials-and-the-exact-038c9a4'));
     }
 }

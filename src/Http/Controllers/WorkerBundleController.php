@@ -14,6 +14,7 @@ use MM\Aeris\Jobs\BuildWorkerBundle;
 use MM\Aeris\Models\WorkerBundleBuild;
 use MM\Aeris\Services\WorkerBundle;
 use MM\Aeris\Services\WorkerBundleArchive;
+use MM\Aeris\Support\Copy;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class WorkerBundleController extends Controller
@@ -53,11 +54,11 @@ class WorkerBundleController extends Controller
         ]);
         $connection = config('aeris.worker_bundle_queue_connection', 'database');
         if (in_array(config('queue.connections.'.$connection.'.driver'), [null, 'sync', 'null', 'deferred', 'background'], true)) {
-            return back()->withErrors(['bundle' => 'Configure a durable worker bundle queue (database or Redis) and a queue worker before building. Inline/deferred execution is not supported.']);
+            return back()->withErrors(['bundle' => Copy::text('messages.worker-bundle-controller.configure-a-durable-worker-bundle-queue-database-a46b8e6')]);
         }
         if (in_array(config('queue.connections.'.$connection.'.driver'), ['database', 'redis'], true)
             && (int) config('queue.connections.'.$connection.'.retry_after', 0) <= 900) {
-            return back()->withErrors(['bundle' => 'Set the worker bundle queue retry_after above its 900-second job timeout (for example 1200).']);
+            return back()->withErrors(['bundle' => Copy::text('messages.worker-bundle-controller.set-the-worker-bundle-queue-retry-after-0ce6453')]);
         }
         $build = null;
         try {
@@ -68,13 +69,13 @@ class WorkerBundleController extends Controller
                 try {
                     BuildWorkerBundle::dispatch($build->id)->onConnection($connection)->onQueue('worker-bundles');
                 } catch (Exception $exception) {
-                    $message = 'Could not enqueue worker bundle ('.class_basename($exception).'). Check queue connectivity and queue/database migrations.';
+                    $message = Copy::text('messages.runtime.bundle-enqueue', ['reason' => class_basename($exception)]);
                     report(new WorkerBundleFailure($message));
                     $build->update(['state' => 'failed', 'error' => $message]);
                 }
             });
         } catch (Exception $exception) {
-            $message = 'Could not enqueue worker bundle ('.class_basename($exception).'). Check queue connectivity and queue/database migrations.';
+            $message = Copy::text('messages.runtime.bundle-enqueue', ['reason' => class_basename($exception)]);
             report(new WorkerBundleFailure($message));
             $build?->update(['state' => 'failed', 'error' => $message]);
 
@@ -119,7 +120,7 @@ class WorkerBundleController extends Controller
             $contents = $archives->read($build->id);
         } catch (Exception) {
             report(new WorkerBundleFailure('Claimed worker bundle could not be decrypted or read. Check application key and private download storage; rebuild the unused connection.'));
-            abort(503, 'Private bundle unavailable. Remove the unused connection and rebuild.');
+            abort(503, Copy::text('messages.guards.private-bundle-unavailable-remove-the-unused-connection-bca3aa9'));
         } finally {
             $archives->delete($build->id);
         }

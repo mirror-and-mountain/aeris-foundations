@@ -4,6 +4,7 @@ namespace MM\Aeris\Livewire\Concerns;
 
 use MM\Aeris\Models\Site;
 use MM\Aeris\Services\LocalSiteOperations;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 
 trait OperatesLocalSites
@@ -25,7 +26,7 @@ trait OperatesLocalSites
         $operations->assertLocalSite($site);
         try {
             $operations->operate($site, $action);
-            $this->notice = 'Site operation completed.';
+            $this->notice = Copy::text('messages.runtime.site-operation-completed');
         } catch (RuntimeException $exception) {
             report($exception);
             $this->addError('worker', $exception->getMessage());
@@ -46,7 +47,7 @@ trait OperatesLocalSites
         $operations->assertLocalSite($site);
         try {
             $operations->updateSiteInformation($site);
-            $this->notice = 'Site information updated. The worker site identifier was not changed.';
+            $this->notice = Copy::text('messages.runtime.site-information-updated');
         } catch (RuntimeException $exception) {
             report($exception);
             $this->addError('worker', $exception->getMessage());

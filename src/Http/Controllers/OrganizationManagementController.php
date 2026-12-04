@@ -21,6 +21,8 @@ use MM\Aeris\Services\OrganizationLifecycle;
 use MM\Aeris\Services\RemoveOrganizationDomain;
 use MM\Aeris\Services\SendOrganizationInvitation;
 use MM\Aeris\Services\SiteEnvironmentOperations;
+use MM\Aeris\Services\WorkerUsage;
+use MM\Aeris\Support\Copy;
 
 class OrganizationManagementController extends Controller
 {
@@ -36,7 +38,7 @@ class OrganizationManagementController extends Controller
     {
         $creator->create($request, $organization->id, null);
 
-        return back()->with('status', 'User created. Share the initial password securely and ask them to change it.');
+        return back()->with('status', Copy::text('messages.organization-management-controller.user-created-share-the-initial-password-securely-c18b053'));
     }
 
     /**
@@ -55,7 +57,7 @@ class OrganizationManagementController extends Controller
         ]);
         $memberships->addExisting($organization->id, $data['user_email'], OrganizationRole::from($data['user_role']));
 
-        return back()->with('status', 'Existing user added to the organization. No email was sent.');
+        return back()->with('status', Copy::text('messages.organization-management-controller.existing-user-added-to-the-organization-no-3c7e336'));
     }
 
     /**
@@ -65,7 +67,7 @@ class OrganizationManagementController extends Controller
      * @param  Organization  $organization
      * @return View
      */
-    public function show(Request $request, Organization $organization): View
+    public function show(Request $request, Organization $organization, WorkerUsage $workerUsage): View
     {
         if ($request->routeIs('organizations.people', 'organizations.people.add')) {
             abort_unless(PortalSetting::current()->usersEnabled(), 404);
@@ -89,6 +91,9 @@ class OrganizationManagementController extends Controller
             'sites' => $organization->sites()->with('environments')->orderBy('title')->get(),
             'onboardingRequests' => $organization->onboardingRequests()->orderByDesc('id')->get(),
             'workerAssignments' => $organization->workerAssignments()->with('workerConnection')->get(),
+            'workersInUse' => $request->routeIs('organizations.workers')
+                ? $organization->workerAssignments()->pluck('worker_connection_id')->filter(fn ($id) => $workerUsage->hasSites((int) $id, $organization->id))->all()
+                : [],
             'workers' => WorkerConnection::query()->select(['id', 'name', 'server_label'])->orderBy('name')->get(),
         ]);
     }
@@ -122,7 +127,7 @@ class OrganizationManagementController extends Controller
     {
         $lifecycle->update($organization->id, null, $lifecycle->details($request, $organization->id));
 
-        return back()->with('status', 'Organization updated.');
+        return back()->with('status', Copy::text('messages.organization-management-controller.organization-updated-2903758'));
     }
 
     /**
@@ -147,7 +152,7 @@ class OrganizationManagementController extends Controller
             $access->lockForManagement($organization->id, null)->update($values);
         });
 
-        return back()->with('status', 'Organization limits updated. Existing domains were retained.');
+        return back()->with('status', Copy::text('messages.organization-management-controller.organization-limits-updated-existing-domains-were-retained-decc2c9'));
     }
 
     /**
@@ -165,7 +170,7 @@ class OrganizationManagementController extends Controller
         DB::transaction(function () use ($organization, $onboarding, $access, $data): void {
             $organization = $access->lockForManagement($organization->id, null);
             if ($data['confirmation'] !== $organization->slug) {
-                throw ValidationException::withMessages(['confirmation' => 'Enter the organization slug to confirm the review.']);
+                throw ValidationException::withMessages(['confirmation' => Copy::text('messages.organization-management-controller.enter-the-organization-slug-to-confirm-the-75bcfdf')]);
             }
             $record = $organization->onboardingRequests()->lockForUpdate()->findOrFail($onboarding);
             abort_unless($record->state === 'pending', 409);
@@ -173,11 +178,11 @@ class OrganizationManagementController extends Controller
             $record->saveOrFail();
         });
 
-        return back()->with('status', 'Onboarding delivery marked reviewed. No invitation or email was changed.');
+        return back()->with('status', Copy::text('messages.organization-management-controller.onboarding-delivery-marked-reviewed-no-invitation-or-27bd3e8'));
     }
 
     /**
-     * Remove a domain claim without changing DNS or external resources.
+     * Remove an unused domain after confirmed managed-hostname cleanup.
      *
      * @param  Request  $request
      * @param  Organization  $organization
@@ -190,7 +195,7 @@ class OrganizationManagementController extends Controller
         $data = $request->validate(['confirmation' => ['required', 'string']]);
         $remover->remove($organization->id, $domain, null, $data['confirmation']);
 
-        return back()->with('status', 'Domain claim removed. DNS and external resources were not changed.');
+        return back()->with('status', Copy::text('user.organization-domains.removed'));
     }
 
     /**
@@ -224,7 +229,7 @@ class OrganizationManagementController extends Controller
             $access->lockForManagement($organization->id, null)->update(['require_mfa' => $data['require_mfa']]);
         });
 
-        return back()->with('status', 'Organization security policy saved.');
+        return back()->with('status', Copy::text('messages.organization-management-controller.organization-security-policy-saved-26ecc50'));
     }
 
     /**
@@ -243,7 +248,7 @@ class OrganizationManagementController extends Controller
         ]);
         $sender->send($organization, $data['email'], $data['role']);
 
-        return back()->with('status', 'Invitation sent.');
+        return back()->with('status', Copy::text('messages.organization-management-controller.invitation-sent-96a2966'));
     }
 
     /**
@@ -263,7 +268,7 @@ class OrganizationManagementController extends Controller
             $invitation->delete();
         });
 
-        return back()->with('status', 'Invitation revoked.');
+        return back()->with('status', Copy::text('messages.organization-management-controller.invitation-revoked-460e213'));
     }
 
     /**
@@ -280,6 +285,6 @@ class OrganizationManagementController extends Controller
         $data = $request->validate(['role' => ['required', Rule::in(array_merge(array_column(OrganizationRole::cases(), 'value'), ['remove']))], 'delete_last_account' => ['prohibited']]);
         $memberships->change($organization->id, $user, $data['role'] === 'remove' ? null : OrganizationRole::from($data['role']), null);
 
-        return back()->with('status', 'Membership updated.');
+        return back()->with('status', Copy::text('messages.organization-management-controller.membership-updated-bd24bfc'));
     }
 }

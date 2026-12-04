@@ -6,6 +6,7 @@ use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Exceptions\Handler;
+use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Livewire\Livewire;
@@ -34,12 +35,19 @@ class AerisServiceProvider extends ServiceProvider
         $this->mergeConfigFrom(__DIR__.'/../config/aeris.php', 'aeris');
         $this->mergeConfigFrom(__DIR__.'/../config/fortify.php', 'fortify');
         $this->mergeConfigFrom(__DIR__.'/../config/services.php', 'services');
+        if (! $this->app->configurationIsCached()) {
+            $copy = config('aeris-copy', []);
+            if (! is_array($copy)) {
+                throw new \InvalidArgumentException('Aeris copy configuration must be a hierarchical array.');
+            }
+            config(['aeris-copy' => array_replace_recursive(require __DIR__.'/../config/aeris-copy.php', $copy)]);
+        }
         config(['fortify' => array_replace(config('fortify', []), require __DIR__.'/../config/fortify.php')]);
         $this->app->register(AppServiceProvider::class);
         $this->app->singleton(TrustPortalProxies::class);
         $this->app->resolving(ExceptionHandler::class, function ($handler): void {
             if ($handler instanceof Handler) {
-                (new Exceptions($handler))->dontFlash(['token', 'write_token', 'private_key', 'connector_token']);
+                (new Exceptions($handler))->dontFlash(['token', 'write_token', 'private_key', 'connector_token', 'r2_access_key_id', 'r2_secret_access_key']);
             }
         });
     }
@@ -68,6 +76,8 @@ class AerisServiceProvider extends ServiceProvider
         ]);
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
         $this->loadViewsFrom(__DIR__.'/../resources/views', 'aeris');
+        Blade::anonymousComponentPath(__DIR__.'/../resources/views/components', 'aeris');
+        Blade::directive('copy', fn (string $expression): string => '<?php echo e(\\MM\\Aeris\\Support\\Copy::text('.$expression.')); ?>');
         if (! $this->app->routesAreCached()) {
             Route::middleware(['web', TrustPortalProxies::class])->group(__DIR__.'/../routes/web.php');
         }
@@ -80,6 +90,7 @@ class AerisServiceProvider extends ServiceProvider
             Livewire::component($name, $component);
         }
         $this->publishes([__DIR__.'/../config/aeris.php' => config_path('aeris.php')], 'aeris-config');
+        $this->publishes([__DIR__.'/../config/aeris-copy.php' => config_path('aeris-copy.php')], ['aeris-config', 'aeris-copy']);
         $this->publishes([__DIR__.'/../resources/views' => resource_path('views/vendor/aeris')], 'aeris-views');
         $this->publishes([__DIR__.'/../public' => public_path('vendor/aeris')], 'aeris-assets');
         if ($this->app->runningInConsole()) {

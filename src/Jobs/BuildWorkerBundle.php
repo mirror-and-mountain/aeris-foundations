@@ -13,6 +13,7 @@ use MM\Aeris\Models\WorkerConnection;
 use MM\Aeris\Services\WorkerBundle;
 use MM\Aeris\Services\WorkerBundleArchive;
 use MM\Aeris\Services\WorkerPrivateFiles;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 use Throwable;
 
@@ -51,18 +52,18 @@ class BuildWorkerBundle implements ShouldQueue
         try {
             $build = WorkerBundleBuild::findOrFail($this->buildId);
             if (Models::portalUser()::find($build->portal_user_id)?->role !== PortalRole::SuperAdmin) {
-                throw new WorkerBundleFailure('The requesting operator no longer has permission to build workers.');
+                throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.the-requesting-operator-no-longer-has-permission-cbbf869'));
             }
             $files = new WorkerPrivateFiles;
             $result = $builder->build($build->parameters, $files);
             $archives->store($build->id, $result['archive']);
             DB::transaction(function () use ($build, $result): void {
                 if (Models::portalUser()::whereKey($build->portal_user_id)->lockForUpdate()->first()?->role !== PortalRole::SuperAdmin) {
-                    throw new WorkerBundleFailure('The requesting operator no longer has permission to publish workers.');
+                    throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.the-requesting-operator-no-longer-has-permission-4e4dbea'));
                 }
                 $locked = WorkerBundleBuild::whereKey($build->id)->lockForUpdate()->firstOrFail();
                 if ($locked->state !== 'building' || $locked->expires_at->isPast()) {
-                    throw new WorkerBundleFailure('Build expired before publication; request a new bundle.');
+                    throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.build-expired-before-publication-request-a-new-9a92243'));
                 }
                 $data = $locked->parameters;
                 $worker = WorkerConnection::create([
@@ -89,7 +90,7 @@ class BuildWorkerBundle implements ShouldQueue
     public function failed(#[\SensitiveParameter] ?Throwable $exception): void
     {
         $message = $exception instanceof WorkerBundleFailure ? $exception->getMessage()
-            : 'Worker bundle failed ('.($exception ? class_basename($exception) : 'queue failure').'). Check build dependencies, private storage, database name conflicts and queue timeout configuration.';
+            : Copy::text('messages.runtime.bundle-failed', ['reason' => $exception ? class_basename($exception) : 'queue failure']);
         report(new WorkerBundleFailure($message));
         WorkerBundleBuild::whereKey($this->buildId)->whereIn('state', ['queued', 'building'])
             ->update(['state' => 'failed', 'error' => $message]);

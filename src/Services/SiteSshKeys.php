@@ -8,6 +8,7 @@ use Illuminate\Support\Str;
 use MM\Aeris\Models\SiteEnvironment;
 use MM\Aeris\Models\SiteSshCredential;
 use MM\Aeris\Models\SiteSyncRun;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 use Symfony\Component\Process\Process;
 
@@ -31,7 +32,7 @@ class SiteSshKeys
                 $operations->assertIdle($environment);
                 if (SiteSyncRun::where('site_id', $environment->site_id)->whereIn('state', ['queued', 'running', 'unknown'])
                     ->when($runId !== null, fn ($query) => $query->whereKeyNot($runId))->exists()) {
-                    throw new RuntimeException('An active or unresolved sync prevents changing portal SSH identities.');
+                    throw new RuntimeException(Copy::text('messages.site-ssh-keys.an-active-or-unresolved-sync-prevents-changing-bd69e76'));
                 }
                 $credential = SiteSshCredential::firstWhere('site_environment_id', $environment->id);
                 if ($credential === null || ($credential->state === 'ready' && ($rotate || $credential->rotate_after?->isPast()))) {
@@ -46,10 +47,10 @@ class SiteSshKeys
                 try {
                     $result = $operations->workerFor($environment)->configureSshAutomation($environment->worker_site_slug, $credential->public_key, $enable);
                     if (! hash_equals($credential->fingerprint, $result['automation_fingerprint']) || ($enable && ! $result['enabled'])) {
-                        throw new RuntimeException('The worker did not confirm the expected portal SSH identity.');
+                        throw new RuntimeException(Copy::text('messages.site-ssh-keys.the-worker-did-not-confirm-the-expected-24628b0'));
                     }
                 } catch (RuntimeException $exception) {
-                    $credential->update(['error' => 'Portal key installation was not confirmed. Retry to reconcile the encrypted pending identity.']);
+                    $credential->update(['error' => Copy::text('messages.site-ssh-keys.portal-key-installation-was-not-confirmed-retry-c864576')]);
                     throw $exception;
                 }
                 $credential->update(['state' => 'ready', 'error' => null,
@@ -59,7 +60,7 @@ class SiteSshKeys
                 return $credential;
             });
         } catch (LockTimeoutException $exception) {
-            throw new RuntimeException('Another site automation operation is running. Please retry.', previous: $exception);
+            throw new RuntimeException(Copy::text('messages.site-ssh-keys.another-site-automation-operation-is-running-please-a40db76'), previous: $exception);
         }
     }
 
@@ -72,7 +73,7 @@ class SiteSshKeys
     {
         $directory = storage_path('app/private/ssh-generation/'.Str::uuid());
         if (! mkdir($directory, 0700, true)) {
-            throw new RuntimeException('Cannot create a private SSH key generation directory.');
+            throw new RuntimeException(Copy::text('messages.site-ssh-keys.cannot-create-a-private-ssh-key-generation-1b9fd56'));
         }
         $path = $directory.'/identity';
         try {
@@ -82,24 +83,24 @@ class SiteSshKeys
             $private = file_get_contents($path);
             $public = file_get_contents($path.'.pub');
             if ($private === false || $public === false || ! str_contains($private, 'OPENSSH PRIVATE KEY')) {
-                throw new RuntimeException('OpenSSH did not produce the expected identity files.');
+                throw new RuntimeException(Copy::text('messages.site-ssh-keys.openssh-did-not-produce-the-expected-identity-1c2be8d'));
             }
             $public = trim($public);
             $parts = preg_split('/\s+/', $public);
             $blob = isset($parts[1]) ? base64_decode($parts[1], true) : false;
             if (($parts[0] ?? null) !== 'ssh-ed25519' || $blob === false) {
-                throw new RuntimeException('OpenSSH returned an invalid Ed25519 public key.');
+                throw new RuntimeException(Copy::text('messages.site-ssh-keys.openssh-returned-an-invalid-ed25519-public-key-b9ae552'));
             }
 
             return [$private, $public, 'SHA256:'.rtrim(base64_encode(hash('sha256', $blob, true)), '=')];
         } finally {
             foreach ([$path, $path.'.pub'] as $file) {
                 if (is_file($file) && ! unlink($file)) {
-                    throw new RuntimeException('Cannot remove a private SSH generation file.');
+                    throw new RuntimeException(Copy::text('messages.site-ssh-keys.cannot-remove-a-private-ssh-generation-file-bb4980e'));
                 }
             }
             if (! rmdir($directory)) {
-                throw new RuntimeException('Cannot remove the private SSH generation directory.');
+                throw new RuntimeException(Copy::text('messages.site-ssh-keys.cannot-remove-the-private-ssh-generation-directory-4c235b8'));
             }
         }
     }

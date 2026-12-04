@@ -33,8 +33,8 @@ class DomainSettingsTest extends TestCase
     public function test_hostname_generation_enforces_dns_labels_and_full_length_limit(): void
     {
         $service = app(EnvironmentHostnames::class);
-        $this->assertSame('dev-user.mmtn.cloud', $service->forSite('user', 'development', 'mmtn.cloud'));
-        $this->assertSame('stage-user.mmtn.cloud', $service->forSite('user', 'staging', 'mmtn.cloud'));
+        $this->assertSame('user-dev.mmtn.cloud', $service->forSite('user', 'development', 'mmtn.cloud'));
+        $this->assertSame('user-stage.mmtn.cloud', $service->forSite('user', 'staging', 'mmtn.cloud'));
         $this->assertSame('user.mmtn.cloud', $service->forSite('user', 'production', 'mmtn.cloud'));
         $base = implode('.', [str_repeat('a', 63), str_repeat('b', 63), str_repeat('c', 63), str_repeat('d', 13)]);
         $this->assertSame(253, strlen($service->forSite(str_repeat('s', 41), 'staging', $base)));

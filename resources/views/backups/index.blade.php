@@ -1,18 +1,13 @@
 @extends('aeris::sites.layout')
 
-@section('title', 'Backups')
+@section('title', \MM\Aeris\Support\Copy::text('backups.index.text-backups'))
 
 @section('content')
-    <h1>Backups</h1>
-    <p class="muted">Your saved backups, including those from deleted sites.</p>
-    <p class="muted">Restore a backup from its site page. Backups from removed sites remain available for safekeeping and deletion.</p>
-    @if ($errors->any())
-        <div class="notice error" role="alert"><ul>@foreach ($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div>
-    @endif
+    <h1>@copy('backups.index.text-backups') @include('aeris::guides.trigger', ['guide' => 'backups.index.overview', 'title' => \MM\Aeris\Support\Copy::text('backups.index.text-backups')])</h1>
     <form method="get" action="{{ route('backups.index') }}" class="card directory-filters">
         @include('aeris::backups.filters', ['localFilters' => false, 'tableId' => 'global'])
-        <button type="submit">Filter</button>
-        <a href="{{ route('backups.index') }}">Clear filters</a>
+        <button type="submit">@copy('backups.index.button-filter')</button>
+        <a href="{{ route('backups.index') }}">@copy('backups.index.a-clear-filters')</a>
     </form>
     <div class="card">
         @include('aeris::backups.table', [

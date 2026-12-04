@@ -6,12 +6,19 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
+use MM\Aeris\Enums\PortalRole;
+use MM\Aeris\Models\CloudflareDeployment;
 use MM\Aeris\Models\PortalSetting;
+use MM\Aeris\Services\CloudflareStatus;
+use Mockery;
+use RuntimeException;
 use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
 
 class PortalSettingsTest extends TestCase
 {
+    private const LOGO_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
+
     use RefreshDatabase;
     use UsesPortalAuthentication;
 
@@ -42,9 +49,9 @@ class PortalSettingsTest extends TestCase
             'organizations_enabled' => 'enabled',
             'users_enabled' => 'enabled',
             'local_site_creation_enabled' => 'disabled',
-        ])->assertRedirect('/management/settings')->assertSessionHasNoErrors();
+        ])->assertRedirect('/management/settings/features')->assertSessionHasNoErrors();
 
-        $this->get('/management/settings')->assertOk()->assertSee('User sign-in')
+        $this->get('/management/settings/features')->assertOk()->assertSee('User sign-in')
             ->assertDontSee('Experimental user sign-in')
             ->assertDontSee('href="'.route('sites.local').'"', false);
         $this->get('/management')->assertOk()->assertDontSee('Manage local sites');
@@ -78,7 +85,7 @@ class PortalSettingsTest extends TestCase
         $this->put('/management/settings', [
             'portal_name' => 'Example & Co',
             'palette' => 'ocean',
-            'logo' => UploadedFile::fake()->image('logo.png', 100, 50),
+            'logo' => UploadedFile::fake()->createWithContent('logo.png', base64_decode(self::LOGO_PNG, true)),
         ])->assertRedirect('/management/settings');
 
         $settings = PortalSetting::current();
@@ -93,13 +100,13 @@ class PortalSettingsTest extends TestCase
     {
         $this->put('/management/settings', [
             'portal_name' => 'Example', 'palette' => 'forest',
-            'logo' => UploadedFile::fake()->image('first.png'),
+            'logo' => UploadedFile::fake()->createWithContent('first.png', base64_decode(self::LOGO_PNG, true)),
         ])->assertRedirect();
         $first = PortalSetting::current()->logo_path;
 
         $this->put('/management/settings', [
             'portal_name' => 'Example', 'palette' => 'plum',
-            'logo' => UploadedFile::fake()->image('second.png'),
+            'logo' => UploadedFile::fake()->createWithContent('second.png', base64_decode(self::LOGO_PNG, true)),
         ])->assertRedirect();
         $second = PortalSetting::current()->logo_path;
         $this->assertNotSame($first, $second);
@@ -165,5 +172,102 @@ class PortalSettingsTest extends TestCase
         $this->get('/management/settings')->assertForbidden();
         $this->put('/management/settings', [])->assertForbidden();
         $this->get('/branding/logo')->assertForbidden();
+    }
+
+    public function test_settings_sections_and_integration_aliases_show_the_correct_active_tab(): void
+    {
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        foreach ([
+            '/management/settings' => ['settings.edit', 'name="portal_name"', 'name="organizations_enabled"'],
+            '/management/settings/features' => ['settings.features', 'name="organizations_enabled"', 'name="portal_name"'],
+            '/management/settings/integrations' => ['settings.integrations', 'Cloudflare', 'name="portal_name"'],
+            '/management/settings/integrations/cloudflare' => ['settings.integrations', 'name="account_id"', 'name="portal_name"'],
+            '/management/integrations' => ['settings.integrations', 'Cloudflare', 'name="portal_name"'],
+            '/management/integrations/cloudflare' => ['settings.integrations', 'name="account_id"', 'name="portal_name"'],
+            '/management/cloudflare' => ['settings.integrations', 'name="type"', 'name="portal_name"'],
+        ] as $url => [$activeRoute, $visible, $absent]) {
+            $this->get($url)->assertOk()
+                ->assertSee('href="'.route($activeRoute).'"  aria-current="page"', false)
+                ->assertSee($visible, false)->assertDontSee($absent, false);
+        }
+    }
+
+    public function test_settings_validation_returns_to_the_corresponding_section(): void
+    {
+        $this->from('/management/settings/features')->put('/management/settings/features', [
+            'organizations_enabled' => 'invalid',
+        ])->assertRedirect('/management/settings/features')->assertSessionHasErrors('organizations_enabled');
+        $this->get('/management/settings/features')->assertOk()->assertSee('name="organizations_enabled"', false);
+
+        $this->from('/management/settings/features')->put('/management/settings', [
+            'portal_name' => '', 'palette' => 'forest',
+        ])->assertRedirect('/management/settings')->assertSessionHasErrors('portal_name');
+        $this->putJson('/management/settings/features', ['organizations_enabled' => 'invalid'])
+            ->assertUnprocessable()->assertJsonValidationErrors('organizations_enabled');
+    }
+
+    public function test_integration_validation_returns_to_the_settings_integration_page(): void
+    {
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->from('/management/settings/integrations/cloudflare')
+            ->put('/management/integrations/cloudflare', ['service' => 'invalid'])
+            ->assertRedirect('/management/settings/integrations/cloudflare')->assertSessionHasErrors('service');
+    }
+
+    public function test_cloudflare_operational_errors_are_collected_in_the_page_notice(): void
+    {
+        $deployment = CloudflareDeployment::create([
+            'worker_key' => 'worker:7', 'account_id' => str_repeat('a', 32),
+            'zone_id' => str_repeat('b', 32), 'name' => 'aeris-test',
+            'state' => 'uncertain', 'error' => 'Tunnel failure',
+        ]);
+        $deployment->routes()->create([
+            'hostname' => 'site.example.test', 'origin' => 'http://localhost:8080',
+            'state' => 'failed', 'error' => 'Route failure',
+        ]);
+
+        $response = $this->withSession(['auth.password_confirmed_at' => time()])
+            ->get('/management/settings/integrations/cloudflare')->assertOk()
+            ->assertDontSee('x-text="connectionError"', false)
+            ->assertDontSee('x-for="(check, service) in connectionChecks"', false)
+            ->assertDontSee('Check for created tunnel')
+            ->assertSee('Worker tunnel status');
+
+        $html = $response->getContent();
+        $this->assertSame(1, substr_count($html, 'data-page-notices'));
+        preg_match('/<script type="application\/json" data-notice-source="cloudflare">(.*?)<\/script>/s', $html, $match);
+        $messages = json_decode($match[1], true, flags: JSON_THROW_ON_ERROR)['messages'];
+        $this->assertCount(4, $messages);
+        $this->assertStringContainsString('worker:7', $messages[0]);
+        $this->assertStringContainsString('Tunnel failure', $messages[1]);
+        $this->assertStringContainsString('site.example.test', $messages[2]);
+        $this->assertStringContainsString('Route failure', $messages[3]);
+    }
+
+    public function test_cloudflare_status_failure_uses_the_global_page_notice(): void
+    {
+        $status = Mockery::mock(CloudflareStatus::class);
+        $status->shouldReceive('hostname')->once()->andThrow(new RuntimeException('Status check failed'));
+        $this->app->instance(CloudflareStatus::class, $status);
+        $response = $this->withSession(['auth.password_confirmed_at' => time()])
+            ->post('/management/cloudflare/check', [
+                'type' => 'hostname', 'id' => '12345678-1234-1234-1234-123456789abc',
+            ])->assertOk()->assertSee('Status check failed')
+            ->assertDontSee('<p class="notice error" role="alert">Status check failed</p>', false);
+        $this->assertSame(1, substr_count($response->getContent(), 'data-page-notices'));
+    }
+
+    public function test_settings_integration_routes_preserve_confirmation_and_role_gates(): void
+    {
+        $this->get('/management/settings/features')->assertOk();
+        $this->get('/management/settings/integrations')->assertRedirect('/management/confirm-password');
+        $this->get('/management/settings/integrations/cloudflare')->assertRedirect('/management/confirm-password');
+        $this->get('/management/integrations')->assertRedirect('/management/confirm-password');
+
+        auth('management')->user()->update(['role' => PortalRole::ViewOnly]);
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        foreach (['/management/settings', '/management/settings/features', '/management/settings/integrations', '/management/integrations'] as $url) {
+            $this->get($url)->assertForbidden();
+        }
     }
 }

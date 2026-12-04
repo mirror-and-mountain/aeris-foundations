@@ -14,11 +14,29 @@ use MM\Aeris\Models\SiteBackup;
 use MM\Aeris\Models\SiteRecovery;
 use MM\Aeris\Services\OrganizationAccess;
 use MM\Aeris\Services\SiteRecoveries;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class SiteRecoveryController extends Controller
 {
+    /**
+     * Pause repeated monitoring failures without cancelling work on the worker.
+     *
+     * @param  Request  $request  The portal operator's scoped request.
+     * @param  SiteRecoveries  $recoveries  Recovery state and concurrency guards.
+     * @return RedirectResponse The paused operation or an explicit failure.
+     */
+    public function pause(Request $request, SiteRecoveries $recoveries): RedirectResponse
+    {
+        abort_if($request->routeIs('user.*'), 403);
+
+        return $this->operate($request, function (Site $site) use ($request, $recoveries): void {
+            $recovery = SiteRecovery::where('site_id', $site->id)->findOrFail($request->route('recovery'));
+            $recoveries->pause($recovery);
+        }, Copy::text('sites.recovery-status.retries-paused'));
+    }
+
     /**
      * Release only an inspected, settled failure without repeating worker mutations.
      *
@@ -88,9 +106,11 @@ class SiteRecoveryController extends Controller
     {
         abort_if($request->routeIs('user.*'), 403);
         $data = $request->validate(['worker_connection_id' => ['required', 'integer', 'exists:worker_connections,id'],
-            'confirmation' => ['required', 'in:move'], 'downtime' => ['accepted']]);
+            'confirmation' => ['required', 'in:move'], 'downtime' => ['accepted'], 'address_changes' => ['sometimes', 'accepted'],
+            'address_plan' => ['nullable', 'string', 'size:64']]);
 
-        return $this->operate($request, fn (Site $site) => $recoveries->migrate($site, (int) $data['worker_connection_id']));
+        return $this->operate($request, fn (Site $site) => $recoveries->migrate($site, (int) $data['worker_connection_id'],
+            $request->boolean('address_changes'), $data['address_plan'] ?? null));
     }
 
     /**
@@ -136,9 +156,10 @@ class SiteRecoveryController extends Controller
      *
      * @param  Request  $request  Scoped customer or portal request.
      * @param  Closure  $operation  Authorized site mutation.
+     * @param  string|null  $status  Optional action-specific confirmation.
      * @return RedirectResponse Concise result on the source site.
      */
-    private function operate(Request $request, Closure $operation): RedirectResponse
+    private function operate(Request $request, Closure $operation, ?string $status = null): RedirectResponse
     {
         try {
             DB::transaction(function () use ($request, $operation): void {
@@ -161,6 +182,6 @@ class SiteRecoveryController extends Controller
             return back()->withErrors(['recovery' => $exception->getMessage()]);
         }
 
-        return back()->with('status', 'Request recorded. Progress appears on the site page.');
+        return back()->with('status', $status ?? Copy::text('messages.site-recovery-controller.request-recorded-progress-appears-on-the-site-e9c12b7'));
     }
 }

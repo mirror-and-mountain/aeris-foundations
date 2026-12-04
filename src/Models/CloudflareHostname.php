@@ -16,7 +16,22 @@ class CloudflareHostname extends Model
      */
     protected function casts(): array
     {
-        return ['site_environment_id' => 'integer'];
+        return ['site_environment_id' => 'integer', 'validation' => 'array', 'validated_at' => 'datetime'];
+    }
+
+    /**
+     * Require successful routing and certificate checks for this exact connection.
+     *
+     * @return bool Whether the saved check permits selecting this custom address.
+     */
+    public function readyForUse(): bool
+    {
+        return $this->state === 'recorded' && $this->validated_at !== null
+            && ($this->validation['hostname'] ?? null) === $this->domain?->hostname
+            && $this->target_hostname !== null && ($this->validation['origin'] ?? null) === $this->target_hostname
+            && ($this->validation['status'] ?? null) === 'active'
+            && ($this->validation['certificate'] ?? null) === 'active'
+            && ($this->validation['dns_matches'] ?? false) === true;
     }
 
     /**

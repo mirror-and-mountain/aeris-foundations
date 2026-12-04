@@ -5,6 +5,7 @@ namespace MM\Aeris\Http\Controllers;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
@@ -12,8 +13,11 @@ use MM\Aeris\Models\CloudflareRoute;
 use MM\Aeris\Models\PortalSetting;
 use MM\Aeris\Models\Site;
 use MM\Aeris\Services\CreateLocalSite;
+use MM\Aeris\Services\EnvironmentDeletionCleanup;
 use MM\Aeris\Services\LocalSiteOperations;
 use MM\Aeris\Services\LocalSiteRegistry;
+use MM\Aeris\Services\SiteEnvironmentOperations;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 
 class SiteController extends Controller
@@ -74,7 +78,7 @@ class SiteController extends Controller
         }
         $creator->create($input, $registry);
 
-        return $this->sitesRedirect()->with('status', 'Site provisioning has started.');
+        return $this->sitesRedirect()->with('status', Copy::text('messages.site-controller.site-provisioning-has-started-0fc47da'));
     }
 
     /**
@@ -97,7 +101,7 @@ class SiteController extends Controller
             return $this->sitesRedirect()->withErrors(['worker' => $exception->getMessage()]);
         }
 
-        return $this->sitesRedirect()->with('status', 'Site operation completed.');
+        return $this->sitesRedirect()->with('status', Copy::text('messages.site-controller.site-operation-completed-f3d621e'));
     }
 
     /**
@@ -127,23 +131,21 @@ class SiteController extends Controller
         $operations->assertLocalSite($site);
         $data = $request->validate(['confirmation' => ['required', 'string', Rule::in([$site->slug])]]);
         $worker = $operations->workerFor($site);
-        $snapshot = $site->developmentEnvironment;
-        $revision = DB::transaction(function () use ($site, $snapshot, $operations): int {
+        $snapshot = $site->rootEnvironment;
+        app(SiteEnvironmentOperations::class)->assertSyncIdle($site);
+        $fence = 'cleanup:'.Str::uuid();
+        DB::transaction(function () use ($site, $snapshot, $operations, $fence): void {
             $current = Site::lockForUpdate()->findOrFail($site->id);
-            $environment = $current->developmentEnvironment()->lockForUpdate()->firstOrFail();
-            $current->setRelation('developmentEnvironment', $environment);
+            $environment = $current->rootEnvironment()->lockForUpdate()->firstOrFail();
+            $current->setRelation('rootEnvironment', $environment);
             $operations->assertLocalSite($current);
             abort_unless($current->environments()->count() === 1
                 && $environment->id === $snapshot->id && $environment->status_revision === $snapshot->status_revision
-                && $environment->worker_connection_id === $snapshot->worker_connection_id, 409);
-            if (CloudflareRoute::where('site_environment_id', $environment->id)->exists()) {
-                throw ValidationException::withMessages(['site' => 'Remove managed Cloudflare routes before deleting this site.']);
-            }
-            $environment->update(['worker_deletion_pending' => true, 'status_revision' => $environment->status_revision + 1]);
-
-            return $environment->status_revision;
+                && $environment->worker_connection_id === $snapshot->worker_connection_id && $environment->pending_url === null, 409);
+            $environment->update(['worker_action_pending' => $fence, 'status_revision' => $environment->status_revision + 1]);
         });
         try {
+            $revision = app(EnvironmentDeletionCleanup::class)->prepareWorkerDeletion($snapshot->id, $fence);
             $worker->deleteSite($site->slug, $data['confirmation']);
         } catch (RuntimeException $exception) {
             report($exception);
@@ -153,7 +155,7 @@ class SiteController extends Controller
 
         DB::transaction(function () use ($site, $snapshot, $revision): void {
             $current = Site::lockForUpdate()->findOrFail($site->id);
-            $environment = $current->developmentEnvironment()->lockForUpdate()->firstOrFail();
+            $environment = $current->rootEnvironment()->lockForUpdate()->firstOrFail();
             abort_unless($current->environments()->count() === 1 && $environment->id === $snapshot->id
                 && $environment->worker_deletion_pending && $environment->status_revision === $revision
                 && $environment->worker_connection_id === $snapshot->worker_connection_id, 409);
@@ -161,7 +163,7 @@ class SiteController extends Controller
             $current->deleteOrFail();
         });
 
-        return $this->sitesRedirect()->with('status', 'Site and development data permanently deleted.');
+        return $this->sitesRedirect()->with('status', Copy::text('messages.site-controller.site-and-development-data-permanently-deleted-faa4542'));
     }
 
     /**
@@ -176,12 +178,12 @@ class SiteController extends Controller
         $request->validate(['confirmation' => ['required', 'string', Rule::in([$site->slug])]]);
         DB::transaction(function () use ($site): void {
             $site = Site::query()->lockForUpdate()->findOrFail($site->id);
-            $environment = $site->developmentEnvironment;
+            $environment = $site->rootEnvironment;
             abort_unless($site->organization_id === null && $environment
                 && ! $environment->worker_claim_confirmed, 404);
             abort_unless($site->environments()->count() === 1, 409);
             if (CloudflareRoute::where('site_environment_id', $environment->id)->exists()) {
-                throw ValidationException::withMessages(['site' => 'Remove managed Cloudflare routes before releasing this reservation.']);
+                throw ValidationException::withMessages(['site' => Copy::text('messages.site-controller.remove-managed-cloudflare-routes-before-releasing-this-4b3b02d')]);
             }
             $environment->delete();
             if (! $site->environments()->exists()) {
@@ -189,7 +191,7 @@ class SiteController extends Controller
             }
         });
 
-        return $this->sitesRedirect()->with('status', 'Reservation released. No worker data was changed.');
+        return $this->sitesRedirect()->with('status', Copy::text('messages.site-controller.reservation-released-no-worker-data-was-changed-ca297eb'));
     }
 
     /**

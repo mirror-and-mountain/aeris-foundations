@@ -8,6 +8,7 @@ use Illuminate\View\View;
 use MM\Aeris\Models\Integration;
 use MM\Aeris\Models\PortalSetting;
 use MM\Aeris\Models\WorkerConnection;
+use MM\Aeris\Support\Copy;
 
 class PortalSetupController extends Controller
 {
@@ -43,6 +44,6 @@ class PortalSetupController extends Controller
             'setup_completed_at' => now(),
         ]], ['id'], ['setup_completed_at']);
 
-        return redirect()->route('sites.index')->with('status', 'Setup guide closed. You can reopen it from portal settings.');
+        return redirect()->route('sites.index')->with('status', Copy::text('messages.portal-setup-controller.setup-guide-closed-you-can-reopen-it-e0190c0'));
     }
 }

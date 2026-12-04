@@ -1,7 +1,7 @@
 @extends('aeris::sites.layout')
-@section('title', 'MFA required')
+@section('title', \MM\Aeris\Support\Copy::text('user.organization-mfa.mfa-required'))
 @section('content')
-    <h1>Two-factor authentication required</h1>
-    <p>{{ $organization->name }} requires two-factor authentication before you can access its sites.</p>
-    <p><a href="{{ route('user.security') }}">Set up two-factor authentication</a></p>
+    <h1>@copy('user.organization-mfa.two-factor-authentication-required')</h1>
+    <p>{{ $organization->name }} @copy('user.organization-mfa.requires-two-factor-authentication-before-you-can')</p>
+    <p><a href="{{ route('user.security') }}">@copy('user.organization-mfa.set-up-two-factor-authentication')</a></p>
 @endsection

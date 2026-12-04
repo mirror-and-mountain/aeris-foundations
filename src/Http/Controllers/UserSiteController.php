@@ -7,19 +7,20 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
-use MM\Aeris\Models\CloudflareRoute;
 use MM\Aeris\Models\Organization;
-use MM\Aeris\Models\OrganizationDomain;
 use MM\Aeris\Models\Site;
 use MM\Aeris\Models\WorkerConnection;
 use MM\Aeris\Services\AerisWorker;
 use MM\Aeris\Services\CloudflareApi;
 use MM\Aeris\Services\CloudflareRouting;
-use MM\Aeris\Services\DomainDns;
+use MM\Aeris\Services\CloudflareWorkerCompatibility;
+use MM\Aeris\Services\EnvironmentDeletionCleanup;
 use MM\Aeris\Services\OrganizationAccess;
 use MM\Aeris\Services\SiteEnvironmentOperations;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 use RuntimeException;
 
@@ -39,8 +40,8 @@ class UserSiteController extends Controller
         abort_unless(! $request->routeIs('user.*') || config('aeris.user_site_provisioning_enabled'), 404);
         $data = $request->validate(['action' => ['required', 'in:start,stop,remove']]);
         $org = $access->lockForManagement($organization, $access->actor($request));
-        $candidate = $org->sites()->with('developmentEnvironment')->findOrFail($site);
-        $workerId = $candidate->developmentEnvironment?->worker_connection_id;
+        $candidate = $org->sites()->with('rootEnvironment')->findOrFail($site);
+        $workerId = $candidate->rootEnvironment?->worker_connection_id;
         abort_unless($workerId !== null, 404);
 
         [$connection, $environmentId, $revision, $slug, $url, $port, $previousStatus] = DB::connection()->transaction(function () use ($request, $data, $organization, $site, $workerId, $access): array {
@@ -50,7 +51,7 @@ class UserSiteController extends Controller
                 $org = $access->lockForManagement($organization, $access->actor($request));
                 abort_unless($org->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
                 $current = $org->sites()->lockForUpdate()->findOrFail($site);
-                $environment = $current->developmentEnvironment()->lockForUpdate()->firstOrFail();
+                $environment = $current->rootEnvironment()->lockForUpdate()->firstOrFail();
                 abort_unless($environment->worker_claim_confirmed
                     && ! $environment->worker_deletion_pending && $environment->worker_action_pending === null
                     && $environment->worker_connection_id === $workerId && $environment->worker_site_slug === $current->slug
@@ -71,7 +72,7 @@ class UserSiteController extends Controller
         try {
             $result = AerisWorker::forConnection($connection)->operateSite($slug, $data['action']);
             if ($result['url'] !== $url || $result['port'] !== $port) {
-                throw new RuntimeException('The worker returned a site with an unexpected URL or port.');
+                throw new RuntimeException(Copy::text('messages.user-site-controller.the-worker-returned-a-site-with-an-468bb7f'));
             }
             $expectedStatuses = match ($data['action']) {
                 'start' => ['ready'],
@@ -79,18 +80,18 @@ class UserSiteController extends Controller
                 'remove' => $previousStatus === 'failed' ? ['failed'] : ['removed'],
             };
             if (! in_array($result['status'], $expectedStatuses, true)) {
-                throw new RuntimeException('The worker returned an unexpected lifecycle status.');
+                throw new RuntimeException(Copy::text('messages.user-site-controller.the-worker-returned-an-unexpected-lifecycle-status-32d1010'));
             }
         } catch (RuntimeException $exception) {
             report($exception);
 
-            return back()->withErrors(['worker' => 'The worker operation could not be confirmed. Ask management to inspect the worker before retrying.']);
+            return back()->withErrors(['worker' => Copy::text('messages.user-site-controller.the-worker-operation-could-not-be-confirmed-69fbbe9')]);
         }
 
         DB::transaction(function () use ($request, $organization, $site, $workerId, $environmentId, $revision, $slug, $url, $port, $data, $result, $access): void {
             $org = $access->lockForManagement($organization, $access->actor($request));
             $current = $org->sites()->lockForUpdate()->findOrFail($site);
-            $environment = $current->developmentEnvironment()->lockForUpdate()->firstOrFail();
+            $environment = $current->rootEnvironment()->lockForUpdate()->firstOrFail();
             abort_unless($environment->id === $environmentId && $environment->worker_claim_confirmed
                 && ! $environment->worker_deletion_pending && $environment->worker_action_pending === $data['action']
                 && $environment->status_revision === $revision && $environment->worker_connection_id === $workerId
@@ -102,8 +103,8 @@ class UserSiteController extends Controller
         });
 
         return back()->with('status', $result['status'] === 'failed'
-            ? 'The worker operation completed, but the site remains failed. Ask management to inspect the worker.'
-            : 'Worker operation completed. Public DNS, TLS and routing were not checked.');
+            ? Copy::text('messages.user-site-controller.the-worker-operation-completed-but-the-site-1405de1')
+            : Copy::text('messages.user-site-controller.worker-operation-completed-public-dns-tls-and-0b354f5'));
     }
 
     /**
@@ -121,8 +122,8 @@ class UserSiteController extends Controller
         $data = $request->validate(['source' => ['nullable', 'in:wordpress']]);
         $wordpress = ($data['source'] ?? null) === 'wordpress';
         $org = $access->lockForManagement($organization, $access->actor($request));
-        $site = $org->sites()->with('developmentEnvironment')->findOrFail($site);
-        $environment = $site->developmentEnvironment;
+        $site = $org->sites()->with('rootEnvironment')->findOrFail($site);
+        $environment = $site->rootEnvironment;
         abort_unless($environment && $environment->worker_claim_confirmed && ! $environment->worker_deletion_pending && $environment->worker_action_pending === null && $environment->worker_connection_id !== null
             && is_string($environment->worker_site_slug) && $environment->worker_site_slug === $site->slug, 404);
         abort_if($wordpress && $environment->status !== 'ready', 409);
@@ -131,17 +132,17 @@ class UserSiteController extends Controller
             $worker = AerisWorker::forConnection($connection);
             $result = $wordpress ? $worker->updateSiteInformation($environment->worker_site_slug) : $worker->getSite($environment->worker_site_slug);
             if ((! $wordpress && $result['url'] !== $environment->url) || $result['port'] !== $environment->port) {
-                throw new RuntimeException('The worker returned a site with an unexpected URL or port.');
+                throw new RuntimeException(Copy::text('messages.user-site-controller.the-worker-returned-a-site-with-an-468bb7f'));
             }
         } catch (RuntimeException $exception) {
             report($exception);
 
-            return back()->withErrors(['worker' => 'Could not refresh the worker site. Ask management to inspect the worker.']);
+            return back()->withErrors(['worker' => Copy::text('messages.user-site-controller.could-not-refresh-the-worker-site-ask-2279511')]);
         }
         DB::transaction(function () use ($request, $organization, $site, $environment, $result, $access, $wordpress): void {
             $org = $access->lockForManagement($organization, $access->actor($request));
             $current = $org->sites()->lockForUpdate()->findOrFail($site->id);
-            $currentEnvironment = $current->developmentEnvironment()->lockForUpdate()->firstOrFail();
+            $currentEnvironment = $current->rootEnvironment()->lockForUpdate()->firstOrFail();
             abort_unless($currentEnvironment->id === $environment->id && $currentEnvironment->worker_claim_confirmed
                 && ! $currentEnvironment->worker_deletion_pending
                 && $currentEnvironment->worker_action_pending === null
@@ -161,8 +162,8 @@ class UserSiteController extends Controller
         });
 
         return back()->with('status', $wordpress
-            ? 'Site information updated. The worker site identifier was not changed.'
-            : 'Worker status refreshed. Public DNS, TLS and routing were not checked.');
+            ? Copy::text('messages.user-site-controller.site-information-updated-the-worker-site-identifier-868bf2e')
+            : Copy::text('messages.user-site-controller.worker-status-refreshed-public-dns-tls-and-46108e4'));
     }
 
     /**
@@ -179,29 +180,28 @@ class UserSiteController extends Controller
         abort_unless(! $request->routeIs('user.*') || config('aeris.user_site_provisioning_enabled'), 404);
         $data = $request->validate(['confirmation' => ['required', 'string']]);
         $org = $access->lockForManagement($organization, $access->actor($request));
-        $candidate = $org->sites()->with('developmentEnvironment')->findOrFail($site);
-        $workerId = $candidate->developmentEnvironment?->worker_connection_id;
+        $candidate = $org->sites()->with('rootEnvironment')->findOrFail($site);
+        app(SiteEnvironmentOperations::class)->assertSyncIdle($candidate);
+        $workerId = $candidate->rootEnvironment?->worker_connection_id;
         abort_unless($workerId !== null, 404);
-        [$connection, $environmentId, $slug] = DB::connection()->transaction(function () use ($request, $data, $organization, $site, $workerId, $access): array {
+        $fence = 'cleanup:'.Str::uuid();
+        [$connection, $environmentId, $slug] = DB::connection()->transaction(function () use ($request, $data, $organization, $site, $workerId, $access, $fence): array {
             $connection = WorkerConnection::query()->lockForUpdate()->findOrFail($workerId);
 
-            return DB::transaction(function () use ($request, $data, $organization, $site, $workerId, $access, $connection): array {
+            return DB::transaction(function () use ($request, $data, $organization, $site, $workerId, $access, $connection, $fence): array {
                 $org = $access->lockForManagement($organization, $access->actor($request));
                 $current = $org->sites()->lockForUpdate()->findOrFail($site);
                 if ($data['confirmation'] !== $current->slug) {
-                    throw ValidationException::withMessages(['confirmation' => 'Enter the site slug to confirm permanent deletion.']);
+                    throw ValidationException::withMessages(['confirmation' => Copy::text('messages.user-site-controller.enter-the-site-slug-to-confirm-permanent-f433b37')]);
                 }
-                $environment = $current->developmentEnvironment()->lockForUpdate()->firstOrFail();
+                $environment = $current->rootEnvironment()->lockForUpdate()->firstOrFail();
                 abort_unless($environment->worker_claim_confirmed
                     && ! $environment->worker_deletion_pending && $environment->worker_action_pending === null && $environment->status !== 'unknown'
+                    && $environment->pending_url === null
                     && $environment->worker_connection_id === $workerId
                     && $environment->worker_site_slug === $current->slug && $current->environments()->count() === 1, 409);
-                if ($current->organizationDomain?->cloudflareHostname()->exists()
-                    || CloudflareRoute::where('site_environment_id', $environment->id)->exists()) {
-                    throw ValidationException::withMessages(['site' => 'Ask management to resolve the Cloudflare hostname before deleting this site.']);
-                }
                 $environment->update([
-                    'worker_deletion_pending' => true,
+                    'worker_action_pending' => $fence,
                     'status_revision' => $environment->status_revision + 1,
                 ]);
 
@@ -209,17 +209,18 @@ class UserSiteController extends Controller
             });
         });
         try {
+            app(EnvironmentDeletionCleanup::class)->prepareWorkerDeletion($environmentId, $fence);
             AerisWorker::forConnection($connection)->deleteSite($slug, $slug);
         } catch (RuntimeException $exception) {
             report($exception);
 
             return redirect()->route($request->routeIs('user.*') ? 'user.organizations.show' : 'organizations.show', $organization)
-                ->withErrors(['worker' => 'Deletion could not be confirmed. Ask management to inspect the worker and DNS; the site reservation was retained.']);
+                ->withErrors(['worker' => Copy::text('messages.user-site-controller.deletion-could-not-be-confirmed-ask-management-473355c')]);
         }
         DB::transaction(function () use ($organization, $site, $environmentId): void {
             $org = Models::organization()::query()->lockForUpdate()->findOrFail($organization);
             $current = $org->sites()->lockForUpdate()->findOrFail($site);
-            $environment = $current->developmentEnvironment()->lockForUpdate()->firstOrFail();
+            $environment = $current->rootEnvironment()->lockForUpdate()->firstOrFail();
             abort_unless($environment->id === $environmentId && $environment->worker_deletion_pending
                 && $current->environments()->count() === 1, 409);
             $environment->deleteOrFail();
@@ -227,11 +228,11 @@ class UserSiteController extends Controller
         });
 
         return redirect()->route($request->routeIs('user.*') ? 'user.organizations.show' : 'organizations.show', $organization)
-            ->with('status', 'Site and worker data deleted. DNS was not changed.');
+            ->with('status', Copy::text('messages.user-site-controller.site-worker-data-and-owned-cloudflare-routing-fbca642'));
     }
 
     /**
-     * Show verified domains and assigned workers to organization administrators.
+     * Show site creation and assigned workers to organization administrators.
      *
      * @param  Request  $request
      * @param  int  $organization
@@ -242,17 +243,35 @@ class UserSiteController extends Controller
     {
         abort_unless(! $request->routeIs('user.*') || config('aeris.user_site_provisioning_enabled'), 404);
         $organization = $access->lockForManagement($organization, $access->actor($request));
-        $workerIds = $organization->workerAssignments()->pluck('worker_connection_id');
+        $workerIds = $organization->workerAssignments()->orderBy('id')->pluck('worker_connection_id');
 
         return view('aeris::user.site-create', [
             'organization' => $organization,
-            'domains' => $organization->domains()->whereNotNull('verified_at')
-                ->whereColumn('verified_hostname', 'hostname')
-                ->whereNotIn('id', Site::query()->whereNotNull('organization_domain_id')->select('organization_domain_id'))
-                ->orderBy('hostname')->get(),
-            'workers' => WorkerConnection::query()->whereIn('id', $workerIds)->orderBy('name')->get(['id', 'name', 'server_label']),
+            'workers' => WorkerConnection::query()->whereIn('id', $workerIds)->orderBy('name')->get(),
+            'defaultWorkerId' => $request->routeIs('user.*') ? $workerIds->first() : null,
             'automaticDomains' => app(CloudflareApi::class)->automaticDomains(),
         ]);
+    }
+
+    /**
+     * Check only a hosting worker this actor is authorized to use for this organization.
+     *
+     * @param  Request  $request  Organization administrator request.
+     * @param  int  $organization  Authorized organization.
+     * @param  int  $worker  Selected assigned worker.
+     * @param  OrganizationAccess  $access  Organization authorization.
+     * @param  CloudflareWorkerCompatibility  $compatibility  Worker capability checks.
+     * @return JsonResponse Capability result without worker credentials or tunnel identifiers.
+     */
+    public function checkDomainWorker(Request $request, int $organization, int $worker, OrganizationAccess $access, CloudflareWorkerCompatibility $compatibility): JsonResponse
+    {
+        $organization = $access->lockForManagement($organization, $access->actor($request));
+        abort_unless($organization->workerAssignments()->where('worker_connection_id', $worker)->exists(), 404);
+        abort_if($request->routeIs('user.*')
+            && $organization->workerAssignments()->orderBy('id')->value('worker_connection_id') !== $worker, 404);
+        $result = $compatibility->check(WorkerConnection::findOrFail($worker));
+
+        return response()->json($result, $result['compatible'] === null ? 503 : 200)->header('Cache-Control', 'no-store');
     }
 
     /**
@@ -261,22 +280,23 @@ class UserSiteController extends Controller
      * @param  Request  $request
      * @param  int  $organization
      * @param  OrganizationAccess  $access
-     * @param  DomainDns  $dns
      * @return RedirectResponse|JsonResponse
      */
-    public function store(Request $request, int $organization, OrganizationAccess $access, DomainDns $dns): RedirectResponse|JsonResponse
+    public function store(Request $request, int $organization, OrganizationAccess $access): RedirectResponse|JsonResponse
     {
         abort_unless(! $request->routeIs('user.*') || config('aeris.user_site_provisioning_enabled'), 404);
         $access->lockForManagement($organization, $access->actor($request));
         $data = $request->validate([
             'slug' => ['required', 'string', 'regex:/\A[a-z0-9][a-z0-9_-]{0,40}\z/'],
             'title' => ['required', 'string', 'max:160', 'not_regex:/[\r\n]/'],
-            'domain_id' => ['nullable', 'integer', 'min:1'],
+            'domain_id' => ['prohibited'],
+            'environment' => ['sometimes', 'required', 'in:development,staging,production'],
             'worker_connection_id' => $request->routeIs('user.*') ? ['prohibited'] : ['required', 'integer', 'min:1'],
             'admin_user' => ['required', 'string', 'max:60', 'not_regex:/[\r\n]/'],
             'admin_email' => ['required', 'email:rfc', 'max:254'],
             'password' => ['required', 'string', 'min:12', 'max:256', 'confirmed', 'not_regex:/[\r\n]/'],
-        ]);
+        ], ['domain_id.prohibited' => 'Create the site first, then connect a custom domain through the enabled Cloudflare Domains & Tunnels service.']);
+        $data['environment'] ??= 'development';
         foreach (['title' => 160, 'admin_user' => 60, 'admin_email' => 254, 'password' => 256] as $field => $limit) {
             if (strlen($data[$field]) > $limit) {
                 throw ValidationException::withMessages([$field => "This field must be at most $limit bytes."]);
@@ -285,40 +305,19 @@ class UserSiteController extends Controller
         $workerId = $request->routeIs('user.*')
             ? Models::organization()::findOrFail($organization)->workerAssignments()->orderBy('id')->value('worker_connection_id')
             : (int) $data['worker_connection_id'];
-        abort_if($workerId === null, 404, 'Ask your portal operator to configure a hosting worker.');
+        abort_if($workerId === null, 404, Copy::text('messages.guards.ask-your-portal-operator-to-configure-a-43d3eb2'));
         $workerId = (int) $workerId;
-        if (filled($data['domain_id'] ?? null) && app(CloudflareApi::class)->automaticDomains()) {
-            throw ValidationException::withMessages(['domain_id' => 'Create the site with its vanity domain, then prepare and confirm a custom domain on the site.']);
-        }
         $organizationRecord = Models::organization()::findOrFail($organization);
         abort_unless($organizationRecord->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
         if ($organizationRecord->site_limit !== null && $organizationRecord->sites()->count() >= $organizationRecord->site_limit) {
-            throw ValidationException::withMessages(['site' => 'This organization has reached its site limit. Contact your portal operator.']);
+            throw ValidationException::withMessages(['site' => Copy::text('messages.user-site-controller.this-organization-has-reached-its-site-limit-db88816')]);
         }
         if (Site::where('slug', $data['slug'])->exists()) {
-            throw ValidationException::withMessages(['site' => 'The site slug or domain is already in use.']);
-        }
-        $claim = filled($data['domain_id'] ?? null) ? OrganizationDomain::query()->where('organization_id', $organization)
-            ->whereNotNull('verified_at')->whereColumn('verified_hostname', 'hostname')->findOrFail($data['domain_id']) : null;
-        if ($claim !== null) {
-            try {
-                $records = $dns->txtRecords('_aeris-verification.'.$claim->hostname);
-            } catch (RuntimeException $exception) {
-                report($exception);
-
-                if ($request->expectsJson()) {
-                    throw ValidationException::withMessages(['domain_id' => $exception->getMessage()]);
-                }
-
-                return back()->withErrors(['domain_id' => $exception->getMessage()])->withInput($request->except('password', 'password_confirmation'));
-            }
-            if (! in_array('aeris-domain-verification='.$claim->verification_token, $records, true)) {
-                throw ValidationException::withMessages(['domain_id' => 'The domain ownership TXT challenge is no longer visible.']);
-            }
+            throw ValidationException::withMessages(['site' => Copy::text('messages.user-site-controller.the-site-slug-or-domain-is-already-d363486')]);
         }
         try {
-            $publicUrl = $claim !== null ? 'https://'.$claim->hostname : app(CloudflareRouting::class)->siteUrl($data['slug'], 'development', $workerId);
-            if ($claim === null && $publicUrl !== null) {
+            $publicUrl = app(CloudflareRouting::class)->siteUrl($data['slug'], $data['environment'], $workerId);
+            if ($publicUrl !== null) {
                 app(CloudflareRouting::class)->ensureWorkerTunnel($workerId);
             }
         } catch (RuntimeException $exception) {
@@ -326,24 +325,21 @@ class UserSiteController extends Controller
             throw ValidationException::withMessages(['domain_id' => $exception->getMessage()]);
         }
         try {
-            [$connection, $site] = DB::connection()->transaction(function () use ($request, $data, $organization, $workerId, $access, $claim, $publicUrl): array {
+            [$connection, $site] = DB::connection()->transaction(function () use ($request, $data, $organization, $workerId, $access, $publicUrl): array {
                 $connection = WorkerConnection::query()->lockForUpdate()->findOrFail($workerId);
-                $site = DB::transaction(function () use ($request, $data, $organization, $workerId, $access, $claim, $publicUrl): Site {
+                if (app(CloudflareRouting::class)->siteUrl($data['slug'], $data['environment'], $workerId) !== $publicUrl) {
+                    throw ValidationException::withMessages(['worker_connection_id' => Copy::text('workers.routing.errors.policy-changed')]);
+                }
+                $site = DB::transaction(function () use ($request, $data, $organization, $workerId, $access, $publicUrl): Site {
                     $org = $access->lockForManagement($organization, $access->actor($request));
                     abort_unless($org->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
-                    $domain = $claim === null ? null : $org->domains()->lockForUpdate()->findOrFail($claim->id);
-                    if ($domain !== null) {
-                        abort_unless($domain->verified_at !== null && $domain->verified_hostname === $domain->hostname && $domain->hostname === $claim->hostname
-                            && hash_equals($domain->verification_token, $claim->verification_token), 409);
-                    }
                     if ($org->site_limit !== null && $org->sites()->count() >= $org->site_limit) {
-                        throw ValidationException::withMessages(['site' => 'This organization has reached its site limit. Contact your portal operator.']);
+                        throw ValidationException::withMessages(['site' => Copy::text('messages.user-site-controller.this-organization-has-reached-its-site-limit-db88816')]);
                     }
                     $site = new Site(['slug' => $data['slug'], 'title' => $data['title']]);
-                    $site->organization_domain_id = $domain?->id;
                     $org->sites()->save($site);
                     $environment = $site->environments()->create([
-                        'name' => 'development', 'worker_site_slug' => $data['slug'], 'worker_connection_id' => $workerId,
+                        'name' => $data['environment'], 'worker_site_slug' => $data['slug'], 'worker_connection_id' => $workerId,
                         'status' => 'provisioning', 'worker_claim_confirmed' => false,
                         'pending_url' => $publicUrl,
                     ]);
@@ -357,44 +353,47 @@ class UserSiteController extends Controller
                 return [$connection, $site];
             });
         } catch (UniqueConstraintViolationException $exception) {
-            if (! Site::where('slug', $data['slug'])->exists()
-                && ($claim === null || ! Site::where('organization_domain_id', $claim->id)->exists())) {
+            if (! Site::where('slug', $data['slug'])->exists()) {
                 throw $exception;
             }
             report($exception);
-            throw ValidationException::withMessages(['site' => 'The site slug or domain is already in use.']);
+            throw ValidationException::withMessages(['site' => Copy::text('messages.user-site-controller.the-site-slug-or-domain-is-already-d363486')]);
         }
 
         try {
             $worker = AerisWorker::forConnection($connection);
             $payload = [
                 'slug' => $data['slug'], 'title' => $data['title'], 'port' => 0, 'auto_port' => true,
+                'environment' => $data['environment'],
                 'admin_user' => $data['admin_user'],
                 'admin_email' => $data['admin_email'], 'admin_password' => $data['password'],
             ];
             if ($publicUrl !== null) {
-                $payload += ['public_url' => $publicUrl, 'managed_ingress' => $claim === null];
+                $payload += ['public_url' => $publicUrl, 'managed_ingress' => true];
             }
             $result = $worker->createSite($payload);
+            if ($data['environment'] !== 'development' && ($result['environment'] ?? null) !== $data['environment']) {
+                throw new RuntimeException(Copy::text('messages.user-site-controller.the-worker-did-not-confirm-the-requested-1cd4eae'));
+            }
         } catch (RuntimeException $exception) {
             report($exception);
-            $site->developmentEnvironment()->where('worker_claim_confirmed', false)->update([
-                'status' => 'failed', 'error' => 'The worker request failed or its outcome is unknown. Ask management to inspect the worker.',
+            $site->rootEnvironment()->where('worker_claim_confirmed', false)->update([
+                'status' => 'failed', 'error' => Copy::text('messages.user-site-controller.the-worker-request-failed-or-its-outcome-05c19c7'),
             ]);
 
             if ($request->expectsJson()) {
                 return response()->json([
-                    'message' => 'The worker request failed or its outcome is unknown. The reservation was retained; ask management to inspect it.',
+                    'message' => Copy::text('messages.user-site-controller.the-worker-request-failed-or-its-outcome-0d30cac'),
                 ], 409);
             }
 
             return redirect()->route($request->routeIs('user.*') ? 'user.organizations.show' : 'organizations.show', $organization)
-                ->withErrors(['worker' => 'The worker request failed or its outcome is unknown. The reservation was retained; ask management to inspect it.']);
+                ->withErrors(['worker' => Copy::text('messages.user-site-controller.the-worker-request-failed-or-its-outcome-0d30cac')]);
         }
         DB::transaction(function () use ($organization, $site, $result): void {
             $locked = Models::organization()::query()->lockForUpdate()->findOrFail($organization);
             $current = $locked->sites()->lockForUpdate()->findOrFail($site->id);
-            $environment = $current->developmentEnvironment()->lockForUpdate()->firstOrFail();
+            $environment = $current->rootEnvironment()->lockForUpdate()->firstOrFail();
             abort_unless(! $environment->worker_claim_confirmed && $environment->worker_site_slug === $result['slug'], 409);
             $environment->update([
                 'port' => $result['port'], 'url' => $result['url'], 'status' => $result['status'],
@@ -403,21 +402,19 @@ class UserSiteController extends Controller
             ]);
         });
 
-        if ($claim === null && $publicUrl !== null) {
+        if ($publicUrl !== null) {
             try {
-                app(CloudflareRouting::class)->publishSite($site->developmentEnvironment()->firstOrFail());
+                app(CloudflareRouting::class)->publishSite($site->rootEnvironment()->firstOrFail());
             } catch (RuntimeException $exception) {
                 report($exception);
-                $message = 'Site creation was accepted, but vanity routing could not be confirmed. Ask your operator to reconcile its Cloudflare route; do not create the site again.';
+                $message = Copy::text('messages.runtime.site-route-unconfirmed');
 
                 return $request->expectsJson() ? response()->json(['message' => $message], 409) : back()->withErrors(['routing' => $message]);
             }
         }
         $message = $publicUrl === null
-            ? 'Site provisioning requested. The site uses a worker-local address; public routing is not configured.'
-            : ($claim === null
-                ? 'Site provisioning requested. Vanity DNS and tunnel ingress configured; public reachability and TLS were not verified.'
-                : 'Site provisioning requested. DNS, TLS and external routing are not configured or verified.');
+            ? Copy::text('messages.runtime.site-provision-local')
+            : Copy::text('messages.runtime.site-provision-routed');
         $siteUrl = route($request->routeIs('user.*') ? 'user.organizations.sites.show' : 'organizations.sites.show', [$organization, $site->id]);
         if ($request->expectsJson()) {
             $request->session()->flash('status', $message);

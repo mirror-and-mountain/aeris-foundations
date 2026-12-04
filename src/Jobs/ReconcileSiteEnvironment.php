@@ -7,6 +7,7 @@ use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Log;
 use MM\Aeris\Models\Site;
 use MM\Aeris\Services\SiteEnvironmentOperations;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 use Throwable;
 
@@ -40,7 +41,7 @@ class ReconcileSiteEnvironment implements ShouldQueue
         $connection = $this->job?->getConnectionName() ?? $this->connection ?? config('queue.default');
         $retryAfter = config('queue.connections.'.$connection.'.retry_after');
         if (is_int($retryAfter) && $retryAfter <= $this->timeout) {
-            throw new RuntimeException('Queue retry_after must exceed 180 seconds for managed environment configuration; configure 240 seconds.');
+            throw new RuntimeException(Copy::text('messages.reconcile-site-environment.queue-retry-after-must-exceed-180-seconds-4e5c254'));
         }
         $site = Site::find($this->siteId);
         $environment = $site?->environments()->find($this->environmentId);
@@ -58,7 +59,7 @@ class ReconcileSiteEnvironment implements ShouldQueue
             return;
         }
         if ($environment->status !== 'ready') {
-            throw new RuntimeException('Environment provisioning did not reach running; inspect the worker before applying managed synchronization.');
+            throw new RuntimeException(Copy::text('messages.reconcile-site-environment.environment-provisioning-did-not-reach-running-inspect-8badac6'));
         }
         $result = $operations->apply($site);
         if ($result['pending'] !== []) {
@@ -75,7 +76,7 @@ class ReconcileSiteEnvironment implements ShouldQueue
     public function failed(?Throwable $exception): void
     {
         Site::whereKey($this->siteId)->update([
-            'sync_error' => 'Managed environment configuration could not be completed. Inspect the worker and retry applying the policy.',
+            'sync_error' => Copy::text('messages.reconcile-site-environment.managed-environment-configuration-could-not-be-completed-dff9876'),
             'sync_applied_at' => null,
         ]);
     }

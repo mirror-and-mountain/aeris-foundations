@@ -16,6 +16,7 @@ use MM\Aeris\Models\SiteEnvironment;
 use MM\Aeris\Models\SiteRecovery;
 use MM\Aeris\Models\SiteSyncRun;
 use MM\Aeris\Models\WorkerConnection;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 
 class SiteEnvironmentOperations
@@ -29,9 +30,9 @@ class SiteEnvironmentOperations
     public function creationAddresses(Site $site): array
     {
         $vanity = [];
-        foreach (['staging', 'production'] as $name) {
+        foreach (['development', 'staging', 'production'] as $name) {
             if (! $site->environments->contains('name', $name)) {
-                $vanity[$name] = app(CloudflareRouting::class)->siteUrl($site->slug, $name, $site->developmentEnvironment?->worker_connection_id);
+                $vanity[$name] = app(CloudflareRouting::class)->siteUrl($site->slug, $name, $site->rootEnvironment?->worker_connection_id);
             }
         }
         $domains = collect();
@@ -60,11 +61,21 @@ class SiteEnvironmentOperations
      */
     public function recordData(Site $site): array
     {
-        $site->load('environments.workerConnection', 'developmentEnvironment');
-        $workers = WorkerConnection::where('id', '!=', $site->developmentEnvironment?->worker_connection_id);
+        $site->load('environments.workerConnection', 'rootEnvironment');
+        $workers = WorkerConnection::where('id', '!=', $site->rootEnvironment?->worker_connection_id);
         if ($site->organization_id !== null) {
             $workers->whereIn('id', $site->organization->workerAssignments()->select('worker_connection_id'));
         }
+        $migrationWorkers = request()->routeIs('user.*') ? collect() : $workers->orderBy('name')->get(['id', 'name']);
+        $migrationPlans = $migrationWorkers->mapWithKeys(function (WorkerConnection $worker) use ($site): array {
+            try {
+                return [$worker->id => app(SiteRecoveries::class)->migrationPlan($site, $worker->id) + ['error' => null]];
+            } catch (RuntimeException $exception) {
+                report($exception);
+
+                return [$worker->id => ['error' => $exception->getMessage()]];
+            }
+        });
 
         return [
             'site' => $site,
@@ -75,11 +86,16 @@ class SiteEnvironmentOperations
             'managedAddresses' => $site->environments->mapWithKeys(fn ($environment) => [
                 $environment->id => $this->managedAddressOptions($environment),
             ]),
+            'readyAddresses' => $site->environments->mapWithKeys(fn ($environment) => [
+                $environment->id => $this->managedAddressOptions($environment, true),
+            ]),
+            'availableCustomDomains' => $this->availableCustomDomains($site),
             'syncRuns' => SiteSyncRun::where('site_id', $site->id)->latest()->limit(10)->get(),
             'siteBackups' => SiteBackup::where('site_id', $site->id)->where('organization_id', $site->organization_id)
                 ->with('organization', 'site')->latest()->orderByDesc('id')->get(),
             'siteRecoveries' => SiteRecovery::where('site_id', $site->id)->latest()->orderByDesc('id')->limit(10)->get(),
-            'migrationWorkers' => request()->routeIs('user.*') ? collect() : $workers->orderBy('name')->get(['id', 'name']),
+            'migrationWorkers' => $migrationWorkers,
+            'migrationPlans' => $migrationPlans,
         ];
     }
 
@@ -87,23 +103,87 @@ class SiteEnvironmentOperations
      * Determine whether a site's organization can use managed address changes.
      *
      * @param  Site  $site  The authorized logical site.
-     * @return bool Whether automatic routing and a verified organization domain are available.
+     * @return bool Whether the organization's worker uses managed public routing.
      */
     public function canChangeAddress(Site $site): bool
     {
-        return app(CloudflareApi::class)->automaticDomains()
-            && $site->organization_id !== null
-            && $site->organization()->whereHas('domains', fn ($query) => $query
-                ->whereNotNull('verified_at')->whereColumn('verified_hostname', 'hostname'))->exists();
+        return $site->rootEnvironment?->worker_connection_id !== null
+            && app(CloudflareApi::class)->workerDomains($site->rootEnvironment->worker_connection_id)
+            && $site->organization_id !== null;
+    }
+
+    /**
+     * Offer verified domains that are not in use or reserved by an unfinished operation.
+     *
+     * @param  Site  $site  The authorized logical site.
+     * @return Collection<int, OrganizationDomain> Domains available for address setup.
+     */
+    public function availableCustomDomains(Site $site): Collection
+    {
+        if (! $this->canChangeAddress($site)) {
+            return collect();
+        }
+        $domains = $site->organization->domains()->with('cloudflareHostname.environment.site')
+            ->whereNotNull('verified_at')->whereColumn('verified_hostname', 'hostname')
+            ->whereNotIn('id', Site::whereNotNull('organization_domain_id')->select('organization_domain_id'))
+            ->orderBy('hostname')->get();
+        $urls = $domains->map(fn ($domain) => 'https://'.$domain->hostname);
+        $used = SiteEnvironment::whereIn('url', $urls)->orWhereIn('pending_url', $urls)
+            ->get(['url', 'pending_url'])->flatMap(fn ($environment) => [$environment->url, $environment->pending_url]);
+        $claims = SiteAddressClaim::whereIn('hostname', $domains->pluck('hostname'))->get()->keyBy('hostname');
+        $routes = CloudflareRoute::whereIn('hostname', $domains->pluck('hostname'))->get()->groupBy('hostname');
+
+        return $domains->filter(function (OrganizationDomain $domain) use ($used, $claims, $routes, $site): bool {
+            if ($used->contains('https://'.$domain->hostname)) {
+                return false;
+            }
+            $resource = $domain->cloudflareHostname;
+            if ($resource === null) {
+                return ! $claims->has($domain->hostname) && ! $routes->has($domain->hostname);
+            }
+            if ($resource->state !== 'recorded' || $resource->remote_id === null) {
+                return false;
+            }
+            $source = $resource->environment;
+            if ($resource->site_environment_id !== null
+                && ($source === null || $source->site->organization_id !== $site->organization_id
+                    || $source->worker_action_pending || $source->worker_deletion_pending || ! $source->worker_claim_confirmed)) {
+                return false;
+            }
+
+            return (! $claims->has($domain->hostname) || $claims[$domain->hostname]->site_environment_id === $resource->site_environment_id)
+                && $routes->get($domain->hostname, collect())->every(fn ($route) => $route->kind === 'custom' && $route->site_environment_id === $resource->site_environment_id);
+        })->values();
+    }
+
+    /**
+     * Release a legacy site-wide domain association after its last confirmed address change.
+     *
+     * @param  SiteEnvironment  $environment  The updated environment inside its placement transaction.
+     * @return void
+     */
+    public function releaseUnusedDomainAssociation(SiteEnvironment $environment): void
+    {
+        $site = $environment->site;
+        if ($site->organization_domain_id === null) {
+            return;
+        }
+        $domain = OrganizationDomain::findOrFail($site->organization_domain_id);
+        Site::whereKey($site->id)->where('organization_domain_id', $domain->id)
+            ->whereDoesntHave('environments', fn ($query) => $query->where(fn ($addresses) => $addresses
+                ->where('url', 'https://'.$domain->hostname)->orWhere('url', 'like', 'https://%.'.$domain->hostname)
+                ->orWhere('pending_url', 'https://'.$domain->hostname)->orWhere('pending_url', 'like', 'https://%.'.$domain->hostname)))
+            ->update(['organization_domain_id' => null]);
     }
 
     /**
      * List configured vanity and prepared custom addresses belonging to an environment.
      *
      * @param  SiteEnvironment  $environment  The authorized environment.
+     * @param  bool  $readyOnly  Exclude custom domains without successful DNS and TLS checks.
      * @return array<string, string> HTTPS origins mapped to their route type.
      */
-    public function managedAddressOptions(SiteEnvironment $environment): array
+    public function managedAddressOptions(SiteEnvironment $environment, bool $readyOnly = false): array
     {
         $routes = CloudflareRoute::where('site_environment_id', $environment->id)
             ->where('state', 'configured')
@@ -122,6 +202,7 @@ class SiteEnvironmentOperations
             if ($domain !== null && $domain->organization_id === $environment->site->organization_id
                 && $domain->verified_at !== null && $domain->verified_hostname === $domain->hostname
                 && $target !== null && $target->deployment->zone_id === $resource->zone_id
+                && (! $readyOnly || $resource->readyForUse())
                 && $routes->where('kind', 'custom')->where('hostname', $domain->hostname)
                     ->where('cloudflare_deployment_id', $target->cloudflare_deployment_id)->isNotEmpty()) {
                 $options['https://'.$domain->hostname] = 'custom';
@@ -144,7 +225,7 @@ class SiteEnvironmentOperations
         abort_unless($environment->status === 'ready', 409);
         $result = $this->workerFor($environment)->updateSiteInformation($environment->worker_site_slug);
         if ($result['port'] !== $environment->port || $result['status'] !== 'ready') {
-            throw new RuntimeException('The worker returned an unexpected environment port or state.');
+            throw new RuntimeException(Copy::text('messages.site-environment-operations.the-worker-returned-an-unexpected-environment-port-300eee2'));
         }
         DB::transaction(function () use ($environment, $result): void {
             $current = SiteEnvironment::lockForUpdate()->findOrFail($environment->id);
@@ -155,7 +236,7 @@ class SiteEnvironmentOperations
             $current->update(['title' => $result['title'], 'url' => $result['url'],
                 'error' => $result['error'], 'status_revision' => $current->status_revision + 1]);
             if ($environment->url !== $result['url'] && $environment->site->sync_templates !== null) {
-                $environment->site->forceFill(['sync_applied_at' => null, 'sync_error' => 'An environment address changed. Reapply the synchronization policy before syncing.'])->saveOrFail();
+                $environment->site->forceFill(['sync_applied_at' => null, 'sync_error' => Copy::text('messages.site-environment-operations.an-environment-address-changed-reapply-the-synchronization-d25663c')])->saveOrFail();
             }
         });
     }
@@ -186,12 +267,12 @@ class SiteEnvironmentOperations
                 if ($claim === null) {
                     SiteAddressClaim::create(['hostname' => $hostname, 'site_environment_id' => $environment->id]);
                 } elseif ((int) $claim->site_environment_id !== $environment->id) {
-                    throw ValidationException::withMessages(['public_url' => 'This hostname is reserved by another environment or an unresolved address change.']);
+                    throw ValidationException::withMessages(['public_url' => Copy::text('messages.site-environment-operations.this-hostname-is-reserved-by-another-environment-97a1285')]);
                 }
             });
         } catch (UniqueConstraintViolationException $exception) {
             report($exception);
-            throw ValidationException::withMessages(['public_url' => 'Another request reserved this hostname. Refresh the environment before retrying.']);
+            throw ValidationException::withMessages(['public_url' => Copy::text('messages.site-environment-operations.another-request-reserved-this-hostname-refresh-the-e709e7f')]);
         }
     }
 
@@ -203,14 +284,14 @@ class SiteEnvironmentOperations
      */
     public function workerFor(SiteEnvironment $environment): AerisWorker
     {
-        $root = $environment->site->developmentEnvironment()->firstOrFail();
+        $root = $environment->site->rootEnvironment()->firstOrFail();
         if (! $root->worker_claim_confirmed || ! $environment->worker_claim_confirmed
             || $root->worker_connection_id !== $environment->worker_connection_id
             || $environment->worker_site_slug === null) {
-            throw new RuntimeException('The environment does not have a confirmed placement on its site worker.');
+            throw new RuntimeException(Copy::text('messages.site-environment-operations.the-environment-does-not-have-a-confirmed-ed19a17'));
         }
         if ($root->worker_connection_id === null) {
-            throw new RuntimeException('This environment has no assigned worker; no operation was performed.');
+            throw new RuntimeException(Copy::text('messages.site-environment-operations.this-environment-has-no-assigned-worker-no-04ea9f7'));
         }
         $connection = WorkerConnection::findOrFail($root->worker_connection_id);
 
@@ -228,7 +309,7 @@ class SiteEnvironmentOperations
         $this->assertIdle($environment);
         $result = $this->workerFor($environment)->getSite($environment->worker_site_slug);
         if ($result['port'] !== $environment->port || $result['url'] !== $environment->url) {
-            throw new RuntimeException('The worker returned an unexpected environment URL or port; inspect it before updating the reservation.');
+            throw new RuntimeException(Copy::text('messages.site-environment-operations.the-worker-returned-an-unexpected-environment-url-50bed6a'));
         }
 
         return DB::transaction(function () use ($environment, $result): SiteEnvironment {
@@ -254,7 +335,7 @@ class SiteEnvironmentOperations
     {
         $site = $site->fresh();
         $templates = $site->sync_templates;
-        $root = $site->developmentEnvironment()->firstOrFail();
+        $root = $site->rootEnvironment()->firstOrFail();
         foreach ($site->environments as $environment) {
             $this->assertIdle($environment);
         }
@@ -264,7 +345,7 @@ class SiteEnvironmentOperations
             DB::transaction(function () use ($site, $templates, $complete): void {
                 $current = Site::lockForUpdate()->findOrFail($site->id);
                 if ($current->sync_templates !== $templates) {
-                    throw new RuntimeException('The synchronization policy changed while it was being applied. Reapply the current policy.');
+                    throw new RuntimeException(Copy::text('messages.site-environment-operations.the-synchronization-policy-changed-while-it-was-3ab708e'));
                 }
                 $current->forceFill(['sync_applied_at' => $complete ? now() : null, 'sync_error' => null])->saveOrFail();
             });
@@ -297,9 +378,25 @@ class SiteEnvironmentOperations
     public function assertSyncIdle(Site $site): void
     {
         abort_if(SiteRecovery::where('site_id', $site->id)->whereIn('state', ['queued', 'running', 'unknown', 'failed'])->exists(),
-            409, 'Wait for the site restore or move to finish, or ask a portal administrator to inspect it.');
+            409, Copy::text('messages.guards.wait-for-the-site-restore-or-move-5b6741b'));
         abort_if(SiteSyncRun::where('site_id', $site->id)->whereIn('state', ['queued', 'running', 'unknown'])->exists(),
-            409, 'Resolve the current synchronization before changing environments. Check its status on the site page.');
+            409, Copy::text('messages.guards.resolve-the-current-synchronization-before-changing-environments-903239a'));
+        abort_if($site->environments()->where('worker_action_pending', 'like', 'sync:%')->exists(),
+            409, Copy::text('messages.guards.ask-a-portal-administrator-to-inspect-and-b456f7b'));
+    }
+
+    /**
+     * Check the live workspace before reserving a queued data operation.
+     *
+     * @param  Site  $site  Authorized logical collection.
+     * @return void
+     */
+    public function assertThemeEditingClosed(Site $site): void
+    {
+        $development = $site->environments()->where('name', 'development')->where('worker_claim_confirmed', true)->first();
+        if ($development) {
+            $this->workerFor($development)->assertThemeEditingClosed($development->worker_site_slug);
+        }
     }
 
     /**

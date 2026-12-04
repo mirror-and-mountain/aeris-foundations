@@ -1,43 +1,42 @@
 @extends('aeris::sites.layout')
-@section('title', 'Portal users')
+@section('title', \MM\Aeris\Support\Copy::text('management.portal-users.portal-users'))
 @section('content')
-    <h1>Portal users</h1>
-    <p>Super admins manage the whole portal. Organization managers manage assigned organizations, including their sites and domains. View-only users can inspect organizations and users without making changes.</p>
-    @if ($errors->any()) <div class="notice error" role="alert"><ul>@foreach ($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div> @endif
-    <p><a class="button" href="{{ route('management.portal-users.create') }}">Create a portal user</a></p>
+    <h1>@copy('management.portal-users.portal-users') @include('aeris::guides.trigger', ['guide' => 'management.portal-users.portal-users', 'title' => \MM\Aeris\Support\Copy::text('management.portal-users.portal-users')])</h1>
+
+    <p><a class="button" href="{{ route('management.portal-users.create') }}">@copy('management.portal-users.create-a-portal-user')</a></p>
     <form method="get" class="card directory-filters">
-        <div><label for="portal-user-search">Search portal users</label>
+        <div><label for="portal-user-search">@copy('management.portal-users.search-portal-users')</label>
         <input id="portal-user-search" name="q" type="search" maxlength="100" value="{{ request('q') }}"></div>
-        <div><label for="portal-user-role">Filter by role</label>
+        <div><label for="portal-user-role">@copy('management.portal-users.filter-by-role')</label>
         <select id="portal-user-role" name="role">
-            <option value="">All roles</option>
-            <option value="super_admin" @selected(request('role') === 'super_admin')>Super admin</option>
-            <option value="organization_manager" @selected(request('role') === 'organization_manager')>Organization manager</option>
-            <option value="view_only" @selected(request('role') === 'view_only')>View only</option>
+            <option value="">@copy('management.portal-users.all-roles')</option>
+            <option value="super_admin" @selected(request('role') === 'super_admin')>@copy('management.portal-users.super-admin')</option>
+            <option value="organization_manager" @selected(request('role') === 'organization_manager')>@copy('management.portal-users.organization-manager')</option>
+            <option value="view_only" @selected(request('role') === 'view_only')>@copy('management.portal-users.view-only')</option>
         </select></div>
-        <button type="submit">Filter</button>
+        <button type="submit">@copy('management.portal-users.filter')</button>
     </form>
     <div class="card table-scroll"><table>
-        <thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Role</th><th scope="col">Actions</th></tr></thead>
+        <thead><tr><th scope="col">@copy('management.portal-users.name')</th><th scope="col">@copy('management.portal-users.email')</th><th scope="col">@copy('management.portal-users.role')</th><th scope="col">@copy('management.portal-users.actions')</th></tr></thead>
         <tbody>
         @forelse ($portalUsers as $portalUser)
         <tr><td><a href="{{ route('management.portal-users.edit', $portalUser->id) }}">{{ $portalUser->name }}</a></td><td>{{ $portalUser->email }}</td><td>{{ match ($portalUser->role) {
-            \MM\Aeris\Enums\PortalRole::SuperAdmin => 'Super admin',
-            \MM\Aeris\Enums\PortalRole::OrganizationManager => 'Organization manager',
-            \MM\Aeris\Enums\PortalRole::ViewOnly => 'View only',
+            \MM\Aeris\Enums\PortalRole::SuperAdmin => \MM\Aeris\Support\Copy::text('management.portal-users.super-admin'),
+            \MM\Aeris\Enums\PortalRole::OrganizationManager => \MM\Aeris\Support\Copy::text('management.portal-users.organization-manager'),
+            \MM\Aeris\Enums\PortalRole::ViewOnly => \MM\Aeris\Support\Copy::text('management.portal-users.view-only'),
         } }}</td><td>
-        <div class="site-action-bar"><a class="icon-action" href="{{ route('management.portal-users.edit', $portalUser->id) }}" title="Manage {{ $portalUser->name }}" aria-label="Manage {{ $portalUser->name }}"><svg class="site-action-icon" aria-hidden="true"><use href="#icon-edit"></use></svg></a></div>
+        <div class="site-action-bar"><a class="icon-action" href="{{ route('management.portal-users.edit', $portalUser->id) }}" title="@copy('management.portal-users.manage-value1', ['value1' => $portalUser->name])" aria-label="@copy('management.portal-users.manage-value1', ['value1' => $portalUser->name])"><svg class="site-action-icon" aria-hidden="true"><use href="#icon-edit"></use></svg></a></div>
         </td></tr>
         @empty
-        <tr><td colspan="4">No portal users found.</td></tr>
+        <tr><td colspan="4">@copy('management.portal-users.no-portal-users-found')</td></tr>
         @endforelse
         </tbody>
     </table></div>
     @if ($portalUsers->hasPages())
-        <nav aria-label="Portal user pages">
-            @if ($portalUsers->previousPageUrl()) <a href="{{ $portalUsers->previousPageUrl() }}">Previous</a> @endif
-            <span>Page {{ $portalUsers->currentPage() }} of {{ $portalUsers->lastPage() }}</span>
-            @if ($portalUsers->nextPageUrl()) <a href="{{ $portalUsers->nextPageUrl() }}">Next</a> @endif
+        <nav aria-label="@copy('management.portal-users.portal-user-pages')">
+            @if ($portalUsers->previousPageUrl()) <a href="{{ $portalUsers->previousPageUrl() }}">@copy('management.portal-users.previous')</a> @endif
+            <span>@copy('management.portal-users.page') {{ $portalUsers->currentPage() }} @copy('management.portal-users.of') {{ $portalUsers->lastPage() }}</span>
+            @if ($portalUsers->nextPageUrl()) <a href="{{ $portalUsers->nextPageUrl() }}">@copy('management.portal-users.next')</a> @endif
         </nav>
     @endif
 @endsection

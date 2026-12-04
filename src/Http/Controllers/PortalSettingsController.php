@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\Models\PortalSetting;
 use RuntimeException;
@@ -28,6 +29,18 @@ class PortalSettingsController extends Controller
     }
 
     /**
+     * Show the portal-wide feature settings.
+     */
+    public function features(): View
+    {
+        return view('aeris::settings.edit', [
+            'settings' => PortalSetting::current(),
+            'palettes' => PortalSetting::PALETTES,
+            'activeTab' => 'features',
+        ]);
+    }
+
+    /**
      * Save the portal branding and replace or remove its logo when requested.
      *
      * @param  Request  $request
@@ -35,14 +48,18 @@ class PortalSettingsController extends Controller
      */
     public function update(Request $request): RedirectResponse
     {
-        $data = $request->validate([
-            'portal_name' => ['required', 'string', 'max:80'],
-            'support_email' => ['nullable', 'string', 'email:rfc', 'max:254'],
-            'support_url' => ['nullable', 'string', 'url:http,https', 'max:2048'],
-            'palette' => ['required', Rule::in(array_keys(PortalSetting::PALETTES))],
-            'logo' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048', 'dimensions:max_width=4096,max_height=4096', 'prohibited_if:remove_logo,1'],
-            'remove_logo' => ['nullable', 'boolean'],
-        ]);
+        try {
+            $data = $request->validate([
+                'portal_name' => ['required', 'string', 'max:80'],
+                'support_email' => ['nullable', 'string', 'email:rfc', 'max:254'],
+                'support_url' => ['nullable', 'string', 'url:http,https', 'max:2048'],
+                'palette' => ['required', Rule::in(array_keys(PortalSetting::PALETTES))],
+                'logo' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048', 'dimensions:max_width=4096,max_height=4096', 'prohibited_if:remove_logo,1'],
+                'remove_logo' => ['nullable', 'boolean'],
+            ]);
+        } catch (ValidationException $exception) {
+            throw $exception->redirectTo(route('settings.edit'));
+        }
 
         $settings = PortalSetting::current();
         $oldLogo = $settings->logo_path;
@@ -92,11 +109,15 @@ class PortalSettingsController extends Controller
      */
     public function updateFeatures(Request $request): RedirectResponse
     {
-        $data = $request->validate([
-            'organizations_enabled' => ['required', Rule::in(['default', 'enabled', 'disabled'])],
-            'users_enabled' => ['sometimes', 'required', Rule::in(['default', 'enabled', 'disabled'])],
-            'local_site_creation_enabled' => ['sometimes', 'required', Rule::in(['default', 'enabled', 'disabled'])],
-        ]);
+        try {
+            $data = $request->validate([
+                'organizations_enabled' => ['required', Rule::in(['default', 'enabled', 'disabled'])],
+                'users_enabled' => ['sometimes', 'required', Rule::in(['default', 'enabled', 'disabled'])],
+                'local_site_creation_enabled' => ['sometimes', 'required', Rule::in(['default', 'enabled', 'disabled'])],
+            ]);
+        } catch (ValidationException $exception) {
+            throw $exception->redirectTo(route('settings.features'));
+        }
         $settings = PortalSetting::current();
         $settings->id = 1;
         $settings->organizations_enabled = match ($data['organizations_enabled']) {
@@ -120,7 +141,7 @@ class PortalSettingsController extends Controller
         }
         $settings->saveOrFail();
 
-        return redirect()->route('settings.edit')->with('status', 'Feature settings saved.');
+        return redirect()->route('settings.features')->with('status', 'Feature settings saved.');
     }
 
     /**

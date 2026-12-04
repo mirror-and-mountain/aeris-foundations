@@ -6,6 +6,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use MM\Aeris\Models\SiteRecovery;
 use MM\Aeris\Services\SiteRecoveries;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 use Throwable;
 
@@ -43,7 +44,7 @@ class RunSiteRecovery implements ShouldQueue
             $recovery = $recoveries->reconcile($recovery);
         } catch (Throwable $exception) {
             $recovery->update(['error' => $exception instanceof RuntimeException ? $exception->getMessage()
-                : 'The operation could not continue. We will retry automatically. Contact a portal administrator if it keeps failing.']);
+                : Copy::text('messages.run-site-recovery.the-operation-could-not-continue-we-will-56fc56f')]);
             throw $exception;
         }
         if (in_array($recovery->state, ['queued', 'running'], true)) {
@@ -63,6 +64,6 @@ class RunSiteRecovery implements ShouldQueue
     public function failed(?Throwable $exception): void
     {
         SiteRecovery::whereKey($this->recoveryId)->whereIn('state', ['queued', 'running'])
-            ->update(['state' => 'unknown', 'error' => 'We could not confirm the outcome. Contact a portal administrator before trying again.']);
+            ->update(['state' => 'unknown', 'error' => Copy::text('messages.run-site-recovery.we-could-not-confirm-the-outcome-contact-df1d25f')]);
     }
 }

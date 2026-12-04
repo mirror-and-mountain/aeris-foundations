@@ -14,6 +14,7 @@ use MM\Aeris\Mail\OrganizationInvitationMail;
 use MM\Aeris\Models\OnboardingRequest;
 use MM\Aeris\Models\Organization;
 use MM\Aeris\Models\WorkerConnection;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
 
@@ -53,7 +54,7 @@ class OnboardingController extends Controller
             return $this->existing($existing, $payloadHash);
         }
         if (! in_array(config('mail.mailers.'.config('mail.default').'.transport'), ['smtp', 'ses', 'ses-v2', 'postmark', 'resend', 'mailgun'], true)) {
-            throw ValidationException::withMessages(['owner_email' => 'Configure a non-logging mail delivery transport before onboarding.']);
+            throw ValidationException::withMessages(['owner_email' => Copy::text('messages.onboarding-controller.configure-a-non-logging-mail-delivery-transport-933f2e9')]);
         }
 
         $token = bin2hex(random_bytes(32));
@@ -93,7 +94,7 @@ class OnboardingController extends Controller
                 throw $exception;
             }
             report($exception);
-            throw ValidationException::withMessages(['slug' => 'This organization slug is already in use.']);
+            throw ValidationException::withMessages(['slug' => Copy::text('messages.onboarding-controller.this-organization-slug-is-already-in-use-e000182')]);
         }
 
         try {
@@ -109,7 +110,7 @@ class OnboardingController extends Controller
         $state = DB::transaction(function () use ($record): string {
             Models::organization()::query()->lockForUpdate()->findOrFail($record->organization_id);
             $current = OnboardingRequest::query()->lockForUpdate()->findOrFail($record->id);
-            abort_unless($current->state === 'pending', 409, 'The onboarding request was reviewed while delivery was in progress.');
+            abort_unless($current->state === 'pending', 409, Copy::text('messages.guards.the-onboarding-request-was-reviewed-while-delivery-e4e68af'));
             $current->state = 'sent';
             $current->saveOrFail();
 
@@ -128,7 +129,7 @@ class OnboardingController extends Controller
     public function status(Request $request): JsonResponse
     {
         $record = OnboardingRequest::query()->with('invitation')->where('key_hash', $this->keyHash($request))->firstOrFail();
-        abort_if($record->organization_id === null, 409, 'The original organization was deleted; this key cannot be reused.');
+        abort_if($record->organization_id === null, 409, Copy::text('messages.guards.the-original-organization-was-deleted-this-key-19c798c'));
         $invitation = $record->invitation;
 
         return response()->json([
@@ -137,7 +138,7 @@ class OnboardingController extends Controller
                 'pending' => 'delivery_unconfirmed',
                 'reviewed' => 'delivery_reviewed',
                 'sent' => 'sent',
-                default => throw new \LogicException('Invalid onboarding state.'),
+                default => throw new \LogicException(Copy::text('messages.onboarding-controller.invalid-onboarding-state-67b2a73')),
             },
             'invitation_state' => match (true) {
                 $invitation === null => 'revoked',
@@ -158,7 +159,7 @@ class OnboardingController extends Controller
     {
         $key = $request->header('Idempotency-Key');
         if (! is_string($key) || ! preg_match('/\A[A-Za-z0-9._:-]{1,128}\z/', $key)) {
-            throw ValidationException::withMessages(['idempotency_key' => 'Supply an Idempotency-Key of 1–128 letters, digits, dots, underscores, colons or hyphens.']);
+            throw ValidationException::withMessages(['idempotency_key' => Copy::text('messages.onboarding-controller.supply-an-idempotency-key-of-1-128-6558f65')]);
         }
 
         return hash('sha256', $key);
@@ -173,8 +174,8 @@ class OnboardingController extends Controller
      */
     private function existing(OnboardingRequest $record, string $payloadHash): JsonResponse
     {
-        abort_unless(hash_equals($record->payload_hash, $payloadHash), 409, 'This idempotency key was already used for a different request.');
-        abort_if($record->organization_id === null, 409, 'The original organization was deleted; this key cannot be reused.');
+        abort_unless(hash_equals($record->payload_hash, $payloadHash), 409, Copy::text('messages.guards.this-idempotency-key-was-already-used-for-46ba4d5'));
+        abort_if($record->organization_id === null, 409, Copy::text('messages.guards.the-original-organization-was-deleted-this-key-19c798c'));
 
         return response()->json([
             'organization_id' => $record->organization_id,
@@ -182,7 +183,7 @@ class OnboardingController extends Controller
                 'pending' => 'delivery_unconfirmed',
                 'reviewed' => 'delivery_reviewed',
                 'sent' => 'sent',
-                default => throw new \LogicException('Invalid onboarding state.'),
+                default => throw new \LogicException(Copy::text('messages.onboarding-controller.invalid-onboarding-state-67b2a73')),
             },
         ]);
     }

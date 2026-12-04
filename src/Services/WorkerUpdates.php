@@ -4,6 +4,7 @@ namespace MM\Aeris\Services;
 
 use MM\Aeris\Exceptions\WorkerUpdateRejected;
 use MM\Aeris\Models\WorkerConnection;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 
 class WorkerUpdates
@@ -40,7 +41,7 @@ class WorkerUpdates
             $worker->fill(['connection_status' => 'offline', 'checked_at' => now(), 'connection_error' => $exception->getMessage()]);
             if (in_array($worker->update_state, ['accepted', 'running', 'uncertain'], true)) {
                 $worker->update_state = 'uncertain';
-                $worker->update_error = 'Worker unavailable during update/restart; refresh to verify its running version. Do not retry blindly.';
+                $worker->update_error = Copy::text('messages.runtime.update-restart-unavailable');
             }
 
             return array_intersect_key($worker->getDirty(), array_flip(self::OBSERVED_FIELDS));
@@ -53,20 +54,20 @@ class WorkerUpdates
                 $target = $worker->update_version;
                 $pending = in_array($worker->update_state, ['accepted', 'running', 'uncertain'], true);
                 if ($status['version'] === null && in_array($status['state'], ['accepted', 'running', 'succeeded'], true)) {
-                    $worker->fill(['update_state' => 'uncertain', 'update_error' => 'Worker update status has no target version. Inspect the worker before retrying.']);
+                    $worker->fill(['update_state' => 'uncertain', 'update_error' => Copy::text('messages.worker-updates.worker-update-status-has-no-target-version-48f90a4')]);
                 } elseif ($pending && $status['version'] !== $target && $status['state'] !== 'idle') {
-                    $worker->fill(['update_state' => 'uncertain', 'update_error' => 'Worker update target differs from the portal request. Inspect the worker before retrying.']);
+                    $worker->fill(['update_state' => 'uncertain', 'update_error' => Copy::text('messages.worker-updates.worker-update-target-differs-from-the-portal-4d2aa91')]);
                 } elseif ($status['state'] === 'succeeded' && $identity['version'] !== $status['version']) {
-                    $worker->fill(['update_state' => 'uncertain', 'update_error' => 'Update status reports success but the running version does not match. Refresh after restart.']);
+                    $worker->fill(['update_state' => 'uncertain', 'update_error' => Copy::text('messages.worker-updates.update-status-reports-success-but-the-running-75d4e11')]);
                 } elseif ($pending && $status['state'] === 'idle') {
-                    $worker->fill(['update_state' => 'uncertain', 'update_error' => 'Worker reports idle; requested update outcome is unconfirmed. Verify running version and inspect worker logs.']);
+                    $worker->fill(['update_state' => 'uncertain', 'update_error' => Copy::text('messages.worker-updates.worker-reports-idle-requested-update-outcome-is-103ad71')]);
                 } else {
                     $worker->fill(['update_state' => $status['state'], 'update_version' => $status['version'],
-                        'update_error' => $status['state'] === 'failed' ? 'Worker update failed. Inspect worker logs before retrying.' : $status['error']]);
+                        'update_error' => $status['state'] === 'failed' ? Copy::text('messages.worker-updates.worker-update-failed-inspect-worker-logs-before-e750a27') : $status['error']]);
                 }
                 $worker->update_checked_at = now();
             } catch (RuntimeException) {
-                $worker->fill(['update_state' => 'uncertain', 'update_error' => 'Update status could not be verified. Refresh before requesting any update.']);
+                $worker->fill(['update_state' => 'uncertain', 'update_error' => Copy::text('messages.worker-updates.update-status-could-not-be-verified-refresh-599b4db')]);
             }
         }
 
@@ -84,14 +85,14 @@ class WorkerUpdates
     public function start(WorkerConnection $worker, string $version, WorkerReleases $releases): string
     {
         if (! $this->refresh($worker) || ! $worker->updates_supported || $worker->installed_version === null) {
-            throw new RuntimeException('A reachable worker with a valid running version and update support is required.');
+            throw new RuntimeException(Copy::text('messages.worker-updates.a-reachable-worker-with-a-valid-running-a9e8749'));
         }
         if (! in_array($worker->update_state, ['idle', 'succeeded', 'failed', 'rejected'], true)) {
-            throw new RuntimeException('An update is active or its outcome is uncertain. Refresh and inspect the worker before retrying.');
+            throw new RuntimeException(Copy::text('messages.worker-updates.an-update-is-active-or-its-outcome-98a6d52'));
         }
         $discovery = $releases->tags();
         if (! in_array($version, $discovery['tags'], true) || ! WorkerVersion::upgrade($version, $worker->installed_version)) {
-            throw new RuntimeException('Choose a newer published GitHub tag on the installed release channel. Stable workers cannot implicitly switch to prerelease.');
+            throw new RuntimeException(Copy::text('messages.worker-updates.choose-a-newer-published-github-tag-on-ffc528d'));
         }
         $worker->fill(['update_state' => 'uncertain', 'update_version' => $version, 'update_error' => null, 'update_checked_at' => now()])->saveOrFail();
         try {
@@ -100,7 +101,7 @@ class WorkerUpdates
             $worker->fill(['update_state' => 'rejected', 'update_error' => $exception->getMessage()])->saveOrFail();
             throw $exception;
         } catch (RuntimeException) {
-            $worker->update_error = 'Update acceptance is uncertain. The worker may be restarting; refresh its state before retrying.';
+            $worker->update_error = Copy::text('messages.runtime.update-acceptance-uncertain');
             $worker->saveOrFail();
 
             return $worker->update_error;
@@ -108,6 +109,6 @@ class WorkerUpdates
         $worker->update_state = 'accepted';
         $worker->saveOrFail();
 
-        return 'Update accepted, not yet verified. Refresh status after the worker restarts; success requires the running version and update status to match.';
+        return Copy::text('messages.runtime.update-accepted');
     }
 }

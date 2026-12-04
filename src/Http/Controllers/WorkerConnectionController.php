@@ -10,13 +10,13 @@ use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 use MM\Aeris\Models\CloudflareDeployment;
 use MM\Aeris\Models\OrganizationWorkerAssignment;
-use MM\Aeris\Models\SiteEnvironment;
-use MM\Aeris\Models\SiteRecovery;
 use MM\Aeris\Models\WorkerConnection;
 use MM\Aeris\Services\AerisWorker;
 use MM\Aeris\Services\WorkerReleases;
 use MM\Aeris\Services\WorkerUpdates;
+use MM\Aeris\Services\WorkerUsage;
 use MM\Aeris\Services\WorkerVersion;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 
 class WorkerConnectionController extends Controller
@@ -75,7 +75,7 @@ class WorkerConnectionController extends Controller
             'server_label' => $data['server_label'], 'tags' => $data['tags'],
         ]);
 
-        return redirect()->route('workers.index')->with('status', 'Worker connection saved.');
+        return redirect()->route('workers.index')->with('status', Copy::text('messages.worker-connection-controller.worker-connection-saved-7b34d02'));
     }
 
     /**
@@ -96,13 +96,12 @@ class WorkerConnectionController extends Controller
      * @param  WorkerConnection  $worker
      * @return RedirectResponse
      */
-    public function update(Request $request, WorkerConnection $worker): RedirectResponse
+    public function update(Request $request, WorkerConnection $worker, WorkerUsage $usage): RedirectResponse
     {
         $data = $this->validated($request, $worker);
-        $changed = DB::connection()->transaction(function () use ($worker, $data): bool {
+        $changed = DB::connection()->transaction(function () use ($worker, $data, $usage): bool {
             $worker = WorkerConnection::query()->lockForUpdate()->findOrFail($worker->id);
-            if ($data['url'] !== $worker->url && ($worker->tls_identity !== null || SiteEnvironment::where('worker_connection_id', $worker->id)->exists()
-                || SiteRecovery::where('destination_worker_id', $worker->id)->whereIn('state', ['queued', 'running', 'unknown', 'failed'])->exists()
+            if ($data['url'] !== $worker->url && ($worker->tls_identity !== null || $usage->hasSites($worker->id) || $usage->hasPendingWork($worker)
                 || OrganizationWorkerAssignment::where('worker_connection_id', $worker->id)->exists()
                 || $worker->cloudflareTunnel()->exists() || CloudflareDeployment::where('worker_connection_id', $worker->id)->exists())) {
                 return false;
@@ -120,10 +119,10 @@ class WorkerConnectionController extends Controller
             return true;
         });
         if (! $changed) {
-            return back()->withErrors(['url' => 'This worker has a bundle TLS identity, site environments, organization assignments or a tunnel reservation; its URL cannot be changed.']);
+            return back()->withErrors(['url' => Copy::text('messages.worker-connection-controller.this-worker-has-a-bundle-tls-identity-6a5b96d')]);
         }
 
-        return redirect()->route('workers.index')->with('status', 'Worker connection updated.');
+        return redirect()->route('workers.index')->with('status', Copy::text('messages.worker-connection-controller.worker-connection-updated-7727b1e'));
     }
 
     /**
@@ -139,10 +138,10 @@ class WorkerConnectionController extends Controller
             return $updates->refresh(WorkerConnection::whereKey($worker->id)->lockForUpdate()->firstOrFail());
         });
         if (! $reachable) {
-            return redirect()->route('workers.show', $worker)->withErrors(['worker' => 'Worker connection check failed. Inspect its last-check details before retrying.']);
+            return redirect()->route('workers.show', $worker)->withErrors(['worker' => Copy::text('messages.worker-connection-controller.worker-connection-check-failed-inspect-its-last-a8b6099')]);
         }
 
-        return redirect()->route('workers.show', $worker)->with('status', 'Worker connection verified.');
+        return redirect()->route('workers.show', $worker)->with('status', Copy::text('messages.worker-connection-controller.worker-connection-verified-6c54568'));
     }
 
     /**
@@ -183,12 +182,11 @@ class WorkerConnectionController extends Controller
      * @param  WorkerConnection  $worker
      * @return RedirectResponse
      */
-    public function destroy(WorkerConnection $worker): RedirectResponse
+    public function destroy(WorkerConnection $worker, WorkerUsage $usage): RedirectResponse
     {
-        $deleted = DB::connection()->transaction(function () use ($worker): bool {
+        $deleted = DB::connection()->transaction(function () use ($worker, $usage): bool {
             $worker = WorkerConnection::query()->lockForUpdate()->findOrFail($worker->id);
-            if (SiteEnvironment::where('worker_connection_id', $worker->id)->exists()
-                || SiteRecovery::where('destination_worker_id', $worker->id)->whereIn('state', ['queued', 'running', 'unknown', 'failed'])->exists()
+            if ($usage->hasSites($worker->id) || $usage->hasPendingWork($worker)
                 || OrganizationWorkerAssignment::where('worker_connection_id', $worker->id)->exists()
                 || $worker->cloudflareTunnel()->exists() || CloudflareDeployment::where('worker_connection_id', $worker->id)->exists()) {
                 return false;
@@ -198,10 +196,10 @@ class WorkerConnectionController extends Controller
             return true;
         });
         if (! $deleted) {
-            return redirect()->route('workers.index')->withErrors(['worker' => 'This worker has site environments, an unfinished recovery, organization assignments or a tunnel reservation and cannot be removed.']);
+            return redirect()->route('workers.index')->withErrors(['worker' => Copy::text('messages.worker-connection-controller.this-worker-has-site-environments-an-unfinished-19f67b0')]);
         }
 
-        return redirect()->route('workers.index')->with('status', 'Worker connection removed. No sites were changed.');
+        return redirect()->route('workers.index')->with('status', Copy::text('messages.worker-connection-controller.worker-connection-removed-no-sites-were-changed-6214cbe'));
     }
 
     /**

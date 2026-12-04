@@ -8,6 +8,7 @@ use Illuminate\View\View;
 use MM\Aeris\Enums\OrganizationRole;
 use MM\Aeris\Services\OrganizationAccess;
 use MM\Aeris\Services\OrganizationLifecycle;
+use MM\Aeris\Support\Copy;
 
 class UserOrganizationSettingsController extends Controller
 {
@@ -35,7 +36,7 @@ class UserOrganizationSettingsController extends Controller
         abort_unless(config('aeris.user_organization_creation_enabled'), 404);
         $organization = $lifecycle->createForUser($request->user('web'), $lifecycle->details($request));
 
-        return redirect()->route('user.organizations.show', $organization->id)->with('status', 'Organization created.');
+        return redirect()->route('user.organizations.show', $organization->id)->with('status', Copy::text('messages.user-organization-settings-controller.organization-created-125eab1'));
     }
 
     /**
@@ -69,7 +70,7 @@ class UserOrganizationSettingsController extends Controller
         abort_unless($membership->pivot->role === OrganizationRole::Owner, 403);
         $lifecycle->update($organization, $request->user('web'), $lifecycle->details($request, $organization));
 
-        return back()->with('status', 'Organization updated.');
+        return back()->with('status', Copy::text('messages.user-organization-settings-controller.organization-updated-2903758'));
     }
 
     /**
@@ -89,6 +90,6 @@ class UserOrganizationSettingsController extends Controller
         $user = $request->user('web');
         $lifecycle->delete($organization, $user, $data['confirmation']);
 
-        return redirect()->route('user.home')->with('status', 'Organization deleted. User accounts were retained.');
+        return redirect()->route('user.home')->with('status', Copy::text('messages.user-organization-settings-controller.organization-deleted-user-accounts-were-retained-18b8308'));
     }
 }

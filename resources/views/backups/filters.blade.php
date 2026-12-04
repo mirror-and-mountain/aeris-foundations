@@ -1,25 +1,25 @@
 <div>
-    <label for="backup-search-{{ $tableId }}">Search backups</label>
-    <input id="backup-search-{{ $tableId }}" type="search" name="q" maxlength="100" placeholder="Site, environment or organization" @if ($localFilters) x-model.debounce.200ms="search" @else value="{{ request('q') }}" @endif>
+    <label for="backup-search-{{ $tableId }}">@copy('backups.filters.label-search-backups')</label>
+    <input id="backup-search-{{ $tableId }}" type="search" name="q" maxlength="100" placeholder="{{ \MM\Aeris\Support\Copy::text('backups.filters.placeholder-site-environment-or-organization') }}" @if ($localFilters) x-model.debounce.200ms="search" @else value="{{ request('q') }}" @endif>
 </div>
 <div>
-    <label for="backup-environment-{{ $tableId }}">Environment</label>
+    <label for="backup-environment-{{ $tableId }}">@copy('backups.filters.label-environment')</label>
     <select id="backup-environment-{{ $tableId }}" name="environment" @if ($localFilters) x-model="environment" @endif>
-        <option value="">All environments</option>
+        <option value="">@copy('backups.filters.option-all-environments')</option>
         @foreach (['development', 'staging', 'production'] as $name)
-            <option value="{{ $name }}" @selected(! $localFilters && request('environment') === $name)>{{ ucfirst($name) }}</option>
+            <option value="{{ $name }}" @selected(! $localFilters && request('environment') === $name)>{{ \MM\Aeris\Support\Copy::text('backups.filters.environments.'.$name) }}</option>
         @endforeach
     </select>
 </div>
 <div>
-    <label for="backup-state-{{ $tableId }}">Status</label>
+    <label for="backup-state-{{ $tableId }}">@copy('backups.filters.label-status')</label>
     <select id="backup-state-{{ $tableId }}" name="state" @if ($localFilters) x-model="state" @endif>
-        <option value="">All statuses</option>
-        @foreach (['queued' => 'Waiting', 'running' => 'Creating', 'transferring' => 'Saving', 'ready' => 'Complete', 'failed' => 'Failed', 'unknown' => 'Needs attention'] as $value => $label)
-            <option value="{{ $value }}" @selected(! $localFilters && request('state') === $value)>{{ $label }}</option>
+        <option value="">@copy('backups.filters.option-all-statuses')</option>
+        @foreach (['queued', 'running', 'transferring', 'ready', 'failed', 'unknown'] as $value)
+            <option value="{{ $value }}" @selected(! $localFilters && request('state') === $value)>{{ \MM\Aeris\Support\Copy::text('backups.filters.states.'.$value) }}</option>
         @endforeach
     </select>
 </div>
 @if ($localFilters)
-    <button type="button" class="button-secondary" x-on:click="search = ''; environment = ''; state = ''">Clear filters</button>
+    <button type="button" class="button-secondary" x-on:click="search = ''; environment = ''; state = ''">@copy('backups.filters.button-clear-filters')</button>
 @endif

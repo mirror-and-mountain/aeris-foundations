@@ -118,7 +118,16 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::get('/user/organizations/{organization}/domains', [UserDomainController::class, 'index'])->name('user.organizations.domains');
                 Route::prefix('/user/organizations/{organization}/sites/{site}/environments')->name('user.organizations.sites.environments.')->group(function (): void {
                     Route::post('/{environment}/backup', [SiteEnvironmentController::class, 'backup'])->name('backup');
+                    Route::get('/sync/tables/{environment}', [SiteEnvironmentController::class, 'syncTables'])->name('sync.tables');
                     Route::post('/sync/{run}/reconcile', [SiteEnvironmentController::class, 'reconcileSync'])->name('sync.reconcile');
+                    Route::post('/sync/{run}/release', [SiteEnvironmentController::class, 'releaseSync'])->name('sync.release');
+                    Route::delete('/sync/history', [SiteEnvironmentController::class, 'clearSyncHistory'])->name('sync.history.clear');
+                    Route::get('/{environment}/theme', [SiteEnvironmentController::class, 'editTheme'])->name('theme.edit');
+                    Route::get('/{environment}/theme/status', [SiteEnvironmentController::class, 'themeEditorStatus'])->name('theme.status');
+                    Route::post('/{environment}/theme/browser', [SiteEnvironmentController::class, 'openThemeBrowser'])->name('theme.browser');
+                    Route::post('/{environment}/theme/desktop', [SiteEnvironmentController::class, 'connectThemeDesktop'])->name('theme.desktop');
+                    Route::get('/{environment}/theme/connection/{kind}', [SiteEnvironmentController::class, 'themeConnectionFile'])->name('theme.connection');
+                    Route::delete('/{environment}/theme', [SiteEnvironmentController::class, 'stopThemeEditor'])->name('theme.stop');
                     Route::get('/create', [SiteEnvironmentController::class, 'create'])->name('create');
                     Route::post('/sync/run', [SiteEnvironmentController::class, 'syncRun'])->name('sync.run');
                     Route::get('/{environment}/wordpress-administrators/create', [SiteEnvironmentController::class, 'createWordPressAdministrator'])->name('wordpress-administrators.create');
@@ -133,9 +142,12 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::post('/{environment}/routes/reconcile', [SiteEnvironmentController::class, 'reconcileRoute'])->name('routes.reconcile');
                     Route::delete('/{environment}/routes', [SiteEnvironmentController::class, 'removeRoute'])->name('routes.remove');
                     Route::put('/{environment}/address', [SiteEnvironmentController::class, 'changeAddress'])->name('address');
+                    Route::post('/{environment}/address', [SiteEnvironmentController::class, 'prepareAddress'])->name('address.prepare');
                     Route::post('/{environment}/address/reconcile', [SiteEnvironmentController::class, 'reconcileAddress'])->name('address.reconcile');
                 });
                 Route::get('/user/organizations/{organization}/sites/create', [UserSiteController::class, 'create'])->name('user.organizations.sites.create');
+                Route::post('/user/organizations/{organization}/sites/workers/{worker}/domains/check', [UserSiteController::class, 'checkDomainWorker'])
+                    ->middleware('throttle:10,1')->name('user.organizations.sites.workers.check');
                 Route::post('/user/organizations/{organization}/sites', [UserSiteController::class, 'store'])
                     ->middleware('throttle:10,1')->name('user.organizations.sites.store');
                 Route::post('/user/organizations/{organization}/sites/{site}/refresh', [UserSiteController::class, 'refresh'])
@@ -207,10 +219,20 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::post('/management/sites/{site}/migrate', [SiteRecoveryController::class, 'migrate'])->name('sites.migrate');
                 Route::post('/management/sites/{site}/recoveries/{recovery}/routing', [SiteRecoveryController::class, 'confirmRouting'])->name('sites.recoveries.routing');
                 Route::post('/management/sites/{site}/recoveries/{recovery}/resume', [SiteRecoveryController::class, 'resume'])->name('sites.recoveries.resume');
+                Route::post('/management/sites/{site}/recoveries/{recovery}/pause', [SiteRecoveryController::class, 'pause'])->name('sites.recoveries.pause');
                 Route::post('/management/sites/{site}/recoveries/{recovery}/release', [SiteRecoveryController::class, 'release'])->name('sites.recoveries.release');
                 Route::prefix('/management/sites/{site}/environments')->name('sites.environments.')->group(function (): void {
                     Route::post('/{environment}/backup', [SiteEnvironmentController::class, 'backup'])->name('backup');
+                    Route::get('/sync/tables/{environment}', [SiteEnvironmentController::class, 'syncTables'])->name('sync.tables');
                     Route::post('/sync/{run}/reconcile', [SiteEnvironmentController::class, 'reconcileSync'])->name('sync.reconcile');
+                    Route::post('/sync/{run}/release', [SiteEnvironmentController::class, 'releaseSync'])->name('sync.release');
+                    Route::delete('/sync/history', [SiteEnvironmentController::class, 'clearSyncHistory'])->name('sync.history.clear');
+                    Route::get('/{environment}/theme', [SiteEnvironmentController::class, 'editTheme'])->name('theme.edit');
+                    Route::get('/{environment}/theme/status', [SiteEnvironmentController::class, 'themeEditorStatus'])->name('theme.status');
+                    Route::post('/{environment}/theme/browser', [SiteEnvironmentController::class, 'openThemeBrowser'])->name('theme.browser');
+                    Route::post('/{environment}/theme/desktop', [SiteEnvironmentController::class, 'connectThemeDesktop'])->name('theme.desktop');
+                    Route::get('/{environment}/theme/connection/{kind}', [SiteEnvironmentController::class, 'themeConnectionFile'])->name('theme.connection');
+                    Route::delete('/{environment}/theme', [SiteEnvironmentController::class, 'stopThemeEditor'])->name('theme.stop');
                     Route::get('/create', [SiteEnvironmentController::class, 'create'])->name('create');
                     Route::post('/sync/run', [SiteEnvironmentController::class, 'syncRun'])->name('sync.run');
                     Route::get('/{environment}/wordpress-administrators/create', [SiteEnvironmentController::class, 'createWordPressAdministrator'])->name('wordpress-administrators.create');
@@ -227,13 +249,23 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::post('/{environment}/routes/reconcile', [SiteEnvironmentController::class, 'reconcileRoute'])->name('routes.reconcile');
                     Route::delete('/{environment}/routes', [SiteEnvironmentController::class, 'removeRoute'])->name('routes.remove');
                     Route::put('/{environment}/address', [SiteEnvironmentController::class, 'changeAddress'])->name('address');
+                    Route::post('/{environment}/address', [SiteEnvironmentController::class, 'prepareAddress'])->name('address.prepare');
                     Route::post('/{environment}/address/reconcile', [SiteEnvironmentController::class, 'reconcileAddress'])->name('address.reconcile');
                 });
+                Route::get('/management/settings/integrations', [IntegrationController::class, 'index'])->name('settings.integrations');
+                Route::get('/management/settings/integrations/cloudflare', [IntegrationController::class, 'cloudflare'])->name('settings.integrations.cloudflare');
                 Route::prefix('/management/integrations')->name('integrations.')->group(function (): void {
                     Route::get('/', [IntegrationController::class, 'index'])->name('index');
                     Route::get('/cloudflare', [IntegrationController::class, 'cloudflare'])->name('cloudflare');
                     Route::put('/cloudflare', [IntegrationController::class, 'saveCloudflare'])->name('cloudflare.save');
+                    Route::post('/cloudflare/workers/{worker}/check', [IntegrationController::class, 'checkCloudflareWorker'])->middleware('throttle:30,1')->name('cloudflare.workers.check');
+                    Route::post('/cloudflare/workers/{worker}/tunnel', [IntegrationController::class, 'setupCloudflareWorker'])->middleware('throttle:10,1')->name('cloudflare.workers.tunnel');
+                    Route::put('/cloudflare/workers/{worker}', [IntegrationController::class, 'saveCloudflareWorker'])->middleware('throttle:10,1')->name('cloudflare.workers.save');
+                    Route::post('/cloudflare/connection/test', [IntegrationController::class, 'testCloudflareConnection'])->middleware('throttle:10,1')->name('cloudflare.connection.test');
+                    Route::post('/cloudflare/connection', [IntegrationController::class, 'connectCloudflare'])->name('cloudflare.connection.store');
+                    Route::delete('/cloudflare/connection', [IntegrationController::class, 'disconnectCloudflare'])->name('cloudflare.connection.destroy');
                     Route::post('/cloudflare/check', [IntegrationController::class, 'checkCloudflare'])->middleware('throttle:10,1')->name('cloudflare.check');
+                    Route::post('/cloudflare/storage/check', [IntegrationController::class, 'checkCloudflareStorage'])->middleware('throttle:10,1')->name('cloudflare.storage.check');
                     Route::post('/cloudflare/tunnels', [CloudflareRoutingController::class, 'store'])->name('cloudflare.tunnels.store');
                     Route::post('/cloudflare/tunnels/{deployment}/connector', [CloudflareRoutingController::class, 'start'])->name('cloudflare.tunnels.connector');
                     Route::post('/cloudflare/tunnels/{deployment}/stop', [CloudflareRoutingController::class, 'stop'])->name('cloudflare.tunnels.stop');
@@ -272,10 +304,20 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::post('/management/organizations/{organization}/sites/{site}/migrate', [SiteRecoveryController::class, 'migrate'])->name('organizations.sites.migrate');
                     Route::post('/management/organizations/{organization}/sites/{site}/recoveries/{recovery}/routing', [SiteRecoveryController::class, 'confirmRouting'])->name('organizations.sites.recoveries.routing');
                     Route::post('/management/organizations/{organization}/sites/{site}/recoveries/{recovery}/resume', [SiteRecoveryController::class, 'resume'])->name('organizations.sites.recoveries.resume');
+                    Route::post('/management/organizations/{organization}/sites/{site}/recoveries/{recovery}/pause', [SiteRecoveryController::class, 'pause'])->name('organizations.sites.recoveries.pause');
                     Route::post('/management/organizations/{organization}/sites/{site}/recoveries/{recovery}/release', [SiteRecoveryController::class, 'release'])->name('organizations.sites.recoveries.release');
                     Route::prefix('/management/organizations/{organization}/sites/{site}/environments')->name('organizations.sites.environments.')->group(function (): void {
                         Route::post('/{environment}/backup', [SiteEnvironmentController::class, 'backup'])->name('backup');
+                        Route::get('/sync/tables/{environment}', [SiteEnvironmentController::class, 'syncTables'])->name('sync.tables');
                         Route::post('/sync/{run}/reconcile', [SiteEnvironmentController::class, 'reconcileSync'])->name('sync.reconcile');
+                        Route::post('/sync/{run}/release', [SiteEnvironmentController::class, 'releaseSync'])->name('sync.release');
+                        Route::delete('/sync/history', [SiteEnvironmentController::class, 'clearSyncHistory'])->name('sync.history.clear');
+                        Route::get('/{environment}/theme', [SiteEnvironmentController::class, 'editTheme'])->name('theme.edit');
+                        Route::get('/{environment}/theme/status', [SiteEnvironmentController::class, 'themeEditorStatus'])->name('theme.status');
+                        Route::post('/{environment}/theme/browser', [SiteEnvironmentController::class, 'openThemeBrowser'])->name('theme.browser');
+                        Route::post('/{environment}/theme/desktop', [SiteEnvironmentController::class, 'connectThemeDesktop'])->name('theme.desktop');
+                        Route::get('/{environment}/theme/connection/{kind}', [SiteEnvironmentController::class, 'themeConnectionFile'])->name('theme.connection');
+                        Route::delete('/{environment}/theme', [SiteEnvironmentController::class, 'stopThemeEditor'])->name('theme.stop');
                         Route::get('/create', [SiteEnvironmentController::class, 'create'])->name('create');
                         Route::post('/sync/run', [SiteEnvironmentController::class, 'syncRun'])->name('sync.run');
                         Route::get('/{environment}/wordpress-administrators/create', [SiteEnvironmentController::class, 'createWordPressAdministrator'])->name('wordpress-administrators.create');
@@ -292,6 +334,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                         Route::post('/{environment}/routes/reconcile', [SiteEnvironmentController::class, 'reconcileRoute'])->name('routes.reconcile');
                         Route::delete('/{environment}/routes', [SiteEnvironmentController::class, 'removeRoute'])->name('routes.remove');
                         Route::put('/{environment}/address', [SiteEnvironmentController::class, 'changeAddress'])->name('address');
+                        Route::post('/{environment}/address', [SiteEnvironmentController::class, 'prepareAddress'])->name('address.prepare');
                         Route::post('/{environment}/address/reconcile', [SiteEnvironmentController::class, 'reconcileAddress'])->name('address.reconcile');
                     });
                     Route::get('/management/organizations/create', [OrganizationDirectoryController::class, 'create'])->name('organizations.create');
@@ -300,13 +343,13 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::get('/management/organizations/{organization}/people/add', [OrganizationManagementController::class, 'show'])->name('organizations.people.add');
                     Route::get('/management/organizations/{organization}/settings', [OrganizationManagementController::class, 'show'])->name('organizations.settings');
                     Route::get('/management/organizations/{organization}/workers', [OrganizationManagementController::class, 'show'])->name('organizations.workers');
-                    Route::get('/management/organizations/{organization}/domain-tools', [OrganizationManagementController::class, 'show'])->name('organizations.domain-tools');
                     Route::get('/management/organizations/{organization}/domains', [UserDomainController::class, 'index'])->name('organizations.domains');
                     Route::post('/management/organizations/{organization}/domains', [UserDomainController::class, 'store'])->name('organizations.domains.store');
                     Route::post('/management/organizations/{organization}/domains/{domain}/verify', [UserDomainController::class, 'verify'])->middleware('throttle:10,1')->name('organizations.domains.verify');
                     Route::post('/management/organizations/{organization}/domains/{domain}/prepare', [UserDomainController::class, 'prepareCloudflare'])->middleware('throttle:10,1')->name('organizations.domains.prepare');
                     Route::post('/management/organizations/{organization}/domains/{domain}/validation', [UserDomainController::class, 'checkCloudflare'])->middleware('throttle:10,1')->name('organizations.domains.validation');
                     Route::get('/management/organizations/{organization}/sites/create', [UserSiteController::class, 'create'])->name('organizations.sites.create');
+                    Route::post('/management/organizations/{organization}/sites/workers/{worker}/domains/check', [UserSiteController::class, 'checkDomainWorker'])->middleware('throttle:10,1')->name('organizations.sites.workers.check');
                     Route::post('/management/organizations/{organization}/sites', [UserSiteController::class, 'store'])->name('organizations.sites.store');
                     Route::post('/management/organizations/{organization}/sites/{site}/refresh', [UserSiteController::class, 'refresh'])->name('organizations.sites.refresh');
                     Route::post('/management/organizations/{organization}/sites/{site}/lifecycle', [UserSiteController::class, 'lifecycle'])->name('organizations.sites.lifecycle');
@@ -350,6 +393,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::post('/management/sites/{site}/release-reservation', [SiteController::class, 'releaseReservation'])->name('sites.release-reservation');
             });
             Route::get('/management/settings', [PortalSettingsController::class, 'edit'])->name('settings.edit');
+            Route::get('/management/settings/features', [PortalSettingsController::class, 'features'])->name('settings.features');
             Route::put('/management/settings', [PortalSettingsController::class, 'update'])->name('settings.update');
             Route::put('/management/settings/features', [PortalSettingsController::class, 'updateFeatures'])->name('settings.features.update');
             Route::get('/management/organizations', [OrganizationDirectoryController::class, 'index'])

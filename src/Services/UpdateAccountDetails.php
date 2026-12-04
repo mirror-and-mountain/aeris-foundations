@@ -8,6 +8,7 @@ use Illuminate\Validation\ValidationException;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Models\PortalUser;
 use MM\Aeris\Models\User;
+use MM\Aeris\Support\Copy;
 
 class UpdateAccountDetails
 {
@@ -28,7 +29,7 @@ class UpdateAccountDetails
             $emailChanged = DB::connection($user->getConnectionName())->transaction(function () use ($user, $data, $email, $duplicate, $extensions): bool {
                 $current = $user->newQuery()->lockForUpdate()->findOrFail($user->getKey());
                 if ($duplicate()) {
-                    throw ValidationException::withMessages(['email' => 'An account already exists for this email address.']);
+                    throw ValidationException::withMessages(['email' => Copy::text('messages.update-account-details.an-account-already-exists-for-this-email-efed321')]);
                 }
                 $emailChanged = strtolower($current->email) !== $email;
                 $current->name = $data['name'];
@@ -47,7 +48,7 @@ class UpdateAccountDetails
             if (! $duplicate()) {
                 throw $exception;
             }
-            throw ValidationException::withMessages(['email' => 'An account already exists for this email address.']);
+            throw ValidationException::withMessages(['email' => Copy::text('messages.update-account-details.an-account-already-exists-for-this-email-efed321')]);
         }
     }
 }

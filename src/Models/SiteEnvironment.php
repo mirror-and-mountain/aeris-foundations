@@ -17,7 +17,7 @@ class SiteEnvironment extends Model
      */
     public function browserUrl(): ?string
     {
-        if ($this->status !== 'ready' || ! $this->worker_claim_confirmed || $this->worker_deletion_pending
+        if ($this->displayStatus() !== 'ready' || ! $this->worker_claim_confirmed || $this->worker_deletion_pending
             || $this->worker_action_pending || ! SiteUrl::valid($this->url, (int) $this->port)) {
             return null;
         }
@@ -35,7 +35,25 @@ class SiteEnvironment extends Model
      */
     public function statusLabel(): string
     {
-        return $this->status === 'ready' ? 'running' : ($this->status ?? 'unknown');
+        $status = $this->displayStatus();
+
+        return $status === 'ready' ? 'running' : $status;
+    }
+
+    /**
+     * Avoid presenting failed or stale observations as a confirmed runtime state.
+     *
+     * @return string The current status for badges and browser links.
+     */
+    public function displayStatus(): string
+    {
+        if (! $this->worker_action_pending && ! $this->worker_deletion_pending
+            && in_array($this->status, ['ready', 'stopped', 'removed'], true)
+            && ($this->status_check_error || ($this->status_checked_at ?? $this->updated_at)?->lt(now()->subMinutes(5)))) {
+            return 'unknown';
+        }
+
+        return $this->status ?? 'unknown';
     }
 
     /**

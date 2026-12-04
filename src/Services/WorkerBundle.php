@@ -4,6 +4,7 @@ namespace MM\Aeris\Services;
 
 use FilesystemIterator;
 use MM\Aeris\Exceptions\WorkerBundleFailure;
+use MM\Aeris\Support\Copy;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use RuntimeException;
@@ -59,7 +60,7 @@ class WorkerBundle
         $this->deadline = microtime(true) + 600;
         if (! self::validVersion($data['version']) || ! self::validEndpoint($data['url'])
             || ! in_array($data['os'], ['linux', 'darwin'], true) || ! in_array($data['arch'], ['amd64', 'arm64'], true)) {
-            throw new WorkerBundleFailure('Invalid worker bundle parameters.');
+            throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.invalid-worker-bundle-parameters-940d06d'));
         }
         $source = $files->path.'/source';
         mkdir($source, 0700);
@@ -70,20 +71,20 @@ class WorkerBundle
         mkdir($bundle.'/deploy', 0700);
         foreach (['deploy', 'deploy/bundle', 'deploy/wordpress'] as $directory) {
             if (is_link($source.'/'.$directory) || ! is_dir($source.'/'.$directory)) {
-                throw new WorkerBundleFailure('The source bundle directories must be regular directories.');
+                throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.the-source-bundle-directories-must-be-regular-cea6d72'));
             }
         }
         $this->copyFile($source.'/deploy/bundle/install.sh', $bundle.'/install.sh', 0700);
         $templates = $source.'/deploy/wordpress';
         if (! is_dir($templates) || is_link($templates)) {
-            throw new WorkerBundleFailure('The source tag does not contain WordPress bundle templates.');
+            throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.the-source-tag-does-not-contain-wordpress-7ea38f5'));
         }
         mkdir($bundle.'/deploy/wordpress', 0700);
         $entries = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($templates, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::SELF_FIRST);
         $count = 0;
         foreach ($entries as $entry) {
             if (++$count > 2000 || $entry->isLink()) {
-                throw new WorkerBundleFailure('The source templates contain unsupported entries.');
+                throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.the-source-templates-contain-unsupported-entries-f5ac7e7'));
             }
             $target = $bundle.'/deploy/wordpress/'.substr($entry->getPathname(), strlen($templates) + 1);
             if ($entry->isDir()) {
@@ -93,7 +94,7 @@ class WorkerBundle
             }
         }
         if ($count === 0) {
-            throw new WorkerBundleFailure('The source tag contains no WordPress templates.');
+            throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.the-source-tag-contains-no-wordpress-templates-1dfff0d'));
         }
         $this->copyFile($files->path.'/aeris', $bundle.'/aeris', 0700);
         $identity = (new WorkerCertificates)->generate(parse_url($data['url'], PHP_URL_HOST), $files);
@@ -107,7 +108,7 @@ class WorkerBundle
         $archive = $files->path.'/worker.tar.gz';
         $this->run(['tar', '-czf', $archive, '-C', $bundle, 'aeris', 'install.sh', 'deploy', 'bundle.json', 'credentials'], $files->path);
         if (! is_file($archive) || filesize($archive) === 0 || ! chmod($archive, 0600)) {
-            throw new WorkerBundleFailure('Could not create the worker archive. Check private storage space and permissions.');
+            throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.could-not-create-the-worker-archive-check-efd9ae5'));
         }
 
         return ['archive' => $archive, 'token' => $token, 'tls_identity' => [
@@ -151,7 +152,7 @@ class WorkerBundle
     private function copyFile(string $source, string $target, int $mode): void
     {
         if (is_link($source) || ! is_file($source) || filesize($source) > 256 * 1024 * 1024 || ! copy($source, $target) || ! chmod($target, $mode)) {
-            throw new WorkerBundleFailure('The source tag is missing a required regular bundle file.');
+            throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.the-source-tag-is-missing-a-required-7349eb6'));
         }
     }
 
@@ -168,7 +169,7 @@ class WorkerBundle
         $budget = ($this->deadline ?? microtime(true) + 600) - microtime(true);
         $stage = basename($command[0]) === 'git' ? 'Git source checkout' : (basename($command[0]) === 'go' ? 'Go cross-compilation' : 'Archive packaging');
         if ($budget <= 0) {
-            throw new WorkerBundleFailure($stage.' exceeded the 600-second build budget. Check network throughput and compiler resources.');
+            throw new WorkerBundleFailure(Copy::text('messages.runtime.bundle-stage-budget', ['stage' => $stage]));
         }
         $process = new Process($command, $directory, $env + ['TMPDIR' => $directory], timeout: $budget);
         $diagnostic = '';
@@ -179,9 +180,9 @@ class WorkerBundle
                 $process->clearErrorOutput();
             });
         } catch (ProcessTimedOutException) {
-            throw new WorkerBundleFailure($stage.' timed out within the 600-second build budget. Check network throughput and compiler resources.');
+            throw new WorkerBundleFailure(Copy::text('messages.runtime.bundle-stage-timeout', ['stage' => $stage]));
         } catch (RuntimeException) {
-            throw new WorkerBundleFailure($stage.' could not start. Verify git, Go and tar/gzip on the queue worker PATH and enable proc_open.');
+            throw new WorkerBundleFailure(Copy::text('messages.runtime.bundle-stage-start', ['stage' => $stage]));
         }
         if ($code !== 0) {
             $hint = match (true) {
@@ -194,7 +195,7 @@ class WorkerBundle
                 preg_match('/resolve host|dial tcp|network|connection|timeout/i', $diagnostic) === 1 => 'Check outbound GitHub, Go module proxy, checksum and toolchain connectivity.',
                 default => 'Reproduce the selected tag and platform in an isolated CLI checkout; check compiler/toolchain compatibility and required bundle files.',
             };
-            throw new WorkerBundleFailure($stage.' failed (exit '.$code.'). '.$hint);
+            throw new WorkerBundleFailure(Copy::text('messages.runtime.bundle-stage-failed', ['stage' => $stage, 'code' => $code, 'hint' => $hint]));
         }
     }
 }

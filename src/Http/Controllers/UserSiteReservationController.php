@@ -9,6 +9,7 @@ use Illuminate\Validation\ValidationException;
 use MM\Aeris\Models\CloudflareRoute;
 use MM\Aeris\Models\Organization;
 use MM\Aeris\Services\OrganizationAccess;
+use MM\Aeris\Support\Copy;
 
 class UserSiteReservationController extends Controller
 {
@@ -28,22 +29,22 @@ class UserSiteReservationController extends Controller
             $organization = $access->lockForManagement($organization->id, null);
             $site = $organization->sites()->lockForUpdate()->findOrFail($site);
             if ($site->slug !== $data['confirmation']) {
-                throw ValidationException::withMessages(['confirmation' => 'Enter the site slug to clear the operation.']);
+                throw ValidationException::withMessages(['confirmation' => Copy::text('messages.user-site-reservation-controller.enter-the-site-slug-to-clear-the-9c790bc')]);
             }
-            $environment = $site->developmentEnvironment()->lockForUpdate()->firstOrFail();
+            $environment = $site->rootEnvironment()->lockForUpdate()->firstOrFail();
             abort_unless($environment->worker_claim_confirmed
                 && ! $environment->worker_deletion_pending && $environment->worker_action_pending !== null
                 && $environment->worker_action_pending !== 'address', 409);
-            abort_if(str_starts_with($environment->worker_action_pending, 'recovery:'), 409, 'Use the site recovery controls; this operation covers the whole site.');
+            abort_if(str_starts_with($environment->worker_action_pending, 'recovery:'), 409, Copy::text('messages.guards.use-the-site-recovery-controls-this-operation-c349acc'));
             $environment->update([
                 'worker_action_pending' => null,
                 'status' => 'unknown',
-                'error' => 'The operation was reviewed. Refresh worker status before taking further action.',
+                'error' => Copy::text('messages.user-site-reservation-controller.the-operation-was-reviewed-refresh-worker-status-abf6a53'),
                 'status_revision' => $environment->status_revision + 1,
             ]);
         });
 
-        return back()->with('status', 'Operation cleared. No worker data or DNS was changed; refresh the worker status.');
+        return back()->with('status', Copy::text('messages.user-site-reservation-controller.operation-cleared-no-worker-data-or-dns-73103a7'));
     }
 
     /**
@@ -62,19 +63,19 @@ class UserSiteReservationController extends Controller
             $organization = $access->lockForManagement($organization->id, null);
             $site = $organization->sites()->lockForUpdate()->findOrFail($site);
             if ($site->slug !== $data['confirmation']) {
-                throw ValidationException::withMessages(['confirmation' => 'Enter the site slug to release the reservation.']);
+                throw ValidationException::withMessages(['confirmation' => Copy::text('messages.user-site-reservation-controller.enter-the-site-slug-to-release-the-085b727')]);
             }
-            $environment = $site->developmentEnvironment()->lockForUpdate()->firstOrFail();
+            $environment = $site->rootEnvironment()->lockForUpdate()->firstOrFail();
             abort_unless((! $environment->worker_claim_confirmed || $environment->worker_deletion_pending)
                 && $site->environments()->count() === 1, 409);
             if ($site->organizationDomain()->first()?->cloudflareHostname()->exists()
                 || CloudflareRoute::where('site_environment_id', $environment->id)->exists()) {
-                throw ValidationException::withMessages(['site' => 'Resolve the Cloudflare hostname before releasing the site reservation.']);
+                throw ValidationException::withMessages(['site' => Copy::text('messages.user-site-reservation-controller.resolve-the-cloudflare-hostname-before-releasing-the-540249e')]);
             }
             $environment->deleteOrFail();
             $site->deleteOrFail();
         });
 
-        return redirect()->route('organizations.show', $organization)->with('status', 'Site reservation released. No worker data or DNS was changed.');
+        return redirect()->route('organizations.show', $organization)->with('status', Copy::text('messages.user-site-reservation-controller.site-reservation-released-no-worker-data-or-914e7c4'));
     }
 }

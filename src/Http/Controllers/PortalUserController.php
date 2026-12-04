@@ -14,6 +14,7 @@ use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Models\Organization;
 use MM\Aeris\Rules\ValidUserPassword;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 
 class PortalUserController extends Controller
@@ -98,7 +99,7 @@ class PortalUserController extends Controller
         $fields = app(FormFields::class);
         $extensions = $fields->validate('portal_user', 'create', $request);
         if (Models::portalUser()::query()->whereRaw('LOWER(email) = ?', [$email])->exists()) {
-            throw ValidationException::withMessages(['email' => 'A portal user already exists for this email.']);
+            throw ValidationException::withMessages(['email' => Copy::text('messages.portal-user-controller.a-portal-user-already-exists-for-this-1b5666f')]);
         }
         try {
             DB::transaction(function () use ($data, $email, $fields, $extensions): void {
@@ -109,10 +110,10 @@ class PortalUserController extends Controller
             if (! Models::portalUser()::query()->whereRaw('LOWER(email) = ?', [$email])->exists()) {
                 throw $exception;
             }
-            throw ValidationException::withMessages(['email' => 'A portal user already exists for this email.']);
+            throw ValidationException::withMessages(['email' => Copy::text('messages.portal-user-controller.a-portal-user-already-exists-for-this-1b5666f')]);
         }
 
-        return redirect()->route('management.portal-users.index')->with('status', 'Portal user created. Share the initial password securely and ask them to change it.');
+        return redirect()->route('management.portal-users.index')->with('status', Copy::text('messages.portal-user-controller.portal-user-created-share-the-initial-password-fbe8c65'));
     }
 
     /**
@@ -137,11 +138,11 @@ class PortalUserController extends Controller
                 $target = $users->firstWhere('id', $user);
                 abort_if($target === null, 404);
                 if ($target->id === $request->user('management')->id && $data['role'] !== PortalRole::SuperAdmin->value) {
-                    throw ValidationException::withMessages(['role' => 'You cannot remove your own super admin access.']);
+                    throw ValidationException::withMessages(['role' => Copy::text('messages.portal-user-controller.you-cannot-remove-your-own-super-admin-f258717')]);
                 }
                 if ($target->role === PortalRole::SuperAdmin && $data['role'] !== PortalRole::SuperAdmin->value
                     && $users->where('role', PortalRole::SuperAdmin)->count() <= 1) {
-                    throw ValidationException::withMessages(['role' => 'The last super admin cannot be demoted.']);
+                    throw ValidationException::withMessages(['role' => Copy::text('messages.portal-user-controller.the-last-super-admin-cannot-be-demoted-edbc034')]);
                 }
                 if ($target->role === PortalRole::OrganizationManager && $data['role'] !== PortalRole::OrganizationManager->value) {
                     $target->organizationAssignments()->delete();
@@ -149,7 +150,7 @@ class PortalUserController extends Controller
                 if (isset($data['email'])) {
                     $email = strtolower($data['email']);
                     if ($users->contains(fn ($other) => $other->id !== $target->id && strtolower($other->email) === $email)) {
-                        throw ValidationException::withMessages(['email' => 'A portal user already exists for this email.']);
+                        throw ValidationException::withMessages(['email' => Copy::text('messages.portal-user-controller.a-portal-user-already-exists-for-this-1b5666f')]);
                     }
                     if (strtolower($target->email) !== $email) {
                         $target->email_verified_at = null;
@@ -166,10 +167,10 @@ class PortalUserController extends Controller
             if (! isset($data['email']) || ! Models::portalUser()::query()->whereKeyNot($user)->whereRaw('LOWER(email) = ?', [strtolower($data['email'])])->exists()) {
                 throw $exception;
             }
-            throw ValidationException::withMessages(['email' => 'A portal user already exists for this email.']);
+            throw ValidationException::withMessages(['email' => Copy::text('messages.portal-user-controller.a-portal-user-already-exists-for-this-1b5666f')]);
         }
 
-        return back()->with('status', 'Portal user updated.');
+        return back()->with('status', Copy::text('messages.portal-user-controller.portal-user-updated-b9320f0'));
     }
 
     /**
@@ -187,18 +188,18 @@ class PortalUserController extends Controller
             $target = $users->firstWhere('id', $user);
             abort_if($target === null, 404);
             if ($target->id === $request->user('management')->id) {
-                throw ValidationException::withMessages(['user' => 'You cannot delete the account you are signed in with.']);
+                throw ValidationException::withMessages(['user' => Copy::text('messages.portal-user-controller.you-cannot-delete-the-account-you-are-aa07219')]);
             }
             if ($target->role === PortalRole::SuperAdmin && $users->where('role', PortalRole::SuperAdmin)->count() <= 1) {
-                throw ValidationException::withMessages(['user' => 'The last super admin cannot be deleted.']);
+                throw ValidationException::withMessages(['user' => Copy::text('messages.portal-user-controller.the-last-super-admin-cannot-be-deleted-3935928')]);
             }
             if (! hash_equals($target->email, $data['confirmation'])) {
-                throw ValidationException::withMessages(['confirmation' => "Enter the portal user's email address to confirm deletion."]);
+                throw ValidationException::withMessages(['confirmation' => Copy::text('messages.portal-user-controller.enter-the-portal-user-s-email-address-99a146e')]);
             }
             $target->deleteOrFail();
         });
 
-        return redirect()->route('management.portal-users.index')->with('status', 'Portal user deleted.');
+        return redirect()->route('management.portal-users.index')->with('status', Copy::text('messages.portal-user-controller.portal-user-deleted-3708d8e'));
     }
 
     /**
@@ -217,13 +218,13 @@ class PortalUserController extends Controller
             DB::transaction(function () use ($target, $data): void {
                 Models::organization()::query()->lockForUpdate()->findOrFail($data['organization_id']);
                 if ($target->organizationAssignments()->where('organization_id', $data['organization_id'])->exists()) {
-                    throw ValidationException::withMessages(['organization_id' => 'This organization is already assigned.']);
+                    throw ValidationException::withMessages(['organization_id' => Copy::text('messages.portal-user-controller.this-organization-is-already-assigned-98c5aa7')]);
                 }
                 $target->organizationAssignments()->create(['organization_id' => $data['organization_id']]);
             });
         });
 
-        return back()->with('status', 'Organization assigned.');
+        return back()->with('status', Copy::text('messages.portal-user-controller.organization-assigned-2af1856'));
     }
 
     /**
@@ -240,6 +241,6 @@ class PortalUserController extends Controller
             $target->organizationAssignments()->lockForUpdate()->findOrFail($assignment)->deleteOrFail();
         });
 
-        return back()->with('status', 'Organization assignment removed.');
+        return back()->with('status', Copy::text('messages.portal-user-controller.organization-assignment-removed-f0973aa'));
     }
 }

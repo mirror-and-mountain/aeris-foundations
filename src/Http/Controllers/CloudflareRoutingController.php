@@ -8,6 +8,7 @@ use MM\Aeris\Models\CloudflareDeployment;
 use MM\Aeris\Models\CloudflareRoute;
 use MM\Aeris\Services\CloudflareOperationException;
 use MM\Aeris\Services\CloudflareRouting;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 
 class CloudflareRoutingController extends Controller
@@ -30,7 +31,7 @@ class CloudflareRoutingController extends Controller
             return back()->withErrors(['integration' => $exception->getMessage()]);
         }
 
-        return back()->with('status', 'Tunnel created. Start its managed connector to connect the worker.');
+        return back()->with('status', Copy::text('messages.cloudflare-routing-controller.tunnel-created-start-its-managed-connector-to-005c9a6'));
     }
 
     /**
@@ -50,7 +51,7 @@ class CloudflareRoutingController extends Controller
             return back()->withErrors(['integration' => $exception->getMessage()]);
         }
 
-        return back()->with('status', 'Managed connector started. Public reachability is checked separately.');
+        return back()->with('status', Copy::text('messages.cloudflare-routing-controller.managed-connector-started-public-reachability-is-checked-38380c9'));
     }
 
     /**
@@ -70,7 +71,7 @@ class CloudflareRoutingController extends Controller
             return back()->withErrors(['integration' => $exception->getMessage()]);
         }
 
-        return back()->with('status', 'Managed connector stopped. Manual connectors and DNS were not changed.');
+        return back()->with('status', Copy::text('messages.cloudflare-routing-controller.managed-connector-stopped-manual-connectors-and-dns-9ede70b'));
     }
 
     /**
@@ -96,7 +97,7 @@ class CloudflareRoutingController extends Controller
                 || ! is_array($parts) || isset($parts['user']) || isset($parts['pass'])
                 || isset($parts['query']) || isset($parts['fragment']) || ! in_array($parts['path'] ?? '', ['', '/'], true)
                 || (($parts['scheme'] ?? null) === 'http' && ! in_array($parts['host'] ?? null, ['localhost', '127.0.0.1', '[::1]'], true))) {
-                throw new CloudflareOperationException('Use the configured APP_URL hostname and a credential-free HTTPS origin, or loopback HTTP origin.');
+                throw new CloudflareOperationException(Copy::text('messages.cloudflare-routing-controller.use-the-configured-app-url-hostname-and-42d2cb6'));
             }
             $options = array_filter(['originServerName' => $data['origin_server_name'] ?? null, 'caPool' => $data['ca_pool'] ?? null], fn ($value) => filled($value));
             $route = $routing->reserve($deployment, $data['hostname'], rtrim($data['origin'], '/'), 'portal', originRequest: $options);
@@ -107,7 +108,7 @@ class CloudflareRoutingController extends Controller
             return back()->withErrors(['integration' => $exception->getMessage()]);
         }
 
-        return back()->with('status', 'Portal DNS and tunnel ingress configured. Check the public URL; external proxy and APP_URL settings were not changed.');
+        return back()->with('status', Copy::text('messages.cloudflare-routing-controller.portal-dns-and-tunnel-ingress-configured-check-308afbf'));
     }
 
     /**
@@ -127,7 +128,7 @@ class CloudflareRoutingController extends Controller
             return back()->withErrors(['integration' => $exception->getMessage()]);
         }
 
-        return back()->with('status', 'Owned DNS and ingress reconciled.');
+        return back()->with('status', Copy::text('messages.cloudflare-routing-controller.owned-dns-and-ingress-reconciled-8005f80'));
     }
 
     /**
@@ -149,7 +150,7 @@ class CloudflareRoutingController extends Controller
             return back()->withErrors(['integration' => $exception->getMessage()]);
         }
 
-        return back()->with('status', 'Owned DNS and ingress removed. The site itself was not deleted.');
+        return back()->with('status', Copy::text('messages.cloudflare-routing-controller.owned-dns-and-ingress-removed-the-site-4a571d5'));
     }
 
     /**
@@ -171,7 +172,7 @@ class CloudflareRoutingController extends Controller
             return back()->withErrors(['integration' => $exception->getMessage()]);
         }
 
-        return back()->with('status', 'Empty managed tunnel deleted.');
+        return back()->with('status', Copy::text('messages.cloudflare-routing-controller.empty-managed-tunnel-deleted-4122cb2'));
     }
 
     /**
@@ -191,7 +192,7 @@ class CloudflareRoutingController extends Controller
             return back()->withErrors(['integration' => $exception->getMessage()]);
         }
 
-        return back()->with('status', 'Tunnel reservation resolved by its unique name.');
+        return back()->with('status', Copy::text('messages.cloudflare-routing-controller.tunnel-reservation-resolved-by-its-unique-name-9de7050'));
     }
 
     /**
@@ -213,7 +214,7 @@ class CloudflareRoutingController extends Controller
             return back()->withErrors(['integration' => $exception->getMessage()]);
         }
 
-        return back()->with('status', 'Connector state reconciled from the worker without repeating the operation.');
+        return back()->with('status', Copy::text('messages.cloudflare-routing-controller.connector-state-reconciled-from-the-worker-without-49227c7'));
     }
 
     /**
@@ -236,7 +237,7 @@ class CloudflareRoutingController extends Controller
         }
 
         return back()->with('status', $absent
-            ? 'Cloudflare confirmed the tunnel is absent and the worker connector is disabled. The reservation was removed.'
-            : 'The tunnel still exists. Its connector state was reconciled without repeating deletion.');
+            ? Copy::text('messages.cloudflare-routing-controller.cloudflare-confirmed-the-tunnel-is-absent-and-8709d0d')
+            : Copy::text('messages.cloudflare-routing-controller.the-tunnel-still-exists-its-connector-state-b3fa6d9'));
     }
 }

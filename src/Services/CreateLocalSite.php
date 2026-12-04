@@ -10,6 +10,7 @@ use Illuminate\Validation\ValidationException;
 use MM\Aeris\Models\PortalSetting;
 use MM\Aeris\Models\Site;
 use MM\Aeris\Models\WorkerConnection;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 
 class CreateLocalSite
@@ -73,17 +74,17 @@ class CreateLocalSite
             $repositoryName = strtolower(basename(rtrim($path, '/')));
             $slug = str_ends_with($repositoryName, '.git') ? substr($repositoryName, 0, -4) : $repositoryName;
             if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug)) {
-                throw ValidationException::withMessages(['theme_repository' => 'The repository name must be at most 41 letters, numbers, hyphens or underscores and start with a letter or number.']);
+                throw ValidationException::withMessages(['theme_repository' => Copy::text('messages.create-local-site.the-repository-name-must-be-at-most-7af5046')]);
             }
             $data['slug'] = $slug;
         }
         if (strlen($data['password']) > 256) {
-            throw ValidationException::withMessages(['password' => 'The password must be at most 256 bytes.']);
+            throw ValidationException::withMessages(['password' => Copy::text('messages.create-local-site.the-password-must-be-at-most-256-c011446')]);
         }
         $workerId = (int) $data['worker_connection_id'];
         $routing = app(CloudflareRouting::class);
         if (Site::where('slug', $data['slug'])->exists()) {
-            throw ValidationException::withMessages([$gitTheme ? 'theme_repository' : 'slug' => 'That theme slug is already assigned to another site or worker.']);
+            throw ValidationException::withMessages([$gitTheme ? 'theme_repository' : 'slug' => Copy::text('messages.create-local-site.that-theme-slug-is-already-assigned-to-b53fac5')]);
         }
         try {
             $publicUrl = $routing->siteUrl($data['slug'], 'development', $workerId);
@@ -94,8 +95,11 @@ class CreateLocalSite
             report($exception);
             throw ValidationException::withMessages(['worker' => $exception->getMessage()]);
         }
-        [$connection, $reserved] = DB::connection()->transaction(function () use ($data, $workerId, $publicUrl): array {
+        [$connection, $reserved] = DB::connection()->transaction(function () use ($data, $workerId, $publicUrl, $routing): array {
             $connection = WorkerConnection::query()->lockForUpdate()->findOrFail($workerId);
+            if ($routing->siteUrl($data['slug'], 'development', $workerId) !== $publicUrl) {
+                throw ValidationException::withMessages(['worker_connection_id' => Copy::text('workers.routing.errors.policy-changed')]);
+            }
             $site = Site::create(['slug' => $data['slug'], 'title' => $data['title']]);
             $environment = $site->environments()->create([
                 'name' => 'development', 'worker_site_slug' => $data['slug'],
@@ -134,20 +138,20 @@ class CreateLocalSite
             $registry->sync($site, $workerId, $reserved->id);
         } catch (RuntimeException $exception) {
             report($exception);
-            $reserved->developmentEnvironment()->update([
+            $reserved->rootEnvironment()->update([
                 'status' => 'failed',
-                'error' => 'The worker request failed or its outcome is unknown. Check the worker before retrying.',
+                'error' => Copy::text('messages.create-local-site.the-worker-request-failed-or-its-outcome-23fc712'),
             ]);
             throw ValidationException::withMessages(['worker' => $exception->getMessage().' The site record was retained; check the worker before retrying.']);
         }
         if ($publicUrl !== null) {
-            $environment = $reserved->developmentEnvironment()->firstOrFail();
+            $environment = $reserved->rootEnvironment()->firstOrFail();
             $environment->update(['pending_url' => null]);
             try {
                 $routing->publishSite($environment);
             } catch (RuntimeException $exception) {
                 report($exception);
-                throw ValidationException::withMessages(['worker' => 'Site creation was accepted, but Cloudflare routing could not be confirmed. Inspect and reconcile its managed route; do not create the site again.']);
+                throw ValidationException::withMessages(['worker' => Copy::text('messages.create-local-site.site-creation-was-accepted-but-cloudflare-routing-c8348c3')]);
             }
         }
     }

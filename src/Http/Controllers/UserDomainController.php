@@ -12,11 +12,11 @@ use Illuminate\View\View;
 use MM\Aeris\Models\OrganizationDomain;
 use MM\Aeris\Services\CloudflareApi;
 use MM\Aeris\Services\CloudflareHostnameManager;
-use MM\Aeris\Services\CloudflareStatus;
 use MM\Aeris\Services\DomainDns;
 use MM\Aeris\Services\EnvironmentHostnames;
 use MM\Aeris\Services\OrganizationAccess;
 use MM\Aeris\Services\RemoveOrganizationDomain;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 
 class UserDomainController extends Controller
@@ -64,7 +64,7 @@ class UserDomainController extends Controller
             return back()->withErrors(['domain' => $exception->getMessage().' Any unresolved reservation was retained.']);
         }
 
-        return back()->with('status', 'Cloudflare hostname requested. Check its validation records and configure DNS before confirming a site address change.');
+        return back()->with('status', Copy::text('messages.user-domain-controller.cloudflare-hostname-requested-check-its-validation-records-a67d4be'));
     }
 
     /**
@@ -74,27 +74,24 @@ class UserDomainController extends Controller
      * @param  int  $organization  The organization identifier.
      * @param  int  $domain  The domain identifier.
      * @param  OrganizationAccess  $access  The organization authorization service.
-     * @param  CloudflareStatus  $status  The provider status reader.
+     * @param  CloudflareHostnameManager  $manager  The DNS and certificate checker.
      * @return RedirectResponse The current validation instructions.
      */
-    public function checkCloudflare(Request $request, int $organization, int $domain, OrganizationAccess $access, CloudflareStatus $status): RedirectResponse
+    public function checkCloudflare(Request $request, int $organization, int $domain, OrganizationAccess $access, CloudflareHostnameManager $manager): RedirectResponse
     {
         $organization = $access->lockForManagement($organization, $access->actor($request));
         $claim = $organization->domains()->findOrFail($domain);
-        $record = $claim->cloudflareHostname()->where('state', 'recorded')->whereNotNull('remote_id')->firstOrFail();
         try {
-            $result = $status->hostname($record->remote_id, $record->zone_id);
-            if ($result['hostname'] !== $claim->hostname
-                || ($record->target_hostname !== null && $result['origin'] !== $record->target_hostname)) {
-                throw new RuntimeException('Cloudflare returned a different hostname or origin. Inspect the resource before proceeding.');
-            }
+            $record = $manager->check($claim);
         } catch (RuntimeException $exception) {
             report($exception);
 
             return back()->withErrors(['domain' => $exception->getMessage()]);
         }
 
-        return back()->with('cloudflare_validation', ['domain_id' => $claim->id, 'result' => $result]);
+        return back()->with('cloudflare_validation', ['domain_id' => $claim->id, 'result' => $record->validation])
+            ->with('status', Copy::text('sites.environment-card.address-picker.'.($record->readyForUse() ? 'ready' : 'not-ready')))
+            ->with('status_type', $record->readyForUse() ? 'success' : 'warning');
     }
 
     /**
@@ -112,13 +109,16 @@ class UserDomainController extends Controller
         $data = $request->validate(['hostname' => ['required', 'string', 'max:233']]);
         $hostname = strtolower(trim($data['hostname']));
         if (! $hostnames->validBaseDomain($hostname)) {
-            return back()->withErrors(['hostname' => 'Enter a valid ASCII domain name.'])->withInput();
+            return back()->withErrors(['hostname' => Copy::text('messages.user-domain-controller.enter-a-valid-ascii-domain-name-f791319')])->withInput();
         }
         try {
             DB::transaction(function () use ($request, $organization, $access, $hostname): void {
                 $organization = $access->lockForManagement($organization, $access->actor($request));
+                if (! app(CloudflareApi::class)->automaticDomains()) {
+                    throw ValidationException::withMessages(['hostname' => Copy::text('messages.user-domain-controller.custom-domains-require-a-connected-cloudflare-account-8737909')]);
+                }
                 if ($organization->domain_limit !== null && $organization->domains()->count() >= $organization->domain_limit) {
-                    throw ValidationException::withMessages(['hostname' => 'This organization has reached its domain limit. Contact your portal operator.']);
+                    throw ValidationException::withMessages(['hostname' => Copy::text('messages.user-domain-controller.this-organization-has-reached-its-domain-limit-5e38c49')]);
                 }
                 $organization->domains()->create([
                     'hostname' => $hostname,
@@ -128,10 +128,10 @@ class UserDomainController extends Controller
         } catch (UniqueConstraintViolationException $exception) {
             report($exception);
 
-            return back()->withErrors(['hostname' => 'This organization already has a claim for that domain.'])->withInput();
+            return back()->withErrors(['hostname' => Copy::text('messages.user-domain-controller.this-organization-already-has-a-claim-for-ea15e35')])->withInput();
         }
 
-        return redirect()->route($request->routeIs('user.*') ? 'user.organizations.domains' : 'organizations.domains', $organization)->with('status', 'Domain added. Publish its TXT challenge to verify ownership.');
+        return redirect()->route($request->routeIs('user.*') ? 'user.organizations.domains' : 'organizations.domains', $organization)->with('status', Copy::text('messages.user-domain-controller.domain-added-publish-its-txt-challenge-to-07c004b'));
     }
 
     /**
@@ -160,7 +160,7 @@ class UserDomainController extends Controller
         }
         $expected = 'aeris-domain-verification='.$claim->verification_token;
         if (! in_array($expected, $records, true)) {
-            return back()->withErrors(['domain' => 'The DNS TXT challenge was not found. Check the record and allow time for DNS propagation.']);
+            return back()->withErrors(['domain' => Copy::text('user.organization-domains.ownership-check-pending', ['name' => '_aeris-verification.'.$claim->hostname])]);
         }
         try {
             DB::transaction(function () use ($request, $organization, $domain, $access, $claim): void {
@@ -175,14 +175,14 @@ class UserDomainController extends Controller
         } catch (UniqueConstraintViolationException $exception) {
             report($exception);
 
-            return back()->withErrors(['domain' => 'This exact domain is already verified by another organization.']);
+            return back()->withErrors(['domain' => Copy::text('messages.user-domain-controller.this-exact-domain-is-already-verified-by-6706ec8')]);
         }
 
-        return back()->with('status', 'Domain ownership verified. DNS routing and TLS are not configured.');
+        return back()->with('status', Copy::text('messages.user-domain-controller.domain-ownership-verified-dns-routing-and-tls-233d72f'));
     }
 
     /**
-     * Remove a domain claim without modifying DNS or external resources.
+     * Remove an unused domain after confirmed managed-hostname cleanup.
      *
      * @param  Request  $request
      * @param  int  $organization
@@ -190,10 +190,10 @@ class UserDomainController extends Controller
      * @param  RemoveOrganizationDomain  $remover
      * @return RedirectResponse
      */
-    public function destroy(Request $request, int $organization, int $domain, RemoveOrganizationDomain $remover): RedirectResponse
+    public function destroy(Request $request, int $organization, int $domain, RemoveOrganizationDomain $remover, OrganizationAccess $access): RedirectResponse
     {
-        $remover->remove($organization, $domain, $request->user('web'));
+        $remover->remove($organization, $domain, $access->actor($request));
 
-        return back()->with('status', 'Domain claim removed. DNS and external resources were not changed.');
+        return back()->with('status', Copy::text('user.organization-domains.removed'));
     }
 }

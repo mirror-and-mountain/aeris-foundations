@@ -5,6 +5,7 @@ namespace MM\Aeris\Services;
 use Illuminate\Support\Facades\Crypt;
 use MM\Aeris\Exceptions\WorkerBundleFailure;
 use MM\Aeris\Models\WorkerBundleBuild;
+use MM\Aeris\Support\Copy;
 
 class WorkerBundleArchive
 {
@@ -18,18 +19,18 @@ class WorkerBundleArchive
     public function store(string $id, string $archive): void
     {
         if (filesize($archive) > 24 * 1024 * 1024) {
-            throw new WorkerBundleFailure('Compressed bundle exceeds the 24 MiB download limit. Reduce source templates or binary size; do not increase web memory blindly.');
+            throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.compressed-bundle-exceeds-the-24-mib-download-49db6e8'));
         }
         $path = $this->path($id);
         $encrypted = Crypt::encryptString(file_get_contents($archive));
         $handle = fopen($path, 'x');
         if ($handle === false) {
-            throw new WorkerBundleFailure('Could not reserve private download storage. Check disk space and permissions.');
+            throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.could-not-reserve-private-download-storage-check-81f17b2'));
         }
         try {
             chmod($path, 0600);
             if (fwrite($handle, $encrypted) !== strlen($encrypted)) {
-                throw new WorkerBundleFailure('Could not persist the encrypted download. Check disk space.');
+                throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.could-not-persist-the-encrypted-download-check-de503b8'));
             }
         } finally {
             fclose($handle);
@@ -90,11 +91,11 @@ class WorkerBundleArchive
     private function path(string $id): string
     {
         if (! preg_match('/\A[0-9a-f-]{36}\z/', $id)) {
-            throw new WorkerBundleFailure('Invalid bundle identifier.');
+            throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.invalid-bundle-identifier-6b122eb'));
         }
         $root = storage_path('app/private/worker-bundle-downloads');
         if (is_link(storage_path('app/private')) || is_link($root) || (! is_dir($root) && ! mkdir($root, 0700, true)) || ! chmod($root, 0700)) {
-            throw new WorkerBundleFailure('Private download storage is unavailable. Check storage permissions.');
+            throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.private-download-storage-is-unavailable-check-storage-6a8e409'));
         }
 
         return $root.'/'.$id.'.enc';

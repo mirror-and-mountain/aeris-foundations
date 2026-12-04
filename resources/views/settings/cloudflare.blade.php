@@ -1,32 +1,31 @@
 @extends('aeris::sites.layout')
-@section('title', 'Cloudflare status')
+@section('title', \MM\Aeris\Support\Copy::text('settings.cloudflare.text-cloudflare-status'))
 @section('content')
-    <h1>Cloudflare status</h1>
-    <p>Read the status of an existing Cloudflare for SaaS hostname or Tunnel. This does not create resources, verify DNS or configure routing.</p>
-    @if (isset($error)) <p class="notice error" role="alert">{{ $error }}</p> @endif
-    @if ($errors->any()) <div class="notice error" role="alert"><ul>@foreach ($errors->all() as $message)<li>{{ $message }}</li>@endforeach</ul></div> @endif
+    @include('aeris::components.notice-source', ['modelMessages' => isset($error) ? [$error] : [], 'noticeSource' => 'cloudflare'])
+    @include('aeris::settings.navigation', ['activeTab' => 'integrations'])
+    <p><a href="{{ route('settings.integrations.cloudflare') }}">@copy('integrations.cloudflare.text-cloudflare')</a></p>
+    <h2>@copy('settings.cloudflare.text-cloudflare-status') @include('aeris::guides.trigger', ['guide' => 'settings.cloudflare.overview', 'title' => \MM\Aeris\Support\Copy::text('settings.cloudflare.text-cloudflare-status')])</h2>
     <form class="card" method="post" action="{{ route('settings.cloudflare.check') }}">
         @csrf
-        <label for="type">Resource</label>
+        <label for="type">@copy('settings.cloudflare.label-resource')</label>
         <select id="type" name="type">
-            <option value="hostname">Custom hostname</option>
-            <option value="tunnel">Tunnel</option>
+            <option value="hostname">@copy('settings.cloudflare.option-custom-hostname')</option>
+            <option value="tunnel">@copy('settings.cloudflare.option-tunnel')</option>
         </select>
-        <label for="id">Resource ID</label>
+        <label for="id">@copy('settings.cloudflare.label-resource-id')</label>
         <input id="id" name="id" required>
-        <button class="button" type="submit">Check status</button>
+        <button class="button" type="submit">@copy('settings.cloudflare.button-check-status')</button>
     </form>
     @if (isset($result))
         <div class="card">
             @if ($type === 'hostname')
-                <p>Hostname: {{ $result['hostname'] }}</p>
-                <p>Hostname status: {{ $result['status'] }}</p>
-                <p>Certificate status: {{ $result['certificate'] }}</p>
+                <p>@copy('settings.cloudflare.p-hostname') {{ $result['hostname'] }}</p>
+                <p>@copy('settings.cloudflare.p-hostname-status') {{ $result['status'] }}</p>
+                <p>@copy('settings.cloudflare.p-certificate-status') {{ $result['certificate'] }}</p>
             @else
-                <p>Tunnel: {{ $result['name'] }}</p>
-                <p>Tunnel status: {{ $result['status'] }}</p>
+                <p>@copy('settings.cloudflare.p-tunnel') {{ $result['name'] }}</p>
+                <p>@copy('settings.cloudflare.p-tunnel-status') {{ $result['status'] }}</p>
             @endif
-            <p class="muted">These statuses do not prove that DNS, ingress, or the correct site route is ready.</p>
         </div>
     @endif
 @endsection

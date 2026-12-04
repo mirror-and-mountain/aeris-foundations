@@ -8,6 +8,10 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use MM\Aeris\Models\PortalUser;
 use MM\Aeris\Models\Site;
+use MM\Aeris\Models\SiteBackup;
+use MM\Aeris\Models\SiteRecovery;
+use MM\Aeris\Models\SiteSyncRun;
+use MM\Aeris\Models\WorkerBundleBuild;
 use MM\Aeris\Models\WorkerConnection;
 use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
@@ -120,6 +124,56 @@ class WorkerRegistryTest extends TestCase
         $this->put("/management/workers/{$worker->id}", ['name' => 'Renamed', 'url' => 'https://first.example', 'password' => str_repeat('c', 32)])
             ->assertRedirect('/management/workers');
         $this->assertSame(str_repeat('c', 32), $worker->fresh()->token);
+    }
+
+    public function test_pending_backups_bundles_and_updates_prevent_connection_removal(): void
+    {
+        $worker = WorkerConnection::create(['name' => 'First', 'url' => 'https://first.example', 'token' => str_repeat('a', 32)]);
+        $backup = SiteBackup::create(['worker_connection_id' => $worker->id, 'site_slug' => 'site',
+            'worker_site_slug' => 'site', 'environment' => 'development', 'state' => 'failed']);
+        $this->delete("/management/workers/{$worker->id}")->assertSessionHasErrors('worker');
+        $backup->update(['state' => 'ready', 'worker_cleanup_pending' => true]);
+        $this->delete("/management/workers/{$worker->id}")->assertSessionHasErrors('worker');
+        $backup->update(['worker_cleanup_pending' => false]);
+        $build = WorkerBundleBuild::create(['portal_user_id' => PortalUser::firstOrFail()->id, 'worker_connection_id' => $worker->id,
+            'parameters' => [], 'state' => 'ready', 'expires_at' => now()->addMinute()]);
+        $this->delete("/management/workers/{$worker->id}")->assertSessionHasErrors('worker');
+        $build->update(['expires_at' => now()->subMinute()]);
+        $worker->update(['update_state' => 'uncertain']);
+        $this->delete("/management/workers/{$worker->id}")->assertSessionHasErrors('worker');
+        $worker->update(['update_state' => 'succeeded']);
+        $this->delete("/management/workers/{$worker->id}")->assertSessionHasNoErrors();
+        $this->assertDatabaseMissing('worker_connections', ['id' => $worker->id]);
+        $this->assertDatabaseHas('site_backups', ['id' => $backup->id, 'worker_connection_id' => null]);
+    }
+
+    public function test_unfinished_recovery_protects_both_original_and_destination_workers(): void
+    {
+        $source = WorkerConnection::create(['name' => 'Source', 'url' => 'https://source.example', 'token' => str_repeat('a', 32)]);
+        $destination = WorkerConnection::create(['name' => 'Destination', 'url' => 'https://destination.example', 'token' => str_repeat('b', 32)]);
+        $recovery = SiteRecovery::create(['kind' => 'migration', 'state' => 'failed', 'destination_worker_id' => $destination->id,
+            'environments' => [['worker_id' => $source->id]], 'routing' => []]);
+        foreach ([$source, $destination] as $worker) {
+            $this->delete("/management/workers/{$worker->id}")->assertSessionHasErrors('worker');
+            $this->put("/management/workers/{$worker->id}", ['name' => $worker->name, 'url' => 'https://other.example',
+                'password' => str_repeat('c', 32)])->assertSessionHasErrors('url');
+            $this->assertNotNull($worker->fresh());
+        }
+
+        $recovery->update(['state' => 'ready']);
+        $this->delete("/management/workers/{$source->id}")->assertSessionHasNoErrors();
+        $this->delete("/management/workers/{$destination->id}")->assertSessionHasNoErrors();
+    }
+
+    public function test_unfinished_sync_placement_protects_worker_if_environment_reference_is_missing(): void
+    {
+        $worker = WorkerConnection::create(['name' => 'First', 'url' => 'https://first.example', 'token' => str_repeat('a', 32)]);
+        $site = Site::create(['slug' => 'example', 'title' => 'Example']);
+        $sync = SiteSyncRun::create(['site_id' => $site->id, 'source' => 'development', 'destination' => 'staging',
+            'state' => 'failed', 'placement' => [['worker_connection_id' => $worker->id]]]);
+        $this->delete("/management/workers/{$worker->id}")->assertSessionHasErrors('worker');
+        $sync->update(['state' => 'succeeded']);
+        $this->delete("/management/workers/{$worker->id}")->assertSessionHasNoErrors();
     }
 
     public function test_worker_server_and_tags_are_descriptive_and_can_be_changed(): void

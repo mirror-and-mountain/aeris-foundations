@@ -1,17 +1,14 @@
 @extends('aeris::sites.layout')
 
-@section('title', 'Confirm password')
+@section('title', \MM\Aeris\Support\Copy::text('auth.user-confirm-password.confirm-password'))
 
 @section('content')
-    <h1>Confirm your password</h1>
-    <p class="muted">Confirm your password to continue.</p>
-    @if ($errors->any())
-        <div class="notice error" role="alert"><ul>@foreach ($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div>
-    @endif
+    <h1>@copy('auth.user-confirm-password.confirm-your-password')</h1>
+    <p class="muted">@copy('auth.user-confirm-password.confirm-your-password-to-continue')</p>
     <form class="card" method="post" action="{{ route('user.password.confirm.submit') }}">
         @csrf
-        <label for="password">Password</label>
+        <label for="password">@copy('auth.user-confirm-password.password')</label>
         <input id="password" name="password" type="password" autocomplete="current-password" required>
-        <button class="button" type="submit">Confirm</button>
+        <button class="button" type="submit">@copy('auth.user-confirm-password.confirm')</button>
     </form>
 @endsection

@@ -1,14 +1,12 @@
 @extends('aeris::sites.layout')
-@section('title', 'Create site')
+@section('title', \MM\Aeris\Support\Copy::text('user.site-create.create-site'))
 @section('content')
     @php($siteRoutePrefix = request()->routeIs('user.*') ? 'user.organizations' : 'organizations')
-    <nav aria-label="Breadcrumb"><a href="{{ route($siteRoutePrefix.'.show', $organization->id) }}">{{ $organization->name }}</a> / <span aria-current="page">Create a site</span></nav>
-    <h1>Create a site</h1>
-    <p>Tell us about your site and choose its first WordPress administrator. We'll create a development environment to get you started.</p>
-    <p class="notice">For trusted local integration testing only, not production. Public routing and tenant isolation are not verified; check DNS and certificates before sharing a site.</p>
-    @if ($errors->any()) <div class="notice error" role="alert"><ul>@foreach ($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div> @endif
+    <nav aria-label="@copy('user.site-create.breadcrumb')"><a href="{{ route($siteRoutePrefix.'.show', $organization->id) }}">{{ $organization->name }}</a> / <span aria-current="page">@copy('user.site-create.create-a-site')</span></nav>
+    <h1>@copy('user.site-create.create-a-site') @include('aeris::guides.trigger', ['guide' => 'user.site-create.create-a-site', 'title' => \MM\Aeris\Support\Copy::text('user.site-create.create-a-site')])</h1>
+
     @if ($workers->isEmpty())
-        <p class="notice">A worker must be assigned to this organization before a site can be created. Contact your portal operator.</p>
+        <p class="notice">@copy('user.site-create.a-worker-must-be-assigned-to-this')</p>
     @else
     <div x-data="{
         busy: false, complete: false, uncertain: false, message: '', errors: [], slugEdited: @js((bool) old('slug')),
@@ -33,77 +31,57 @@
                     this.uncertain = true
                     this.message = typeof body?.message === 'string' && response.status === 409
                         ? body.message
-                        : 'The request could not be confirmed (HTTP ' + response.status + '). Return to the organization and inspect the site before retrying.'
+                        : {{ (string) \Illuminate\Support\Js::from(\MM\Aeris\Support\Copy::text('user.site-create.request-uncertain-http', ['status' => '__STATUS__'])) }}.replace('__STATUS__', response.status)
                 }
             } catch (error) {
                 console.error('Site creation request failed.', error)
                 this.uncertain = true
-                this.message = 'The request could not be confirmed. Return to the organization and inspect the site before retrying.'
+                this.message = {{ (string) \Illuminate\Support\Js::from(\MM\Aeris\Support\Copy::text('user.site-create.request-uncertain')) }}
             } finally {
+                if (this.errors.length || this.message) window.aerisNotify({source: 'create-site', message: this.errors.length ? this.errors : this.message, open: true})
                 form.querySelector('#password').value = ''
                 form.querySelector('#password_confirmation').value = ''
                 this.busy = false
             }
         }
     }">
-    <div class="notice" x-cloak x-show="message" :class="{ 'error': uncertain }" role="status">
-        <p x-text="message"></p>
-        <a x-show="uncertain" href="{{ route($siteRoutePrefix.'.show', $organization->id) }}">Return to organization</a>
-    </div>
-    <div class="notice error" x-cloak x-show="errors.length" role="alert">
-        <strong>Could not create the site.</strong>
-        <ul><template x-for="(error, index) in errors" :key="index"><li x-text="error"></li></template></ul>
-    </div>
     <form class="card" method="post" action="{{ route($siteRoutePrefix.'.sites.store', $organization->id) }}"
         x-on:submit.prevent="submit($el)" x-show="!complete">
         @csrf
-        <h2>1. Your site</h2>
-        <label for="title">Site name</label>
+        <h2>@copy('user.site-create.1-your-site') @include('aeris::guides.trigger', ['guide' => 'user.site-create.site-details', 'title' => \MM\Aeris\Support\Copy::text('user.site-create.1-your-site')])</h2>
+        <label for="title">@copy('user.site-create.site-name')</label>
         <input id="title" name="title" maxlength="160" value="{{ old('title') }}" required
             x-on:input="if (!slugEdited) $refs.slug.value = $event.target.value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 41)">
-        <label for="slug">Short name</label>
-        <input id="slug" name="slug" x-ref="slug" x-on:input="slugEdited = true" maxlength="41" pattern="[a-z0-9][a-z0-9_\-]*" value="{{ old('slug') }}" required aria-describedby="site-slug-help">
-        <small id="site-slug-help">A unique name used for the site and theme. Use lowercase letters, numbers, hyphens or underscores.</small>
-        <h2>2. Site address</h2>
-        @if ($automaticDomains)
-            <p>We'll set up a site address for you. You can connect a domain you own and change the address later.</p>
-        @else
-            <label for="domain_id">Verified domain</label>
-            <select id="domain_id" name="domain_id">
-                <option value="">Use a worker-local address</option>
-                @foreach ($domains as $domain)
-                    <option value="{{ $domain->id }}" @selected(old('domain_id') == $domain->id)>{{ $domain->hostname }}</option>
-                @endforeach
-            </select>
-            <small>A worker-local address works in a browser on the worker host. If you choose a domain, ask your portal administrator to configure DNS, TLS and routing for it before you create the site.</small>
-        @endif
-        @if ($siteRoutePrefix === 'organizations')
-        <label for="worker_connection_id">Assigned worker</label>
-        <select id="worker_connection_id" name="worker_connection_id" required>
-            <option value="">Select an assigned worker</option>
-            @foreach ($workers as $worker)
-                <option value="{{ $worker->id }}" @selected(old('worker_connection_id') == $worker->id)>{{ $worker->name }}@if ($worker->server_label) — {{ $worker->server_label }}@endif</option>
+        <label for="slug">@copy('user.site-create.short-name')</label>
+        <input id="slug" name="slug" x-ref="slug" x-on:input="slugEdited = true" maxlength="41" pattern="[a-z0-9][a-z0-9_\-]*" value="{{ old('slug') }}" required>
+        <label for="environment">@copy('user.site-create.first-environment')</label>
+        <select id="environment" name="environment" required>
+            @foreach (['development', 'staging', 'production'] as $environment)
+                <option value="{{ $environment }}" @selected(old('environment', 'development') === $environment)>{{ \MM\Aeris\Support\Copy::text('user.site-create.environments.'.$environment) }}</option>
             @endforeach
         </select>
-        @else
-            <p class="muted">Your portal administrator provides the worker that runs this site.</p>
-        @endif
-        <h2>3. WordPress administrator</h2>
-        <p>These details are for signing in to WordPress, not the portal.</p>
-        <label for="admin_user">WordPress administrator username</label>
+        <h2>@copy('user.site-create.2-site-address') @include('aeris::guides.trigger', ['guide' => 'user.site-create.site-address', 'title' => \MM\Aeris\Support\Copy::text('user.site-create.2-site-address')])</h2>
+        @include('aeris::sites.worker-domain-compatibility', [
+            'canChooseWorker' => $siteRoutePrefix === 'organizations',
+            'workerCheckRoute' => $siteRoutePrefix.'.sites.workers.check',
+            'workerCheckOrganization' => $organization->id,
+        ])
+        <h2>@copy('user.site-create.3-wordpress-administrator') @include('aeris::guides.trigger', ['guide' => 'user.site-create.3-wordpress-administrator', 'title' => \MM\Aeris\Support\Copy::text('user.site-create.3-wordpress-administrator')])</h2>
+
+        <label for="admin_user">@copy('user.site-create.wordpress-administrator-username')</label>
         <input id="admin_user" name="admin_user" maxlength="60" value="{{ old('admin_user') }}" required>
-        <label for="admin_email">WordPress administrator email</label>
+        <label for="admin_email">@copy('user.site-create.wordpress-administrator-email')</label>
         <input id="admin_email" name="admin_email" type="email" maxlength="254" value="{{ old('admin_email') }}" required>
-        <label for="password">WordPress administrator password</label>
+        <label for="password">@copy('user.site-create.wordpress-administrator-password')</label>
         <input id="password" name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
-        <label for="password_confirmation">Confirm password</label>
+        <label for="password_confirmation">@copy('user.site-create.confirm-password')</label>
         <input id="password_confirmation" name="password_confirmation" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
         <button type="submit" :disabled="busy || uncertain">
-            <span x-show="!busy">Create site</span>
-            <span class="spinner" x-cloak x-show="busy">Creating site…</span>
+            <span x-show="!busy">@copy('user.site-create.create-site')</span>
+            <span class="spinner" x-cloak x-show="busy">@copy('user.site-create.creating-site')</span>
         </button>
         <div x-cloak x-show="busy" role="status">
-            <p class="muted">Checking your choices and contacting the worker. Site creation continues after the request is accepted.</p>
+            <p class="muted">@copy('user.site-create.checking-your-choices-and-contacting-the-worker')</p>
             <div class="progress-track" aria-hidden="true"></div>
         </div>
     </form>

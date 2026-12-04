@@ -3,6 +3,7 @@
 namespace MM\Aeris\Services;
 
 use MM\Aeris\Exceptions\WorkerBundleFailure;
+use MM\Aeris\Support\Copy;
 
 class WorkerCertificates
 {
@@ -23,7 +24,7 @@ class WorkerCertificates
         $caRequest = $caKey ? openssl_csr_new(['commonName' => 'Aeris worker CA'], $caKey, $options) : false;
         $ca = $caRequest ? openssl_csr_sign($caRequest, null, $caKey, 3650, $options + ['x509_extensions' => 'ca'], random_int(1, PHP_INT_MAX)) : false;
         if (! $ca || ! openssl_x509_export($ca, $caPem)) {
-            throw new WorkerBundleFailure('Could not generate worker certificates. Check the PHP OpenSSL extension and private OpenSSL configuration storage.');
+            throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.could-not-generate-worker-certificates-check-the-4688817'));
         }
         $identity = ['ca_cert' => $caPem];
         foreach (['server' => $host, 'client' => 'Aeris portal'] as $type => $name) {
@@ -31,7 +32,7 @@ class WorkerCertificates
             $csr = $key ? openssl_csr_new(['commonName' => $name], $key, $options) : false;
             $certificate = $csr ? openssl_csr_sign($csr, $ca, $caKey, 825, $options + ['x509_extensions' => $type], random_int(1, PHP_INT_MAX)) : false;
             if (! $certificate || ! openssl_x509_export($certificate, $pem) || ! openssl_pkey_export($key, $private, null, $options)) {
-                throw new WorkerBundleFailure('Could not generate worker certificates. Check the PHP OpenSSL extension and private OpenSSL configuration storage.');
+                throw new WorkerBundleFailure(Copy::text('messages.worker-bundle.could-not-generate-worker-certificates-check-the-4688817'));
             }
             $identity[$type.'_cert'] = $pem;
             $identity[$type.'_key'] = $private;

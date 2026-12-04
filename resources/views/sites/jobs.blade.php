@@ -1,0 +1,91 @@
+@php
+    $jobs = collect();
+    $completedActivity = null;
+    $activeRecoveries = $siteRecoveries->whereIn('state', ['queued', 'running', 'unknown', 'failed']);
+    foreach ($activeRecoveries as $operation) {
+        $jobs->push([
+            'title' => \MM\Aeris\Support\Copy::text('common.jobs.'.match ($operation->kind) { 'migration' => 'migration', 'clone' => 'clone', default => 'restore' }),
+            'phase' => $operation->phase,
+            'attention' => (bool) $operation->error || in_array($operation->state, ['unknown', 'failed'], true),
+        ]);
+    }
+    foreach ($syncRuns as $operation) {
+        if (! in_array($operation->state, ['queued', 'running', 'unknown'], true)
+            && ! ($operation->state === 'failed' && $site->environments->contains('worker_action_pending', 'sync:'.$operation->id))) continue;
+        $jobs->push(['title' => \MM\Aeris\Support\Copy::text('common.jobs.sync'), 'phase' => $operation->phase,
+            'attention' => (bool) $operation->error || in_array($operation->state, ['unknown', 'failed'], true)]);
+    }
+    $activeBackups = $siteBackups->filter(fn ($backup) => in_array($backup->state, ['queued', 'running', 'transferring', 'unknown'], true) || $backup->worker_cleanup_pending);
+    foreach ($activeBackups as $operation) {
+        if ($operation->site_recovery_id && $activeRecoveries->contains('id', $operation->site_recovery_id)) continue;
+        $jobs->push([
+            'title' => \MM\Aeris\Support\Copy::text('common.jobs.backup', ['environment' => \MM\Aeris\Support\Copy::text('backups.filters.environments.'.$operation->environment)]),
+            'phase' => $operation->phase,
+            'attention' => (bool) $operation->error || $operation->state === 'unknown' || $operation->worker_cleanup_pending,
+        ]);
+    }
+    foreach ($site->environments as $instance) {
+        if (str_starts_with($instance->worker_action_pending ?? '', 'recovery:') || str_starts_with($instance->worker_action_pending ?? '', 'sync:')) continue;
+        if ($instance->worker_action_pending === 'backup' && $activeBackups->contains('site_environment_id', $instance->id)) continue;
+        if (! $instance->worker_action_pending && ! $instance->worker_deletion_pending && $instance->worker_claim_confirmed && ! in_array($instance->status, ['provisioning', 'operating', 'purging'], true)) continue;
+        $jobs->push([
+            'title' => \MM\Aeris\Support\Copy::text('common.jobs.'.($instance->status === 'provisioning' ? 'creating' : 'environment'), ['environment' => \MM\Aeris\Support\Copy::text('backups.filters.environments.'.$instance->name)]),
+            'phase' => 'running',
+            'attention' => (bool) ($instance->error || $instance->status_check_error || ! $instance->worker_claim_confirmed || ! in_array($instance->status, ['provisioning', 'operating', 'purging'], true)),
+        ]);
+    }
+    if ($jobs->isEmpty()) {
+        $latest = $siteBackups->filter(fn ($operation) => $operation->state === 'ready' && ! $operation->site_recovery_id)
+            ->concat($siteRecoveries->where('state', 'ready'))
+            ->concat($syncRuns->whereIn('state', ['ready', 'completed', 'succeeded']))
+            ->sortByDesc(fn ($operation) => $operation->finished_at ?? $operation->updated_at)->first();
+        if ($latest) {
+            $completedActivity = hash('sha256', get_class($latest).':'.$latest->getKey().':'.($latest->finished_at ?? $latest->updated_at)->format('Y-m-d H:i:s.u'));
+            $type = match (true) {
+                $latest instanceof \MM\Aeris\Models\SiteBackup => 'backup',
+                $latest instanceof \MM\Aeris\Models\SiteSyncRun => 'sync',
+                default => $latest->kind,
+            };
+            $jobs->push([
+                'title' => \MM\Aeris\Support\Copy::text('common.jobs.'.$type.'-finished', $type === 'backup' ? ['environment' => \MM\Aeris\Support\Copy::text('backups.filters.environments.'.$latest->environment)] : []),
+                'phase' => 'complete', 'attention' => false, 'finished' => $latest->finished_at ?? $latest->updated_at,
+            ]);
+        }
+    }
+    $jobsRunning = $jobs->contains(fn ($job) => ! $job['attention'] && ! in_array($job['phase'], ['awaiting_routing', 'complete'], true));
+@endphp
+<div data-site-jobs>
+    @if ($jobs->isNotEmpty())
+        <section class="card site-jobs" aria-labelledby="site-jobs-heading" @if ($jobsRunning) data-job-active @endif
+            @if ($completedActivity)
+                data-completed-activity="{{ $completedActivity }}"
+                x-data="{
+                    dismissed: false,
+                    key: @js('aeris-site-activity:'.$site->id),
+                    activity: @js($completedActivity),
+                    init() {
+                        try { this.dismissed = sessionStorage.getItem(this.key) === this.activity }
+                        catch (error) { console.warn('Could not read the dismissed site activity.', error) }
+                    },
+                    dismiss() {
+                        this.dismissed = true
+                        try { sessionStorage.setItem(this.key, this.activity) }
+                        catch (error) { console.warn('Could not save the dismissed site activity.', error) }
+                    }
+                }" x-show="!dismissed" x-cloak
+            @endif>
+            <div class="site-jobs-header">
+                <h2 id="site-jobs-heading">@copy('common.jobs.heading')</h2>
+                @if ($completedActivity)
+                    <button type="button" class="policy-close" aria-label="@copy('common.jobs.dismiss')" x-on:click="dismiss()">×</button>
+                @endif
+            </div>
+            <ul aria-live="polite" aria-atomic="true">
+                @foreach ($jobs as $job)
+                    <li><strong>{{ $job['title'] }}</strong><span class="{{ $job['attention'] ? 'status status-failed' : 'muted' }}">{{ $job['attention'] ? \MM\Aeris\Support\Copy::text('common.jobs.attention') : config('aeris-copy.common.jobs.phases.'.$job['phase'], \MM\Aeris\Support\Copy::text('common.jobs.working')) }}@if (! empty($job['finished'])) <time datetime="{{ $job['finished']->toIso8601String() }}">{{ $job['finished']->format('Y-m-d H:i T') }}</time>@endif</span></li>
+                @endforeach
+            </ul>
+            @if ($jobsRunning)<div class="progress-track" role="progressbar" aria-label="@copy('common.jobs.progress')"></div>@endif
+        </section>
+    @endif
+</div>

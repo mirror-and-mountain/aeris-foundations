@@ -5,6 +5,7 @@ namespace MM\Aeris\Services;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use MM\Aeris\Support\Copy;
 
 class WorkerReleases
 {
@@ -40,8 +41,8 @@ class WorkerReleases
                     ->get('https://api.github.com/repos/mirror-and-mountain/aeris-worker/tags', ['per_page' => 100, 'page' => $page]);
                 if (! $response->successful()) {
                     $error = in_array($response->status(), [403, 429], true)
-                        ? 'GitHub rate limit or access restriction; retry after the discovery cache expires.'
-                        : 'GitHub tag discovery unavailable (HTTP '.$response->status().').';
+                        ? Copy::text('messages.runtime.release-limit')
+                        : Copy::text('messages.runtime.release-http', ['status' => $response->status()]);
                     $ttl = in_array($response->status(), [403, 429], true) ? 600 : 60;
                     if (in_array($response->status(), [403, 429], true)) {
                         $retry = $response->header('Retry-After');
@@ -56,7 +57,7 @@ class WorkerReleases
                 }
                 $data = $response->json();
                 if (! is_array($data) || ! array_is_list($data) || count($data) > 100) {
-                    $error = 'GitHub returned an invalid tag list.';
+                    $error = Copy::text('messages.runtime.release-invalid');
                     $ttl = 60;
                     break;
                 }
@@ -69,11 +70,11 @@ class WorkerReleases
                     break;
                 }
                 if ($page === 3) {
-                    $error = 'Tag discovery is limited to 300 tags; a newer release may exist beyond this snapshot.';
+                    $error = Copy::text('messages.runtime.release-truncated');
                 }
             }
         } catch (ConnectionException) {
-            $error = 'GitHub could not be reached securely; check outbound HTTPS and system CA trust.';
+            $error = Copy::text('messages.runtime.release-connect');
             $ttl = 60;
         }
         $tags = array_values(array_unique($tags));

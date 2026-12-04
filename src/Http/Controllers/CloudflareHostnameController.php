@@ -9,6 +9,7 @@ use MM\Aeris\Services\CloudflareApi;
 use MM\Aeris\Services\CloudflareHostnameManager;
 use MM\Aeris\Services\CloudflareOperationException;
 use MM\Aeris\Services\CloudflareStatus;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 
 class CloudflareHostnameController extends Controller
@@ -28,7 +29,7 @@ class CloudflareHostnameController extends Controller
         try {
             $result = $cloudflare->hostname($record->remote_id, $record->zone_id);
             if ($result['hostname'] !== $claim->hostname) {
-                throw new RuntimeException('Cloudflare returned a different hostname. Inspect the resource before proceeding.');
+                throw new RuntimeException(Copy::text('messages.cloudflare-hostname-controller.cloudflare-returned-a-different-hostname-inspect-the-7216736'));
             }
         } catch (RuntimeException $exception) {
             report($exception);
@@ -36,7 +37,9 @@ class CloudflareHostnameController extends Controller
             return back()->withErrors(['domain' => $exception->getMessage()]);
         }
 
-        return back()->with('status', "Cloudflare check for {$claim->hostname}: hostname {$result['status']}; certificate {$result['certificate']}. This does not verify DNS or site routing.");
+        return back()->with('status', Copy::text('messages.runtime.hostname-check', [
+            'hostname' => $claim->hostname, 'status' => $result['status'], 'certificate' => $result['certificate'],
+        ]));
     }
 
     /**
@@ -56,7 +59,7 @@ class CloudflareHostnameController extends Controller
             return back()->withErrors(['domain' => $exception->getMessage().' If a reservation was created, it has been retained.']);
         }
 
-        return back()->with('status', 'Cloudflare hostname recorded. Configure and verify DNS, certificate and origin routing separately.');
+        return back()->with('status', Copy::text('messages.cloudflare-hostname-controller.cloudflare-hostname-recorded-configure-and-verify-dns-c02b834'));
     }
 
     /**
@@ -78,7 +81,7 @@ class CloudflareHostnameController extends Controller
             return back()->withErrors(['domain' => $exception->getMessage().' If the operation started, the reservation has been retained.']);
         }
 
-        return back()->with('status', 'Cloudflare hostname deleted. DNS was not changed.');
+        return back()->with('status', Copy::text('messages.cloudflare-hostname-controller.cloudflare-hostname-deleted-dns-was-not-changed-02882c7'));
     }
 
     /**
@@ -95,6 +98,6 @@ class CloudflareHostnameController extends Controller
         $data = $request->validate(['confirmation' => ['required', 'string'], 'inspected' => ['accepted']]);
         $manager->release($organization, $domain, $data['confirmation']);
 
-        return back()->with('status', 'Reservation released. Cloudflare and DNS were not changed.');
+        return back()->with('status', Copy::text('messages.cloudflare-hostname-controller.reservation-released-cloudflare-and-dns-were-not-89f21a8'));
     }
 }

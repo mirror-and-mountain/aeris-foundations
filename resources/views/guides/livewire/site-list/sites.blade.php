@@ -1,0 +1,1 @@
+<p class="muted">@copy('livewire.site-list.guide.sites.sites-use-a-registered-worker') @if (config('aeris.access_mode') === 'local')@copy('livewire.site-list.guide.sites.local-access-mode-must-remain-on-localhost')@else @copy('livewire.site-list.guide.sites.public-site-routing-must-be-configured-separately')@endif</p>

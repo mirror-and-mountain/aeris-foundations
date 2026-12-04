@@ -14,6 +14,7 @@ use MM\Aeris\Jobs\RunSiteEnvironmentSync;
 use MM\Aeris\Jobs\RunSiteRecovery;
 use MM\Aeris\Models\CloudflareDeployment;
 use MM\Aeris\Models\CloudflareRoute;
+use MM\Aeris\Models\Integration;
 use MM\Aeris\Models\Organization;
 use MM\Aeris\Models\PortalSetting;
 use MM\Aeris\Models\Site;
@@ -22,6 +23,7 @@ use MM\Aeris\Models\SiteRecovery;
 use MM\Aeris\Models\SiteSyncRun;
 use MM\Aeris\Models\User;
 use MM\Aeris\Models\WorkerConnection;
+use MM\Aeris\Services\CloudflareApi;
 use MM\Aeris\Services\CloudflareRouting;
 use MM\Aeris\Services\LocalSiteRegistry;
 use MM\Aeris\Services\SiteBackups;
@@ -58,6 +60,28 @@ class SiteRecoveriesTest extends TestCase
     }
 
     /**
+     * Render immutable storage destinations consistently without exposing native handles.
+     *
+     * @return void
+     */
+    public function test_backup_table_shows_each_saved_storage_location_after_the_default_changes(): void
+    {
+        [$site] = $this->site();
+        $this->backup($site);
+        $remote = $this->backup($site);
+        $remote->update(['storage_disk' => 'aeris-r2:'.str_repeat('a', 64)]);
+        $other = $this->backup($site);
+        $other->update(['storage_disk' => 'archives']);
+        config(['aeris.backup_disk' => 'changed-default']);
+
+        $this->get("/management/sites/{$site->id}")->assertOk()
+            ->assertSee('Location')->assertSee('Cloudflare R2')->assertSee('Aeris storage (local)')
+            ->assertSee('Aeris storage (archives)')->assertDontSee('aeris-r2:'.str_repeat('a', 64))
+            ->assertDontSee('Aeris storage (changed-default)');
+        Http::assertNothingSent();
+    }
+
+    /**
      * Verify same-site authorization, safety sequencing and exact raw upload contents.
      *
      * @return void
@@ -65,6 +89,7 @@ class SiteRecoveriesTest extends TestCase
     public function test_org_admin_restores_with_safety_backup_and_preserves_destination_placement(): void
     {
         [$site, $user] = $this->site(true);
+        $this->fakeWorkers($site);
         $user->organizations()->updateExistingPivot($site->organization_id, ['role' => 'admin']);
         $backup = $this->backup($site);
         $root = $site->developmentEnvironment;
@@ -101,6 +126,132 @@ class SiteRecoveriesTest extends TestCase
     }
 
     /**
+     * Restore legacy local and remote archives while creating remote safety snapshots.
+     *
+     * @return void
+     */
+    public function test_configured_stream_disk_preserves_legacy_backups_and_supports_recovery(): void
+    {
+        [$site] = $this->site();
+        $legacy = $this->backup($site)->fresh();
+        $this->assertSame('local', $legacy->storage_disk);
+        $remote = Storage::fake('archives');
+        config(['filesystems.disks.archives' => ['driver' => 'remote-test']]);
+        $proxy = Mockery::mock($remote);
+        $proxy->shouldReceive('path')->never();
+        $proxy->shouldReceive('writeStream')->andReturnUsing(function ($path, $stream, $options) use ($remote) {
+            $reopened = fopen(stream_get_meta_data($stream)['uri'], 'rb');
+            $this->assertIsResource($reopened);
+            try {
+                return $remote->writeStream($path, $reopened, $options);
+            } finally {
+                fclose($reopened);
+            }
+        });
+        $proxy->shouldReceive('readStream')->andReturnUsing(function ($path) use ($remote) {
+            $bytes = $remote->get($path);
+            [$reader, $writer] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+            fwrite($writer, $bytes);
+            fclose($writer);
+
+            return $reader;
+        });
+        Storage::set('archives', $proxy);
+        config(['aeris.backup_disk' => 'archives']);
+        $this->fakeWorkers($site);
+
+        $first = app(SiteRecoveries::class)->restore($site, $legacy, 'development');
+        $this->complete($first);
+        $this->assertSame('ready', $first->fresh()->state);
+        $safety = SiteBackup::where('site_recovery_id', $first->id)->firstOrFail();
+        $this->assertSame('archives', $safety->storage_disk);
+        $this->assertSame('private', $remote->getVisibility('site-backups/'.$safety->id.'.tar.gz'));
+        $this->assertSame('full backup bytes', $remote->get('site-backups/'.$safety->id.'.tar.gz'));
+
+        $second = app(SiteRecoveries::class)->restore($site->fresh(), $safety, 'development');
+        $this->complete($second);
+        $this->assertSame('ready', $second->fresh()->state);
+        $this->assertSame(['full backup bytes', 'full backup bytes'], $this->uploads);
+        app(SiteBackups::class)->delete($legacy);
+        app(SiteBackups::class)->delete($safety);
+        Storage::disk('local')->assertMissing('site-backups/'.$legacy->id.'.tar.gz');
+        $remote->assertMissing('site-backups/'.$safety->id.'.tar.gz');
+    }
+
+    /**
+     * Reject a corrupt stored remote archive before reserving any restore.
+     *
+     * @return void
+     */
+    public function test_remote_archive_integrity_failure_fences_restore(): void
+    {
+        [$site] = $this->site();
+        $backup = $this->backup($site);
+        $remote = Storage::fake('archives');
+        config(['filesystems.disks.archives' => ['driver' => 'remote-test']]);
+        $backup->update(['storage_disk' => 'archives']);
+        $remote->put('site-backups/'.$backup->id.'.tar.gz', 'corrupt backup bytes');
+        try {
+            app(SiteRecoveries::class)->restore($site, $backup, 'development');
+            $this->fail('Corrupt remote archives must not be restored.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('integrity validation', $exception->getMessage());
+        }
+        $this->assertDatabaseCount('site_recoveries', 0);
+        Http::assertNothingSent();
+    }
+
+    /**
+     * Do not substitute local storage when a saved remote disk disappears.
+     *
+     * @return void
+     */
+    public function test_saved_disk_must_remain_configured(): void
+    {
+        [$site] = $this->site();
+        $backup = $this->backup($site);
+        $backup->update(['storage_disk' => 'removed-disk']);
+        try {
+            app(SiteBackups::class)->openVerified($backup);
+            $this->fail('A missing saved disk must not fall back to local.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('removed-disk', $exception->getMessage());
+        }
+        try {
+            app(SiteBackups::class)->delete($backup);
+            $this->fail('Deletion must retain the record when its disk is missing.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('removed-disk', $exception->getMessage());
+        }
+        $this->assertModelExists($backup);
+        Storage::disk('local')->assertExists('site-backups/'.$backup->id.'.tar.gz');
+    }
+
+    /**
+     * Refuse symbolic links in local backup archive keys.
+     *
+     * @return void
+     */
+    public function test_local_backup_symlink_cannot_be_restored(): void
+    {
+        [$site] = $this->site();
+        $backup = $this->backup($site);
+        $disk = Storage::disk('local');
+        $key = 'site-backups/'.$backup->id.'.tar.gz';
+        $disk->put('site-backups/other', 'full backup bytes');
+        $disk->delete($key);
+        symlink($disk->path('site-backups/other'), $disk->path($key));
+        try {
+            app(SiteBackups::class)->openVerified($backup);
+            $this->fail('Symlinked archives must not be opened.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('symbolic link', $exception->getMessage());
+        } finally {
+            unlink($disk->path($key));
+        }
+    }
+
+    /**
      * Reject forged cross-site backups, worker overrides and unprivileged members.
      *
      * @return void
@@ -131,6 +282,7 @@ class SiteRecoveriesTest extends TestCase
     public function test_clone_creates_an_unused_slot_and_overwrites_an_existing_slot_with_safety_backup(): void
     {
         [$site] = $this->site();
+        $this->fakeWorkers($site);
         $path = "/management/sites/{$site->id}/clone";
         $this->post($path, ['source' => 'development', 'destination' => 'staging', 'confirmation' => 'overwrite'])->assertSessionHasNoErrors();
         $recovery = SiteRecovery::firstOrFail();
@@ -162,6 +314,7 @@ class SiteRecoveriesTest extends TestCase
     public function test_clone_enforces_single_slots_and_collection_fences(): void
     {
         [$site] = $this->site();
+        $this->fakeWorkers($site);
         $path = "/management/sites/{$site->id}/clone";
         $this->post($path, ['source' => 'development', 'destination' => 'development', 'confirmation' => 'overwrite'])->assertSessionHasErrors('destination');
         $this->post($path, ['source' => 'development', 'destination' => 'extra', 'confirmation' => 'overwrite'])->assertSessionHasErrors('destination');
@@ -171,7 +324,7 @@ class SiteRecoveriesTest extends TestCase
         $this->assertDatabaseCount('site_recoveries', 1);
         $this->post("/management/sites/{$site->id}/environments/{$site->developmentEnvironment->id}/recover",
             ['confirmation' => 'example', 'inspected' => '1'])->assertStatus(409);
-        Http::assertNothingSent();
+        Http::assertSentCount(1);
     }
 
     /**
@@ -182,6 +335,7 @@ class SiteRecoveriesTest extends TestCase
     public function test_clone_upload_handles_the_http_client_closing_the_file_stream(): void
     {
         [$site] = $this->site();
+        $this->fakeWorkers($site);
         $recovery = app(SiteRecoveries::class)->clone($site, 'development', 'staging');
         $this->fakeWorkers($site->fresh(), closeUpload: true);
         $this->complete($recovery);
@@ -199,6 +353,7 @@ class SiteRecoveriesTest extends TestCase
     public function test_unexpected_recovery_error_appears_in_a_dismissible_banner_and_pauses_the_loader(): void
     {
         [$site] = $this->site();
+        $this->fakeWorkers($site);
         $recovery = app(SiteRecoveries::class)->clone($site, 'development', 'staging');
         $error = new \TypeError('private diagnostic path');
         $service = Mockery::mock(SiteRecoveries::class);
@@ -211,10 +366,17 @@ class SiteRecoveriesTest extends TestCase
         }
         $this->assertSame('queued', $recovery->fresh()->state);
         $page = $this->get("/management/sites/{$site->id}")->assertOk();
-        $page->assertSee('Something needs attention')->assertSee('Dismiss error')
+        $page->assertSee('Something needs attention')->assertSee('Dismiss notification')
             ->assertSee('The operation could not continue.')->assertDontSee('private diagnostic path')
+            ->assertSee('Pause automatic retries')->assertDontSee('Site creation has not been confirmed')
             ->assertDontSee('Site recovery in progress');
-        $this->assertLessThan(strpos($page->getContent(), 'class="site-record-header"'), strpos($page->getContent(), 'data-operation-notices'));
+        $this->assertLessThan(strpos($page->getContent(), 'class="site-record-header"'), strpos($page->getContent(), 'data-page-notices'));
+        $this->post("/management/sites/{$site->id}/recoveries/{$recovery->id}/pause")->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame('unknown', $recovery->fresh()->state);
+        $this->assertSame('recovery:'.$recovery->id, $site->developmentEnvironment->fresh()->worker_action_pending);
+        (new RunSiteRecovery($recovery->id))->handle($service);
+        $this->get("/management/sites/{$site->id}")->assertSee('Resume after inspection')->assertSee('Release after inspection');
+        Http::assertNotSent(fn ($request) => $request->method() === 'DELETE');
     }
 
     /**
@@ -235,7 +397,7 @@ class SiteRecoveriesTest extends TestCase
         } catch (RuntimeException $exception) {
             $this->assertSame('Could not reach the backup worker.', $exception->getMessage());
         }
-        $this->get("/management/sites/{$site->id}")->assertOk()->assertSee('Dismiss error')->assertSee('Could not reach the backup worker.');
+        $this->get("/management/sites/{$site->id}")->assertOk()->assertSee('Dismiss notification')->assertSee('Could not reach the backup worker.');
         $this->assertSame('queued', $backup->fresh()->state);
     }
 
@@ -256,7 +418,7 @@ class SiteRecoveriesTest extends TestCase
         } catch (RuntimeException $exception) {
             $this->assertSame('Could not reach the synchronization worker.', $exception->getMessage());
         }
-        $this->get("/management/sites/{$site->id}")->assertOk()->assertSee('Dismiss error')->assertSee('Could not reach the synchronization worker.');
+        $this->get("/management/sites/{$site->id}")->assertOk()->assertSee('Dismiss notification')->assertSee('Could not reach the synchronization worker.');
         $this->assertSame('queued', $run->fresh()->state);
     }
 
@@ -281,8 +443,8 @@ class SiteRecoveriesTest extends TestCase
             ['support_email' => null, 'support_url' => null],
         ] as $contacts) {
             PortalSetting::updateOrCreate(['id' => 1], $contacts + ['portal_name' => 'Example', 'palette' => 'forest']);
-            $page = $this->get($url)->assertOk()->assertSee('Dismiss error')
-                ->assertSee("We couldn't confirm this environment is ready.")
+            $page = $this->get($url)->assertOk()->assertSee('Dismiss notification')
+                ->assertSee('Site creation has not been confirmed.')
                 ->assertDontSee('Private worker diagnostic.')->assertDontSee('Private backup diagnostic.')
                 ->assertDontSee('The creation outcome is unconfirmed.')->assertDontSee('A portal operator must inspect');
             if ($contacts['support_email']) {
@@ -296,7 +458,7 @@ class SiteRecoveriesTest extends TestCase
                 $page->assertDontSee('Visit support');
             }
             if (! $contacts['support_url'] && ! $contacts['support_email']) {
-                $page->assertSee('Please contact your portal administrator for help.');
+                $page->assertSee('Support contact details have not been added to this portal.');
             }
         }
         $this->get("/management/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()
@@ -311,6 +473,7 @@ class SiteRecoveriesTest extends TestCase
     public function test_restore_checks_integrity_and_protects_its_input_backup(): void
     {
         [$site] = $this->site();
+        $this->fakeWorkers($site);
         $backup = $this->backup($site);
         Storage::disk('local')->put('site-backups/'.$backup->id.'.tar.gz', 'wrong bytes');
         $path = "/management/sites/{$site->id}/backups/{$backup->id}/restore";
@@ -320,7 +483,7 @@ class SiteRecoveriesTest extends TestCase
         $this->post($path, ['destination' => 'development', 'confirmation' => 'overwrite'])->assertSessionHasNoErrors();
         $this->delete("/management/backups/{$backup->id}", ['confirmation' => 'delete'])->assertSessionHasErrors('backup');
         $this->assertModelExists($backup);
-        Http::assertNothingSent();
+        Http::assertSentCount(1);
     }
 
     /**
@@ -331,6 +494,7 @@ class SiteRecoveriesTest extends TestCase
     public function test_portal_migrates_all_environments_and_keeps_source_snapshots_paused(): void
     {
         [$site] = $this->site();
+        $this->fakeWorkers($site);
         $root = $site->developmentEnvironment;
         foreach (['staging', 'production'] as $name) {
             $site->environments()->create(['name' => $name, 'title' => 'Example', 'worker_site_slug' => 'example-'.$name,
@@ -358,27 +522,92 @@ class SiteRecoveriesTest extends TestCase
     }
 
     /**
-     * Verify unmanaged addresses require a portal-only explicit routing cutover.
+     * Require an exact address preview before replacing public addresses with localhost.
      *
      * @return void
      */
-    public function test_migration_waits_for_manual_routing_confirmation(): void
+    public function test_migration_to_local_requires_an_approved_current_address_preview(): void
     {
         [$site] = $this->site();
+        $this->fakeWorkers($site);
         $root = $site->developmentEnvironment;
         $root->update(['url' => 'https://site.example.test']);
         $destination = $this->worker('Destination');
-        $recovery = app(SiteRecoveries::class)->migrate($site->fresh(), $destination->id);
+        $service = app(SiteRecoveries::class);
+        $plan = $service->migrationPlan($site->fresh(), $destination->id);
+        $path = "/management/sites/{$site->id}/migrate";
+        $data = ['worker_connection_id' => $destination->id, 'confirmation' => 'move', 'downtime' => '1'];
+        $this->post($path, $data)->assertSessionHasErrors('address_changes');
+        $this->post($path, $data + ['address_changes' => '1', 'address_plan' => str_repeat('0', 64)])->assertSessionHasErrors('address_changes');
+        $this->assertDatabaseCount('site_recoveries', 0);
+        $this->post($path, $data + ['address_changes' => '1', 'address_plan' => $plan['fingerprint']])->assertSessionHasNoErrors();
+        $recovery = SiteRecovery::firstOrFail();
+        $this->assertArrayNotHasKey('public_url', $recovery->environments[0]['create']);
         $this->fakeWorkers($site->fresh());
         $this->complete($recovery);
-        $this->assertSame('awaiting_routing', $recovery->fresh()->phase);
+        $this->assertSame('ready', $recovery->fresh()->state);
+        $this->assertStringStartsWith('http://localhost:', $root->fresh()->url);
+        $this->assertSame($destination->id, $root->fresh()->worker_connection_id);
+        $this->assertTrue($recovery->fresh()->routing['local_cleanup_complete']);
+        $this->assertDatabaseCount('site_address_claims', 0);
+    }
+
+    /**
+     * Publish newly generated vanity routing only after every worker restore is confirmed.
+     *
+     * @return void
+     */
+    public function test_migration_to_cloudflare_restores_with_the_approved_vanity_address_and_retries_routing(): void
+    {
+        [$site] = $this->site();
+        $root = $site->developmentEnvironment;
+        $destination = $this->worker('Destination');
+        $destination->forceFill(['cloudflare_enabled' => true])->saveOrFail();
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'credentials' => ['token' => 'test'],
+            'settings' => ['connected' => true, 'domains_enabled' => true, 'zone_name' => 'example.com']]);
+        $deployment = CloudflareDeployment::create(['worker_key' => 'worker:'.$destination->id,
+            'worker_connection_id' => $destination->id, 'name' => 'Destination',
+            'account_id' => str_repeat('a', 32), 'zone_id' => str_repeat('b', 32), 'state' => 'running',
+            'tunnel_id' => '12345678-1234-1234-1234-123456789abc']);
+        $routing = Mockery::mock(CloudflareRouting::class, [app(CloudflareApi::class)])->makePartial();
+        $routing->shouldReceive('ensureWorkerTunnel')->once()->with($destination->id);
+        $publications = 0;
+        $routing->shouldReceive('publishSite')->twice()->andReturnUsing(function ($environment) use ($destination, $deployment, &$publications): void {
+            $this->assertSame($destination->id, $environment->worker_connection_id);
+            $this->assertSame('https://example-dev.example.com', $environment->url);
+            $this->assertSame('ready', $environment->status);
+            $route = $deployment->routes()->firstOrCreate(['hostname' => 'example-dev.example.com'],
+                ['kind' => 'site', 'site_environment_id' => $environment->id, 'origin' => 'http://localhost:'.$environment->port]);
+            if ($publications++ === 0) {
+                throw new RuntimeException('Routing confirmation was interrupted.');
+            }
+            $route->update(['state' => 'configured']);
+        });
+        $this->app->instance(CloudflareRouting::class, $routing);
+        $service = app(SiteRecoveries::class);
+        $plan = $service->migrationPlan($site, $destination->id);
+        $this->fakeWorkers($site);
+        $recovery = $service->migrate($site, $destination->id, true, $plan['fingerprint']);
+        $this->assertTrue($recovery->environments[0]['create']['managed_ingress']);
+        $this->assertSame('example-dev.example.com', $recovery->environments[0]['create']['managed_ingress_hostname']);
+        try {
+            $this->complete($recovery);
+            $this->fail('The interrupted routing must retain its reservation.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('Routing confirmation was interrupted.', $exception->getMessage());
+        }
         $this->assertSame($root->worker_connection_id, $root->fresh()->worker_connection_id);
-        $this->get("/management/sites/{$site->id}")->assertOk()->assertSee('Confirm routing');
-        $this->post("/management/sites/{$site->id}/recoveries/{$recovery->id}/routing", ['confirmation' => 'routing'])->assertSessionHasNoErrors();
+        $this->assertSame($root->url, $root->fresh()->url);
+        $recovery->fresh()->update(['state' => 'unknown']);
+        $this->post("/management/sites/{$site->id}/recoveries/{$recovery->id}/release",
+            ['confirmation' => 'release', 'inspected' => '1'])->assertSessionHasErrors('recovery');
+        $recovery->fresh()->update(['state' => 'running']);
         $this->complete($recovery);
         $this->assertSame('ready', $recovery->fresh()->state);
-        $this->assertSame('https://site.example.test', $root->fresh()->url);
         $this->assertSame($destination->id, $root->fresh()->worker_connection_id);
+        $this->assertSame('https://example-dev.example.com', $root->fresh()->url);
+        $this->assertDatabaseHas('site_address_claims', ['site_environment_id' => $root->id, 'hostname' => 'example-dev.example.com']);
+        Http::assertNotSent(fn ($request) => $request->method() === 'DELETE' && preg_match('#/v1/sites/[^/]+$#', $request->url()));
     }
 
     /**
@@ -389,6 +618,7 @@ class SiteRecoveriesTest extends TestCase
     public function test_only_assigned_portal_operators_can_migrate_to_assigned_workers(): void
     {
         [$site, $user] = $this->site(true);
+        $this->fakeWorkers($site);
         $destination = $this->worker('Destination');
         $data = ['worker_connection_id' => $destination->id, 'confirmation' => 'move', 'downtime' => '1'];
         $this->actingAs($user, 'web')->post("/user/organizations/{$site->organization_id}/sites/{$site->id}/migrate", $data)->assertNotFound();
@@ -413,8 +643,8 @@ class SiteRecoveriesTest extends TestCase
     {
         [$site] = $this->site();
         $backup = $this->backup($site);
-        $recovery = app(SiteRecoveries::class)->restore($site, $backup, 'development');
         Http::fake(['*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1'])]);
+        $recovery = app(SiteRecoveries::class)->restore($site, $backup, 'development');
         try {
             app(SiteRecoveries::class)->reconcile($recovery);
             $this->fail('Old workers must not start recovery.');
@@ -422,7 +652,7 @@ class SiteRecoveriesTest extends TestCase
             $this->assertStringContainsString('Update the worker', $exception->getMessage());
         }
         $this->assertDatabaseCount('site_backups', 1);
-        Http::assertSentCount(1);
+        Http::assertSentCount(2);
         $this->assertSame('recovery:'.$recovery->id, $site->developmentEnvironment->fresh()->worker_action_pending);
     }
 
@@ -434,6 +664,7 @@ class SiteRecoveriesTest extends TestCase
     public function test_worker_restore_failure_keeps_safety_backup_and_fences(): void
     {
         [$site] = $this->site();
+        $this->fakeWorkers($site);
         $recovery = app(SiteRecoveries::class)->restore($site, $this->backup($site), 'development');
         $this->fakeWorkers($site, true);
         $this->complete($recovery);
@@ -451,6 +682,7 @@ class SiteRecoveriesTest extends TestCase
     public function test_failed_restore_can_be_released_only_after_settled_worker_inspection(): void
     {
         [$site] = $this->site();
+        $this->fakeWorkers($site);
         $recovery = app(SiteRecoveries::class)->restore($site, $this->backup($site), 'development');
         $this->fakeWorkers($site, true);
         $this->complete($recovery);
@@ -503,6 +735,7 @@ class SiteRecoveriesTest extends TestCase
     public function test_migration_reserves_destination_worker_connection_before_any_placement_change(): void
     {
         [$site] = $this->site();
+        $this->fakeWorkers($site);
         $destination = $this->worker('Destination');
         app(SiteRecoveries::class)->migrate($site, $destination->id);
         $this->delete("/management/workers/{$destination->id}")->assertSessionHasErrors('worker');
@@ -510,7 +743,7 @@ class SiteRecoveriesTest extends TestCase
             'password' => str_repeat('z', 32)])->assertSessionHasErrors('url');
         $this->assertModelExists($destination);
         $this->assertSame('https://destination.example.test', $destination->fresh()->url);
-        Http::assertNothingSent();
+        Http::assertSentCount(1);
     }
 
     /**
@@ -653,6 +886,43 @@ class SiteRecoveriesTest extends TestCase
 
             return Http::response(['success' => true, 'result' => ['config' => $configs[$id]]]);
         });
+    }
+
+    /**
+     * Keep production as the migration root even when development is added later.
+     *
+     * @return void
+     */
+    public function test_migration_creates_the_original_production_root_before_a_later_development_child(): void
+    {
+        [$site] = $this->site();
+        $this->fakeWorkers($site);
+        $root = $site->rootEnvironment;
+        $root->update(['name' => 'production']);
+        $child = $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'example-dev',
+            'worker_connection_id' => $root->worker_connection_id, 'worker_claim_confirmed' => true,
+            'status' => 'ready', 'url' => 'http://localhost:18083', 'port' => 18083]);
+        $destination = $this->worker('Destination');
+        $recovery = app(SiteRecoveries::class)->migrate($site->fresh(), $destination->id);
+        $this->assertSame([$root->id, $child->id], array_column($recovery->environments, 'environment_id'));
+        $this->assertSame('production', $recovery->environments[0]['create']['environment']);
+        $this->assertArrayNotHasKey('source_site_slug', $recovery->environments[0]['create']);
+        $this->assertSame('example', $recovery->environments[1]['create']['source_site_slug']);
+    }
+
+    /**
+     * Reserve a missing development slot under its actual production root.
+     *
+     * @return void
+     */
+    public function test_clone_can_reserve_development_under_a_production_root(): void
+    {
+        [$site] = $this->site();
+        $site->rootEnvironment->update(['name' => 'production']);
+        $recovery = app(SiteRecoveries::class)->clone($site->fresh(), 'production', 'development');
+        $this->assertSame('development', $recovery->environments[0]['name']);
+        $this->assertSame('example', $recovery->environments[0]['create']['source_site_slug']);
+        $this->assertStringContainsString('-dev-', $recovery->environments[0]['slug']);
     }
 
     /**

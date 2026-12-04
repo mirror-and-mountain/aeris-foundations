@@ -1,8 +1,11 @@
-<p>This removes the domain from this organization, but does not change DNS records. If a site is using it, change that site's address first.</p>
-<form method="post" action="{{ route($domainRoutePrefix.'.domains.destroy', [$organization->id, $domain->id]) }}">
+<p>@copy('user.organization-domains.removal-effects')</p>
+<form method="post" action="{{ route($domainRoutePrefix.'.domains.destroy', [$organization->id, $domain->id]) }}" x-on:submit="if (busy) $event.preventDefault(); else busy = true">
     @csrf @method('DELETE')
     @if ($domainRoutePrefix === 'organizations')
-        <label>Type {{ $domain->hostname }} to confirm removal<input name="confirmation" required></label>
+        <label>@copy('user.remove-domain-form.type') {{ $domain->hostname }} @copy('user.remove-domain-form.to-confirm-removal')<input name="confirmation" required></label>
     @endif
-    <button class="button button-danger" type="submit">Remove {{ $domain->hostname }}</button>
+    <div class="form-actions policy-dialog-actions">
+        @if ($showCancel ?? true)<button type="button" class="button button-secondary" x-on:click="$refs.confirmRemoval.close()" :disabled="busy" autofocus>@copy('user.organization-domains.cancel')</button>@endif
+        <button class="button button-danger" type="submit" :disabled="busy">@copy('user.organization-domains.remove') {{ $domain->hostname }}</button>
+    </div>
 </form>

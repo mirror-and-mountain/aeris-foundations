@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Storage;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Mail\OrganizationInvitationMail;
 use MM\Aeris\Models\CloudflareDeployment;
+use MM\Aeris\Models\Integration;
 use MM\Aeris\Models\Organization;
 use MM\Aeris\Models\PortalSetting;
 use MM\Aeris\Models\PortalUser;
@@ -61,7 +62,7 @@ class PortalUserAccessTest extends TestCase
         $this->get('/management/backups')->assertOk()->assertSee('retained-site')->assertSee('Production')
             ->assertSee('Assigned organization')->assertSee('Site removed')->assertSee('Environment removed')
             ->assertSee('1,234 bytes')->assertSee('other-site')->assertSee('local-site')->assertSee('Packaging')
-            ->assertSee('Backup in progress')->assertSee('x-ref="confirmDeletion"', false)
+            ->assertDontSee('role="progressbar"', false)->assertSee('x-ref="confirmDeletion"', false)
             ->assertDontSee('<summary>Delete</summary>', false);
 
         $operator->update(['role' => PortalRole::OrganizationManager]);
@@ -200,6 +201,9 @@ class PortalUserAccessTest extends TestCase
     public function test_assigned_operator_can_claim_domains_using_management_access_even_when_also_signed_in_as_a_user(): void
     {
         Http::fake();
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true,
+            'credentials' => ['token' => 'connected-test-token'],
+            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32), 'domains_enabled' => true]]);
         $organization = Organization::create(['name' => 'Assigned', 'slug' => 'assigned']);
         $other = Organization::create(['name' => 'Unassigned', 'slug' => 'unassigned']);
         $manager = $this->signInManager();
@@ -301,7 +305,7 @@ class PortalUserAccessTest extends TestCase
         $this->post('/management/users', [])->assertForbidden();
         $this->get("/management/organizations/{$first->id}/people")->assertOk()->assertSee('assigned@example.test')->assertDontSee('Assign a saved worker');
         $this->get("/management/organizations/{$first->id}/workers")->assertForbidden();
-        $this->get("/management/organizations/{$first->id}/domain-tools")->assertForbidden();
+        $this->get("/management/organizations/{$first->id}/domain-tools")->assertNotFound();
         $this->get("/management/organizations/{$first->id}")->assertDontSee('Add an existing user');
         $this->post("/management/organizations/{$first->id}/existing-members", [
             'user_email' => $otherUser->email, 'user_role' => 'owner',
@@ -375,8 +379,8 @@ class PortalUserAccessTest extends TestCase
         $customerSsh = "$customer/environments/{$environment->id}/ssh";
 
         $this->get($management)->assertOk()->assertSee('Hosting details')->assertSee('Private hosting worker')
-            ->assertSee('private-worker-id')->assertSee('Managed vanity route: site.example.test')
-            ->assertSee('Repair site routing')->assertSee('Remove vanity route')->assertDontSee('Reconcile owned routing')
+            ->assertSee('private-worker-id')->assertDontSee('Managed vanity route: site.example.test')
+            ->assertDontSee('Repair site routing')->assertDontSee('Remove vanity route')->assertDontSee('Reconcile owned routing')
             ->assertSee('Rotate automation key')->assertDontSee('SSH settings');
         $this->post("$managementSsh/rotate")->assertRedirect()->assertSessionHasNoErrors();
         $this->post("$managementRoutes/reconcile")->assertRedirect()->assertSessionHasNoErrors();
@@ -398,7 +402,7 @@ class PortalUserAccessTest extends TestCase
             'password' => 'example-password', 'role' => PortalRole::OrganizationManager]);
         $manager->organizationAssignments()->create(['organization_id' => $organization->id]);
         $this->actingAs($manager, 'management');
-        $this->get($management)->assertOk()->assertSee('Hosting details')->assertSee('Repair site routing')->assertSee('Rotate automation key');
+        $this->get($management)->assertOk()->assertSee('Hosting details')->assertDontSee('Repair site routing')->assertSee('Rotate automation key');
         $otherSite = $organization->sites()->create(['title' => 'Other', 'slug' => 'other']);
         $otherEnvironment = $otherSite->environments()->create(['name' => 'development', 'worker_site_slug' => 'other', 'status' => 'ready']);
         $this->post("$management/environments/{$otherEnvironment->id}/ssh/rotate")->assertNotFound();
@@ -413,7 +417,7 @@ class PortalUserAccessTest extends TestCase
 
         $super->update(['role' => PortalRole::ViewOnly]);
         $this->actingAs($super->fresh(), 'management');
-        $this->get($management)->assertOk()->assertSee('Hosting details')->assertSee('Managed vanity route: site.example.test')
+        $this->get($management)->assertOk()->assertSee('Hosting details')->assertDontSee('Managed vanity route: site.example.test')
             ->assertDontSee('Repair site routing')->assertDontSee('Remove vanity route')->assertDontSee('Rotate automation key');
         $this->post("$managementRoutes/reconcile")->assertForbidden();
         $this->post("$managementSsh/rotate")->assertForbidden();

@@ -10,6 +10,7 @@ use MM\Aeris\Models\SiteEnvironment;
 use MM\Aeris\Models\WorkerConnection;
 use MM\Aeris\Services\AerisWorker;
 use MM\Aeris\Services\EnvironmentStatusMonitor;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 use Throwable;
 
@@ -49,23 +50,23 @@ class CheckEnvironmentStatus implements ShouldQueue
 
                 return;
             }
-            $snapshot = SiteEnvironment::with('site.developmentEnvironment')->find($this->environmentId);
+            $snapshot = SiteEnvironment::with('site.rootEnvironment')->find($this->environmentId);
             if ($snapshot === null || $snapshot->status_check_lease !== $this->lease || $snapshot->status_check_expires_at?->isFuture() !== true
                 || ! $snapshot->worker_claim_confirmed || $snapshot->worker_deletion_pending || $snapshot->worker_action_pending !== null
                 || $snapshot->worker_connection_id === null || $snapshot->worker_site_slug === null || $snapshot->url === null || $snapshot->port === null) {
                 return;
             }
-            $root = $snapshot->site?->developmentEnvironment;
+            $root = $snapshot->site?->rootEnvironment;
             $connection = WorkerConnection::find($snapshot->worker_connection_id);
             if ($connection === null || $root === null || ! $root->worker_claim_confirmed
                 || $root->worker_connection_id !== $snapshot->worker_connection_id) {
-                throw new RuntimeException('Environment worker placement could not be verified.');
+                throw new RuntimeException(Copy::text('messages.check-environment-status.environment-worker-placement-could-not-be-verified-27710e2'));
             }
             $result = null;
             try {
                 $result = AerisWorker::forConnection($connection)->getSite($snapshot->worker_site_slug);
                 if ($result['url'] !== $snapshot->url || $result['port'] !== $snapshot->port) {
-                    throw new RuntimeException('Worker returned an unexpected environment address or port.');
+                    throw new RuntimeException(Copy::text('messages.check-environment-status.worker-returned-an-unexpected-environment-address-or-e727b0f'));
                 }
             } catch (RuntimeException $exception) {
                 report(new RuntimeException('Environment '.$this->environmentId.' status check failed ('.class_basename($exception).'). Inspect worker connectivity and environment identity.'));
@@ -96,7 +97,7 @@ class CheckEnvironmentStatus implements ShouldQueue
                         }
                     }
                     $current->update($result === null
-                        ? ['status_checked_at' => now(), 'status_check_error' => 'Could not check the environment status. The status shown is the last recorded state.']
+                        ? ['status_checked_at' => now(), 'status_check_error' => Copy::text('messages.runtime.environment-status-unavailable')]
                         : ['status_checked_at' => now(), 'status_check_error' => null, 'status' => $result['status'],
                             'error' => $result['error'], 'status_revision' => $current->status_revision + 1]);
                 });

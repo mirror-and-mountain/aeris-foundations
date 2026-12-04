@@ -11,6 +11,7 @@ use Livewire\WithPagination;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Models\Organization;
 use MM\Aeris\Models\PortalSetting;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 
 class OrganizationManager extends Component
@@ -92,14 +93,14 @@ class OrganizationManager extends Component
             return $organization;
         });
         if ($this->creationOnly) {
-            session()->flash('status', 'Organization created.');
+            session()->flash('status', Copy::text('messages.runtime.organization-created'));
             $this->redirectRoute('organizations.show', $organization, navigate: true);
 
             return;
         }
         $this->reset('name', 'slug', 'extensionFields');
         $this->mount();
-        session()->flash('organization_created', 'Organization created.');
+        session()->flash('organization_created', Copy::text('messages.runtime.organization-created'));
     }
 
     /**

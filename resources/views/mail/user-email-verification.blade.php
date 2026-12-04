@@ -1,5 +1,5 @@
-Sign in to your account, then open this link to verify your email address:
+@copy('mail.user-email-verification.sign-in-to-your-account-then-open')
 
 {{ $verificationUrl }}
 
-This link expires in one hour. If you did not request it, ignore this email.
+@copy('mail.user-email-verification.this-link-expires-in-one-hour-if')

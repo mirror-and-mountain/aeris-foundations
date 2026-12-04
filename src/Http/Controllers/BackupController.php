@@ -11,6 +11,7 @@ use MM\Aeris\Models\Site;
 use MM\Aeris\Models\SiteBackup;
 use MM\Aeris\Services\OrganizationAccess;
 use MM\Aeris\Services\SiteBackups;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 
 class BackupController extends Controller
@@ -117,6 +118,6 @@ class BackupController extends Controller
             return back()->withErrors(['backup' => $exception->getMessage()]);
         }
 
-        return redirect($returnUrl)->with('status', 'Backup deleted.');
+        return redirect($returnUrl)->with('status', Copy::text('messages.backup-controller.backup-deleted-37ee581'));
     }
 }

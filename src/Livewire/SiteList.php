@@ -78,7 +78,7 @@ class SiteList extends Component
         }
 
         return view('aeris::livewire.site-list', [
-            'sites' => Site::whereNull('organization_id')->with('environments', 'developmentEnvironment.workerConnection')->orderBy('title')->get(),
+            'sites' => Site::whereNull('organization_id')->with('environments', 'rootEnvironment.workerConnection')->orderBy('title')->get(),
             'hasWorkers' => WorkerConnection::query()->exists(),
             'remoteWorkerErrors' => $remoteWorkerErrors,
         ]);

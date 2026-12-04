@@ -6,6 +6,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use MM\Aeris\Models\SiteBackup;
 use MM\Aeris\Services\SiteBackups;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 use Throwable;
 
@@ -43,7 +44,7 @@ class RunSiteBackup implements ShouldQueue
             $backup = $backups->reconcile($backup);
         } catch (Throwable $exception) {
             $backup->update(['error' => $exception instanceof RuntimeException ? $exception->getMessage()
-                : 'The backup could not continue. We will retry automatically. Contact a portal administrator if it keeps failing.']);
+                : Copy::text('messages.run-site-backup.the-backup-could-not-continue-we-will-1eebf12')]);
             throw $exception;
         }
         if (in_array($backup->state, ['queued', 'running', 'transferring'], true)) {
@@ -61,6 +62,6 @@ class RunSiteBackup implements ShouldQueue
     public function failed(?Throwable $exception): void
     {
         SiteBackup::whereKey($this->backupId)->whereIn('state', ['queued', 'running', 'transferring'])
-            ->update(['state' => 'unknown', 'error' => 'Backup monitoring could not confirm the worker outcome. Inspect the worker before retrying.']);
+            ->update(['state' => 'unknown', 'error' => Copy::text('messages.run-site-backup.backup-monitoring-could-not-confirm-the-worker-d7b4ae5')]);
     }
 }

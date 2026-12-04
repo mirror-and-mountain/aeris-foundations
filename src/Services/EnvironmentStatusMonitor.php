@@ -11,6 +11,7 @@ use Illuminate\Support\Str;
 use LogicException;
 use MM\Aeris\Jobs\CheckEnvironmentStatus;
 use MM\Aeris\Models\SiteEnvironment;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 
 class EnvironmentStatusMonitor
@@ -41,7 +42,7 @@ class EnvironmentStatusMonitor
         $connection = config('aeris.worker_status_queue_connection', 'database');
         if (! in_array(config('queue.connections.'.$connection.'.driver'), ['database', 'redis'], true)
             || (int) config('queue.connections.'.$connection.'.retry_after', 0) <= 20) {
-            throw new LogicException('Environment monitoring requires a durable database/Redis queue with retry_after greater than 20 seconds.');
+            throw new LogicException(Copy::text('messages.environment-status-monitor.environment-monitoring-requires-a-durable-database-redis-cde8e19'));
         }
         $lock = Cache::lock('aeris.environment-status-dispatch', 55);
         if (! $lock->get()) {

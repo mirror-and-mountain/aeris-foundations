@@ -10,6 +10,7 @@ use Illuminate\Support\Str;
 use LogicException;
 use MM\Aeris\Jobs\CheckWorkerStatus;
 use MM\Aeris\Models\WorkerConnection;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 
 class WorkerStatusMonitor
@@ -27,7 +28,7 @@ class WorkerStatusMonitor
         $connection = config('aeris.worker_status_queue_connection', 'database');
         if (! in_array(config('queue.connections.'.$connection.'.driver'), ['database', 'redis'], true)
             || (int) config('queue.connections.'.$connection.'.retry_after', 0) <= 20) {
-            throw new LogicException('Worker monitoring requires a durable database/Redis queue with retry_after greater than 20 seconds.');
+            throw new LogicException(Copy::text('messages.worker-status-monitor.worker-monitoring-requires-a-durable-database-redis-194cb29'));
         }
         $lock = Cache::lock('aeris.worker-status-dispatch', 55);
         if (! $lock->get()) {

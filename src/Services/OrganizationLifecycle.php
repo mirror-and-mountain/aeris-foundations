@@ -7,12 +7,13 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
-use MM\Aeris\Models\SiteBackup;
 use MM\Aeris\Enums\OrganizationRole;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Models\Organization;
 use MM\Aeris\Models\PortalOrganizationAssignment;
+use MM\Aeris\Models\SiteBackup;
 use MM\Aeris\Models\User;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 
 class OrganizationLifecycle
@@ -52,7 +53,7 @@ class OrganizationLifecycle
         try {
             return DB::transaction(function () use ($user, $data): Organization {
                 $user = Models::user()::query()->lockForUpdate()->findOrFail($user->id);
-                abort_unless($user->email_verified_at !== null, 403, 'A verified email address is required.');
+                abort_unless($user->email_verified_at !== null, 403, Copy::text('messages.guards.a-verified-email-address-is-required-da70383'));
                 $organization = new (Models::organization());
                 $organization->forceFill($data)->saveOrFail();
                 $organization->users()->attach($user, ['role' => OrganizationRole::Owner->value]);
@@ -61,7 +62,7 @@ class OrganizationLifecycle
             });
         } catch (UniqueConstraintViolationException $exception) {
             report($exception);
-            throw ValidationException::withMessages(['slug' => 'This organization slug is already in use.']);
+            throw ValidationException::withMessages(['slug' => Copy::text('messages.organization-lifecycle.this-organization-slug-is-already-in-use-e000182')]);
         }
     }
 
@@ -82,7 +83,7 @@ class OrganizationLifecycle
             });
         } catch (UniqueConstraintViolationException $exception) {
             report($exception);
-            throw ValidationException::withMessages(['slug' => 'This organization slug is already in use.']);
+            throw ValidationException::withMessages(['slug' => Copy::text('messages.organization-lifecycle.this-organization-slug-is-already-in-use-e000182')]);
         }
     }
 
@@ -101,16 +102,16 @@ class OrganizationLifecycle
             DB::transaction(function () use ($id, $actor, $confirmation): void {
                 $organization = $this->lockOwner($id, $actor);
                 if ($confirmation !== $organization->slug) {
-                    throw ValidationException::withMessages(['confirmation' => 'Enter the current organization slug to confirm deletion.']);
+                    throw ValidationException::withMessages(['confirmation' => Copy::text('messages.organization-lifecycle.enter-the-current-organization-slug-to-confirm-cbf594d')]);
                 }
                 if ($organization->sites()->exists() || $organization->domains()->exists() || $organization->workerAssignments()->exists()) {
-                    throw ValidationException::withMessages(['organization' => 'Remove or transfer all site, domain and worker assignment records before deleting this organization.']);
+                    throw ValidationException::withMessages(['organization' => Copy::text('messages.organization-lifecycle.remove-or-transfer-all-site-domain-and-a0bb201')]);
                 }
                 if (SiteBackup::where('organization_id', $organization->id)->exists()) {
-                    throw ValidationException::withMessages(['organization' => 'Delete retained site backups before deleting this organization.']);
+                    throw ValidationException::withMessages(['organization' => Copy::text('messages.organization-lifecycle.delete-retained-site-backups-before-deleting-this-b3993d2')]);
                 }
                 if ($organization->onboardingRequests()->where('state', 'pending')->exists()) {
-                    throw ValidationException::withMessages(['organization' => 'Review the unresolved onboarding delivery before deleting this organization.']);
+                    throw ValidationException::withMessages(['organization' => Copy::text('messages.organization-lifecycle.review-the-unresolved-onboarding-delivery-before-deleting-5b52edf')]);
                 }
                 $memberIds = $organization->users()->orderBy('users.id')->pluck('users.id');
                 $members = Models::user()::query()->whereIn('id', $memberIds)->orderBy('id')->lockForUpdate()->get();

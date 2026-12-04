@@ -6,6 +6,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 use MM\Aeris\Services\CreateUserAccount;
+use MM\Aeris\Support\Copy;
 
 class UserRegistrationController extends Controller
 {
@@ -33,6 +34,6 @@ class UserRegistrationController extends Controller
         abort_unless(config('aeris.user_organization_creation_enabled'), 404);
         $creator->create($request);
 
-        return redirect()->route('user.login')->with('status', 'Account created. Sign in and verify your email before creating an organization.');
+        return redirect()->route('user.login')->with('status', Copy::text('messages.user-registration-controller.account-created-sign-in-and-verify-your-b2cc71a'));
     }
 }

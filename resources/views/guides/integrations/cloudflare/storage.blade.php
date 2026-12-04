@@ -1,0 +1,12 @@
+<p>@copy('integrations.cloudflare.guides.storage.p-choose-where-new-backups-are-stored-for')</p>
+<ol>
+    <li>@copy('integrations.cloudflare.guides.storage.li-enable-r2-in-the-connected-cloudflare-account')</li>
+    <li>@copy('integrations.cloudflare.guides.storage.li-enter-a-private-bucket-name-testing-uses')</li>
+    <li>@copy('integrations.cloudflare.guides.storage.li-for-a-new-bucket-test-with-its')</li>
+    <li>@copy('integrations.cloudflare.guides.storage.li-paste-the-separate-s3-compatible-access-key')</li>
+    <li>@copy('integrations.cloudflare.guides.storage.li-test-and-save-configuration-this-checks-a')</li>
+    <li>@copy('integrations.cloudflare.guides.storage.li-enable-r2-select-it-for-new-backups')</li>
+</ol>
+<p>@copy('integrations.cloudflare.guides.storage.p-access-key-format')</p>
+<p>@copy('integrations.cloudflare.guides.storage.p-aeris-storage-driver-uses-the-laravel-disk')</p>
+<p>@copy('integrations.cloudflare.guides.storage.p-changing-buckets-only-affects-new-backups-keep')</p>

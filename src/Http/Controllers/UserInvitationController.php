@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rules\Password;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Models\OrganizationInvitation;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -66,7 +67,7 @@ class UserInvitationController extends Controller
                 abort_unless($matches->count() === 1 && $matches->first()->is($signedIn) && $matches->first()->email_verified_at !== null, 403);
                 $user = $matches->first();
             } else {
-                abort_if($matches->isNotEmpty(), 403, 'Sign in to the existing verified user account before accepting this invitation.');
+                abort_if($matches->isNotEmpty(), 403, Copy::text('messages.guards.sign-in-to-the-existing-verified-user-a553f7b'));
                 $user = new (Models::user())($validator->validated() + ['email' => $invitation->email]);
                 $user->email_verified_at = now();
                 app(FormFields::class)->save($user, $extensions);
@@ -79,6 +80,6 @@ class UserInvitationController extends Controller
         });
 
         return redirect()->route($signedIn ? 'user.home' : 'user.login')
-            ->with('status', $signedIn ? 'Invitation accepted.' : 'Account created. Sign in to continue.');
+            ->with('status', $signedIn ? Copy::text('messages.user-invitation-controller.invitation-accepted-0087286') : Copy::text('messages.user-invitation-controller.account-created-sign-in-to-continue-e12d422'));
     }
 }

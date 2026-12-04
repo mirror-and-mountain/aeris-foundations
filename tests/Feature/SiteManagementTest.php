@@ -337,7 +337,7 @@ class SiteManagementTest extends TestCase
         $this->get($url)->assertOk()->assertDontSee('href="http://localhost:8082', false);
         config(['aeris.allow_local_site_links' => true]);
         $this->get($url)->assertOk()->assertSee('href="http://localhost:8082"', false)
-            ->assertSee('href="http://localhost:8082/wp-admin/"', false)->assertSee('browser on the worker host');
+            ->assertSee('href="http://localhost:8082/wp-admin/"', false)->assertSee('only on the computer running the site');
         foreach ([
             ['status' => 'stopped'],
             ['worker_claim_confirmed' => false],
@@ -359,7 +359,7 @@ class SiteManagementTest extends TestCase
         $private = $organization->sites()->create(['title' => 'Private site', 'slug' => 'private']);
 
         $this->get("/management/sites/{$local->id}")->assertOk()
-            ->assertSee('Unconfirmed site')->assertSee('creation outcome is unconfirmed');
+            ->assertSee('Unconfirmed site')->assertSee('Site creation has not been confirmed');
         $this->get("/management/sites/{$private->id}")->assertNotFound();
     }
 
@@ -382,7 +382,7 @@ class SiteManagementTest extends TestCase
             ->assertDontSee('aria-label="Open site: Example"', false)
             ->assertDontSee('name="action"', false);
         $this->get("https://portal.example.test/management/sites/{$site->id}")->assertOk()
-            ->assertSee('external ingress is not configured')
+            ->assertSee('public routing is not configured')
             ->assertDontSee('href="http://localhost:8082', false)
             ->assertDontSee('aria-label="WordPress admin: Example"', false)
             ->assertSee('Stop containers');
@@ -490,7 +490,7 @@ class SiteManagementTest extends TestCase
         $this->assertDatabaseHas('site_environments', ['worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true]);
         $this->get('/management')->assertOk()->assertSee('Remote')->assertDontSee('Open site');
         $site = Site::where('slug', 'example')->firstOrFail();
-        $this->get("/management/sites/{$site->id}")->assertOk()->assertSee('external ingress is not configured')->assertDontSee('>Open site</a>', false);
+        $this->get("/management/sites/{$site->id}")->assertOk()->assertSee('public routing is not configured')->assertDontSee('>Open site</a>', false);
         $this->assertDatabaseHas('site_environments', ['worker_connection_id' => $worker->id, 'status' => 'ready']);
         Http::assertSent(fn ($request) => $request->method() === 'POST' && $request->url() === 'https://remote.example/v1/sites'
             && $request->hasHeader('Authorization', 'Bearer '.str_repeat('b', 32)));
@@ -509,7 +509,7 @@ class SiteManagementTest extends TestCase
             'remote.example/v1/sites' => Http::response([$this->workerSite('ready')]),
             '127.0.0.1:8081/v1/sites' => Http::response([]),
         ]);
-        $this->get('/management')->assertOk()->assertSee('creation outcome is unconfirmed')->assertDontSee('Permanently delete site');
+        $this->get('/management')->assertOk()->assertSee('Site creation has not been confirmed')->assertDontSee('Permanently delete site');
         $this->assertDatabaseHas('site_environments', ['worker_connection_id' => $worker->id, 'worker_claim_confirmed' => false, 'status' => 'failed']);
         Http::fake();
         $this->post("/management/sites/{$site->id}/lifecycle", ['action' => 'stop'])->assertNotFound();

@@ -127,12 +127,34 @@ class WorkerMonitoringTest extends TestCase
         $this->assertSame('ready', $environment->fresh()->status);
         $this->assertStringContainsString('Could not check', $environment->fresh()->status_check_error);
         $this->get("/management/sites/{$environment->site_id}")->assertSee('The status shown is the last recorded state')
-            ->assertDontSee('private credentials');
+            ->assertDontSee('private credentials')->assertSee('class="status status-unknown"', false)->assertDontSee('class="status status-ready"', false);
+        $this->assertSame('unknown', $environment->fresh()->statusLabel());
+        $this->assertNull($environment->fresh()->browserUrl());
         $offline = false;
         $this->travel(61)->seconds();
         app(EnvironmentStatusMonitor::class)->dispatchDue();
         $this->processCheck();
         $this->assertNull($environment->fresh()->status_check_error);
+    }
+
+    public function test_stale_running_status_is_not_shown_as_confirmed_and_recovers_to_observed_stopped(): void
+    {
+        $environment = $this->environment($this->worker());
+        $environment->update(['status' => 'ready', 'status_checked_at' => now()]);
+        $this->assertSame('running', $environment->fresh()->statusLabel());
+        $this->travel(301)->seconds();
+        $page = $this->get("/management/sites/{$environment->site_id}")->assertOk();
+        $page->assertSee('class="status status-unknown"', false)->assertDontSee('class="status status-ready"', false);
+        $this->assertNull($environment->fresh()->browserUrl());
+        Http::fake(['worker.example.test:8443/v1/sites/example' => Http::response([
+            'slug' => 'example', 'title' => 'Example', 'port' => 18082,
+            'url' => 'http://localhost:18082', 'status' => 'stopped', 'error' => null,
+        ])]);
+        app(EnvironmentStatusMonitor::class)->dispatchDue();
+        $this->processCheck();
+        $this->assertSame('stopped', $environment->fresh()->status);
+        $this->get("/management/sites/{$environment->site_id}")->assertOk()
+            ->assertSee('class="status status-stopped"', false)->assertDontSee('class="status status-ready"', false)->assertSee('Start containers');
     }
 
     public function test_environment_observations_cannot_overwrite_concurrent_actions_or_changed_credentials(): void

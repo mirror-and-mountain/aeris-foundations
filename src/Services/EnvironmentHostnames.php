@@ -3,6 +3,7 @@
 namespace MM\Aeris\Services;
 
 use InvalidArgumentException;
+use MM\Aeris\Support\Copy;
 
 class EnvironmentHostnames
 {
@@ -32,17 +33,17 @@ class EnvironmentHostnames
     public function forSite(string $siteSlug, string $environment, string $baseDomain): string
     {
         if (! $this->validBaseDomain($baseDomain) || ! $this->validLabels($siteSlug) || str_contains($siteSlug, '.')) {
-            throw new InvalidArgumentException('A valid base domain and DNS-compatible site slug are required.');
+            throw new InvalidArgumentException(Copy::text('messages.environment-hostnames.a-valid-base-domain-and-dns-compatible-5768ab6'));
         }
-        $prefix = match ($environment) {
-            'development' => 'dev-',
-            'staging' => 'stage-',
+        $suffix = match ($environment) {
+            'development' => '-dev',
+            'staging' => '-stage',
             'production' => '',
-            default => throw new InvalidArgumentException('Unsupported environment name.'),
+            default => throw new InvalidArgumentException(Copy::text('messages.environment-hostnames.unsupported-environment-name-26e4424')),
         };
-        $hostname = $prefix.$siteSlug.'.'.$baseDomain;
-        if (strlen($prefix.$siteSlug) > 63 || strlen($hostname) > 253) {
-            throw new InvalidArgumentException('The generated hostname is too long.');
+        $hostname = $siteSlug.$suffix.'.'.$baseDomain;
+        if (strlen($siteSlug.$suffix) > 63 || strlen($hostname) > 253) {
+            throw new InvalidArgumentException(Copy::text('messages.environment-hostnames.the-generated-hostname-is-too-long-7303d1b'));
         }
 
         return $hostname;

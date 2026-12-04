@@ -1,19 +1,16 @@
 @extends('aeris::sites.layout')
 
-@section('title', 'User two-factor challenge')
+@section('title', \MM\Aeris\Support\Copy::text('auth.user-challenge.user-two-factor-challenge'))
 
 @section('content')
-    <h1>Two-factor authentication</h1>
-    <p class="muted">Enter a code from your authenticator or use a recovery code.</p>
-    @if ($errors->any())
-        <div class="notice error" role="alert"><ul>@foreach ($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div>
-    @endif
+    <h1>@copy('auth.user-challenge.two-factor-authentication')</h1>
+    <p class="muted">@copy('auth.user-challenge.enter-a-code-from-your-authenticator-or')</p>
     <form class="card" method="post" action="{{ route('user.two-factor.submit') }}">
         @csrf
-        <label for="code">Authenticator code</label>
+        <label for="code">@copy('auth.user-challenge.authenticator-code')</label>
         <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code">
-        <label for="recovery_code">Or recovery code</label>
+        <label for="recovery_code">@copy('auth.user-challenge.or-recovery-code')</label>
         <input id="recovery_code" name="recovery_code" autocomplete="off">
-        <button class="button" type="submit">Continue</button>
+        <button class="button" type="submit">@copy('auth.user-challenge.continue')</button>
     </form>
 @endsection

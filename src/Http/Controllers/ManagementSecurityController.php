@@ -14,6 +14,7 @@ use Laravel\Fortify\Actions\EnableTwoFactorAuthentication;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Rules\ValidUserPassword;
 use MM\Aeris\Services\UpdateAccountDetails;
+use MM\Aeris\Support\Copy;
 
 class ManagementSecurityController extends Controller
 {
@@ -33,7 +34,7 @@ class ManagementSecurityController extends Controller
         $extensions = app(FormFields::class)->validate('portal_user', 'update', $request);
         $updater->update($request->user('management'), $data, $extensions);
 
-        return redirect()->route('management.security')->with('status', 'Account updated.');
+        return redirect()->route('management.security')->with('status', Copy::text('messages.management-security-controller.account-updated-b24f7a0'));
     }
 
     /**
@@ -50,13 +51,13 @@ class ManagementSecurityController extends Controller
         ]);
         $user = $request->user('management');
         if (! Hash::check($data['current_password'], $user->password)) {
-            throw ValidationException::withMessages(['current_password' => 'The current password was incorrect.']);
+            throw ValidationException::withMessages(['current_password' => Copy::text('messages.management-security-controller.the-current-password-was-incorrect-f101110')]);
         }
         $user->forceFill(['password' => $data['password']])->saveOrFail();
         $request->session()->regenerate();
         $request->session()->forget('auth.password_confirmed_at');
 
-        return redirect()->route('management.security')->with('status', 'Password changed. Confirm your new password to continue.');
+        return redirect()->route('management.security')->with('status', Copy::text('messages.management-security-controller.password-changed-confirm-your-new-password-to-1a63206'));
     }
 
     /**
@@ -83,8 +84,8 @@ class ManagementSecurityController extends Controller
         $enable($user);
 
         return redirect()->route('management.security')->with('status', $user->hasEnabledTwoFactorAuthentication()
-            ? 'Two-factor authentication is already enabled.'
-            : 'Scan the code and confirm setup to enable two-factor authentication.');
+            ? Copy::text('messages.management-security-controller.two-factor-authentication-is-already-enabled-489249f')
+            : Copy::text('messages.management-security-controller.scan-the-code-and-confirm-setup-to-4936296'));
     }
 
     /**
@@ -101,7 +102,7 @@ class ManagementSecurityController extends Controller
         $confirm($user, $data['code']);
         $request->session()->put('management_mfa_proof', $user->mfaSessionProof());
 
-        return redirect()->route('management.security')->with('status', 'Two-factor authentication enabled.');
+        return redirect()->route('management.security')->with('status', Copy::text('messages.management-security-controller.two-factor-authentication-enabled-b37250d'));
     }
 
     /**
@@ -113,10 +114,10 @@ class ManagementSecurityController extends Controller
      */
     public function disable(Request $request, DisableTwoFactorAuthentication $disable): RedirectResponse
     {
-        abort_if(config('aeris.management_require_mfa'), 403, 'Two-factor authentication is required for management accounts.');
+        abort_if(config('aeris.management_require_mfa'), 403, Copy::text('messages.guards.two-factor-authentication-is-required-for-management-fd00c13'));
         $disable($request->user('management'));
         $request->session()->forget('management_mfa_proof');
 
-        return redirect()->route('management.security')->with('status', 'Two-factor authentication disabled.');
+        return redirect()->route('management.security')->with('status', Copy::text('messages.management-security-controller.two-factor-authentication-disabled-73f6aab'));
     }
 }

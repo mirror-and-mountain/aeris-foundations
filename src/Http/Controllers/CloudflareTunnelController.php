@@ -9,6 +9,7 @@ use MM\Aeris\Services\CloudflareApi;
 use MM\Aeris\Services\CloudflareOperationException;
 use MM\Aeris\Services\CloudflareStatus;
 use MM\Aeris\Services\CloudflareTunnelManager;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 
 class CloudflareTunnelController extends Controller
@@ -26,7 +27,7 @@ class CloudflareTunnelController extends Controller
         try {
             $result = $cloudflare->tunnel($record->remote_id, $record->account_id);
             if ($result['name'] !== $record->name) {
-                throw new RuntimeException('Cloudflare returned a different tunnel. Inspect the resource before proceeding.');
+                throw new RuntimeException(Copy::text('messages.cloudflare-tunnel-controller.cloudflare-returned-a-different-tunnel-inspect-the-18cb6c4'));
             }
         } catch (RuntimeException $exception) {
             report($exception);
@@ -34,7 +35,7 @@ class CloudflareTunnelController extends Controller
             return back()->withErrors(['worker' => $exception->getMessage()]);
         }
 
-        return back()->with('status', "Cloudflare check for {$record->name}: tunnel {$result['status']}. This does not verify DNS or site routing.");
+        return back()->with('status', Copy::text('messages.runtime.tunnel-check', ['name' => $record->name, 'status' => $result['status']]));
     }
 
     /**
@@ -53,7 +54,7 @@ class CloudflareTunnelController extends Controller
             return back()->withErrors(['worker' => $exception->getMessage().' If a reservation was created, it has been retained.']);
         }
 
-        return back()->with('status', 'Cloudflare tunnel recorded. No connector, DNS or routing was configured.');
+        return back()->with('status', Copy::text('messages.cloudflare-tunnel-controller.cloudflare-tunnel-recorded-no-connector-dns-or-3edbc62'));
     }
 
     /**
@@ -74,7 +75,7 @@ class CloudflareTunnelController extends Controller
             return back()->withErrors(['worker' => $exception->getMessage().' If the operation started, the reservation has been retained.']);
         }
 
-        return back()->with('status', 'Cloudflare tunnel deleted. DNS was not changed.');
+        return back()->with('status', Copy::text('messages.cloudflare-tunnel-controller.cloudflare-tunnel-deleted-dns-was-not-changed-6b75a9b'));
     }
 
     /**
@@ -90,6 +91,6 @@ class CloudflareTunnelController extends Controller
         $data = $request->validate(['confirmation' => ['required', 'string'], 'inspected' => ['accepted']]);
         $manager->release($worker, $data['confirmation']);
 
-        return back()->with('status', 'Tunnel reservation released. Cloudflare and DNS were not changed.');
+        return back()->with('status', Copy::text('messages.cloudflare-tunnel-controller.tunnel-reservation-released-cloudflare-and-dns-were-69cdda4'));
     }
 }

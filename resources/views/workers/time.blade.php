@@ -1,5 +1,5 @@
 @if ($at)
     <time datetime="{{ $at->toIso8601String() }}" title="{{ $at->format('j M Y, H:i:s T') }}">{{ $at->diffForHumans() }}</time>
 @else
-    Never
+    @copy('workers.time.text-never')
 @endif

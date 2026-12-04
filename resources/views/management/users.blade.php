@@ -1,66 +1,65 @@
 @extends('aeris::sites.layout')
 
-@section('title', 'Users')
+@section('title', \MM\Aeris\Support\Copy::text('management.users.users'))
 
 @section('content')
-    <h1>Users</h1>
-    <p>Manage memberships and invitations within each organization.</p>
+    <h1>@copy('management.users.users') @include('aeris::guides.trigger', ['guide' => 'management.users.users', 'title' => \MM\Aeris\Support\Copy::text('management.users.users')])</h1>
+
     @if (auth('management')->user()->role === \MM\Aeris\Enums\PortalRole::SuperAdmin)
-        <p>To add an existing user, open an <a href="{{ route('organizations.index') }}">organization</a>.</p>
+        <p>@copy('management.users.to-add-an-existing-user-open-an') <a href="{{ route('organizations.index') }}">@copy('management.users.organization')</a>.</p>
     @endif
-    @if ($errors->any()) <div class="notice error" role="alert"><ul>@foreach ($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div> @endif
     @if (auth('management')->user()->role === \MM\Aeris\Enums\PortalRole::SuperAdmin)
-    <p><a class="button" href="{{ route('management.users.create') }}">Create a user</a></p>
+    <p><a class="button" href="{{ route('management.users.create') }}">@copy('management.users.create-a-user')</a></p>
     @endif
     <form method="get" class="card directory-filters">
         <div>
-        <label for="user-search">Search users by name or email</label>
+        <label for="user-search">@copy('management.users.search-users-by-name-or-email')</label>
         <input id="user-search" type="search" name="q" maxlength="100" value="{{ request('q') }}">
         </div><div>
-        <label for="user-organization">Filter by organization</label>
+        <label for="user-organization">@copy('management.users.filter-by-organization')</label>
         <select id="user-organization" name="organization">
-            <option value="">All organizations</option>
+            <option value="">@copy('management.users.all-organizations')</option>
             @foreach ($organizations as $organization)
                 <option value="{{ $organization->id }}" @selected((string) request('organization') === (string) $organization->id)>{{ $organization->name }}</option>
             @endforeach
         </select>
         </div>
-        <button class="button" type="submit">Filter users</button>
+        <button class="button" type="submit">@copy('management.users.filter-users')</button>
     </form>
     <div class="card table-scroll">
     <table>
-        <thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Organizations</th></tr></thead>
+        <thead><tr><th scope="col">@copy('management.users.name')</th><th scope="col">@copy('management.users.email')</th><th scope="col">@copy('management.users.organizations')</th></tr></thead>
         <tbody>
     @forelse ($users as $user)
         <tr>
             <td>{{ $user->name }}</td><td>{{ $user->email }}</td><td>
             @forelse ($user->organizations as $organization)
-                <p><a href="{{ route('organizations.show', $organization) }}">{{ $organization->name }}</a> — {{ ucfirst($organization->pivot->role->value) }}</p>
+                <p><a href="{{ route('organizations.show', $organization) }}">{{ $organization->name }}</a> — {{ \MM\Aeris\Support\Copy::text('management.users.roles.'.$organization->pivot->role->value) }}</p>
             @empty
-                <p>This account has no organization.</p>
+                <p>@copy('management.users.this-account-has-no-organization')</p>
                 @if (auth('management')->user()->role === \MM\Aeris\Enums\PortalRole::SuperAdmin)
                 <form method="post" action="{{ route('management.users.destroy', $user->id) }}">
                     @csrf @method('DELETE')
-                    <p>Permanently delete this account and its linked identities. This cannot be undone.</p>
-                    <label for="delete-user-{{ $user->id }}">Type {{ $user->email }} to confirm</label>
+                    <p>@copy('management.users.permanently-delete-this-account-and-its-linked')</p>
+                    <label for="delete-user-{{ $user->id }}">@copy('management.users.type') {{ $user->email }} @copy('management.users.to-confirm')</label>
                     <input id="delete-user-{{ $user->id }}" name="confirmation" required>
-                    <button class="button button-danger" type="submit">Delete unattached account</button>
+                    <button class="button button-danger" type="submit">@copy('management.users.delete-unattached-account')</button>
                 </form>
                 @endif
             @endforelse
             </td>
         </tr>
     @empty
-        <tr><td colspan="3">No users found.</td></tr>
+        <tr><td colspan="3">@copy('management.users.no-users-found')</td></tr>
     @endforelse
         </tbody>
     </table>
     </div>
     @if ($users->hasPages())
-        <nav aria-label="User pages">
-            @if ($users->previousPageUrl()) <a href="{{ $users->previousPageUrl() }}">Previous</a> @endif
-            <span>Page {{ $users->currentPage() }} of {{ $users->lastPage() }}</span>
-            @if ($users->nextPageUrl()) <a href="{{ $users->nextPageUrl() }}">Next</a> @endif
+        <nav aria-label="@copy('management.users.user-pages')">
+            @if ($users->previousPageUrl()) <a href="{{ $users->previousPageUrl() }}">@copy('management.users.previous')</a> @endif
+            <span>@copy('management.users.page') {{ $users->currentPage() }} @copy('management.users.of') {{ $users->lastPage() }}</span>
+            @if ($users->nextPageUrl()) <a href="{{ $users->nextPageUrl() }}">@copy('management.users.next')</a> @endif
         </nav>
     @endif
 @endsection

@@ -7,12 +7,13 @@ use Illuminate\Validation\ValidationException;
 use MM\Aeris\Models\Site;
 use MM\Aeris\Models\SiteEnvironment;
 use MM\Aeris\Models\SiteRecovery;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 
 class LocalSiteRegistry
 {
     /**
-     * Synchronize a local worker site and its development environment.
+     * Synchronize a local worker site and its original environment.
      *
      * @param  array{slug: string, title: string, port: int, url: string, status: string, error: ?string}  $data
      * @param  int|null  $workerId
@@ -25,7 +26,7 @@ class LocalSiteRegistry
             ->contains(fn ($recovery) => collect($recovery->environments)->contains(fn ($entry) => $entry['worker_id'] === $workerId && $entry['slug'] === $data['slug']));
         if ($retained) {
             if ($data['status'] !== 'stopped') {
-                throw new RuntimeException('A retained migration source is no longer stopped. Inspect it before refreshing the site inventory.');
+                throw new RuntimeException(Copy::text('messages.local-site-registry.a-retained-migration-source-is-no-longer-5e27721'));
             }
 
             return;
@@ -33,14 +34,14 @@ class LocalSiteRegistry
         DB::transaction(function () use ($data, $workerId, $reservationId): void {
             if (isset($data['source_site_slug'])) {
                 $environment = SiteEnvironment::where('worker_site_slug', $data['slug'])
-                    ->where('worker_connection_id', $workerId)->where('name', '!=', 'development')
+                    ->where('worker_connection_id', $workerId)
                     ->whereHas('site', fn ($query) => $query->whereNull('organization_id'))->lockForUpdate()->first();
                 if ($environment === null || ! $environment->worker_claim_confirmed
                     || $environment->site->slug !== ($data['theme_slug'] ?? null)
                     || $environment->name !== ($data['environment'] ?? null)
-                    || $environment->site->developmentEnvironment?->worker_site_slug !== $data['source_site_slug']
+                    || $environment->site->rootEnvironment?->worker_site_slug !== $data['source_site_slug']
                     || $environment->port !== $data['port']) {
-                    throw new RuntimeException('A managed child is unconfirmed or not registered to its logical site; its records were preserved.');
+                    throw new RuntimeException(Copy::text('messages.local-site-registry.a-managed-child-is-unconfirmed-or-not-1161cb7'));
                 }
                 if (! $environment->worker_action_pending && ! $environment->worker_deletion_pending) {
                     $environment->update(['title' => $data['title'], 'status' => $data['status'], 'error' => $data['error']]);
@@ -50,17 +51,17 @@ class LocalSiteRegistry
             }
             $site = Site::query()->where('slug', $data['slug'])->lockForUpdate()->first() ?? new Site(['slug' => $data['slug']]);
             if ($site->exists && $site->organization_id !== null) {
-                throw new RuntimeException('A worker site conflicts with an organization-owned site.');
+                throw new RuntimeException(Copy::text('messages.local-site-registry.a-worker-site-conflicts-with-an-organization-963699f'));
             }
-            $environment = $site->exists ? $site->developmentEnvironment : null;
+            $environment = $site->exists ? $site->rootEnvironment : null;
             if (($environment && $environment->worker_connection_id !== $workerId) || ($workerId !== null && ! $environment)) {
-                throw new RuntimeException('A worker site conflicts with a site assigned to another worker.');
+                throw new RuntimeException(Copy::text('messages.local-site-registry.a-worker-site-conflicts-with-a-site-3f2c8a0'));
             }
             if ($reservationId !== null && (! $environment || $site->id !== $reservationId || $environment->worker_claim_confirmed)) {
-                throw new RuntimeException('The original worker reservation no longer exists or has already been confirmed.');
+                throw new RuntimeException(Copy::text('messages.local-site-registry.the-original-worker-reservation-no-longer-exists-9a04ce7'));
             }
             if ($environment && ! $environment->worker_claim_confirmed && $reservationId === null) {
-                throw new RuntimeException('The worker site reservation is not confirmed.');
+                throw new RuntimeException(Copy::text('messages.local-site-registry.the-worker-site-reservation-is-not-confirmed-0c4c7b6'));
             }
             if ($environment && ($environment->worker_action_pending || $environment->worker_deletion_pending)) {
                 return;
@@ -68,7 +69,7 @@ class LocalSiteRegistry
             $site->title = $data['title'];
             $site->save();
             $site->environments()->updateOrCreate(
-                ['name' => 'development'],
+                ['name' => $data['environment'] ?? 'development'],
                 [
                     'worker_site_slug' => $data['slug'],
                     'title' => $data['title'],
@@ -83,9 +84,9 @@ class LocalSiteRegistry
             );
             if (str_starts_with($data['url'], 'https://')) {
                 try {
-                    app(SiteEnvironmentOperations::class)->reserveAddress($site->developmentEnvironment()->firstOrFail(), $data['url']);
+                    app(SiteEnvironmentOperations::class)->reserveAddress($site->rootEnvironment()->firstOrFail(), $data['url']);
                 } catch (ValidationException $exception) {
-                    throw new RuntimeException('The worker address conflicts with another environment reservation.', previous: $exception);
+                    throw new RuntimeException(Copy::text('messages.local-site-registry.the-worker-address-conflicts-with-another-environment-d1d890c'), previous: $exception);
                 }
             }
         });
@@ -100,7 +101,7 @@ class LocalSiteRegistry
      */
     public function markMissing(array $slugs, ?int $workerId = null): void
     {
-        SiteEnvironment::query()->where('name', 'development')
+        SiteEnvironment::query()->whereHas('site', fn ($query) => $query->whereColumn('sites.slug', 'site_environments.worker_site_slug'))
             ->whereNotNull('worker_site_slug')
             ->where('worker_connection_id', $workerId)
             ->where('worker_claim_confirmed', true)
@@ -109,7 +110,7 @@ class LocalSiteRegistry
             ->whereNotIn('worker_site_slug', $slugs)
             ->update([
                 'status' => 'missing',
-                'error' => 'The worker no longer reports this site. Its portal record has been preserved.',
+                'error' => Copy::text('messages.local-site-registry.the-worker-no-longer-reports-this-site-4fc1339'),
             ]);
     }
 }

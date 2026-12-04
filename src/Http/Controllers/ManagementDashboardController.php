@@ -20,7 +20,7 @@ class ManagementDashboardController extends Controller
         $settings = PortalSetting::current();
         $showSetup = $settings->setup_completed_at === null && ! WorkerConnection::query()->exists();
         if (! $settings->organizationsEnabled()) {
-            return view('aeris::sites.index', ['showSetup' => $showSetup]);
+            return view('aeris::sites.index', ['showSetup' => $showSetup, 'workerCount' => WorkerConnection::count()]);
         }
 
         return view('aeris::management.dashboard', [
@@ -29,6 +29,7 @@ class ManagementDashboardController extends Controller
             'userCount' => $settings->usersEnabled() ? Models::user()::count() : null,
             'unattachedUserCount' => $settings->usersEnabled() ? Models::user()::whereDoesntHave('organizations')->count() : null,
             'showSetup' => $showSetup,
+            'workerCount' => WorkerConnection::count(),
         ]);
     }
 }
