@@ -13,7 +13,7 @@ abstract class TestCase extends BaseTestCase
 {
     protected function fakeWorkerCapacity(): void
     {
-        Http::fake(['*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => array_replace($this->workerCapacity(), ['size_presets' => 'recommended'])])]);
+        Http::fake(['*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $this->workerCapacity()])]);
     }
 
     protected function workerCapacity(): array
@@ -23,8 +23,7 @@ abstract class TestCase extends BaseTestCase
             'budget' => ['cpu_millis' => 100000, 'memory_mb' => 100000],
             'reserved' => ['cpu_millis' => 0, 'memory_mb' => 0],
             'remaining' => ['cpu_millis' => 100000, 'memory_mb' => 100000],
-            'full_site_reservations' => false, 'hybrid_reservations' => true,
-            'site_limit' => 15, 'sites_reserved' => 0, 'sites_remaining' => 15, 'legacy_sites' => 0,
+            'environment_reservations' => true,
             'disk_quota_supported' => false, 'disk_budget_mb' => 0, 'disk_reserved_mb' => 0, 'disk_remaining_mb' => 0,
         ];
     }

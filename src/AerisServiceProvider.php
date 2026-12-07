@@ -23,6 +23,8 @@ use Livewire\Livewire;
 use MM\Aeris\Alerts\Services\AlertEvents;
 use MM\Aeris\Api\Middleware\AuthenticatePortalApi;
 use MM\Aeris\Auth\OperatorSessionGuard;
+use MM\Aeris\Demos\Services\DemoCleanup;
+use MM\Aeris\Demos\Services\DemoCredentials;
 use MM\Aeris\Organizations\Livewire\OrganizationManager;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Middleware\PortalAccess;
@@ -198,7 +200,7 @@ class AerisServiceProvider extends ServiceProvider
         }
         $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
             $schedule->command('aeris:workers-monitor')->everyMinute()->withoutOverlapping(1);
-            $schedule->command('aeris:environments-monitor')->everyMinute()->withoutOverlapping(1);
+            $schedule->command('aeris:environments-monitor')->everyFifteenSeconds()->withoutOverlapping(1);
             $schedule->command('aeris:webhooks-dispatch')->everyMinute()->withoutOverlapping(1);
             $schedule->command('aeris:alerts-dispatch')->everyMinute()->withoutOverlapping(1);
             $schedule->command('aeris:backups-schedule')->everyMinute()->withoutOverlapping(20);
@@ -206,6 +208,10 @@ class AerisServiceProvider extends ServiceProvider
             $schedule->command('aeris:sync-backup-cleanup')->everyFiveMinutes()->withoutOverlapping(20);
             $schedule->command('aeris:logs-prune')->daily()->withoutOverlapping(30);
             $schedule->command('aeris:worker-bundles-clean')->everyMinute()->withoutOverlapping();
+            $schedule->call(fn () => app(DemoCredentials::class)->purgeExpired())
+                ->name('aeris-demo-credentials-purge')->everyMinute()->withoutOverlapping(1);
+            $schedule->call(fn () => app(DemoCleanup::class)->dispatchDue())
+                ->name('aeris-demo-cleanup')->everyMinute()->withoutOverlapping(1);
             $schedule->call(function (): void {
                 SiteSshCredential::where(fn ($query) => $query->where('state', 'pending')->orWhereNotNull('error')->orWhere('rotate_after', '<=', now()))
                     ->chunkById(100, function ($credentials): void {

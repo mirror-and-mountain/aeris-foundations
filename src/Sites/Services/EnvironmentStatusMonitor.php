@@ -91,12 +91,13 @@ class EnvironmentStatusMonitor
     }
 
     /**
-     * Return the bounded shared monitoring interval.
+     * Return the bounded monitoring interval, with faster provisioning checks.
      *
+     * @param  bool  $provisioning  Whether provisioning was confirmed in the last check.
      * @return int Delay in seconds.
      */
-    public static function interval(): int
+    public static function interval(bool $provisioning = false): int
     {
-        return max(30, min(300, (int) config('aeris.worker_status_interval', 60)));
+        return $provisioning ? 15 : max(30, min(300, (int) config('aeris.worker_status_interval', 60)));
     }
 }

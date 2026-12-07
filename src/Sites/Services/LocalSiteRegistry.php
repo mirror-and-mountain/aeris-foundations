@@ -67,12 +67,6 @@ class LocalSiteRegistry
                 return;
             }
             $site->title = $data['title'];
-            if (isset($data['resource_plan'])) {
-                $site->resource_plan = $data['resource_plan'];
-            }
-            if (array_key_exists('reserve_all_environments', $data)) {
-                $site->reserve_all_environments = $data['reserve_all_environments'];
-            }
             $site->save();
             $site->environments()->updateOrCreate(
                 ['name' => $data['environment'] ?? 'development'],

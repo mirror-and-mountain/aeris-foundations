@@ -25,7 +25,7 @@ through `@apply` and the design tokens.
 | Sticky sidebar and navigation links | `layout/sidebar.css` |
 | `.button`, `.button-secondary`, `.button-danger`, `.button-ghost` | `components/button.css` |
 | `.card`, `.card-header`, `.card-footer`, `.stat-card`, `.card-grid`, `.definition-list` | `components/card.css` |
-| Inputs, selects, checkboxes, `.form-grid`, `.filter-bar`, `.field-error` | `components/form.css` |
+| Inputs, selects, checkboxes, `.form-section`, `.form-grid`, `.filter-bar`, `.field-error` | `components/form.css` |
 | `.table-scroll`, `.data-table` | `components/table.css` |
 | `.status` badges | `components/badge.css` |
 | `.notice` (`.success`, `.warning`, `.error`), `.page-notice` | `components/notice.css` |

@@ -16,6 +16,7 @@ use MM\Aeris\Sites\Jobs\RunSiteRecovery;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Models\SiteRecovery;
+use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Sites\Services\EnvironmentUptime;
 use MM\Aeris\Sites\Services\ResourceAllocations;
 use MM\Aeris\Sites\Services\ResourcePlans;
@@ -34,13 +35,14 @@ class SiteThemeSeeds
      * @param  Site  $site  Authorized source collection.
      * @param  string  $name  Unused destination environment type.
      * @param  int  $workerId  Organization-assigned destination worker.
-     * @param  array<string, mixed>  $allocation  Approved advertised allocation.
+     * @param  array<string, mixed>  $allocation  Approved portal allocation.
      * @param  string|null  $url  Approved destination address.
      * @param  bool  $automatic  Whether the address uses managed ingress.
      * @param  bool  $uptimeEnabled  Down-detection preference for the new environment.
+     * @param  mixed  $sizeId  Selected portal size identifier.
      * @return SiteRecovery Durable seed operation.
      */
-    public function reserve(Site $site, string $name, int $workerId, array $allocation, ?string $url, bool $automatic, bool $uptimeEnabled = false): SiteRecovery
+    public function reserve(Site $site, string $name, int $workerId, array $allocation, ?string $url, bool $automatic, bool $uptimeEnabled = false, mixed $sizeId = null): SiteRecovery
     {
         $queue = config('queue.default');
         if (! in_array(config('queue.connections.'.$queue.'.driver'), ['database', 'redis'], true)
@@ -50,7 +52,7 @@ class SiteThemeSeeds
         abort_unless(in_array($name, ResourcePlans::ENVIRONMENTS, true) && ResourceAllocations::valid($allocation, $name), 422);
         $site->load('environments', 'rootEnvironment', 'organization');
         $root = $site->rootEnvironment;
-        abort_unless($root && $site->organization_id !== null && ! $site->reserve_all_environments
+        abort_unless($root && $site->organization_id !== null
             && $root->worker_connection_id !== $workerId, 409);
         $localRoot = $site->environments->where('worker_connection_id', $workerId)->sortBy('id')->first();
         abort_unless($site->organization->workerAssignments()->where('worker_connection_id', $workerId)->exists()
@@ -64,11 +66,12 @@ class SiteThemeSeeds
         if ($localRoot !== null) {
             $operations->assertWorkerGroupRoot($site, $localRoot, $destination);
         }
-        ResourcePlans::checkSlot($destination, $site, $allocation, $name, requireSize: true, newSite: $localRoot === null);
+        ResourcePlans::checkEnvironment($destination, $allocation, $name, requireSize: true);
+        $size = EnvironmentSizes::assertAvailable($allocation, $name, $sizeId);
 
         try {
-            return Cache::lock('site-automation:'.$site->id, 240)->block(5, function () use ($site, $root, $localRoot, $name, $workerId, $allocation, $url, $automatic, $operations, $uptimeEnabled): SiteRecovery {
-                return DB::transaction(function () use ($site, $root, $localRoot, $name, $workerId, $allocation, $url, $automatic, $operations, $uptimeEnabled): SiteRecovery {
+            return Cache::lock('site-automation:'.$site->id, 240)->block(5, function () use ($site, $root, $localRoot, $name, $workerId, $allocation, $url, $automatic, $operations, $uptimeEnabled, $size): SiteRecovery {
+                return DB::transaction(function () use ($site, $root, $localRoot, $name, $workerId, $allocation, $url, $automatic, $operations, $uptimeEnabled, $size): SiteRecovery {
                     $current = Site::lockForUpdate()->findOrFail($site->id);
                     $operations->assertSyncIdle($current);
                     WorkerConnection::lockForUpdate()->findOrFail($workerId);
@@ -76,7 +79,7 @@ class SiteThemeSeeds
                     $source = $members->firstWhere('id', $root->id);
                     abort_unless($source && $source->worker_connection_id === $root->worker_connection_id
                         && $source->worker_site_slug === $root->worker_site_slug && $source->status === 'ready'
-                        && $current->organization_id === $site->organization_id && ! $current->reserve_all_environments
+                        && $current->organization_id === $site->organization_id
                         && ! $members->contains('name', $name)
                         && $members->where('worker_connection_id', $workerId)->count() === ($localRoot === null ? 0 : 1)
                         && ($localRoot === null || ($members->contains('id', $localRoot->id)
@@ -102,6 +105,7 @@ class SiteThemeSeeds
                         }.'-'.Str::lower(Str::random(6)),
                         'worker_claim_confirmed' => false, 'status' => 'provisioning', 'pending_url' => $url,
                         'resource_allocation' => $allocation,
+                        'size_snapshot' => ['name' => $size['name'], 'allocation' => $allocation],
                     ]);
                     app(EnvironmentUptime::class)->setEnabled($target, $uptimeEnabled);
                     if ($url !== null) {
@@ -259,8 +263,7 @@ class SiteThemeSeeds
                 if ($entry['local_root_environment_id'] ?? null) {
                     app(SiteEnvironmentOperations::class)->assertWorkerGroupRoot($site, SiteEnvironment::findOrFail($entry['local_root_environment_id']), $destination);
                 }
-                ResourcePlans::checkSlot($destination, $site, $entry['create']['resources'],
-                    $entry['name'], requireSize: true, newSite: ! ($entry['local_root_environment_id'] ?? null));
+                ResourcePlans::checkEnvironment($destination, $entry['create']['resources'], $entry['name']);
                 $this->advance($recovery, ['phase' => 'creating'], $authorize);
                 try {
                     $payload = $entry['create'] + [
@@ -468,7 +471,7 @@ class SiteThemeSeeds
             && $current->state === $recovery->state && $current->phase === $recovery->phase
             && $current->environments === $recovery->environments && $current->routing === $recovery->routing
             && $current->destination_worker_id === $recovery->destination_worker_id && $site->emergency_stop_requested_at === null
-            && $site->organization_id === $recovery->routing['organization_id'] && ! $site->reserve_all_environments
+            && $site->organization_id === $recovery->routing['organization_id']
             && $members->map(fn ($member) => $member->only(['id', 'name', 'worker_connection_id', 'worker_site_slug']))->all() === $recovery->routing['placement']
             && $members->every(fn ($member) => $member->worker_action_pending === 'recovery:'.$recovery->id
                 && ! $member->worker_deletion_pending && ($member->id === $entry['environment_id'] || $member->worker_claim_confirmed))

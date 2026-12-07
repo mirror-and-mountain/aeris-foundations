@@ -7,11 +7,15 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
 use MM\Aeris\Organizations\Models\OrganizationWorkerAssignment;
+use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Support\Models;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\AerisWorker;
 use MM\Aeris\Workers\Services\WorkerReleases;
@@ -49,6 +53,8 @@ class WorkerConnectionController extends Controller
         return view('aeris::workers.show', [
             'worker' => $worker->load('cloudflareTunnel'), 'discovery' => $discovery,
             'upgrades' => $releases->upgrades($discovery['tags'], $worker->installed_version),
+            'environments' => SiteEnvironment::where('worker_connection_id', $worker->id)
+                ->with('site.organization')->orderBy('site_id')->orderBy('name')->paginate(50, ['*'], 'environments_page'),
         ]);
     }
 
@@ -177,6 +183,108 @@ class WorkerConnectionController extends Controller
         $response = redirect()->route('workers.show', $worker);
 
         return isset($result['error']) ? $response->withErrors(['worker' => $result['error']]) : $response->with('status', $result['status']);
+    }
+
+    /**
+     * Show the worker's current default and available runtime release tags.
+     *
+     * @param  Request  $request  Authorized request.
+     * @param  WorkerConnection  $worker  Registered worker.
+     * @param  WorkerReleases  $releases  Published tag discovery.
+     * @return View
+     */
+    public function runtime(Request $request, WorkerConnection $worker, WorkerReleases $releases): View
+    {
+        $default = null;
+        $error = null;
+        try {
+            $default = AerisWorker::forConnection($worker)->runtimeDefault();
+        } catch (RuntimeException $exception) {
+            report($exception);
+            $error = Copy::text('pages.workers.runtime.unavailable');
+        }
+        $candidate = $request->session()->get('runtime_candidate');
+
+        return view('aeris::workers.runtime', [
+            'worker' => $worker,
+            'default' => $default,
+            'runtimeError' => $error,
+            'discovery' => $releases->tags(),
+            'candidate' => is_array($candidate) && ($candidate['worker_id'] ?? null) === $worker->id ? $candidate : null,
+        ]);
+    }
+
+    /**
+     * Resolve a selected release without changing the worker's default.
+     *
+     * @param  Request  $request  Authorized version selection.
+     * @param  WorkerConnection  $worker  Registered worker.
+     * @param  WorkerReleases  $releases  Published tag discovery.
+     * @return RedirectResponse
+     */
+    public function resolveRuntime(Request $request, WorkerConnection $worker, WorkerReleases $releases): RedirectResponse
+    {
+        $data = $request->validate(['version' => ['required', 'string', 'max:128', Rule::in($releases->tags()['tags'])]]);
+        try {
+            $candidate = DB::transaction(function () use ($worker, $data): array {
+                $locked = WorkerConnection::whereKey($worker->id)->lockForUpdate()->firstOrFail();
+
+                return AerisWorker::forConnection($locked)->resolveRuntimeRelease($data['version']);
+            });
+        } catch (RuntimeException $exception) {
+            report($exception);
+
+            return redirect()->route('workers.runtime.show', $worker)->withErrors(['runtime' => Copy::text('pages.workers.runtime.resolve-failed')]);
+        }
+
+        $request->session()->put('runtime_candidate', ['worker_id' => $worker->id, ...$candidate]);
+
+        return redirect()->route('workers.runtime.show', $worker);
+    }
+
+    /**
+     * Approve a resolved immutable release for future environments only.
+     *
+     * @param  Request  $request  Explicitly confirmed release.
+     * @param  WorkerConnection  $worker  Registered worker.
+     * @return RedirectResponse
+     */
+    public function selectRuntime(Request $request, WorkerConnection $worker): RedirectResponse
+    {
+        $data = $request->validate([
+            'confirmation' => ['required', 'string', Rule::in([$worker->name])],
+            'version' => ['required', 'string', 'max:128', function (string $attribute, mixed $value, Closure $fail): void {
+                if (! is_string($value) || ! WorkerVersion::valid($value)) {
+                    $fail(Copy::text('messages.workers.runtime.invalid-version'));
+                }
+            }],
+            'reference' => ['required', 'string', 'regex:#\Aghcr\.io/mirror-and-mountain/aeris-worker-release@sha256:[a-f0-9]{64}\z#'],
+        ]);
+        $candidate = $request->session()->get('runtime_candidate');
+        if (! is_array($candidate) || ($candidate['worker_id'] ?? null) !== $worker->id
+            || ($candidate['reference'] ?? null) !== $data['reference']
+            || ($candidate['manifest']['version'] ?? null) !== $data['version']) {
+            return redirect()->route('workers.runtime.show', $worker)->withErrors(['runtime' => Copy::text('pages.workers.runtime.review-required')]);
+        }
+        try {
+            DB::transaction(function () use ($request, $worker, $data): void {
+                $user = Models::user()::query()->lockForUpdate()->findOrFail($request->user('web')->getKey());
+                abort_unless($user->role === PortalRole::SuperAdmin, 403);
+                $locked = WorkerConnection::whereKey($worker->id)->lockForUpdate()->firstOrFail();
+                if ($locked->name !== $data['confirmation']) {
+                    throw ValidationException::withMessages(['confirmation' => Copy::text('messages.workers.runtime.confirmation-changed')]);
+                }
+                AerisWorker::forConnection($locked)->setRuntimeDefault($data['version'], $data['reference']);
+            });
+        } catch (RuntimeException $exception) {
+            report($exception);
+
+            return redirect()->route('workers.runtime.show', $worker)->withErrors(['runtime' => Copy::text('pages.workers.runtime.selection-uncertain')]);
+        }
+
+        $request->session()->forget('runtime_candidate');
+
+        return redirect()->route('workers.runtime.show', $worker)->with('status', Copy::text('pages.workers.runtime.selected'));
     }
 
     /**

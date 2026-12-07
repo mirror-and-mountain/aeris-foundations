@@ -42,6 +42,7 @@ class CheckEnvironmentStatus implements ShouldQueue
     public function handle(): void
     {
         $claimed = false;
+        $provisioning = false;
         try {
             $claimed = (bool) SiteEnvironment::whereKey($this->environmentId)->where('status_check_lease', $this->lease)
                 ->where('status_check_expires_at', '>', now())->whereNull('status_check_started_at')
@@ -75,7 +76,7 @@ class CheckEnvironmentStatus implements ShouldQueue
                 report(new RuntimeException('Environment '.$this->environmentId.' status check failed ('.class_basename($exception).'). Inspect worker connectivity and environment identity.'));
                 $result = null;
             }
-            DB::connection()->transaction(function () use ($snapshot, $connection, $root, $result, $uptime): void {
+            DB::connection()->transaction(function () use ($snapshot, $connection, $root, $result, $uptime, &$provisioning): void {
                 $currentWorker = WorkerConnection::whereKey($connection->id)->lockForUpdate()->first();
                 if ($currentWorker === null) {
                     return;
@@ -85,7 +86,7 @@ class CheckEnvironmentStatus implements ShouldQueue
                         return;
                     }
                 }
-                DB::transaction(function () use ($snapshot, $root, $result, $uptime): void {
+                DB::transaction(function () use ($snapshot, $root, $result, $uptime, &$provisioning): void {
                     $currentRoot = SiteEnvironment::whereKey($root->id)->lockForUpdate()->first();
                     $current = SiteEnvironment::whereKey($this->environmentId)->lockForUpdate()->first();
                     if ($current === null || $currentRoot === null || $current->status_check_lease !== $this->lease
@@ -105,6 +106,7 @@ class CheckEnvironmentStatus implements ShouldQueue
                             'error' => $result['error'], 'status_revision' => $current->status_revision + 1]);
                     if ($result !== null) {
                         app(EnvironmentUptime::class)->apply($current, $uptime);
+                        $provisioning = $result['status'] === 'provisioning';
                     }
                 });
             });
@@ -112,7 +114,7 @@ class CheckEnvironmentStatus implements ShouldQueue
             $this->failed($exception);
         } finally {
             if ($claimed) {
-                $this->releaseLease();
+                $this->releaseLease(provisioning: $provisioning);
             }
         }
     }
@@ -133,15 +135,16 @@ class CheckEnvironmentStatus implements ShouldQueue
      * Release only this job's lease.
      *
      * @param  bool  $expiredOnly  Preserve an active lease held by another delivery.
+     * @param  bool  $provisioning  Schedule a faster follow-up after confirmed provisioning.
      * @return void
      */
-    private function releaseLease(bool $expiredOnly = false): void
+    private function releaseLease(bool $expiredOnly = false, bool $provisioning = false): void
     {
         $query = SiteEnvironment::whereKey($this->environmentId)->where('status_check_lease', $this->lease);
         if ($expiredOnly) {
             $query->where('status_check_expires_at', '<=', now());
         }
         $query->update(['status_check_lease' => null, 'status_check_expires_at' => null,
-            'status_check_started_at' => null, 'status_check_due_at' => now()->addSeconds(EnvironmentStatusMonitor::interval())]);
+            'status_check_started_at' => null, 'status_check_due_at' => now()->addSeconds(EnvironmentStatusMonitor::interval($provisioning))]);
     }
 }

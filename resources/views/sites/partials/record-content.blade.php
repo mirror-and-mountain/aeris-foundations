@@ -65,7 +65,7 @@
     init() { this.timer = setInterval(() => this.check(), 10000) },
     destroy() { clearInterval(this.timer) }
 }" x-on:input="dirty = true" x-on:change="dirty = true" x-on:submit="dirty = true">
-<nav aria-label="@copy('pages.sites.show.content.breadcrumb')"><a href="{{ $backUrl }}">{{ $localSite ? \MM\Aeris\Support\Copy::text('pages.sites.show.content.sites') : $organization->name }}</a> / <span aria-current="page">{{ $site->title }}</span></nav>
+<nav class="breadcrumb" aria-label="@copy('pages.sites.show.content.breadcrumb')"><a href="{{ $backUrl }}">{{ $localSite ? \MM\Aeris\Support\Copy::text('pages.sites.show.content.sites') : $organization->name }}</a> / <span aria-current="page">{{ $site->title }}</span></nav>
 @include('aeris::sites.partials.operation-notices')
 @include('aeris::sites.partials.queue-health')
 <div class="site-record-header">

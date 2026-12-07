@@ -49,9 +49,10 @@ class EnvironmentDeletionCleanup
      *
      * @param  int  $environmentId  The authorized environment.
      * @param  string  $fence  Its exclusive cleanup reservation.
+     * @param  bool  $retainFenceOnFailure  Keep a durable cleanup reservation for automatic retry.
      * @return int The revision reserved for worker deletion.
      */
-    public function prepareWorkerDeletion(int $environmentId, string $fence): int
+    public function prepareWorkerDeletion(int $environmentId, string $fence, bool $retainFenceOnFailure = false): int
     {
         try {
             foreach (CloudflareHostname::where('site_environment_id', $environmentId)->orderBy('id')->get() as $record) {
@@ -77,8 +78,10 @@ class EnvironmentDeletionCleanup
                 return $environment->status_revision;
             });
         } catch (Throwable $exception) {
-            SiteEnvironment::whereKey($environmentId)->where('worker_action_pending', $fence)
-                ->where('worker_deletion_pending', false)->update(['worker_action_pending' => null]);
+            if (! $retainFenceOnFailure) {
+                SiteEnvironment::whereKey($environmentId)->where('worker_action_pending', $fence)
+                    ->where('worker_deletion_pending', false)->update(['worker_action_pending' => null]);
+            }
             throw $exception;
         }
 

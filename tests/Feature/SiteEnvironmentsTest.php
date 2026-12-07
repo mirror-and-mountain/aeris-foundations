@@ -10,10 +10,12 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Livewire\Livewire;
 use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Backups\Services\SiteBackups;
+use MM\Aeris\Demos\Models\DemoRequest;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
@@ -110,11 +112,11 @@ class SiteEnvironmentsTest extends TestCase
     }
 
     /**
-     * Do not operate an unassigned placement or split a whole-site guarantee.
+     * Do not operate an unassigned placement.
      *
      * @return void
      */
-    public function test_individual_operations_reject_unassigned_and_guaranteed_cross_worker_placements(): void
+    public function test_individual_operations_reject_unassigned_cross_worker_placements(): void
     {
         $site = $this->site();
         $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
@@ -124,17 +126,11 @@ class SiteEnvironmentsTest extends TestCase
             'name' => 'staging', 'worker_site_slug' => 'example-stage', 'worker_connection_id' => $worker->id,
             'worker_claim_confirmed' => true, 'status' => 'ready', 'port' => 18083, 'url' => 'https://stage.example',
         ]);
-        foreach (['unassigned', 'guaranteed'] as $case) {
-            if ($case === 'guaranteed') {
-                $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-                $site->update(['reserve_all_environments' => true]);
-            }
-            try {
-                app(SiteEnvironmentOperations::class)->refresh($environment->fresh());
-                $this->fail('Unsafe individual placement was accepted.');
-            } catch (RuntimeException $exception) {
-                $this->assertStringContainsString($case === 'unassigned' ? 'assigned to its organization' : 'whole-site resource guarantee', $exception->getMessage());
-            }
+        try {
+            app(SiteEnvironmentOperations::class)->refresh($environment->fresh());
+            $this->fail('Unsafe individual placement was accepted.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('assigned to its organization', $exception->getMessage());
         }
         Http::assertNothingSent();
     }
@@ -258,11 +254,11 @@ class SiteEnvironmentsTest extends TestCase
     }
 
     /**
-     * New environment sizes use live capacity or the existing guarantee, not a new site slot.
+     * New environment sizes use live capacity.
      *
      * @return void
      */
-    public function test_new_environment_sizes_respect_live_capacity_and_guaranteed_service_ceilings(): void
+    public function test_new_environment_sizes_respect_live_capacity(): void
     {
         $site = $this->site();
         $capacity = $this->workerCapacity();
@@ -278,10 +274,9 @@ class SiteEnvironmentsTest extends TestCase
         $total = ResourcePlans::total([$plan]);
         $this->assertLessThanOrEqual(1000, $total['cpu_millis']);
         $this->assertLessThanOrEqual(1536, $total['memory_mb']);
-        $site->update(['reserve_all_environments' => true]);
         $response = $this->getJson($url)->assertOk();
         $this->assertSame(ResourceAllocations::profiles('staging')['expanded'], $response->json('profiles.expanded'));
-        $this->assertSame($site->resource_plan['staging'], $response->json('ceiling'));
+        $response->assertJsonMissingPath('ceiling')->assertJsonMissingPath('capacity.sites_remaining');
         $this->getJson("/sites/{$site->id}/environments/create/capacity?name=development")->assertConflict();
     }
 
@@ -891,7 +886,6 @@ class SiteEnvironmentsTest extends TestCase
     #[TestWith(['source_unsupported'])]
     #[TestWith(['destination_unsupported'])]
     #[TestWith(['unassigned'])]
-    #[TestWith(['guaranteed'])]
     #[TestWith(['valid'])]
     public function test_distributed_sync_admission_checks_both_workers_and_source_tables(string $mode): void
     {
@@ -954,7 +948,6 @@ class SiteEnvironmentsTest extends TestCase
     #[TestWith(['generation'])]
     #[TestWith(['placement'])]
     #[TestWith(['assignment'])]
-    #[TestWith(['guarantee'])]
     #[TestWith(['claim'])]
     #[TestWith(['backup'])]
     #[TestWith(['backup_id'])]
@@ -2554,6 +2547,52 @@ class SiteEnvironmentsTest extends TestCase
     }
 
     /**
+     * A demo reservation cannot be cleared through ordinary operation recovery.
+     *
+     * @return void
+     */
+    public function test_demo_reservation_cannot_be_released_through_operation_recovery(): void
+    {
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $fence = 'demo:'.Str::uuid();
+        $environment->update(['worker_action_pending' => $fence]);
+
+        $this->post("/sites/{$site->id}/environments/{$environment->id}/recover",
+            ['confirmation' => 'example', 'inspected' => '1'])->assertStatus(409);
+
+        $this->assertSame($fence, $environment->fresh()->worker_action_pending);
+        Http::assertNothingSent();
+    }
+
+    /**
+     * A pending demo purge cannot be mistaken for an ordinary missing-site recovery.
+     *
+     * @return void
+     */
+    public function test_demo_purge_reservation_cannot_be_cleared_through_operation_recovery(): void
+    {
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $environment->update(['worker_action_pending' => null, 'worker_deletion_pending' => true]);
+        DemoRequest::create([
+            'idempotency_hash' => hash('sha256', 'demo'), 'site_id' => $site->id,
+            'worker_connection_id' => $environment->worker_connection_id, 'restore_id' => (string) Str::uuid(),
+            'slug' => $site->slug, 'source_slug' => 'source', 'url' => 'https://demo.example.test',
+            'resources' => ResourceAllocations::defaults('development'), 'reset_tables' => [],
+            'lifetime_seconds' => 3600, 'provision_by' => now()->addHour(),
+        ]);
+        Http::fake(['127.0.0.1:8081/v1/sites' => Http::response([])]);
+
+        $this->post("/sites/{$site->id}/environments/{$environment->id}/recover",
+            ['confirmation' => 'example', 'inspected' => '1'])->assertStatus(409);
+
+        $this->assertModelExists($environment);
+        $this->assertTrue($environment->fresh()->worker_deletion_pending);
+        Http::assertNothingSent();
+    }
+
+    /**
      * Inspected resize completion updates desired limits and preserves other edits.
      *
      * @return void
@@ -2588,11 +2627,11 @@ class SiteEnvironmentsTest extends TestCase
     }
 
     /**
-     * An inconsistent worker plan must not release an uncertain resize.
+     * Invalid worker allocation data must not release an uncertain resize.
      *
      * @return void
      */
-    public function test_inspected_resource_update_retains_fence_when_worker_plan_disagrees(): void
+    public function test_inspected_resource_update_retains_fence_when_worker_allocation_is_invalid(): void
     {
         $site = $this->site();
         $plan = ResourcePlans::profiles()['standard'];
@@ -2600,7 +2639,7 @@ class SiteEnvironmentsTest extends TestCase
         $environment = $site->developmentEnvironment;
         $environment->update(['resource_allocation' => $plan['development'], 'worker_action_pending' => 'resources', 'status' => 'stopped']);
         Http::fake(['127.0.0.1:8081/v1/sites' => Http::response([array_replace($this->workerSite(), [
-            'status' => 'stopped', 'resources' => ResourcePlans::profiles()['lightweight']['development'], 'resource_plan' => $plan,
+            'status' => 'stopped', 'resources' => ['invalid' => true],
         ])])]);
         $this->post("/sites/{$site->id}/environments/{$environment->id}/recover",
             ['confirmation' => 'example', 'inspected' => '1'])->assertRedirect()->assertSessionHasErrors('recovery');
@@ -2698,8 +2737,7 @@ class SiteEnvironmentsTest extends TestCase
             ->assertDontSee('name="admin_user"', false);
         $this->get("/sites/{$site->id}/environments/create")->assertOk()->assertSee('Breadcrumb')
             ->assertSee('name="admin_user"', false)->assertDontSee('name="public_keys"', false)
-            ->assertSee(':aria-pressed="environmentProfileIndex(', false)
-            ->assertSee('resource-size-selected-label', false)->assertSee('Selected')
+            ->assertSee('name="size"', false)->assertSee('Choose an environment size')
             ->assertDontSee('<option value="staging"', false)->assertSee('<option value="production"', false);
     }
 

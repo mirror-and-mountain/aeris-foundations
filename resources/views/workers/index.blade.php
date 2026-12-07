@@ -3,7 +3,8 @@
 @section('title', \MM\Aeris\Support\Copy::text('pages.workers.index.text-worker-connections'))
 
 @section('content')
-    <h1 x-data="{ timer: null, init() { this.timer = setInterval(() => { if (!document.hidden) window.location.reload(); }, 60000); }, destroy() { clearInterval(this.timer); } }">@copy('pages.workers.index.text-worker-connections') @include('aeris::guides.trigger', ['guide' => 'workers.index.overview', 'title' => \MM\Aeris\Support\Copy::text('pages.workers.index.text-worker-connections')])</h1>
+    @include('aeris::workers.infrastructure-navigation', ['activeTab' => 'workers'])
+    <h2 x-data="{ timer: null, init() { this.timer = setInterval(() => { if (!document.hidden) window.location.reload(); }, 60000); }, destroy() { clearInterval(this.timer); } }">@copy('pages.workers.index.text-worker-connections') @include('aeris::guides.trigger', ['guide' => 'workers.index.overview', 'title' => \MM\Aeris\Support\Copy::text('pages.workers.index.text-worker-connections')])</h2>
     <p>@copy('pages.workers.retirement.title') @include('aeris::guides.trigger', ['guide' => 'workers.retirement', 'title' => \MM\Aeris\Support\Copy::text('pages.workers.retirement.title')])</p>
     <a class="button" href="{{ route('workers.create') }}" wire:navigate>@copy('pages.workers.index.a-add-a-worker')</a>
     <a class="button" href="{{ route('workers.bundle.create') }}" wire:navigate>@copy('pages.workers.index.a-build-worker-bundle')</a>

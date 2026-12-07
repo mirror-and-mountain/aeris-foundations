@@ -22,8 +22,6 @@
     <p class="notice" role="status" x-text="capacitySummary">@copy('forms.sites.resource-plan.select-worker')</p>
     <p x-cloak x-show="error" x-text="error" role="alert"></p>
     <div x-cloak x-show="capacity">
-        <p><strong>@copy('forms.sites.resource-plan.slots'):</strong> <span x-text="capacity?.sites_reserved"></span> / <span x-text="capacity?.site_limit"></span>.
-            <span x-show="capacity?.legacy_sites">@copy('forms.sites.resource-plan.legacy'): <span x-text="capacity?.legacy_sites"></span>.</span></p>
         <p><strong>@copy('forms.sites.resource-plan.remaining'): <span x-text="capacity?.remaining.cpu_millis"></span> millicores / <span x-text="capacity?.remaining.memory_mb"></span> MiB.</strong></p>
         <details>
             <summary>@copy('forms.sites.resource-plan.capacity-details')</summary>

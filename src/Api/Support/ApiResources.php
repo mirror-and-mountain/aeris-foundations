@@ -128,7 +128,7 @@ class ApiResources
      */
     public static function site(Site $site): array
     {
-        return $site->only(['id', 'organization_id', 'slug', 'title', 'resource_plan', 'reserve_all_environments', 'created_at', 'updated_at'])
+        return $site->only(['id', 'organization_id', 'slug', 'title', 'created_at', 'updated_at'])
             + ['environments' => $site->environments->map(fn (SiteEnvironment $environment) => static::environment($environment))->all()];
     }
 
@@ -144,7 +144,7 @@ class ApiResources
 
         return $environment->only(['id', 'site_id', 'name', 'worker_connection_id', 'worker_site_slug',
             'status', 'url', 'port', 'pending_url', 'worker_claim_confirmed', 'worker_action_pending',
-            'worker_deletion_pending', 'resource_allocation', 'status_revision', 'status_checked_at',
+            'worker_deletion_pending', 'resource_allocation', 'size_snapshot', 'status_revision', 'status_checked_at',
             'status_check_error', 'uptime_enabled', 'uptime_error', 'error', 'created_at', 'updated_at']) + [
                 'uptime_state' => EnvironmentUptime::displayState($environment),
                 'display_status' => $environment->displayStatus(),

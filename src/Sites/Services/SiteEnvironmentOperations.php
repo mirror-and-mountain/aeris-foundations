@@ -316,9 +316,6 @@ class SiteEnvironmentOperations
         if ($root->worker_connection_id === $environment->worker_connection_id) {
             return $this->workerFor($environment);
         }
-        if ($site->reserve_all_environments) {
-            throw new RuntimeException(Copy::text('messages.sites.environments.operations.distributed-guarantee-unsupported'));
-        }
         if (! $root->worker_claim_confirmed || ! $environment->worker_claim_confirmed
             || $environment->worker_connection_id === null || $environment->worker_site_slug === null) {
             throw new RuntimeException(Copy::text('messages.sites.environments.operations.the-environment-does-not-have-a-confirmed'));

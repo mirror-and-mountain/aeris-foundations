@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use MM\Aeris\Demos\Services\DemoFeature;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Portal\Models\PortalSetting;
 use RuntimeException;
@@ -111,7 +112,11 @@ class PortalSettingsController extends Controller
             $data = $request->validate([
                 'organizations_enabled' => ['required', Rule::in(['default', 'enabled', 'disabled'])],
                 'local_site_creation_enabled' => ['sometimes', 'required', Rule::in(['default', 'enabled', 'disabled'])],
+                'demo_site_enabled' => ['sometimes', 'required', Rule::in(['enabled', 'disabled'])],
             ]);
+            if (($data['demo_site_enabled'] ?? null) === 'enabled') {
+                app(DemoFeature::class)->assertCloudflareReady();
+            }
         } catch (ValidationException $exception) {
             throw $exception->redirectTo(route('settings.features'));
         }
@@ -128,6 +133,9 @@ class PortalSettingsController extends Controller
                 'disabled' => false,
                 'default' => null,
             };
+        }
+        if (array_key_exists('demo_site_enabled', $data)) {
+            $settings->demo_site_enabled = $data['demo_site_enabled'] === 'enabled';
         }
         $settings->saveOrFail();
 

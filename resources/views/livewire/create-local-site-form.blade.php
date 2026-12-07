@@ -1,21 +1,41 @@
 <div>
-    <p><a href="{{ route(\MM\Aeris\Portal\Models\PortalSetting::current()->organizationsEnabled() ? 'sites.local' : 'sites.index') }}" wire:navigate>@copy('forms.sites.local-creation.all-sites')</a></p>
-    <h1>@copy('forms.sites.local-creation.create-a-development-site') @include('aeris::guides.trigger', ['guide' => 'livewire.create-local-site-form.creation', 'title' => \MM\Aeris\Support\Copy::text('guides.site-creation.local.creation.heading')])</h1>
+    @if ($demoSource)
+        <h3>@copy('pages.settings.demo.create-source')</h3>
+        <p class="muted">@copy('pages.settings.demo.source-warning')</p>
+    @else
+        <p><a href="{{ route(\MM\Aeris\Portal\Models\PortalSetting::current()->organizationsEnabled() ? 'sites.local' : 'sites.index') }}" wire:navigate>@copy('forms.sites.local-creation.all-sites')</a></p>
+        <h1>@copy('forms.sites.local-creation.create-a-development-site') @include('aeris::guides.trigger', ['guide' => 'livewire.create-local-site-form.creation', 'title' => \MM\Aeris\Support\Copy::text('guides.site-creation.local.creation.heading')])</h1>
+    @endif
 
     @include('aeris::components.notice-source', ['modelMessages' => $errors->all(), 'noticeSource' => 'create-site'])
 
     @if ($workers->isEmpty())
         <p class="notice">@copy('forms.sites.local-creation.register-a') <a href="{{ route('workers.index') }}">@copy('forms.sites.local-creation.worker')</a> @copy('forms.sites.local-creation.before-creating-a-site')</p>
     @else
-    <form class="card" method="post" action="{{ route('sites.store') }}" x-data="{ busy: false, uncertain: false, resourceReady: false, themeSource: @js(old('theme_source', 'composer')), customPort: @js(! (bool) old('auto_port', ! filled(old('port')))) }"
+    <form class="card" method="post" action="{{ route($demoSource ? 'settings.demo.source.store' : 'sites.store') }}" x-data="{ busy: false, uncertain: false, resourceReady: false, themeSource: @js(old('theme_source', 'composer')), customPort: @js(! (bool) old('auto_port', ! filled(old('port')))) }"
         x-on:resource-plan-status="resourceReady = $event.detail.ready"
-        x-on:submit.prevent="if (!busy &amp;&amp; !uncertain &amp;&amp; resourceReady) { busy = true; $wire.createSite(Object.fromEntries(new FormData($el))).catch((error) => { console.error('Site creation request could not be confirmed.', error); uncertain = true; window.aerisNotify({source: 'create-site-request', message: @js(\MM\Aeris\Support\Copy::text('pages.shared.notices.create-uncertain')), open: true}) }).finally(() => { $el.querySelector('#password').value = ''; $el.querySelector('#password_confirmation').value = ''; $el.querySelector('#theme_repository').value = ''; busy = false }) }">
+        @if ($demoSource)
+        x-on:submit="if (busy || !resourceReady) { $event.preventDefault() } else { busy = true }"
+        @else
+        x-on:submit.prevent="if (!busy &amp;&amp; !uncertain &amp;&amp; resourceReady) { busy = true; $wire.createSite(Object.fromEntries(new FormData($el))).catch((error) => { console.error('Site creation request could not be confirmed.', error); uncertain = true; window.aerisNotify({source: 'create-site-request', message: @js(\MM\Aeris\Support\Copy::text('pages.shared.notices.create-uncertain')), open: true}) }).finally(() => { $el.querySelector('#password').value = ''; $el.querySelector('#password_confirmation').value = ''; $el.querySelector('#theme_repository').value = ''; busy = false }) }"
+        @endif
+    >
         @csrf
+        @php
+            $sizePlan = \MM\Aeris\Sites\Services\ResourcePlans::profiles()['standard'];
+            $sizeEndpoints = $workers->mapWithKeys(fn ($candidate) => [$candidate->id => route('workers.capacity', $candidate->id)]);
+        @endphp
+        <div x-data="portalSizePicker(@js(\MM\Aeris\Sites\Services\EnvironmentSizes::options()), @js($sizePlan), @js($sizeEndpoints), false, @js(config('aeris-copy.forms.sites.resource-plan')))"
+            x-effect="$dispatch('resource-plan-status', { ready: ready })">
+        <input type="hidden" name="resource_plan" :value="JSON.stringify(plan)">
+        @include('aeris::environments.portal-size-select')
         @include('aeris::integrations.cloudflare.worker-compatibility', [
             'canChooseWorker' => true,
+            'requireSizeBeforeWorker' => true,
             'workerCheckRoute' => 'integrations.cloudflare.workers.check',
             'workerCheckOrganization' => null,
         ])
+        @include('aeris::environments.portal-size-status')
         <label for="theme_source">@copy('forms.sites.local-creation.theme-source')</label>
         <select id="theme_source" name="theme_source" x-model="themeSource">
             <option value="composer" @selected(old('theme_source', 'composer') === 'composer')>@copy('forms.sites.local-creation.new-meros-theme')</option>
@@ -48,6 +68,7 @@
             <input id="port" name="port" type="number" min="1024" max="65535" value="{{ old('port') }}" placeholder="@copy('forms.sites.local-creation.port-placeholder')" :disabled="!customPort" :required="customPort">
         </div>
 
+        <div x-cloak x-show="ready">
         <label for="admin_user">@copy('forms.sites.local-creation.wordpress-administrator-username')</label>
         <input id="admin_user" name="admin_user" value="{{ old('admin_user', 'admin') }}" maxlength="60" required>
 
@@ -60,14 +81,25 @@
         <label for="password_confirmation">@copy('forms.sites.local-creation.confirm-password')</label>
         <input id="password_confirmation" name="password_confirmation" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
 
-        @include('aeris::environments.resource-plan-fields')
+        </div>
+        </div>
 
         <button class="button" type="submit" :disabled="busy || uncertain || !resourceReady" wire:loading.attr="disabled" wire:target="createSite">
+            @if ($demoSource)
+            <span x-show="!busy">@copy('forms.sites.local-creation.create-site')</span>
+            <span class="spinner" x-cloak x-show="busy" role="status">@copy('forms.sites.local-creation.requesting-site-creation')</span>
+            @else
             <span wire:loading.remove wire:target="createSite">@copy('forms.sites.local-creation.create-site')</span>
             <span class="spinner" wire:loading wire:target="createSite" role="status">@copy('forms.sites.local-creation.requesting-site-creation')</span>
+            @endif
         </button>
+        @if ($demoSource)
+        <p class="muted" x-cloak x-show="busy">@copy('forms.sites.local-creation.contacting-the-worker-provisioning-continues-after-the-request-is-accept')</p>
+        <div class="progress-track" x-cloak x-show="busy" aria-hidden="true"></div>
+        @else
         <p class="muted" wire:loading wire:target="createSite">@copy('forms.sites.local-creation.contacting-the-worker-provisioning-continues-after-the-request-is-accept')</p>
         <div class="progress-track" wire:loading.block wire:target="createSite" aria-hidden="true"></div>
+        @endif
     </form>
     @endif
 </div>

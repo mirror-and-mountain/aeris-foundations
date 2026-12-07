@@ -4,6 +4,8 @@ use Illuminate\Support\Facades\Route;
 use MM\Aeris\Api\Controllers\ApiWebhookController;
 use MM\Aeris\Api\Controllers\PortalApiController;
 use MM\Aeris\Api\Middleware\RequireApiAbility;
+use MM\Aeris\Api\Middleware\ResolveEnvironmentSize;
+use MM\Aeris\Demos\Controllers\DemoApiController;
 use MM\Aeris\Organizations\Controllers\OrganizationDomainController;
 use MM\Aeris\Organizations\Middleware\RequireOrganizationsEnabled;
 use MM\Aeris\Sites\Controllers\SiteEnvironmentController;
@@ -13,6 +15,13 @@ use MM\Aeris\Workers\Controllers\WorkerResourceController;
 Route::prefix('api/v1')->name('api.v1.')->where(array_fill_keys(
     ['user', 'organization', 'worker', 'site', 'environment', 'assignment', 'domain', 'webhook'], '[1-9][0-9]*',
 ))->group(function (): void {
+    Route::middleware(RequireApiAbility::class.':demos:read')->group(function (): void {
+        Route::get('/demos/{demo}', [DemoApiController::class, 'show'])->whereUuid('demo')->name('demos.show');
+    });
+    Route::middleware(RequireApiAbility::class.':demos:write')->group(function (): void {
+        Route::post('/demos', [DemoApiController::class, 'store'])->name('demos.store');
+        Route::post('/demos/{demo}/credentials', [DemoApiController::class, 'claim'])->whereUuid('demo')->name('demos.credentials');
+    });
     Route::middleware(RequireApiAbility::class.':webhooks:read')->group(function (): void {
         Route::get('/webhooks', [ApiWebhookController::class, 'index'])->name('webhooks.index');
         Route::get('/webhooks/{webhook}', [ApiWebhookController::class, 'show'])->name('webhooks.show');
@@ -42,9 +51,6 @@ Route::prefix('api/v1')->name('api.v1.')->where(array_fill_keys(
         Route::get('/workers/{worker}/capacity', [WorkerResourceController::class, 'preview'])->name('workers.capacity');
         Route::get('/workers/{worker}/sizes', [WorkerResourceController::class, 'sizes'])->name('workers.sizes');
     });
-    Route::middleware(RequireApiAbility::class.':workers:write')->group(function (): void {
-        Route::put('/workers/{worker}/environment-limit', [WorkerResourceController::class, 'updateLimit'])->name('workers.environment-limit');
-    });
     Route::middleware(RequireOrganizationsEnabled::class)->group(function (): void {
         Route::middleware(RequireApiAbility::class.':domains:read')->group(function (): void {
             Route::get('/organizations/{organization}/domains', [PortalApiController::class, 'domains'])->name('domains.index');
@@ -71,6 +77,7 @@ Route::prefix('api/v1')->name('api.v1.')->where(array_fill_keys(
         });
     });
     Route::middleware(RequireApiAbility::class.':sites:read')->group(function (): void {
+        Route::get('/sizes', [WorkerResourceController::class, 'catalog'])->name('sizes.index');
         Route::get('/sites', [PortalApiController::class, 'sites'])->name('sites.index');
         Route::get('/sites/{site}', [PortalApiController::class, 'site'])->name('sites.show');
         Route::get('/sites/{site}/environments', [PortalApiController::class, 'environments'])->name('environments.index');
@@ -82,10 +89,10 @@ Route::prefix('api/v1')->name('api.v1.')->where(array_fill_keys(
         Route::get('/sites/{site}/environments/{environment}/sync-tables', [SiteEnvironmentController::class, 'syncTables'])->name('environments.sync-tables');
     });
     Route::middleware(RequireApiAbility::class.':sites:write')->group(function (): void {
-        Route::post('/sites', [PortalApiController::class, 'createSite'])->name('sites.store');
+        Route::post('/sites', [PortalApiController::class, 'createSite'])->middleware(ResolveEnvironmentSize::class)->name('sites.store');
         Route::delete('/sites/{site}', [PortalApiController::class, 'deleteSite'])->name('sites.destroy');
-        Route::post('/sites/{site}/environments', [SiteEnvironmentController::class, 'store'])->name('environments.store');
-        Route::post('/sites/{site}/environment-seeds', [SiteEnvironmentController::class, 'prepareRemote'])->name('environment-seeds.store');
+        Route::post('/sites/{site}/environments', [SiteEnvironmentController::class, 'store'])->middleware(ResolveEnvironmentSize::class)->name('environments.store');
+        Route::post('/sites/{site}/environment-seeds', [SiteEnvironmentController::class, 'prepareRemote'])->middleware(ResolveEnvironmentSize::class)->name('environment-seeds.store');
         Route::post('/sites/{site}/environment-seeds/{recovery}/create', [SiteEnvironmentController::class, 'createRemote'])->whereUuid('recovery')->name('environment-seeds.create');
         Route::post('/sites/{site}/environment-seeds/{recovery}/{action}', [SiteEnvironmentController::class, 'manageRemoteSeed'])->whereUuid('recovery')->whereIn('action', ['pause', 'resume', 'release'])->name('environment-seeds.manage');
         Route::post('/sites/{site}/environments/{environment}/lifecycle', [SiteEnvironmentController::class, 'lifecycle'])->name('environments.lifecycle');

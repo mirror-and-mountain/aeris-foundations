@@ -39,18 +39,18 @@ class WorkerBundleTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
     }
 
-    private function fixtureBuilder(bool $symlink = false): WorkerBundle
+    private function fixtureBuilder(bool $symlink = false, bool $supportsSizing = true): WorkerBundle
     {
-        return new class($symlink) extends WorkerBundle
+        return new class($symlink, $supportsSizing) extends WorkerBundle
         {
-            public function __construct(private bool $symlink) {}
+            public function __construct(private bool $symlink, private bool $supportsSizing) {}
 
             protected function compile(string $source, WorkerPrivateFiles $files, array $data): void
             {
                 mkdir($source.'/deploy/bundle', 0700, true);
                 mkdir($source.'/deploy/wordpress', 0700);
                 mkdir($source.'/internal/cli', 0700, true);
-                file_put_contents($source.'/internal/cli/install.go', 'const bundleResourceSizingVersion = 1');
+                file_put_contents($source.'/internal/cli/install.go', $this->supportsSizing ? 'const bundleResourceSizingVersion = 1' : '');
                 file_put_contents($source.'/deploy/bundle/install.sh', "#!/bin/sh\nexit 0\n");
                 file_put_contents($source.'/deploy/wordpress/compose.yml', "services: {}\n");
                 if ($this->symlink) {
@@ -73,7 +73,7 @@ class WorkerBundleTest extends TestCase
         $this->post('/workers/bundle', $this->data + ['host_cpu_cores' => 4])->assertSessionHasErrors('host_memory_mb');
         $this->post('/workers/bundle', $this->data + ['host_cpu_cores' => 4, 'host_memory_mb' => 8192])->assertRedirect();
         $build = WorkerBundleBuild::firstOrFail();
-        $this->assertSame(['cpu_millis' => 3600, 'memory_mb' => 7373, 'max_sites' => 1], $build->parameters['resource_defaults']);
+        $this->assertSame(['cpu_millis' => 3600, 'memory_mb' => 7373], $build->parameters['resource_defaults']);
         (new BuildWorkerBundle($build->id))->handle($this->fixtureBuilder(), app(WorkerBundleArchive::class));
         $response = $this->post('/workers/bundle/'.$build->id.'/download')->assertOk();
         $files = new WorkerPrivateFiles;
@@ -82,9 +82,9 @@ class WorkerBundleTest extends TestCase
             $tar = new PharData($archive);
             $metadata = json_decode($tar['bundle.json']->getContent(), true);
             $this->assertSame($build->parameters['resource_defaults'], $metadata['resources']);
-            $this->assertSame('recommended', $metadata['size_presets']);
-            $this->assertStringContainsString('--size-presets none', $tar['RESOURCE-SIZING.txt']->getContent());
-            $this->assertStringContainsString('AERIS_SIZE_PROFILES_FILE', $tar['RESOURCE-SIZING.txt']->getContent());
+            $this->assertArrayNotHasKey('size_presets', $metadata);
+            $this->assertStringContainsString('Infrastructure', $tar['RESOURCE-SIZING.txt']->getContent());
+            $this->assertStringNotContainsString('--max-sites', $tar['RESOURCE-SIZING.txt']->getContent());
         } finally {
             $files->clean();
         }
@@ -105,7 +105,26 @@ class WorkerBundleTest extends TestCase
         try {
             $this->expectException(WorkerBundleFailure::class);
             $this->expectExceptionMessage('does not support bundle resource defaults');
-            $builder->build($this->data + ['resource_defaults' => ['cpu_millis' => 3600, 'memory_mb' => 7373, 'max_sites' => 1]], $files);
+            $builder->build($this->data + ['resource_defaults' => ['cpu_millis' => 3600, 'memory_mb' => 7373]], $files);
+        } finally {
+            $files->clean();
+        }
+    }
+
+    /**
+     * Keep older worker bundles compatible without fabricating sizing support.
+     *
+     * @return void
+     */
+    public function test_older_bundle_without_host_estimates_remains_compatible(): void
+    {
+        $files = new WorkerPrivateFiles;
+        try {
+            $result = $this->fixtureBuilder(supportsSizing: false)->build($this->data, $files);
+            $tar = new PharData($result['archive']);
+            $metadata = json_decode($tar['bundle.json']->getContent(), true);
+            $this->assertArrayNotHasKey('size_presets', $metadata);
+            $this->assertFalse(isset($tar['RESOURCE-SIZING.txt']));
         } finally {
             $files->clean();
         }
@@ -144,6 +163,7 @@ class WorkerBundleTest extends TestCase
             $this->assertSame(0700, $tar['install.sh']->getPerms() & 0777);
             $this->assertSame(0600, $tar['credentials/worker.key']->getPerms() & 0777);
             $this->assertSame(['listen' => '0.0.0.0:8443', 'version' => $this->data['version']], json_decode($tar['bundle.json']->getContent(), true));
+            $this->assertTrue(isset($tar['RESOURCE-SIZING.txt']));
             $this->assertTrue(isset($tar['deploy/wordpress/compose.yml']));
             $this->assertSame($worker->token, $tar['credentials/token']->getContent());
             $this->assertSame($identity['ca_cert'], $tar['credentials/ca.crt']->getContent());

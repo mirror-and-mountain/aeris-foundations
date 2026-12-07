@@ -12,9 +12,11 @@ use MM\Aeris\Api\Models\WebhookEndpoint;
 use MM\Aeris\Api\Models\WebhookEvent;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Organizations\Models\Organization;
+use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Sites\Models\SiteSyncRun;
+use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Sites\Services\ResourceAllocations;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Sites\Services\SiteEnvironmentSync;
@@ -110,6 +112,26 @@ class PortalApiTest extends TestCase
         $this->get("/organizations/{$organization->id}/api")->assertForbidden();
     }
 
+    /**
+     * Demo permissions are granted only to portal-wide API tokens.
+     *
+     * @return void
+     */
+    public function test_demo_permission_is_available_only_to_portal_tokens(): void
+    {
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->get('/settings/api')->assertOk()->assertSee('Demo sites')->assertSee('name="permissions[demos]"', false);
+        $this->postJson('/settings/api', ['label' => 'Demo', 'permissions' => ['demos' => 'write']])->assertCreated();
+        $token = ApiToken::where('label', 'Demo')->firstOrFail();
+        $this->assertSame(['demos:write'], $token->abilities);
+        $this->assertTrue($token->allows('demos:read'));
+        $organization = Organization::create(['name' => 'Owned', 'slug' => 'owned']);
+        $this->postJson("/organizations/{$organization->id}/api", ['label' => 'Invalid', 'permissions' => ['demos' => 'write']])
+            ->assertUnprocessable();
+        $this->get("/organizations/{$organization->id}/api")->assertOk()->assertDontSee('name="permissions[demos]"', false);
+    }
+
     public function test_browser_authentication_cannot_replace_bearer_authentication(): void
     {
         $this->signInManager();
@@ -197,18 +219,25 @@ class PortalApiTest extends TestCase
         $capacity = $this->workerCapacity();
         $capacity['size_presets'] = 'recommended';
         $capacity['environments_registered'] = 2;
-        $capacity['remaining'] = ['cpu_millis' => 325, 'memory_mb' => 1088];
+        $capacity['remaining'] = ['cpu_millis' => 475, 'memory_mb' => 1344];
         Http::fake(['*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $capacity])]);
         $this->withToken(ApiToken::issue('Operator', ['workers:read', 'sites:read', 'organizations:write'])['secret']);
         $url = "/api/v1/workers/{$candidate->id}/sizes?environment=production&site_id={$site->id}";
         $this->getJson($url)->assertOk()->assertHeader('Cache-Control', 'no-store, private')
             ->assertJsonPath('worker_assigned', false)->assertJsonPath('placement_supported', false)
             ->assertJsonPath('capacity.environments_registered', 2)
-            ->assertJsonPath('sizes.0.name', 'lightweight')->assertJsonPath('sizes.0.available', true)
-            ->assertJsonPath('sizes.1.name', 'standard')->assertJsonPath('sizes.1.available', false);
+            ->assertJsonPath('sizes.0.name', 'Basic')->assertJsonPath('sizes.0.available', true)
+            ->assertJsonPath('sizes.1.name', 'Standard')->assertJsonPath('sizes.1.available', false);
         $this->postJson("/api/v1/organizations/{$organization->id}/workers", ['worker_connection_id' => $candidate->id])->assertOk();
         $this->getJson($url)->assertOk()->assertJsonPath('worker_assigned', true)->assertJsonPath('placement_supported', false);
-        $this->getJson($url.'&disk_mb=1')->assertOk()->assertJsonPath('sizes.0.available', false)
+        $this->getJson($url.'&disk_mb=1')->assertUnprocessable();
+        $sizes = EnvironmentSizes::defaults();
+        $sizes['production'][0]['disk_mb'] = 1;
+        $settings = PortalSetting::current();
+        $settings->id = 1;
+        $settings->environment_sizes = $sizes;
+        $settings->saveOrFail();
+        $this->getJson($url)->assertOk()->assertJsonPath('sizes.0.available', false)
             ->assertJsonStructure(['sizes' => [['errors' => ['resource_disk_mb']]]]);
         $this->getJson("/api/v1/workers/{$rootWorker->id}/sizes?environment=staging&site_id={$site->id}")
             ->assertOk()->assertJsonPath('placement_supported', true);
@@ -228,19 +257,16 @@ class PortalApiTest extends TestCase
     {
         $worker = $this->worker('Worker');
         $site = Site::create(['slug' => 'funded', 'title' => 'Funded',
-            'resource_plan' => ResourcePlans::profiles()['lightweight'], 'reserve_all_environments' => true]);
+            'resource_plan' => ResourcePlans::profiles()['lightweight']]);
         $site->environments()->create(['name' => 'development', 'status' => 'ready', 'worker_connection_id' => $worker->id]);
         $capacity = $this->workerCapacity();
-        $capacity['size_presets'] = 'recommended';
-        $capacity['sites_remaining'] = 0;
-        $capacity['sites_reserved'] = $capacity['site_limit'];
         $capacity['remaining'] = ['cpu_millis' => 0, 'memory_mb' => 0];
         $capacity['reserved'] = $capacity['budget'];
         Http::fake(['*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $capacity])]);
         $this->withToken(ApiToken::issue('Operator', ['workers:read', 'sites:read'])['secret']);
         $url = "/api/v1/workers/{$worker->id}/sizes?environment=staging";
         $this->getJson($url.'&site_id='.$site->id)->assertOk()
-            ->assertJsonPath('sizes.0.available', true)->assertJsonPath('sizes.1.available', false);
+            ->assertJsonPath('sizes.0.available', false)->assertJsonPath('sizes.1.available', false);
         $this->getJson($url)->assertOk()->assertJsonPath('sizes.0.available', false);
     }
 
@@ -254,21 +280,27 @@ class PortalApiTest extends TestCase
         $organization = Organization::create(['name' => 'Owned', 'slug' => 'owned']);
         $root = $this->worker('Root');
         $candidate = $this->worker('Candidate');
+        $root->update(['url' => 'https://root.example.test']);
+        $candidate->update(['url' => 'https://candidate.example.test']);
         $organization->workerAssignments()->create(['worker_connection_id' => $root->id]);
         $site = $organization->sites()->create(['slug' => 'example', 'title' => 'Example']);
         $site->environments()->create(['name' => 'development', 'status' => 'ready', 'worker_connection_id' => $root->id]);
         $capacity = $this->workerCapacity();
-        $capacity = array_replace($capacity, ['size_presets' => 'recommended', 'sites_remaining' => 0,
-            'sites_reserved' => $capacity['site_limit']]);
         $groupSupported = true;
-        Http::fake(function () use ($capacity, &$groupSupported) {
+        $sourceSupported = true;
+        Http::fake(function ($request) use ($capacity, &$groupSupported, &$sourceSupported) {
             return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $capacity,
-                'distributed_sync_supported' => true, 'theme_seed_supported' => true, 'theme_seed_group_supported' => $groupSupported]);
+                'distributed_sync_supported' => true,
+                'theme_seed_supported' => ! str_contains($request->url(), 'root.example') || $sourceSupported,
+                'theme_seed_group_supported' => $groupSupported]);
         });
         $this->withToken(ApiToken::issue('Operator', ['workers:read', 'sites:read'])['secret']);
         $url = "/api/v1/workers/{$candidate->id}/sizes?environment=production&site_id={$site->id}";
         $this->getJson($url)->assertOk()->assertJsonPath('worker_assigned', false)
-            ->assertJsonPath('placement_supported', true)->assertJsonPath('sizes.0.available', false);
+            ->assertJsonPath('placement_supported', true)->assertJsonPath('sizes.0.available', true);
+        $sourceSupported = false;
+        $this->getJson($url)->assertOk()->assertJsonPath('placement_supported', false);
+        $sourceSupported = true;
         $site->environments()->create(['name' => 'staging', 'status' => 'ready', 'worker_connection_id' => $candidate->id]);
         $this->getJson($url)->assertOk()->assertJsonPath('placement_supported', true)->assertJsonPath('sizes.0.available', true);
         $groupSupported = false;
@@ -280,50 +312,42 @@ class PortalApiTest extends TestCase
      *
      * @return void
      */
-    public function test_worker_size_inspection_reports_an_empty_catalogue(): void
+    public function test_worker_size_inspection_uses_portal_defaults_without_worker_advertising(): void
     {
         $worker = $this->worker('Worker');
         Http::fake(['*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $this->workerCapacity()])]);
         $this->withToken(ApiToken::issue('Operator', ['workers:read'])['secret']);
         $this->getJson("/api/v1/workers/{$worker->id}/sizes?environment=production")
-            ->assertOk()->assertJsonCount(0, 'sizes');
+            ->assertOk()->assertJsonCount(3, 'sizes');
+        $this->getJson("/api/v1/workers/{$worker->id}/capacity")->assertOk()
+            ->assertJsonStructure(['capacity'])->assertJsonMissingPath('profiles')->assertJsonMissingPath('suggested_plan');
         $this->getJson("/api/v1/workers/{$worker->id}/sizes?environment=invalid")->assertUnprocessable();
     }
 
     /**
-     * Only portal-wide worker writers may change limits, and previews honor them.
+     * Expose portal-defined sizes without requiring a worker or leaking other permissions.
      *
      * @return void
      */
-    public function test_worker_environment_limit_is_authorized_and_reported(): void
+    public function test_size_catalog_is_available_to_site_tokens(): void
     {
-        $worker = $this->worker('Worker');
-        $organization = Organization::create(['name' => 'Owned', 'slug' => 'owned']);
-        $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $capacity = array_replace($this->workerCapacity(), [
-            'size_presets' => 'recommended', 'environments_registered' => 1,
-            'environment_limit' => 1, 'environments_remaining' => 0,
-        ]);
-        Http::fake(function ($request) use ($capacity) {
-            if ($request->method() === 'PUT') {
-                return Http::response(['limit' => $request['limit']]);
-            }
+        $sizes = EnvironmentSizes::defaults();
+        $sizes['staging'][0] = ['id' => 'custom', 'name' => 'Custom', 'cpu_millis' => 1000, 'memory_mb' => 2048, 'disk_mb' => 500];
+        $settings = PortalSetting::current();
+        $settings->id = 1;
+        $settings->environment_sizes = $sizes;
+        $settings->saveOrFail();
 
-            return Http::response(['service' => 'aeris-worker', 'api_version' => '1',
-                'environment_limit_supported' => true, 'resources' => $capacity]);
-        });
-        $url = "/api/v1/workers/{$worker->id}/environment-limit";
-        $this->withToken(ApiToken::issue('Org', ['workers:read'], $organization->id)['secret'])
-            ->putJson($url, ['limit' => 1])->assertForbidden();
-        $this->withToken(ApiToken::issue('Read only', ['workers:read'])['secret'])
-            ->putJson($url, ['limit' => 1])->assertForbidden();
-        $this->withToken(ApiToken::issue('Operator', ['workers:write'])['secret']);
-        $this->putJson($url, ['limit' => 0])->assertUnprocessable();
-        $this->putJson($url, ['limit' => 1])->assertOk()->assertJsonPath('capacity.environment_limit', 1)
-            ->assertJsonPath('capacity.environments_remaining', 0);
-        $this->getJson("/api/v1/workers/{$worker->id}/sizes?environment=production")->assertOk()
-            ->assertJsonPath('sizes.0.available', false)->assertJsonStructure(['sizes' => [['errors' => ['worker']]]]);
-        $this->assertSame(1, $worker->fresh()->resource_status['environment_limit']);
+        $this->getJson('/api/v1/sizes')->assertUnauthorized();
+        $this->withToken(ApiToken::issue('Workers', ['workers:read'])['secret']);
+        $this->getJson('/api/v1/sizes')->assertForbidden();
+        $this->withToken(ApiToken::issue('Site writer', ['sites:write'])['secret']);
+        $this->getJson('/api/v1/sizes')->assertOk()->assertHeader('Cache-Control', 'no-store, private')
+            ->assertJsonPath('data.staging.0.id', 'custom')->assertJsonPath('data.staging.0.disk_mb', 500);
+        $this->getJson('/api/v1/sizes?environment=staging')->assertOk()
+            ->assertJsonPath('data.0.id', 'custom')->assertJsonPath('data.0.cpu_millis', 1000);
+        $this->getJson('/api/v1/sizes?environment=invalid')->assertUnprocessable();
+        Http::assertNothingSent();
     }
 
     /**
@@ -417,6 +441,12 @@ class PortalApiTest extends TestCase
     {
         Queue::fake();
         $worker = $this->worker('Local');
+        $catalog = EnvironmentSizes::defaults();
+        $catalog['development'][0] = ['id' => 'custom', 'name' => 'Custom', 'cpu_millis' => 1400, 'memory_mb' => 2200, 'disk_mb' => 0];
+        $settings = PortalSetting::current();
+        $settings->id = 1;
+        $settings->environment_sizes = $catalog;
+        $settings->saveOrFail();
         Http::fake(function ($request) {
             if (str_ends_with($request->url(), '/v1/worker')) {
                 return Http::response(['service' => 'aeris-worker', 'api_version' => '1',
@@ -425,12 +455,11 @@ class PortalApiTest extends TestCase
 
             return Http::response(['slug' => $request['slug'], 'title' => $request['title'],
                 'environment' => 'development', 'port' => 45678, 'url' => 'http://localhost:45678',
-                'status' => 'provisioning', 'error' => null, 'resources' => $request['resources'],
-                'resource_plan' => $request['resource_plan'], 'reserve_all_environments' => false], 202);
+                'status' => 'provisioning', 'error' => null, 'resources' => $request['resources']], 202);
         });
         $this->withToken(ApiToken::issue('Provisioner', ['sites:write'])['secret']);
         $input = ['title' => 'Local', 'slug' => 'local', 'worker_connection_id' => $worker->id,
-            'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'resource_disk_mb' => 0,
+            'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'size_id' => 'custom',
             'password' => 'safe-site-password', 'password_confirmation' => 'safe-site-password'];
         $this->postJson('/api/v1/sites', $input + ['uptime_enabled' => 'invalid'])->assertUnprocessable();
         Http::assertNothingSent();
@@ -438,10 +467,13 @@ class PortalApiTest extends TestCase
             $input['uptime_enabled'] = true;
         }
         $siteId = $this->postJson('/api/v1/sites', $input)->assertAccepted()
+            ->assertJsonPath('data.environments.0.size_snapshot.name', 'Custom')
             ->assertJsonPath('data.environments.0.uptime_enabled', $enabled)
             ->assertJsonPath('data.environments.0.uptime_state', $enabled ? 'pending' : 'disabled')
             ->json('data.id');
         $environment = Site::findOrFail($siteId)->rootEnvironment;
+        $this->assertSame(['cpu_millis' => 1400, 'memory_mb' => 2200, 'disk_mb' => 0],
+            ResourcePlans::total([$environment->resource_allocation]));
         $enabled ? $this->assertNotNull($environment->uptime_token) : $this->assertNull($environment->uptime_token);
     }
 
@@ -502,10 +534,16 @@ class PortalApiTest extends TestCase
         $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
         $remote = [];
         Http::preventStrayRequests();
-        Http::fake(function ($request) use (&$remote) {
+        $capacityAvailable = true;
+        Http::fake(function ($request) use (&$remote, &$capacityAvailable) {
             $path = parse_url($request->url(), PHP_URL_PATH);
             if ($path === '/v1/worker') {
-                return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => array_replace($this->workerCapacity(), ['size_presets' => 'recommended'])]);
+                $capacity = $this->workerCapacity();
+                if (! $capacityAvailable) {
+                    $capacity['remaining'] = ['cpu_millis' => 0, 'memory_mb' => 0];
+                }
+
+                return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $capacity]);
             }
             if ($path === '/v1/sites' && $request->method() === 'POST') {
                 $input = $request->data();
@@ -538,21 +576,40 @@ class PortalApiTest extends TestCase
         $this->withToken(ApiToken::issue('Provisioner', ['sites:write'], $organization->id)['secret']);
         $input = ['title' => 'API site', 'slug' => 'api-site', 'worker_connection_id' => $worker->id,
             'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
-            'password' => 'safe-site-password', 'password_confirmation' => 'safe-site-password', 'resource_disk_mb' => 0,
+            'password' => 'safe-site-password', 'password_confirmation' => 'safe-site-password', 'size_id' => 'basic',
             'uptime_enabled' => true];
         $unassigned = $this->worker('Unassigned');
         $this->postJson('/api/v1/sites', array_replace($input, ['worker_connection_id' => $unassigned->id]))->assertNotFound();
+        $this->postJson('/api/v1/sites', array_replace($input, ['size_id' => 'missing']))->assertUnprocessable()->assertJsonValidationErrors('size_id');
+        $this->postJson('/api/v1/sites', $input + ['resource_disk_mb' => 0])->assertUnprocessable()->assertJsonValidationErrors('resource_disk_mb');
+        $capacityAvailable = false;
+        $this->postJson('/api/v1/sites', $input)->assertUnprocessable()->assertJsonValidationErrors('resources');
+        $this->assertDatabaseCount('sites', 0);
+        $capacityAvailable = true;
+        $catalog = EnvironmentSizes::defaults();
+        $catalog['development'][0]['disk_mb'] = 100;
+        $settings = PortalSetting::current();
+        $settings->id = 1;
+        $settings->environment_sizes = $catalog;
+        $settings->saveOrFail();
+        $this->postJson('/api/v1/sites', $input)->assertUnprocessable()->assertJsonValidationErrors('resource_disk_mb');
+        $this->assertDatabaseCount('sites', 0);
+        $settings->update(['environment_sizes' => null]);
         $siteId = $this->postJson('/api/v1/sites', $input)->assertAccepted()
             ->assertJsonPath('data.organization_id', $organization->id)->assertDontSee('safe-site-password')
+            ->assertJsonPath('data.environments.0.size_snapshot.name', 'Basic')
             ->assertJsonPath('data.environments.0.uptime_enabled', true)
             ->assertJsonPath('data.environments.0.uptime_state', 'pending')->json('data.id');
         $site = Site::findOrFail($siteId);
         $root = $site->rootEnvironment;
         $base = "/api/v1/sites/{$siteId}/environments";
-        $this->postJson($base, array_merge($input, ['name' => 'staging']))
-            ->assertUnprocessable();
-        unset($input['worker_connection_id']);
+        $this->postJson($base, ['name' => 'staging', 'worker_connection_id' => $unassigned->id, 'size_id' => 'basic'])->assertNotFound();
+        $capacityAvailable = false;
+        $this->postJson($base, $input + ['name' => 'staging'])->assertUnprocessable()->assertJsonValidationErrors('resources');
+        $this->assertSame(1, $site->environments()->count());
+        $capacityAvailable = true;
         $childId = $this->postJson($base, $input + ['name' => 'staging'])->assertAccepted()
+            ->assertJsonPath('data.size_snapshot.name', 'Basic')
             ->assertJsonPath('data.uptime_enabled', true)->assertJsonPath('data.uptime_state', 'pending')->json('data.id');
         $child = $site->environments()->findOrFail($childId);
         $this->postJson("$base/{$childId}/lifecycle", ['action' => 'stop'])->assertOk()->assertJsonPath('data.status', 'stopped');

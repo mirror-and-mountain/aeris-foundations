@@ -101,10 +101,11 @@ class SiteRecoveriesTest extends TestCase
         $createTransactionLevel = null;
         $createPhase = null;
         $revokeBeforeCreate = false;
-        Http::fake(function ($request, $options) use ($bundle, $site, $user, &$createTransactionLevel, &$createPhase, &$revokeBeforeCreate) {
+        $unsupportedWorker = null;
+        Http::fake(function ($request, $options) use ($bundle, $site, $user, &$createTransactionLevel, &$createPhase, &$revokeBeforeCreate, &$unsupportedWorker) {
             if (str_ends_with($request->url(), '/v1/worker')) {
                 return Http::response(['service' => 'aeris-worker', 'api_version' => '1',
-                    'distributed_sync_supported' => true, 'theme_seed_supported' => true,
+                    'distributed_sync_supported' => true, 'theme_seed_supported' => ! str_contains($request->url(), $unsupportedWorker ?? 'never-matches'),
                     'resources' => array_replace($this->workerCapacity(), ['size_presets' => 'recommended'])]);
             }
             if (str_ends_with($request->url(), '/fence')) {
@@ -152,13 +153,20 @@ class SiteRecoveriesTest extends TestCase
             ->assertOk()->assertSee('Destination')->assertSee('The theme will be prepared first');
         $this->withToken(ApiToken::issue('Provisioner', ['sites:write'], $site->organization_id)['secret']);
         $base = "/api/v1/sites/{$site->id}";
+        foreach (['source.example.test', 'destination.example.test'] as $unsupportedWorker) {
+            $this->getJson("$base/environments/capacity?name=staging&worker_connection_id={$worker->id}")
+                ->assertUnprocessable()->assertJsonValidationErrors('worker');
+        }
+        $unsupportedWorker = null;
         $this->getJson("$base/environments/capacity?name=staging&worker_connection_id={$worker->id}")
-            ->assertOk()->assertJsonPath('new_site', true);
+            ->assertOk()->assertJsonMissingPath('new_site')->assertJsonMissingPath('profiles')
+            ->assertJsonPath('sizes.0.id', 'basic')->assertJsonPath('sizes.0.available', true);
         $unassigned = $this->worker('Unassigned');
         $this->postJson("$base/environment-seeds", ['name' => 'staging', 'worker_connection_id' => $unassigned->id, 'resource_disk_mb' => 0])->assertNotFound();
-        $seedId = $this->postJson("$base/environment-seeds", ['name' => 'staging', 'worker_connection_id' => $worker->id,
-            'resource_disk_mb' => 0, 'uptime_enabled' => true])
+        $seedId = $this->postJson("$base/environments", ['name' => 'staging', 'worker_connection_id' => $worker->id,
+            'size_id' => 'basic', 'uptime_enabled' => true])
             ->assertAccepted()->assertJsonPath('data.kind', 'fresh')->json('data.id');
+        $this->assertSame('Basic', $site->environments()->where('name', 'staging')->firstOrFail()->size_snapshot['name']);
         $this->assertTrue($site->environments()->where('name', 'staging')->firstOrFail()->uptime_enabled);
         $seed = SiteRecovery::findOrFail($seedId);
         $result = app(SiteRecoveries::class)->reconcile($seed->fresh());
@@ -280,7 +288,7 @@ class SiteRecoveriesTest extends TestCase
         $this->withToken(ApiToken::issue('Provisioner', ['sites:write'], $site->organization_id)['secret']);
         $base = "/api/v1/sites/{$site->id}";
         $this->getJson("$base/environments/capacity?name=production&worker_connection_id={$worker->id}")
-            ->assertOk()->assertJsonPath('new_site', false);
+            ->assertOk()->assertJsonMissingPath('new_site');
         $seedId = $this->postJson("$base/environment-seeds", ['name' => 'production', 'worker_connection_id' => $worker->id, 'resource_disk_mb' => 0])
             ->assertAccepted()->json('data.id');
         $seed = app(SiteRecoveries::class)->reconcile(SiteRecovery::findOrFail($seedId));
@@ -818,22 +826,22 @@ class SiteRecoveriesTest extends TestCase
     }
 
     /**
-     * A new remote worker root must have an available site slot as well as environment resources.
+     * A new remote environment must have enough resources.
      *
      * @return void
      */
-    public function test_remote_clone_requires_an_available_worker_site_slot(): void
+    public function test_remote_clone_requires_available_environment_capacity(): void
     {
         [$site] = $this->site(true);
         $worker = $this->worker('Destination');
         $site->organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $capacity = array_replace($this->workerCapacity(), ['sites_reserved' => 15, 'sites_remaining' => 0]);
+        $capacity = array_replace($this->workerCapacity(), ['remaining' => ['cpu_millis' => 0, 'memory_mb' => 0]]);
         $this->fakeWorkers($site, destinationCapacity: $capacity);
         try {
             app(SiteRecoveries::class)->clone($site->fresh(), 'development', 'staging', $worker->id);
-            $this->fail('A new worker root requires an available site slot.');
+            $this->fail('A new environment requires available resources.');
         } catch (ValidationException $exception) {
-            $this->assertArrayHasKey('worker', $exception->errors());
+            $this->assertArrayHasKey('resources', $exception->errors());
         }
         $this->assertDatabaseCount('site_recoveries', 0);
         $this->assertSame(1, $site->environments()->count());
@@ -1095,11 +1103,11 @@ class SiteRecoveriesTest extends TestCase
     }
 
     /**
-     * Refuse recovery if a distributed member is unassigned or the site's resources are guaranteed.
+     * Refuse recovery if a distributed member is unassigned.
      *
      * @return void
      */
-    public function test_cross_worker_recovery_rejects_unassigned_and_guaranteed_placements(): void
+    public function test_cross_worker_recovery_rejects_unassigned_placements(): void
     {
         [$site] = $this->site(true);
         $worker = $this->worker('Destination');
@@ -1107,20 +1115,11 @@ class SiteRecoveriesTest extends TestCase
             'name' => 'staging', 'worker_site_slug' => 'example-stage',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'ready',
         ]);
-        foreach (['unassigned', 'guaranteed'] as $case) {
-            if ($case === 'guaranteed') {
-                $site->organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-                $site->update(['reserve_all_environments' => true]);
-            }
-            try {
-                app(SiteRecoveries::class)->clone($site->fresh(), 'development', 'staging');
-                $this->fail('Unsafe distributed recovery was accepted.');
-            } catch (RuntimeException $exception) {
-                $this->assertStringContainsString(
-                    $case === 'unassigned' ? 'assigned to its organization' : 'whole-site resource guarantee',
-                    $exception->getMessage(),
-                );
-            }
+        try {
+            app(SiteRecoveries::class)->clone($site->fresh(), 'development', 'staging');
+            $this->fail('Unsafe distributed recovery was accepted.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('assigned to its organization', $exception->getMessage());
         }
         $this->assertDatabaseCount('site_recoveries', 0);
         Http::assertNothingSent();
@@ -1173,7 +1172,6 @@ class SiteRecoveriesTest extends TestCase
      * @return void
      */
     #[TestWith(['source'])]
-    #[TestWith(['guarantee'])]
     #[TestWith(['organization'])]
     #[TestWith(['journal'])]
     public function test_cross_worker_clone_rechecks_source_and_site_placement(string $change): void
@@ -2599,7 +2597,8 @@ class SiteRecoveriesTest extends TestCase
         $this->post(route('sites.migrate', $site), $input + ['resource_changes' => '1'])->assertSessionHasNoErrors();
         $recovery = SiteRecovery::firstOrFail();
         $this->assertSame($source, $site->rootEnvironment->fresh()->resource_allocation);
-        $this->assertSame($preview['resource_plan'], $recovery->environments[0]['create']['resource_plan']);
+        $this->assertSame($preview['resource_plan']['development'], $recovery->environments[0]['create']['resources']);
+        $this->assertArrayNotHasKey('resource_plan', $recovery->environments[0]['create']);
         $this->complete($recovery);
         $this->assertSame('ready', $recovery->fresh()->state);
         $this->assertSame($preview['resource_plan'], $site->fresh()->resource_plan);
@@ -2675,22 +2674,22 @@ class SiteRecoveriesTest extends TestCase
     }
 
     /**
-     * Do not commit placement if a destination silently ignores future-environment funding.
+     * Do not commit placement if a destination ignores approved environment limits.
      *
      * @return void
      */
-    public function test_migration_requires_the_destination_to_confirm_the_complete_reservation(): void
+    public function test_migration_requires_the_destination_to_confirm_environment_resources(): void
     {
         [$site] = $this->site();
         $source = $site->rootEnvironment->worker_connection_id;
         $destination = $this->worker('Destination');
-        $this->fakeWorkers($site, omitRestoredPlan: true);
+        $this->fakeWorkers($site, wrongRestoredResources: true);
         $recovery = app(SiteRecoveries::class)->migrate($site, $destination->id);
         try {
             $this->complete($recovery);
-            $this->fail('The unfunded destination was accepted.');
+            $this->fail('The destination with unapproved resources was accepted.');
         } catch (RuntimeException $exception) {
-            $this->assertSame('The destination did not confirm the approved resource limits and complete site reservation.', $exception->getMessage());
+            $this->assertSame('The destination did not confirm the approved environment resource limits.', $exception->getMessage());
         }
         $this->assertNotSame('ready', $recovery->fresh()->state);
         $this->assertSame($source, $site->rootEnvironment->fresh()->worker_connection_id);

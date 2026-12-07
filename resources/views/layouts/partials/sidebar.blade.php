@@ -21,7 +21,7 @@
 
     $administration = $superAdmin ? [
         $link('management.users.index', 'management.users.*', 'portal-users', $text('pages.layout.text-users'), false),
-        $link('workers.index', 'workers.*', 'workers', $text('pages.layout.text-workers')),
+        $link('workers.index', ['workers.*', 'infrastructure.*'], 'workers', $text('pages.infrastructure.title')),
         $link('logs.index', 'logs.*', 'logs', $text('pages.settings.logs.navigation')),
         $link('settings.edit', ['settings.*', 'integrations.*'], 'settings', $text('pages.layout.text-settings')),
     ] : [];

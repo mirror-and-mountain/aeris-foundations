@@ -112,7 +112,7 @@ class ResourceAllocationsTest extends TestCase
         Http::fake(['worker.example/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => [
             'host_id' => str_repeat('a', 32), 'configured' => true,
             'budget' => ['cpu_millis' => 2000, 'memory_mb' => 2048],
-            'hybrid_reservations' => true,
+            'environment_reservations' => true,
             'reserved' => ['cpu_millis' => 1750, 'memory_mb' => 1792],
             'remaining' => ['cpu_millis' => 250, 'memory_mb' => 256],
             'disk_quota_supported' => true, 'disk_budget_mb' => 1100, 'disk_reserved_mb' => 1000, 'disk_remaining_mb' => 100,

@@ -42,6 +42,45 @@ namespace/view overrides and drain queues before deploying the namespace move.
 Restart long-lived consumers, rebuild caches and republish assets afterward.
 The structure supports future extension; provisioning still targets Meros/WordPress.
 
+## WordPress runtime releases
+
+On a worker's **WordPress runtime** page, a super administrator can review a
+published release and explicitly select its immutable image digest as the
+default for new environments. Existing environments are not changed. The
+worker must support runtime selection, and the release images must already be
+published. Upgrades of existing environments are not yet available.
+
+## Demo sites
+
+The Demo Site feature requires connected Cloudflare domains and tunnels. Its
+settings can provision one development source on a Cloudflare-enabled worker,
+and configure the lifetime and additional database tables for future clones.
+Use a dedicated source without production secrets or connections to shared
+services: plugins and themes can retain external integrations in a clone.
+If source provisioning has an uncertain outcome, the source reservation is
+retained for inspection rather than creating another source.
+
+Demo cloning is experimental. A portal-wide API token with `demos:write` can:
+
+- `POST /api/v1/demos` with an `Idempotency-Key` header to reserve a clone.
+  Retry the same key with the same token after a lost response.
+- `GET /api/v1/demos/{id}` to poll its state and expiry.
+- `POST /api/v1/demos/{id}/credentials` once it is ready to retrieve the
+  WordPress administrator username, password and URL. Credentials are erased
+  on claim, so a lost claim response cannot be recovered.
+
+The worker stops expired demos independently. The Laravel scheduler and queue
+retry portal-owned route, worker and source-backup cleanup; uncertain operations
+remain fenced for inspection. Run the scheduler and a database or Redis queue
+with `retry_after` greater than 1050 seconds. A revoked token cannot retrieve a
+demo's credentials. WordPress plugins and themes can retain integrations and
+other private data; table resets do not provide complete isolation.
+New source backups record their runtime so a clone uses the source release,
+not a subsequently selected worker default. Older backups without runtime
+metadata cannot be used for demo cloning. A source without a pinned release
+still uses the worker's shared legacy templates and cannot provide the same
+immutable-runtime guarantee.
+
 ## Email alerts and mail log
 
 Apply the package migrations before deploying the new code, then restart
@@ -151,17 +190,17 @@ reported explicitly. Worker moves restart the portal's history cursor for the
 new placement, and disabling monitoring cancels pending availability emails.
 Allow for worker checks, portal polling and queue processing when testing alerts.
 
-## Worker size inspection API
+## Environment sizing API
 
-With `workers:read`, `GET /api/v1/workers/{id}/sizes?environment=production`
-returns the worker's exact advertised sizes and an `available` capacity verdict
-for each. Optionally add `disk_mb` (0 means no quota) and `site_id`; the latter
-requires `sites:read` and accounts for that site's existing funded slot on its
-current worker. The response includes `worker_assigned` for organization sites
-and `placement_supported` for fresh environment creation. Compatible workers also report
-`capacity.environments_registered`, counting all their environment records,
-including stopped and failed ones. Older workers omit this count. Availability is a point-in-time preview, not a
-reservation; admission is checked again when provisioning.
+With `sites:read`, `GET /api/v1/sizes` returns the portal-defined sizes; add
+`?environment=production` to select one environment type. With `workers:read`,
+`GET /api/v1/workers/{id}/sizes?environment=production` adds an `available`
+capacity verdict for each size. Optionally supply `site_id` with `sites:read`
+to inspect `worker_assigned` and `placement_supported` for that site. The
+capacity response may include `environments_registered`, counting worker
+records including stopped and failed environments. Availability is a
+point-in-time preview, not a reservation; admission is checked again when
+provisioning.
 
 Portal-wide credentials can inspect any registered worker and, with
 `organizations:write`, assign it using
@@ -169,27 +208,14 @@ Portal-wide credentials can inspect any registered worker and, with
 Organization credentials can inspect only assigned workers and cannot assign
 workers. Assigning a worker does not itself move any environments.
 
-Operators can set an environment count ceiling on the worker page or with a
-portal-wide `workers:write` token using
-`PUT /api/v1/workers/{id}/environment-limit` and `{"limit": 10}`.
-Send `{"limit": null}` to remove it. The worker persists and enforces the limit
-atomically for new environments, including direct requests and restore-created
-environments. Stopped and failed records count; lowering the limit does not remove
-existing environments. CPU, memory and disk admission remain independent.
-Refresh the worker connection after updates, and refresh after an uncertain
-request outcome before retrying.
-
-To provision, send the selected size's `resources` as
-`resource_<service>_cpu_millis` and `resource_<service>_memory_mb`, plus
-`resource_disk_mb`, to the site or environment creation endpoint. The worker
-must still advertise that exact CPU/memory size when the request is admitted.
-Existing guaranteed site reservations remain in force; new sites cannot reserve
-future environments.
+To provision, send the selected `size_id` and `worker_connection_id` to the site
+or environment creation endpoint. The worker must still have capacity for the
+selected portal size when the request is admitted.
+Each environment has its own reservation; future environments consume no capacity.
 
 On the worker bundle form, optionally enter the container host's CPU cores and
 RAM to review estimated environment capacity. The bundle includes initial
-resource defaults, opts into recommended sizes, and includes customization
-instructions. The installer checks the actual host and lets the installer
+resource defaults and customization instructions. The installer checks the actual host and lets the installer
 override those defaults. These estimates do not reserve capacity or include
 disk quotas; additional headroom is needed when the host is shared. Resource
 defaults require a worker release that supports bundle resource sizing.
@@ -202,11 +228,10 @@ Selective synchronization can be requested with
 `GET /api/v1/sites/{site}/environments/{environment}/sync-tables`.
 Clone with `POST /api/v1/sites/{site}/clone`, `source`, `destination` and
 `confirmation: "overwrite"`. For a new destination, optionally specify an
-organization-assigned `worker_connection_id`; it must have environment capacity
-and, unless joining a verified existing worker-local group, a site slot. The clone
+organization-assigned `worker_connection_id`; it must have environment capacity. The clone
 inherits its source's common resource limits. The full database and administrator
-accounts are copied. Existing destinations remain on their current worker, and whole-site
-resource guarantees cannot be split. Both requests return an operation ID; inspect it
+accounts are copied. Existing destinations remain on their current worker.
+Both requests return an operation ID; inspect it
 at `GET /api/v1/sites/{site}/synchronizations/{id}` or
 `GET /api/v1/sites/{site}/recoveries/{id}`, respectively. These operations
 retain their normal backup and safety checks. Inspect an uncertain sync without
@@ -214,8 +239,9 @@ repeating it using `POST /api/v1/sites/{site}/synchronizations/{id}/reconcile`;
 `resume_monitoring: true` resumes monitoring of the original operation.
 For a fresh environment on a different worker, first inspect
 `GET /api/v1/sites/{site}/environments/capacity?name=staging&worker_connection_id={id}`,
-then submit the advertised resource allocation, `name`, and an assigned
-`worker_connection_id` to `POST /api/v1/sites/{site}/environment-seeds`.
+then submit the selected `size_id`, `name`, and an assigned
+`worker_connection_id` to `POST /api/v1/sites/{site}/environments` or
+`POST /api/v1/sites/{site}/environment-seeds`.
 Do not include administrator credentials in this request. The operation ID is
 returned for inspection at `GET /api/v1/sites/{site}/recoveries/{id}`. Once its
 phase is `awaiting_credentials`, submit `admin_user`, `admin_email`, `password`
@@ -224,8 +250,8 @@ and `password_confirmation` to
 is transferred; WordPress and its administrator are installed fresh, without
 copying the source database. The browser uses the same two-step workflow.
 Both workers must support theme seeds and distributed synchronization. A new
-worker-local group requires a site slot; an additional environment in a verified
-existing group does not. Grouped fresh provisioning also requires the destination
+worker-local group and an additional environment both require available resources.
+Grouped fresh provisioning also requires the destination
 worker to advertise `theme_seed_group_supported`. Environment and resource
 capacity are checked again at admission.
 

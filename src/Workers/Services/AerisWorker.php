@@ -80,7 +80,7 @@ class AerisWorker
     /**
      * Read running identity, tolerating older workers without update support.
      *
-     * @return array{version: ?string, updates_supported: bool, updates_unavailable_reason: ?string, emergency_stop_supported: bool, emergency_release_supported: bool, environment_limit_supported: bool, resources: ?array}
+     * @return array{version: ?string, updates_supported: bool, updates_unavailable_reason: ?string, emergency_stop_supported: bool, emergency_release_supported: bool, resources: ?array}
      */
     public function identity(): array
     {
@@ -101,7 +101,6 @@ class AerisWorker
             'updates_supported' => $supported, 'updates_unavailable_reason' => $supported ? null : trim($reason),
             'emergency_stop_supported' => $response->json('emergency_stop_supported') === true,
             'emergency_release_supported' => $response->json('emergency_release_supported') === true,
-            'environment_limit_supported' => $response->json('environment_limit_supported') === true,
             'resources' => $this->validResourceStatus($response->json('resources')) ? $response->json('resources') : null];
     }
 
@@ -118,6 +117,127 @@ class AerisWorker
         }
 
         return $status;
+    }
+
+    /**
+     * Read a validated snapshot of running container usage.
+     *
+     * @return array<int, array{slug: string, environment: string, containers: int, cpu_percent: float|int, memory_bytes: float|int, memory_limit_bytes: float|int}>
+     */
+    public function usage(): array
+    {
+        $rows = $this->request('GET', '/v1/worker/usage', timeout: 35)->json('environments');
+        if (! is_array($rows) || ! array_is_list($rows)) {
+            throw new RuntimeException(Copy::text('pages.workers.show.usage-invalid'));
+        }
+        $seen = [];
+        foreach ($rows as $row) {
+            if (! is_array($row) || ! is_string($row['slug'] ?? null) || ! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $row['slug'])
+                || isset($seen[$row['slug']]) || ! in_array($row['environment'] ?? null, ResourcePlans::ENVIRONMENTS, true)
+                || ! is_int($row['containers'] ?? null) || $row['containers'] < 1) {
+                throw new RuntimeException(Copy::text('pages.workers.show.usage-invalid'));
+            }
+            foreach (['cpu_percent', 'memory_bytes', 'memory_limit_bytes'] as $field) {
+                if ((! is_int($row[$field] ?? null) && ! is_float($row[$field] ?? null))
+                    || ! is_finite((float) $row[$field]) || $row[$field] < 0) {
+                    throw new RuntimeException(Copy::text('pages.workers.show.usage-invalid'));
+                }
+            }
+            $seen[$row['slug']] = true;
+        }
+
+        return array_map(fn ($row) => array_intersect_key($row, array_flip(['slug', 'environment', 'containers', 'cpu_percent', 'memory_bytes', 'memory_limit_bytes'])), $rows);
+    }
+
+    /**
+     * Read the worker's verified default runtime for future environments.
+     *
+     * @return array{reference: string, manifest: array<string, mixed>}|null
+     */
+    public function runtimeDefault(): ?array
+    {
+        $data = $this->request('GET', '/v1/worker/runtime-default', timeout: 10)->json();
+        if (! is_array($data) || ! array_key_exists('release', $data)) {
+            throw new RuntimeException(Copy::text('messages.workers.runtime.invalid-default'));
+        }
+        if ($data['release'] === null) {
+            return null;
+        }
+
+        return $this->runtimeCandidate($data['release']);
+    }
+
+    /**
+     * Resolve a published version to a verified immutable runtime release.
+     *
+     * @param  string  $version  Published worker release tag.
+     * @return array{reference: string, manifest: array<string, mixed>}
+     */
+    public function resolveRuntimeRelease(string $version): array
+    {
+        if (! WorkerVersion::valid($version)) {
+            throw new RuntimeException(Copy::text('messages.workers.runtime.invalid-version'));
+        }
+        $candidate = $this->runtimeCandidate($this->request('POST', '/v1/worker/runtime-releases/resolve', ['version' => $version], 185)->json());
+        if ($candidate['manifest']['version'] !== $version) {
+            throw new RuntimeException(Copy::text('messages.workers.runtime.different-release'));
+        }
+
+        return $candidate;
+    }
+
+    /**
+     * Select a verified release for newly created environments only.
+     *
+     * @param  string  $version  Approved release version.
+     * @param  string  $reference  Approved immutable release image reference.
+     * @return array{reference: string, manifest: array<string, mixed>}
+     */
+    public function setRuntimeDefault(string $version, string $reference): array
+    {
+        if (! WorkerVersion::valid($version) || ! preg_match('#\Aghcr\.io/mirror-and-mountain/aeris-worker-release@sha256:[a-f0-9]{64}\z#', $reference)) {
+            throw new RuntimeException(Copy::text('messages.workers.runtime.invalid-selection'));
+        }
+        $data = $this->request('PUT', '/v1/worker/runtime-default', ['version' => $version, 'reference' => $reference], 185)->json();
+        $candidate = $this->runtimeCandidate(is_array($data) ? ($data['release'] ?? null) : null);
+        if ($candidate['reference'] !== $reference || $candidate['manifest']['version'] !== $version) {
+            throw new RuntimeException(Copy::text('messages.workers.runtime.different-default'));
+        }
+
+        return $candidate;
+    }
+
+    /**
+     * Validate release metadata returned by the worker before presenting or using it.
+     *
+     * @param  mixed  $value  Untrusted worker response.
+     * @return array{reference: string, manifest: array<string, mixed>}
+     */
+    private function runtimeCandidate(mixed $value): array
+    {
+        $manifest = is_array($value) ? ($value['manifest'] ?? null) : null;
+        $reference = is_array($value) ? ($value['reference'] ?? null) : null;
+        if (! is_string($reference) || ! preg_match('#\Aghcr\.io/mirror-and-mountain/aeris-worker-release@sha256:[a-f0-9]{64}\z#', $reference)
+            || ! is_array($manifest) || ($manifest['schema_version'] ?? null) !== 1
+            || ! is_string($manifest['version'] ?? null) || ! WorkerVersion::valid($manifest['version'])
+            || ! is_string($manifest['source_commit'] ?? null) || ! preg_match('/\A[a-f0-9]{40}\z/', $manifest['source_commit'])
+            || ($manifest['site_uid'] ?? null) !== 33 || ($manifest['site_gid'] ?? null) !== 33
+            || ! is_string($manifest['mariadb_series'] ?? null) || ! preg_match('/\A[1-9][0-9]*\.(0|[1-9][0-9]*)\z/', $manifest['mariadb_series'])
+            || ! is_array($manifest['images'] ?? null) || count($manifest['images']) !== 6) {
+            throw new RuntimeException(Copy::text('messages.workers.runtime.invalid-metadata'));
+        }
+        foreach (['runtime', 'development-tools', 'setup', 'ssh', 'editor'] as $target) {
+            $image = $manifest['images'][$target] ?? null;
+            if (! is_string($image) || ! preg_match('#\Aghcr\.io/mirror-and-mountain/aeris-worker-'.preg_quote($target, '#').'@sha256:[a-f0-9]{64}\z#', $image)) {
+                throw new RuntimeException(Copy::text('messages.workers.runtime.invalid-images'));
+            }
+        }
+        if (! is_string($manifest['images']['mariadb'] ?? null)
+            || ! preg_match('#\Adocker\.io/library/mariadb@sha256:[a-f0-9]{64}\z#', $manifest['images']['mariadb'])) {
+            throw new RuntimeException(Copy::text('messages.workers.runtime.invalid-database-image'));
+        }
+
+        return ['reference' => $reference, 'manifest' => $manifest];
     }
 
     /** Check current certificate maintenance state, including changes since client creation. */
@@ -145,23 +265,8 @@ class AerisWorker
                 return false;
             }
         }
-        if (array_key_exists('full_site_reservations', $status)) {
-            if (! is_bool($status['full_site_reservations'])) {
-                return false;
-            }
-            if (array_key_exists('hybrid_reservations', $status) && ! is_bool($status['hybrid_reservations'])) {
-                return false;
-            }
-            foreach (['site_limit', 'sites_reserved', 'sites_remaining', 'legacy_sites'] as $field) {
-                if (! is_int($status[$field] ?? null)) {
-                    return false;
-                }
-            }
-            if ($status['site_limit'] < 0 || $status['sites_reserved'] < 0 || $status['legacy_sites'] < 0
-                || $status['legacy_sites'] > $status['sites_reserved']
-                || $status['sites_remaining'] !== $status['site_limit'] - $status['sites_reserved']) {
-                return false;
-            }
+        if (array_key_exists('environment_reservations', $status) && ! is_bool($status['environment_reservations'])) {
+            return false;
         }
         foreach (['capacity', 'overhead'] as $field) {
             if (isset($status[$field]) && (! is_array($status[$field])
@@ -170,28 +275,9 @@ class AerisWorker
                 return false;
             }
         }
-        if (array_key_exists('size_profiles', $status)) {
-            if (! ResourcePlans::validProfileOverrides($status['size_profiles'])) {
-                return false;
-            }
-        }
-        if (array_key_exists('size_presets', $status) && $status['size_presets'] !== 'recommended') {
-            return false;
-        }
         if (array_key_exists('environments_registered', $status)
-            && (! is_int($status['environments_registered']) || $status['environments_registered'] < 0
-                || (isset($status['sites_reserved']) && $status['environments_registered'] < $status['sites_reserved']))) {
+            && (! is_int($status['environments_registered']) || $status['environments_registered'] < 0)) {
             return false;
-        }
-        if (array_key_exists('environment_limit', $status) || array_key_exists('environments_remaining', $status)) {
-            if (! array_key_exists('environment_limit', $status) || ! array_key_exists('environments_remaining', $status)
-                || ! is_int($status['environments_registered'] ?? null)
-                || ($status['environment_limit'] === null && $status['environments_remaining'] !== null)
-                || ($status['environment_limit'] !== null && (! is_int($status['environment_limit'])
-                    || $status['environment_limit'] < 1 || $status['environment_limit'] > 100000
-                    || $status['environments_remaining'] !== max(0, $status['environment_limit'] - $status['environments_registered'])))) {
-                return false;
-            }
         }
         if (array_key_exists('hostname', $status)
             && (! is_string($status['hostname']) || $status['hostname'] === '' || strlen($status['hostname']) > 255
@@ -201,24 +287,6 @@ class AerisWorker
         }
 
         return true;
-    }
-
-    /**
-     * Change the authoritative worker-wide environment ceiling.
-     *
-     * @param  int|null  $limit  Maximum registered environments, or null for unlimited.
-     * @return void
-     */
-    public function setEnvironmentLimit(?int $limit): void
-    {
-        if (! $this->identity()['environment_limit_supported']) {
-            throw new RuntimeException('Update the worker before configuring its environment limit.');
-        }
-        $response = $this->request('PUT', '/v1/worker/environment-limit', ['limit' => $limit], 5);
-        $data = $response->json();
-        if ($response->status() !== 200 || ! is_array($data) || ! array_key_exists('limit', $data) || $data['limit'] !== $limit) {
-            throw new RuntimeException('The worker did not confirm the requested environment limit. Refresh its status before retrying.');
-        }
     }
 
     /**
@@ -485,13 +553,6 @@ class AerisWorker
         if (isset($data['resources']) && ($site['resources'] ?? null) !== $data['resources']) {
             throw new RuntimeException('The worker did not confirm the requested resource allocation.');
         }
-        if (isset($data['resource_plan']) && ($site['resource_plan'] ?? null) != $data['resource_plan']) {
-            throw new RuntimeException('The worker did not confirm the complete site reservation.');
-        }
-        if (array_key_exists('reserve_all_environments', $data)
-            && ($site['reserve_all_environments'] ?? null) !== $data['reserve_all_environments']) {
-            throw new RuntimeException('The worker did not confirm the requested reservation policy.');
-        }
         if ($site['slug'] !== $data['slug']) {
             throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-unexpected-site'));
         }
@@ -518,29 +579,6 @@ class AerisWorker
         $site = $this->site($this->request('PUT', '/v1/sites/'.$slug.'/resources', $allocation)->json());
         if ($site['slug'] !== $slug || ($site['resources'] ?? null) !== $allocation) {
             throw new RuntimeException('The worker did not confirm the requested resource allocation.');
-        }
-
-        return $site;
-    }
-
-    /**
-     * Fund future environments without changing any running container limits.
-     *
-     * @param  string  $slug  Original worker site identifier.
-     * @param  array<string, mixed>|null  $expected  Previously observed worker plan.
-     * @param  array<string, mixed>  $plan  Explicitly approved complete reservation.
-     * @return array<string, mixed> Confirmed worker site.
-     */
-    public function updateResourcePlan(string $slug, ?array $expected, array $plan): array
-    {
-        if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug) || ! ResourcePlans::valid($plan)) {
-            throw new RuntimeException('Invalid site resource reservation.');
-        }
-        $site = $this->site($this->request('PUT', '/v1/sites/'.$slug.'/resource-plan', [
-            'expected_plan' => $expected, 'plan' => $plan,
-        ])->json());
-        if ($site['slug'] !== $slug || ($site['resource_plan'] ?? null) != $plan) {
-            throw new RuntimeException('The worker did not confirm the complete site reservation.');
         }
 
         return $site;
@@ -1362,6 +1400,49 @@ class AerisWorker
     }
 
     /**
+     * Submit a demo restore once; reconcile ambiguous outcomes with inspectRestore.
+     *
+     * @param  string  $slug  Destination worker identity.
+     * @param  string  $id  Restore operation UUID.
+     * @param  int  $size  Verified archive size.
+     * @param  string  $sha256  Verified archive digest.
+     * @param  array<string, mixed>  $create  Standalone development destination.
+     * @param  array{site_slug: string, environment: string}  $externalSource  Approved source identity.
+     * @param  array{lifetime_seconds: int, reset_tables: array<string>}  $options  Demo lifetime and tables.
+     * @param  array{username: string, email: string, password: string}  $administrator  Private administrator credentials.
+     * @return array<string, mixed> Validated worker progress.
+     */
+    public function startDemoRestore(string $slug, string $id, int $size, string $sha256, array $create, array $externalSource, array $options, #[\SensitiveParameter] array $administrator): array
+    {
+        $this->validateBackupIdentity($slug, $id);
+        if ($size < 1 || $size > 10 * 1024 * 1024 * 1024 || ! preg_match('/\A[a-f0-9]{64}\z/', $sha256)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.invalid-restore-archive'));
+        }
+        $this->checkDemoRestoreSupport();
+        $data = $this->request('POST', '/v1/sites/'.$slug.'/demo-restores', [
+            'restore' => ['operation_id' => $id, 'size' => $size, 'sha256' => $sha256, 'create' => $create, 'external_source' => $externalSource],
+            'options' => $options, 'administrator' => $administrator,
+        ], 15)->json();
+        $status = $this->restoreResult($slug, $id, $data);
+
+        return array_intersect_key($status, array_flip(['operation_id', 'site_slug', 'state', 'phase', 'error']));
+    }
+
+    /**
+     * Require worker support for standalone temporary demo restores.
+     *
+     * @return void
+     */
+    public function checkDemoRestoreSupport(): void
+    {
+        $data = $this->request('GET', '/v1/worker', timeout: 5)->json();
+        if (! is_array($data) || ($data['service'] ?? null) !== 'aeris-worker' || ($data['api_version'] ?? null) !== '1'
+            || ($data['demo_restore_supported'] ?? null) !== true) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.update-the-worker-before-restoring-or-moving'));
+        }
+    }
+
+    /**
      * Inspect an operation without starting or repeating a restore.
      *
      * @param  string  $slug  Destination worker identity.
@@ -1544,6 +1625,14 @@ class AerisWorker
             }
         }
         if (! $response->successful()) {
+            if ($method === 'GET' && $path === '/v1/worker/usage') {
+                $message = match ($response->status()) {
+                    501 => 'usage-unsupported',
+                    429 => 'usage-busy',
+                    default => 'usage-failed',
+                };
+                throw new RuntimeException(Copy::text('pages.workers.show.'.$message));
+            }
             if ($method === 'POST' && $path === '/v1/worker/updates'
                 && in_array($response->status(), [400, 401, 403, 404, 409, 422, 429], true)
                 && ! in_array($response->json('state'), ['accepted', 'running', 'succeeded'], true)) {
@@ -1606,12 +1695,6 @@ class AerisWorker
         if (array_key_exists('resources', $value) && ! ResourceAllocations::valid($value['resources'], $value['environment'] ?? 'development')) {
             throw new RuntimeException('The worker returned invalid resource limits.');
         }
-        if (array_key_exists('resource_plan', $value) && ! ResourcePlans::valid($value['resource_plan'])) {
-            throw new RuntimeException('The worker returned an invalid complete site reservation.');
-        }
-        if (array_key_exists('reserve_all_environments', $value) && ! is_bool($value['reserve_all_environments'])) {
-            throw new RuntimeException('The worker returned an invalid reservation policy.');
-        }
         if (array_key_exists('reserved_resources', $value)) {
             if (! is_array($value['reserved_resources'])) {
                 throw new RuntimeException('The worker returned an invalid environment reservation.');
@@ -1625,6 +1708,28 @@ class AerisWorker
         if (array_key_exists('uptime', $value)) {
             $value['uptime'] = $this->uptime($value['uptime']);
         }
+        if (array_key_exists('is_demo', $value) || array_key_exists('demo_provision_by', $value) || array_key_exists('demo_expires_at', $value)) {
+            if (($value['is_demo'] ?? null) !== true || ! isset($value['demo_provision_by'])) {
+                throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-site-data'));
+            }
+            foreach (['demo_provision_by', 'demo_expires_at'] as $field) {
+                if (! array_key_exists($field, $value)) {
+                    continue;
+                }
+                if (! is_string($value[$field]) || ! preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\z/', $value[$field])) {
+                    throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-site-data'));
+                }
+                try {
+                    new \DateTimeImmutable($value[$field]);
+                    $errors = \DateTimeImmutable::getLastErrors();
+                } catch (\Exception) {
+                    throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-site-data'));
+                }
+                if ($errors !== false && ($errors['warning_count'] !== 0 || $errors['error_count'] !== 0)) {
+                    throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-site-data'));
+                }
+            }
+        }
 
         return [
             'slug' => $value['slug'],
@@ -1633,7 +1738,7 @@ class AerisWorker
             'url' => $value['url'],
             'status' => $value['status'],
             'error' => $value['error'] ?? null,
-        ] + array_intersect_key($value, array_flip(['theme_slug', 'source_site_slug', 'environment', 'resources', 'resource_plan',
-            'reserve_all_environments', 'reserved_resources', 'uptime']));
+        ] + array_intersect_key($value, array_flip(['theme_slug', 'source_site_slug', 'environment', 'resources',
+            'reserved_resources', 'uptime', 'is_demo', 'demo_provision_by', 'demo_expires_at']));
     }
 }

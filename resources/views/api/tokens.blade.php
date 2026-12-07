@@ -4,7 +4,7 @@
     @php
         $prefix = $organization === null ? 'settings.api' : 'organizations.api';
         $parameters = $organization === null ? [] : ['organization' => $organization->id];
-        $categories = $organization === null ? ['users', 'workers', 'organizations', 'sites', 'domains', 'webhooks'] : ['workers', 'organizations', 'sites', 'domains', 'webhooks'];
+        $categories = $organization === null ? ['users', 'workers', 'organizations', 'sites', 'domains', 'webhooks', 'demos'] : ['workers', 'organizations', 'sites', 'domains', 'webhooks'];
     @endphp
     @if ($organization === null)
         @include('aeris::settings.navigation', ['activeTab' => 'api'])
@@ -31,7 +31,7 @@
                         <label for="permission-{{ $category }}">{{ \MM\Aeris\Support\Copy::text('pages.settings.api.'.$category) }}</label>
                         <select id="permission-{{ $category }}" name="permissions[{{ $category }}]">
                             <option value="none">@copy('pages.settings.api.none')</option>
-                            <option value="read">@copy('pages.settings.api.read')</option>
+                            @if ($category !== 'demos')<option value="read">@copy('pages.settings.api.read')</option>@endif
                             @if ($category !== 'workers' || $organization === null)<option value="write">@copy('pages.settings.api.write')</option>@endif
                         </select>
                     @endforeach

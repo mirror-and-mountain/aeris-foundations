@@ -13,7 +13,7 @@ class ResourceAllocations
     public const MINIMUM_LIMITS = ['cpu_millis' => 10, 'memory_mb' => 16];
 
     private const RECOMMENDED_MINIMUMS = [
-        'wordpress' => ['cpu_millis' => 100, 'memory_mb' => 256],
+        'wordpress' => ['cpu_millis' => 250, 'memory_mb' => 512],
         'database' => ['cpu_millis' => 100, 'memory_mb' => 256],
         'setup' => ['cpu_millis' => 100, 'memory_mb' => 512],
         'ssh' => ['cpu_millis' => 25, 'memory_mb' => 64],
@@ -57,7 +57,7 @@ class ResourceAllocations
         $development = $environment === 'development';
 
         return [
-            'wordpress' => ['cpu_millis' => 500, 'memory_mb' => 512],
+            'wordpress' => ['cpu_millis' => 500, 'memory_mb' => 768],
             'database' => ['cpu_millis' => 500, 'memory_mb' => 512],
             'setup' => ['cpu_millis' => 500, 'memory_mb' => 512],
             'ssh' => ['cpu_millis' => 250, 'memory_mb' => 256],
@@ -263,7 +263,7 @@ class ResourceAllocations
         if ($next['disk_mb'] !== $old['disk_mb'] && ($next['disk_mb'] === 0 || $old['disk_mb'] === 0)) {
             throw ValidationException::withMessages(['resource_disk_mb' => 'Switching between quota-backed and unlimited storage requires migration.']);
         }
-        ResourcePlans::assertCapacity($status, [$next], $credit, newSite: false);
+        ResourcePlans::assertCapacity($status, [$next], $credit);
     }
 
     private static function assertAvailable(AerisWorker $worker): void

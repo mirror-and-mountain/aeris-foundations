@@ -221,10 +221,8 @@ class SiteRecoveries
         foreach ($site->environments as $environment) {
             $observed = app(SiteEnvironmentOperations::class)->workerFor($environment)->getSite($environment->worker_site_slug);
             if (($observed['resources'] ?? null) != $environment->resource_allocation
-                || $observed['status'] !== $environment->status
-                || ($observed['reserve_all_environments'] ?? null) !== $site->reserve_all_environments
-                || ($environment->id === $site->rootEnvironment->id && ($observed['resource_plan'] ?? null) != $site->resource_plan)) {
-                throw new RuntimeException('The source worker resource settings have changed. Reconcile its site reservation before moving it.');
+                || $observed['status'] !== $environment->status) {
+                throw new RuntimeException('The source worker resource settings have changed. Reconcile its environment allocations before moving it.');
             }
             if (! in_array($observed['status'], ['ready', 'stopped'], true)) {
                 throw ValidationException::withMessages(['resources' => 'Only running or confirmed stopped environments can be moved. Resolve unfinished operations first.']);
@@ -232,13 +230,12 @@ class SiteRecoveries
             $states[$environment->name] = $observed['status'];
         }
         $status = ResourcePlans::status(AerisWorker::forConnection(WorkerConnection::findOrFail($workerId)));
-        $context = ['status' => ResourcePlans::publicStatus($status), 'reservation_states' => $states,
-            'reserve_all_environments' => $site->reserve_all_environments];
-        $context['profiles'] = ResourcePlans::advertisedProfiles($status);
+        $context = ['status' => ResourcePlans::publicStatus($status), 'reservation_states' => $states];
+        $context['profiles'] = ResourcePlans::profiles();
         try {
             $plan = $approved ?? ResourcePlans::suggest($source, $status, $fit,
-                states: $states, restoreStopped: true, reserveAll: $site->reserve_all_environments);
-            ResourcePlans::assertCapacity($status, $plan, states: $states, restoreStopped: true, reserveAll: $site->reserve_all_environments);
+                states: $states, restoreStopped: true);
+            ResourcePlans::assertCapacity($status, $plan, states: $states, restoreStopped: true);
         } catch (ValidationException $exception) {
             throw new ValidationException($exception->validator, response()->json($context + ['errors' => $exception->errors()], 422)
                 ->header('Cache-Control', 'no-store'));
@@ -251,7 +248,7 @@ class SiteRecoveries
         $sourceFingerprint = $this->resourceSourceFingerprint($site);
 
         return $context + ['resource_plan' => $plan, 'source_plan' => $source, 'resources_changed' => $plan != $source,
-            'totals' => ResourcePlans::reservationTotal($plan, $states, true, $site->reserve_all_environments), 'source_fingerprint' => $sourceFingerprint,
+            'totals' => ResourcePlans::reservationTotal($plan, $states, true), 'source_fingerprint' => $sourceFingerprint,
             'resource_fingerprint' => hash('sha256', json_encode([$workerId, $sourceFingerprint, $plan, $status], JSON_THROW_ON_ERROR))];
     }
 
@@ -263,7 +260,7 @@ class SiteRecoveries
      */
     private function resourceSourceFingerprint(Site $site): string
     {
-        return hash('sha256', json_encode([$site->id, $site->resource_plan, $site->reserve_all_environments,
+        return hash('sha256', json_encode([$site->id, $site->resource_plan,
             $site->environments->sortBy('id')->map(fn ($environment) => $environment->only([
                 'id', 'name', 'status', 'worker_connection_id', 'worker_site_slug', 'resource_allocation',
             ]))->values()->all()], JSON_THROW_ON_ERROR));
@@ -353,7 +350,7 @@ class SiteRecoveries
                 abort_unless($sourceEnvironment, 409);
                 $remote = $placementWorkerId !== $site->rootEnvironment?->worker_connection_id;
                 if ($remote) {
-                    abort_unless($site->organization_id !== null && ! $site->reserve_all_environments, 409);
+                    abort_unless($site->organization_id !== null, 409);
                     $group = $site->environments->where('worker_connection_id', $placementWorkerId)->sortBy('id');
                     abort_unless($group->count() <= 1, 409);
                     $localRoot = $group->first();
@@ -363,7 +360,7 @@ class SiteRecoveries
                 if ($localRoot !== null) {
                     app(SiteEnvironmentOperations::class)->assertWorkerGroupRoot($site, $localRoot, $destinationWorker);
                 }
-                ResourcePlans::checkSlot($destinationWorker, $site, $allocation, $destination, newSite: $remote && $localRoot === null);
+                ResourcePlans::checkEnvironment($destinationWorker, $allocation, $destination);
             }
         }
         try {
@@ -394,7 +391,7 @@ class SiteRecoveries
                     }
                     $workerId ??= $root->worker_connection_id;
                     if ($distributedRecovery && $target === null) {
-                        abort_unless($current->organization_id !== null && ! $current->reserve_all_environments
+                        abort_unless($current->organization_id !== null
                             && $current->organization->workerAssignments()->where('worker_connection_id', $workerId)->exists()
                             && ($workerId === $root->worker_connection_id
                                 || ($environments->where('worker_connection_id', $workerId)->count() === ($localRoot === null ? 0 : 1)
@@ -485,7 +482,6 @@ class SiteRecoveries
                                 'title' => $target->title ?: $current->title, 'managed_ingress' => false,
                                 'resources' => $target->resource_allocation];
                             if ($kind === 'migration') {
-                                $payload['reserve_all_environments'] = $current->reserve_all_environments;
                                 if ($target->status === 'stopped') {
                                     $payload['restore_stopped'] = true;
                                 }
@@ -498,9 +494,6 @@ class SiteRecoveries
                                     }
                                 }
                                 unset($limits);
-                                if ($target->id === $root->id) {
-                                    $payload['resource_plan'] = $resources['resource_plan'];
-                                }
                             }
                             if ($kind === 'migration' && $plan['mode'] === 'cloudflare') {
                                 $vanity = collect($routes)->first(fn ($route) => $route['site_environment_id'] === $target->id && $route['kind'] === 'site');
@@ -577,9 +570,6 @@ class SiteRecoveries
      */
     private function recoveryWorkerFor(Site $site, SiteEnvironment $root, SiteEnvironment $environment, bool $allowUnconfirmed = false): AerisWorker
     {
-        if ($site->reserve_all_environments) {
-            throw new RuntimeException(Copy::text('messages.sites.recovery.service.distributed-guarantee-unsupported'));
-        }
         if (! $root->worker_claim_confirmed || (! $environment->worker_claim_confirmed && ! $allowUnconfirmed)
             || $environment->worker_connection_id === null || $environment->worker_site_slug === null) {
             throw new RuntimeException(Copy::text('messages.sites.environments.operations.the-environment-does-not-have-a-confirmed'));
@@ -771,10 +761,8 @@ class SiteRecoveries
                                 'error' => Copy::text('messages.sites.recovery.service.restoration-failed-safety-backups-and-reservations-have')]);
                         } elseif ($status['state'] === 'succeeded') {
                             $result = $worker->getSite($entry['slug']);
-                            if ((isset($entry['create']['resources']) && ($result['resources'] ?? null) != $entry['create']['resources'])
-                                || (isset($entry['create']['resource_plan']) && ($result['resource_plan'] ?? null) != $entry['create']['resource_plan'])
-                                || (isset($entry['create']['reserve_all_environments']) && ($result['reserve_all_environments'] ?? null) !== $entry['create']['reserve_all_environments'])) {
-                                throw new RuntimeException('The destination did not confirm the approved resource limits and complete site reservation.');
+                            if (isset($entry['create']['resources']) && ($result['resources'] ?? null) != $entry['create']['resources']) {
+                                throw new RuntimeException('The destination did not confirm the approved environment resource limits.');
                             }
                             if ($result['status'] !== ($entry['restore_status'] ?? 'ready') || ($entry['create'] === null && ($result['port'] !== $entry['port'] || $result['url'] !== $entry['url']))
                                 || ($entry['create'] !== null && (($result['theme_slug'] ?? null) !== $site->slug
@@ -800,8 +788,7 @@ class SiteRecoveries
                 unset($entry);
                 foreach ($entries as $entry) {
                     $current = $worker->getSite($entry['slug']);
-                    if ((isset($entry['create']['resources']) && ($current['resources'] ?? null) != $entry['create']['resources'])
-                        || (isset($entry['create']['resource_plan']) && ($current['resource_plan'] ?? null) != $entry['create']['resource_plan'])) {
+                    if (isset($entry['create']['resources']) && ($current['resources'] ?? null) != $entry['create']['resources']) {
                         throw new RuntimeException('Destination resource settings changed before completion. Inspect the worker before retrying.');
                     }
                     if ($current['status'] !== ($entry['restore_status'] ?? 'ready') || $current['url'] !== $entry['result']['url'] || $current['port'] !== $entry['result']['port']) {

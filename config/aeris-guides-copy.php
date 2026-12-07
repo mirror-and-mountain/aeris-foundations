@@ -328,6 +328,7 @@ return [
     'site-creation' => [
         'organization' => [
             'choose-your-first-environment-and-wordpress-administrator' => 'Choose your first environment and WordPress administrator. You can add the other environments later.',
+            'provisioning' => 'Choose the first environment, its size and an assigned worker. The worker must have capacity for the selected size.',
             'these-details-are-for-signing-in-to' => 'These details are for signing in to WordPress, not the portal.',
             'we-ll-set-up-a-site-address' => 'We\'ll set up a site address for you. You can connect a domain you own and change the address later.',
             'the-site-will-use-a-worker-local' => 'The site will use a worker-local address. Public domains require the connected Cloudflare Domains & Tunnels service.',

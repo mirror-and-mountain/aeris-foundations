@@ -96,6 +96,101 @@ class WorkerTransportTest extends TestCase
     }
 
     /**
+     * Demo restore transport checks capability and does not return credentials.
+     *
+     * @return void
+     */
+    public function test_demo_restore_requires_capability_and_keeps_credentials_out_of_status(): void
+    {
+        $id = '12345678-1234-4234-8234-123456789abc';
+        $supported = false;
+        Http::fake(function (Request $request) use ($id, &$supported) {
+            if (str_ends_with($request->url(), '/v1/worker')) {
+                return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'demo_restore_supported' => $supported]);
+            }
+
+            return Http::response(['operation_id' => $id, 'site_slug' => 'demo', 'state' => 'queued',
+                'phase' => 'queued', 'error' => null, 'password' => 'unexpected-secret']);
+        });
+        $worker = new AerisWorker('https://worker.example.test', str_repeat('a', 32));
+        $create = ['environment' => 'development'];
+        $source = ['site_slug' => 'source', 'environment' => 'development'];
+        $options = ['lifetime_seconds' => 3600, 'reset_tables' => []];
+        $administrator = ['username' => 'demo', 'email' => 'demo@example.test', 'password' => 'private-password'];
+        try {
+            $worker->startDemoRestore('demo', $id, 100, str_repeat('a', 64), $create, $source, $options, $administrator);
+            $this->fail('A worker without demo restore support must be rejected.');
+        } catch (RuntimeException $exception) {
+            $this->assertNotEmpty($exception->getMessage());
+        }
+        Http::assertSentCount(1);
+        $supported = true;
+        $status = $worker->startDemoRestore('demo', $id, 100, str_repeat('a', 64), $create, $source, $options, $administrator);
+        $this->assertSame('queued', $status['state']);
+        $this->assertArrayNotHasKey('password', $status);
+        Http::assertSent(fn (Request $request) => str_ends_with($request->url(), '/demo-restores')
+            && $request['restore']['operation_id'] === $id && $request['administrator']['password'] === 'private-password');
+    }
+
+    /**
+     * Ambiguous demo submission failures must not replay administrator credentials.
+     *
+     * @return void
+     */
+    public function test_demo_restore_connection_failure_is_not_retried(): void
+    {
+        $attempts = 0;
+        Http::fake(function (Request $request) use (&$attempts) {
+            if (str_ends_with($request->url(), '/v1/worker')) {
+                return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'demo_restore_supported' => true]);
+            }
+            $attempts++;
+            throw new ConnectionException('private request details');
+        });
+        $worker = new AerisWorker('https://worker.example.test', str_repeat('a', 32));
+        try {
+            $worker->startDemoRestore('demo', '12345678-1234-4234-8234-123456789abc', 100, str_repeat('a', 64),
+                ['environment' => 'development'], ['site_slug' => 'source', 'environment' => 'development'],
+                ['lifetime_seconds' => 3600, 'reset_tables' => []],
+                ['username' => 'demo', 'email' => 'demo@example.test', 'password' => 'private-password']);
+            $this->fail('Expected an ambiguous connection failure.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringNotContainsString('private', $exception->getMessage());
+            $this->assertNull($exception->getPrevious());
+        }
+        $this->assertSame(1, $attempts);
+    }
+
+    /**
+     * Preserve validated demo deadlines and reject incomplete worker metadata.
+     *
+     * @return void
+     */
+    public function test_worker_demo_deadlines_are_validated_and_preserved(): void
+    {
+        $site = ['slug' => 'demo', 'title' => 'Demo', 'port' => 8080, 'url' => 'https://demo.example.test', 'status' => 'ready',
+            'is_demo' => true, 'demo_provision_by' => '2026-12-07T17:00:00Z', 'demo_expires_at' => '2026-12-07T18:00:00.123456789Z'];
+        Http::fake(function () use (&$site) {
+            return Http::response($site);
+        });
+        $worker = new AerisWorker('https://worker.example.test', str_repeat('a', 32));
+        $this->assertSame($site['demo_expires_at'], $worker->getSite('demo')['demo_expires_at']);
+        foreach ([
+            ['is_demo' => true, 'demo_provision_by' => '2026-02-31T17:00:00Z'],
+            ['is_demo' => false, 'demo_provision_by' => '2026-12-07T17:00:00Z'],
+            ['is_demo' => true, 'demo_provision_by' => null],
+        ] as $invalid) {
+            $site = array_merge($site, $invalid);
+            try {
+                $worker->getSite('demo');
+                $this->fail('Invalid demo metadata must be rejected.');
+            } catch (RuntimeException $exception) {
+                $this->assertNotEmpty($exception->getMessage());
+            }
+        }
+    }
+
+    /**
      * A cancellation that must retain its fence requires an explicitly capable worker.
      *
      * @return void

@@ -6,7 +6,7 @@
         $names = collect(['development', 'staging', 'production'])->reject(fn ($name) => $site->environments->contains('name', $name))->values();
         $selectedEnvironment = $names->contains(old('name')) ? old('name') : $names->first();
         $selectedWorker = $creationWorkers->contains('id', (int) old('worker_connection_id'))
-            ? (string) old('worker_connection_id') : (string) $root?->worker_connection_id;
+            ? (string) old('worker_connection_id') : '';
         $defaultAddress = $creationAddresses['vanity'][$selectedEnvironment] ?? \MM\Aeris\Support\Copy::text('pages.sites.environments.create.http-localhost-port-assigned-when-created');
         $ready = $root && $root->status === 'ready' && $root->worker_claim_confirmed && ! $root->worker_action_pending && ! $root->worker_deletion_pending;
         $plannedResources = \MM\Aeris\Sites\Services\ResourcePlans::valid($site->resource_plan)
@@ -28,8 +28,12 @@
             @csrf
             <fieldset @disabled(! $ready || $addressError)>
                 <label>@copy('pages.sites.environments.create.environment')<select name="name" x-model="environment" x-on:change="resourceReady = false">@foreach ($names as $name)<option value="{{ $name }}" @selected($selectedEnvironment === $name)>{{ config('aeris-copy.pages.sites.environments.create.environment-names.'.$name, ucfirst($name)) }}</option>@endforeach</select></label>
-                <label>@copy('pages.sites.environments.create.worker')<select :name="worker === originalWorker ? null : 'worker_connection_id'" x-model="worker" x-on:change="resourceReady = false">@foreach ($creationWorkers as $worker)<option value="{{ $worker->id }}">{{ $worker->name }}</option>@endforeach</select></label>
-                <p x-cloak x-show="worker !== originalWorker">@copy('pages.sites.environments.create.remote-seed-help')</p>
+                <div x-data="portalSizePicker(@js(\MM\Aeris\Sites\Services\EnvironmentSizes::options()), @js($plannedResources), @js(route($routePrefix.'.create.capacity', $routeParameters)), true, @js(config('aeris-copy.forms.sites.resource-plan')))"
+                    x-effect="$dispatch('resource-allocation-status', { ready: ready })">
+                @include('aeris::environments.portal-size-select')
+                <label>@copy('pages.sites.environments.create.worker')<select data-resource-worker :name="worker === originalWorker ? null : 'worker_connection_id'" x-model="worker" x-on:change="resourceReady = false" :disabled="!currentSize" required><option value="">@copy('pages.sites.show.worker-domain-compatibility.select-a-worker')</option>@foreach ($creationWorkers as $worker)<option value="{{ $worker->id }}">{{ $worker->name }}</option>@endforeach</select></label>
+                @include('aeris::environments.portal-size-status')
+                <p x-cloak x-show="worker && worker !== originalWorker">@copy('pages.sites.environments.create.remote-seed-help')</p>
                 @if ($addressError)
                     <p>@copy('pages.sites.environments.create.site-address-unavailable')</p>
                 @elseif ($creationAddresses['custom']->isNotEmpty())
@@ -43,22 +47,20 @@
                 @else
                     <p>@copy('pages.sites.environments.create.site-address-2') <span x-text="workerAddresses[worker]?.[environment] || @js(\MM\Aeris\Support\Copy::text('pages.sites.environments.create.http-localhost-port-assigned-when-created'))">{{ $defaultAddress }}</span></p>
                 @endif
-                <div x-show="worker === originalWorker">
+                <div x-cloak x-show="ready && worker === originalWorker">
                 <label>@copy('pages.sites.environments.create.wordpress-administrator-username')<input name="admin_user" maxlength="60" value="{{ old('admin_user', 'admin') }}" :disabled="worker !== originalWorker" required></label>
                 <label>@copy('pages.sites.environments.create.administrator-email')<input name="admin_email" type="email" maxlength="254" value="{{ old('admin_email') }}" :disabled="worker !== originalWorker" required></label>
                 <label>@copy('pages.sites.environments.create.administrator-password')<input name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" :disabled="worker !== originalWorker" required></label>
                 <label>@copy('pages.sites.environments.create.confirm-password')<input name="password_confirmation" type="password" minlength="12" maxlength="256" autocomplete="new-password" :disabled="worker !== originalWorker" required></label>
                 </div>
-                @foreach ($names as $name)
-                    @foreach ($creationWorkers as $candidate)
-                    <template x-if="environment === @js($name) && worker === @js((string) $candidate->id)">
-                        @include('aeris::environments.resource-fields', ['resourceDefaults' => $plannedResources[$name],
-                            'resourceEnvironment' => 'environment', 'resourceProfileName' => $name,
-                            'resourceCapacityEndpoint' => route($routePrefix.'.create.capacity', $routeParameters).'?name='.$name.'&worker_connection_id='.$candidate->id,
-                            'resourceExisting' => false, 'resourceDiskEditable' => true])
-                    </template>
+                @foreach (config('aeris-copy.forms.sites.resource-plan.services') as $service => $label)
+                    @foreach (['cpu_millis', 'memory_mb'] as $unit)
+                        <input type="hidden" name="resource_{{ $service }}_{{ $unit }}" :value="plan[environmentName()]?.{{ $service }}.{{ $unit }}"
+                            @if (in_array($service, ['dev_tools', 'editor', 'test_db'], true)) :disabled="environmentName() !== 'development'" @endif>
                     @endforeach
                 @endforeach
+                <input type="hidden" name="resource_disk_mb" :value="plan[environmentName()]?.disk_mb">
+                </div>
                 <button :disabled="!resourceReady">@copy('pages.sites.environments.create.create-environment-2')</button>
             </fieldset>
         </form>

@@ -20,6 +20,7 @@ use MM\Aeris\Organizations\Services\OrganizationAccess;
 use MM\Aeris\Portal\Services\OperationTelemetry;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Services\EnvironmentDeletionCleanup;
+use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Sites\Services\EnvironmentUptime;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
@@ -290,7 +291,7 @@ class OrganizationSiteController extends Controller
             'title' => ['required', 'string', 'max:160', 'not_regex:/[\r\n]/'],
             'domain_id' => ['prohibited'],
             'environment' => ['sometimes', 'required', 'in:development,staging,production'],
-            'reserve_all_environments' => ['sometimes', 'boolean'],
+            'reserve_all_environments' => ['prohibited'],
             'uptime_enabled' => ['sometimes', 'boolean'],
             'worker_connection_id' => ['required', 'integer', 'min:1'],
             'admin_user' => ['required', 'string', 'max:60', 'not_regex:/[\r\n]/'],
@@ -298,10 +299,6 @@ class OrganizationSiteController extends Controller
             'password' => ['required', 'string', 'min:12', 'max:256', 'confirmed', 'not_regex:/[\r\n]/'],
         ], ['domain_id.prohibited' => 'Create the site first, then connect a custom domain through the enabled Cloudflare Domains & Tunnels service.']);
         $data['environment'] ??= 'development';
-        $data['reserve_all_environments'] = $request->boolean('reserve_all_environments');
-        if ($data['reserve_all_environments']) {
-            throw ValidationException::withMessages(['reserve_all_environments' => 'New sites cannot reserve resources for future environments.']);
-        }
         foreach (['title' => 160, 'admin_user' => 60, 'admin_email' => 254, 'password' => 256] as $field => $limit) {
             if (strlen($data[$field]) > $limit) {
                 throw ValidationException::withMessages([$field => "This field must be at most $limit bytes."]);
@@ -319,9 +316,8 @@ class OrganizationSiteController extends Controller
             throw ValidationException::withMessages(['site' => Copy::text('messages.users.site-creation.the-site-slug-or-domain-is-already')]);
         }
         $status = ResourcePlans::status(AerisWorker::forConnection(WorkerConnection::findOrFail($workerId)));
-        ResourcePlans::assertAdvertisedSize($status, $allocation, $data['environment']);
-        ResourcePlans::assertCapacity($status, $plan,
-            states: [$data['environment'] => 'provisioning'], reserveAll: $data['reserve_all_environments']);
+        $size = EnvironmentSizes::assertAvailable($allocation, $data['environment'], $request->input('size'));
+        ResourcePlans::assertCapacity($status, $plan, states: [$data['environment'] => 'provisioning']);
         try {
             $publicUrl = app(CloudflareRouting::class)->siteUrl($data['slug'], $data['environment'], $workerId);
             if ($publicUrl !== null) {
@@ -332,25 +328,25 @@ class OrganizationSiteController extends Controller
             throw ValidationException::withMessages(['domain_id' => $exception->getMessage()]);
         }
         try {
-            [$connection, $site] = DB::connection()->transaction(function () use ($request, $data, $organization, $workerId, $access, $publicUrl, $allocation, $plan): array {
+            [$connection, $site] = DB::connection()->transaction(function () use ($request, $data, $organization, $workerId, $access, $publicUrl, $allocation, $plan, $size): array {
                 $connection = WorkerConnection::query()->lockForUpdate()->findOrFail($workerId);
                 if (app(CloudflareRouting::class)->siteUrl($data['slug'], $data['environment'], $workerId) !== $publicUrl) {
                     throw ValidationException::withMessages(['worker_connection_id' => Copy::text('pages.workers.routing.errors.policy-changed')]);
                 }
-                $site = DB::transaction(function () use ($request, $data, $organization, $workerId, $access, $publicUrl, $allocation, $plan): Site {
+                $site = DB::transaction(function () use ($request, $data, $organization, $workerId, $access, $publicUrl, $allocation, $plan, $size): Site {
                     $org = $access->lockForManagement($organization, $access->actor($request));
                     abort_unless($org->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
                     if ($org->site_limit !== null && $org->sites()->count() >= $org->site_limit) {
                         throw ValidationException::withMessages(['site' => Copy::text('messages.users.site-creation.this-organization-has-reached-its-site-limit')]);
                     }
-                    $site = new Site(['slug' => $data['slug'], 'title' => $data['title'], 'resource_plan' => $plan,
-                        'reserve_all_environments' => $data['reserve_all_environments']]);
+                    $site = new Site(['slug' => $data['slug'], 'title' => $data['title'], 'resource_plan' => $plan]);
                     $org->sites()->save($site);
                     $environment = $site->environments()->create([
                         'name' => $data['environment'], 'worker_site_slug' => $data['slug'], 'worker_connection_id' => $workerId,
                         'status' => 'provisioning', 'worker_claim_confirmed' => false,
                         'pending_url' => $publicUrl,
                         'resource_allocation' => $allocation,
+                        'size_snapshot' => ['name' => $size['name'], 'allocation' => $allocation],
                     ]);
                     app(EnvironmentUptime::class)->setEnabled($environment, (bool) ($data['uptime_enabled'] ?? false));
                     if ($publicUrl !== null) {
@@ -378,8 +374,6 @@ class OrganizationSiteController extends Controller
                 'admin_user' => $data['admin_user'],
                 'admin_email' => $data['admin_email'], 'admin_password' => $data['password'],
                 'resources' => $allocation,
-                'resource_plan' => $plan,
-                'reserve_all_environments' => $data['reserve_all_environments'],
             ];
             if ($publicUrl !== null) {
                 $payload += ['public_url' => $publicUrl, 'managed_ingress' => true];

@@ -6,7 +6,9 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Organizations\Models\Organization;
+use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
+use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Sites\Services\ResourceAllocations;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Workers\Models\WorkerConnection;
@@ -40,17 +42,17 @@ class ResourcePlansTest extends TestCase
     public function test_profiles_have_fixed_complete_reservations_and_reuse_recommendation_floors(): void
     {
         $profiles = ResourcePlans::profiles();
-        foreach (['lightweight' => [1225, 4544], 'standard' => [6500, 6656], 'expanded' => [13000, 13312]] as $name => [$cpu, $memory]) {
+        foreach (['lightweight' => [1675, 5312], 'standard' => [6500, 7424], 'expanded' => [13000, 14848]] as $name => [$cpu, $memory]) {
             $this->assertTrue(ResourcePlans::valid($profiles[$name]));
             $this->assertSame(['cpu_millis' => $cpu, 'memory_mb' => $memory, 'disk_mb' => 0], ResourcePlans::total($profiles[$name]));
             foreach (ResourcePlans::ENVIRONMENTS as $environment) {
                 $this->assertSame(ResourceAllocations::profiles($environment)[$name], $profiles[$name][$environment]);
             }
         }
-        $this->assertSame($profiles['lightweight'], ResourcePlans::suggest($profiles['standard'], $this->capacity(1225, 4544)));
+        $this->assertSame($profiles['lightweight'], ResourcePlans::suggest($profiles['standard'], $this->capacity(1675, 5312)));
         $source = $profiles['lightweight'];
         $source['development']['wordpress']['memory_mb'] = 128;
-        $this->assertSame($source, ResourcePlans::suggest($source, $this->capacity(1225, 4544)));
+        $this->assertSame($source, ResourcePlans::suggest($source, $this->capacity(1675, 5312)));
     }
 
     /**
@@ -67,7 +69,6 @@ class ResourcePlansTest extends TestCase
         foreach ([
             $this->capacity(149, 10000),
             $this->capacity(10000, 239),
-            array_replace($this->capacity(10000, 10000), ['sites_remaining' => 0]),
             array_replace($this->capacity(10000, 10000), ['configured' => false]),
         ] as $blocked) {
             try {
@@ -118,14 +119,13 @@ class ResourcePlansTest extends TestCase
     public function test_minimum_profile_thresholds_and_full_site_slots_are_not_bypassed(): void
     {
         $worker = $this->worker();
-        $capacity = $this->capacity(575, 2368);
+        $capacity = $this->capacity(725, 2624);
         Http::fake(['*/v1/worker' => function () use (&$capacity) {
             return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $capacity]);
         }]);
         $plan = $this->getJson(route('workers.capacity', $worker))->assertOk()->json('suggested_plan');
-        $this->assertSame(['cpu_millis' => 575, 'memory_mb' => 2368, 'disk_mb' => 0], ResourcePlans::reservationTotal($plan, ['development' => 'provisioning']));
-        foreach ([$this->capacity(574, 2368), $this->capacity(575, 2367),
-            array_replace($this->capacity(10000, 10000), ['site_limit' => 1, 'sites_reserved' => 1, 'sites_remaining' => 0])] as $blocked) {
+        $this->assertSame(['cpu_millis' => 725, 'memory_mb' => 2624, 'disk_mb' => 0], ResourcePlans::reservationTotal($plan, ['development' => 'provisioning']));
+        foreach ([$this->capacity(724, 2624), $this->capacity(725, 2623)] as $blocked) {
             $capacity = $blocked;
             $this->getJson(route('workers.capacity', $worker))->assertUnprocessable()
                 ->assertJsonStructure(['capacity', 'errors'])->assertJsonMissingPath('suggested_plan');
@@ -150,8 +150,8 @@ class ResourcePlansTest extends TestCase
         $plan = $response->json('profiles.lightweight');
         $this->assertTrue(ResourcePlans::valid($plan));
         $total = ResourcePlans::reservationTotal($plan, ['development' => 'provisioning']);
-        $this->assertSame(575, $total['cpu_millis']);
-        $this->assertSame(2368, $total['memory_mb']);
+        $this->assertSame(725, $total['cpu_millis']);
+        $this->assertSame(2624, $total['memory_mb']);
         $this->assertSame(ResourcePlans::profiles()['lightweight'], $plan);
         foreach ([
             $this->capacity(69, 2048),
@@ -161,7 +161,7 @@ class ResourcePlansTest extends TestCase
         ] as $blocked) {
             $capacity = $blocked;
             $response = $this->getJson(route('workers.capacity', $worker))->assertUnprocessable();
-            $this->assertSame([], $response->json()['profiles']);
+            $this->assertSame(ResourcePlans::profiles(), $response->json()['profiles']);
         }
     }
 
@@ -200,18 +200,6 @@ class ResourcePlansTest extends TestCase
             $this->assertLessThanOrEqual($worker['remaining']['memory_mb'], $total['memory_mb']);
             $this->assertLessThanOrEqual($worker['remaining']['cpu_millis'], $total['cpu_millis']);
         }
-        $override = ResourcePlans::profiles()['lightweight'];
-        $override['development']['wordpress']['memory_mb'] = 320;
-        $status = $this->capacity(10000, 15000);
-        $status['size_profiles'] = ['lightweight' => $override];
-        $this->assertTrue(ResourcePlans::validProfileOverrides($status['size_profiles']));
-        $profiles = ResourcePlans::fittingProfiles($status, ['development' => 'ready']);
-        $this->assertSame($override, $profiles['lightweight']);
-        $this->assertGreaterThanOrEqual(320, $profiles['standard']['development']['wordpress']['memory_mb']);
-        $status['size_profiles']['expanded'] = ResourcePlans::profiles()['lightweight'];
-        $this->assertFalse(ResourcePlans::validProfileOverrides($status['size_profiles']));
-        $this->expectException(ValidationException::class);
-        ResourcePlans::fittingProfiles($status, ['development' => 'ready']);
     }
 
     /**
@@ -224,12 +212,12 @@ class ResourcePlansTest extends TestCase
         $status = $this->capacity(1500, 3000);
         $status['size_profiles'] = ['expanded' => ResourcePlans::profiles()['expanded']];
         $states = ['development' => 'stopped', 'staging' => 'stopped', 'production' => 'ready'];
-        foreach ([[false, true], [true, false]] as [$restoreStopped, $reserveAll]) {
-            $profiles = ResourcePlans::fittingProfiles($status, $states, $restoreStopped, $reserveAll);
+        foreach ([false, true] as $restoreStopped) {
+            $profiles = ResourcePlans::fittingProfiles($status, $states, $restoreStopped);
             $previous = null;
             foreach ($profiles as $plan) {
                 $this->assertTrue(ResourcePlans::valid($plan));
-                $total = ResourcePlans::reservationTotal($plan, $states, $restoreStopped, $reserveAll);
+                $total = ResourcePlans::reservationTotal($plan, $states, $restoreStopped);
                 $this->assertLessThanOrEqual(1500, $total['cpu_millis']);
                 $this->assertLessThanOrEqual(3000, $total['memory_mb']);
                 if ($previous !== null) {
@@ -254,7 +242,7 @@ class ResourcePlansTest extends TestCase
      *
      * @return void
      */
-    public function test_worker_preview_uses_valid_advertised_overrides_and_rejects_invalid_ones(): void
+    public function test_worker_preview_uses_capacity_not_worker_sizes(): void
     {
         $worker = $this->worker();
         $status = $this->capacity(5000, 5632);
@@ -264,10 +252,10 @@ class ResourcePlansTest extends TestCase
         Http::fake(['*/v1/worker' => function () use (&$status) {
             return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $status]);
         }]);
-        $this->getJson(route('workers.capacity', $worker))->assertOk()->assertJsonPath('profiles.lightweight', $override);
+        $this->getJson(route('workers.capacity', $worker))->assertOk()->assertJsonPath('profiles.lightweight', ResourcePlans::profiles()['lightweight']);
         $status['size_profiles']['lightweight']['development']['disk_mb'] = 1;
-        $this->getJson(route('workers.capacity', $worker))->assertUnprocessable()
-            ->assertJsonMissingPath('profiles');
+        $this->getJson(route('workers.capacity', $worker))->assertOk()
+            ->assertJsonMissingPath('capacity.size_profiles');
     }
 
     /**
@@ -285,15 +273,30 @@ class ResourcePlansTest extends TestCase
         $status['environments_registered'] = 1;
         $status['hostname'] = 'worker.example';
         $this->getJson(route('workers.capacity', $worker))->assertOk()->assertJsonPath('capacity.environments_registered', 1);
-        foreach ([-1, '1', 0] as $invalid) {
-            $status['sites_reserved'] = 1;
-            $status['sites_remaining'] = $status['site_limit'] - 1;
+        foreach ([-1, '1'] as $invalid) {
             $status['environments_registered'] = $invalid;
             $this->getJson(route('workers.capacity', $worker))->assertUnprocessable();
         }
+
         $status['environments_registered'] = 1;
         $status['hostname'] = "worker\nname";
         $this->getJson(route('workers.capacity', $worker))->assertUnprocessable();
+    }
+
+    /**
+     * Plan moves from installed allocations rather than stale future placeholders.
+     *
+     * @return void
+     */
+    public function test_site_plan_uses_confirmed_environment_allocations(): void
+    {
+        $plan = ResourcePlans::profiles()['standard'];
+        $site = Site::create(['slug' => 'example', 'title' => 'Example', 'resource_plan' => $plan]);
+        $site->environments()->create(['name' => 'development', 'status' => 'ready',
+            'resource_allocation' => $plan['development'], 'worker_site_slug' => 'example']);
+        $staging = ResourcePlans::profiles()['lightweight']['staging'];
+        $site->environments()->create(['name' => 'staging', 'status' => 'ready', 'resource_allocation' => $staging]);
+        $this->assertSame($staging, ResourcePlans::forSite($site->fresh())['staging']);
     }
 
     /**
@@ -301,20 +304,19 @@ class ResourcePlansTest extends TestCase
      *
      * @return void
      */
-    public function test_worker_sizes_require_configuration_and_preserve_custom_values(): void
+    public function test_sizes_are_configured_by_the_portal(): void
     {
-        $status = $this->capacity(5000, 5632);
-        $this->assertSame([], ResourcePlans::advertisedProfiles($status));
-        $custom = ResourcePlans::profiles()['lightweight'];
-        $custom['development']['wordpress']['memory_mb'] = 320;
-        $status['size_profiles'] = ['lightweight' => $custom];
-        $this->assertSame(['lightweight' => $custom], ResourcePlans::advertisedProfiles($status));
-        $status['size_presets'] = 'recommended';
-        $this->assertSame($custom, ResourcePlans::advertisedProfiles($status)['lightweight']);
-        $this->assertSame(ResourcePlans::profiles()['standard'], ResourcePlans::advertisedProfiles($status)['standard']);
-        $status['size_profiles']['lightweight']['development']['wordpress']['memory_mb'] = 1024;
+        $sizes = EnvironmentSizes::defaults();
+        $sizes['development'][0]['memory_mb'] = 3200;
+        $settings = PortalSetting::current();
+        $settings->id = 1;
+        $settings->environment_sizes = $sizes;
+        $settings->saveOrFail();
+        $custom = EnvironmentSizes::allocation($sizes['development'][0], 'development');
+        EnvironmentSizes::assertAvailable($custom, 'development');
+        $custom['wordpress']['memory_mb']++;
         $this->expectException(ValidationException::class);
-        ResourcePlans::advertisedProfiles($status);
+        EnvironmentSizes::assertAvailable($custom, 'development');
     }
 
     /**
@@ -391,7 +393,7 @@ class ResourcePlansTest extends TestCase
         Http::assertNothingSent();
 
         $organization->workerAssignments()->create(['worker_connection_id' => $selected->id]);
-        $this->getJson($path)->assertOk()->assertJsonPath('capacity.sites_remaining', 1)
+        $this->getJson($path)->assertOk()->assertJsonMissingPath('capacity.sites_remaining')
             ->assertJsonPath('capacity.remaining.cpu_millis', 3000);
         Http::assertSent(fn ($request) => $request->url() === 'https://selected.example/v1/worker');
         Http::assertNotSent(fn ($request) => $request->url() === 'https://worker.example/v1/worker');
@@ -410,14 +412,13 @@ class ResourcePlansTest extends TestCase
         Http::fake(['*/v1/sites' => fn ($request) => Http::response([
             'slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => 'http://localhost:45678',
             'status' => 'provisioning', 'environment' => 'development', 'resources' => $request['resources'],
-            'resource_plan' => $request['resource_plan'],
-            'reserve_all_environments' => $request['reserve_all_environments'],
         ], 202)]);
         $this->postJson(route('sites.store'), $this->input($worker, $plan))->assertRedirect()->assertSessionHasNoErrors();
         $site = Site::firstOrFail();
         $this->assertSame($plan, $site->resource_plan);
         $this->assertSame($plan['development'], $site->rootEnvironment->resource_allocation);
-        Http::assertSent(fn ($request) => $request->method() === 'POST' && $request['resource_plan'] === $plan);
+        Http::assertSent(fn ($request) => $request->method() === 'POST' && $request['resources'] === $plan['development']
+            && ! array_key_exists('resource_plan', $request->data()) && ! array_key_exists('reserve_all_environments', $request->data()));
     }
 
     /**
@@ -429,23 +430,20 @@ class ResourcePlansTest extends TestCase
     {
         $worker = $this->worker();
         $capacity = $this->capacity(2000, 2048);
+        $sizes = EnvironmentSizes::defaults();
+        $sizes['development'][0]['cpu_millis'] = 350;
+        $sizes['development'][0]['memory_mb'] = 896;
+        $settings = PortalSetting::current();
+        $settings->id = 1;
+        $settings->environment_sizes = $sizes;
+        $settings->saveOrFail();
         $plan = $this->standardPlan();
-        foreach ($plan as &$allocation) {
-            foreach ($allocation as $service => &$limits) {
-                if ($service !== 'disk_mb' && $limits['cpu_millis'] > 0) {
-                    $limits = ['cpu_millis' => 50, 'memory_mb' => 128];
-                }
-            }
-        }
-        unset($allocation, $limits);
-        $capacity['size_profiles'] = ['lightweight' => $plan];
+        $plan['development'] = EnvironmentSizes::allocation($sizes['development'][0], 'development');
         Http::fake([
             '*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $capacity]),
             '*/v1/sites' => fn ($request) => Http::response([
                 'slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => 'http://localhost:45678',
                 'status' => 'provisioning', 'environment' => 'development', 'resources' => $request['resources'],
-                'resource_plan' => $request['resource_plan'],
-                'reserve_all_environments' => $request['reserve_all_environments'],
             ], 202),
         ]);
         $this->getJson(route('workers.capacity', $worker))->assertUnprocessable()->assertJsonMissingPath('suggested_plan');
@@ -461,7 +459,7 @@ class ResourcePlansTest extends TestCase
     public function test_creation_rejects_a_stale_plan_before_creating_a_reservation(): void
     {
         $worker = $this->worker();
-        $plan = ResourcePlans::suggest($this->standardPlan(), $this->capacity(2500, 5120));
+        $plan = ResourcePlans::suggest($this->standardPlan(), $this->capacity(2500, 6000));
         $cost = ResourcePlans::total([$plan['development']]);
         $capacity = $this->capacity($cost['cpu_millis'] - 1, $cost['memory_mb']);
         Http::fake(['*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $capacity])]);
@@ -544,11 +542,10 @@ class ResourcePlansTest extends TestCase
         }
         unset($allocation);
         $states = ['development' => 'stopped', 'staging' => 'stopped', 'production' => 'stopped'];
-        $this->assertSame(['cpu_millis' => 1750, 'memory_mb' => 1792, 'disk_mb' => 300], ResourcePlans::reservationTotal($plan, $states));
-        $this->assertSame(['cpu_millis' => 4750, 'memory_mb' => 4864, 'disk_mb' => 300], ResourcePlans::reservationTotal($plan, $states, true));
-        $this->assertSame(ResourcePlans::total($plan), ResourcePlans::reservationTotal($plan, $states, reserveAll: true));
-        $this->assertSame(['cpu_millis' => 3000, 'memory_mb' => 3072, 'disk_mb' => 100], ResourcePlans::reservationTotal($plan, ['development' => 'failed']));
-        $this->assertSame(['cpu_millis' => 1750, 'memory_mb' => 1792, 'disk_mb' => 100], ResourcePlans::reservationTotal($plan, ['production' => 'stopped']));
+        $this->assertSame(['cpu_millis' => 1750, 'memory_mb' => 2048, 'disk_mb' => 300], ResourcePlans::reservationTotal($plan, $states));
+        $this->assertSame(['cpu_millis' => 4750, 'memory_mb' => 5376, 'disk_mb' => 300], ResourcePlans::reservationTotal($plan, $states, true));
+        $this->assertSame(['cpu_millis' => 3000, 'memory_mb' => 3328, 'disk_mb' => 100], ResourcePlans::reservationTotal($plan, ['development' => 'failed']));
+        $this->assertSame(['cpu_millis' => 1750, 'memory_mb' => 2048, 'disk_mb' => 100], ResourcePlans::reservationTotal($plan, ['production' => 'stopped']));
     }
 
     /**

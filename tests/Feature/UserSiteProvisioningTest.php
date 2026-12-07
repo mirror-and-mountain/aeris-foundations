@@ -106,6 +106,25 @@ class UserSiteProvisioningTest extends TestCase
     }
 
     /**
+     * Show site information and administrator fields only after capacity is confirmed.
+     *
+     * @return void
+     */
+    public function test_site_creation_form_groups_fields_in_order(): void
+    {
+        [$user, $org] = $this->fixture();
+        $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
+
+        $response = $this->get("/organizations/{$org->id}/sites/create")->assertOk()
+            ->assertSeeInOrder([
+                'Site provisioning', 'name="environment"', 'name="size"', 'name="worker_connection_id"',
+                'Site information', 'name="title"', 'name="slug"',
+                'WordPress administrator', 'name="admin_user"',
+            ], false);
+        $this->assertMatchesRegularExpression('/<div x-cloak x-show="ready">\\s*<section class="form-section">\\s*<h2>Site information.*?name="slug".*?<\\/section>\\s*<section class="form-section">\\s*<h2>WordPress administrator.*?name="admin_user"/s', $response->getContent());
+    }
+
+    /**
      * Provision each non-development type without inventing a development record.
      *
      * @param  string  $name  Initial environment type.

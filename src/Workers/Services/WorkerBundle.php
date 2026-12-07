@@ -65,11 +65,17 @@ class WorkerBundle
         $source = $files->path.'/source';
         mkdir($source, 0700);
         $this->compile($source, $files, $data);
-        if (isset($data['resource_defaults'])) {
-            $installer = $source.'/internal/cli/install.go';
-            if (is_link($installer) || ! is_file($installer) || ! str_contains((string) file_get_contents($installer), 'const bundleResourceSizingVersion = 1')) {
-                throw new WorkerBundleFailure('The selected worker version does not support bundle resource defaults. Select a newer worker release or omit host resources.');
+        $installer = $source.'/internal/cli/install.go';
+        $supportsSizing = false;
+        if (! is_link($installer) && is_file($installer)) {
+            $installerSource = file_get_contents($installer);
+            if ($installerSource === false) {
+                throw new WorkerBundleFailure('Could not read the selected worker installer to verify sizing support.');
             }
+            $supportsSizing = str_contains($installerSource, 'const bundleResourceSizingVersion = 1');
+        }
+        if (isset($data['resource_defaults']) && ! $supportsSizing) {
+            throw new WorkerBundleFailure('The selected worker version does not support bundle resource defaults. Select a newer worker release or omit host resources.');
         }
         $bundle = $files->path.'/bundle';
         mkdir($bundle, 0700);
@@ -113,13 +119,14 @@ class WorkerBundle
         ];
         if (isset($data['resource_defaults'])) {
             $metadata['resources'] = $data['resource_defaults'];
-            $metadata['size_presets'] = 'recommended';
-            $files->write('bundle/RESOURCE-SIZING.txt', "These are initial estimates, not guaranteed capacity. The installer checks the actual container host and prompts for the CPU, memory and logical-site limits. On a shared host, leave additional headroom.\n\nTo override defaults during installation, run:\n  ./install.sh --cpu-millis 2000 --memory-mb 4096 --max-sites 1\nTo disable or enable the recommended advertised sizes, add --size-presets none or --size-presets recommended.\n\nTo provide custom sizes, follow the worker README's Advertised size profiles section. On Linux set AERIS_SIZE_PROFILES_FILE to an operator-controlled JSON file in a systemd drop-in for aeris-worker.service; on macOS add it to the launch agent's EnvironmentVariables. Reload and restart the service. macOS installer updates may regenerate the agent; reapply the setting afterward. Invalid profiles prevent startup.\n\nDisk quotas are configured separately. An advertised size may not fit the remaining resources; admission checks still apply. After installation, the portal can set an independent environment count limit.\n");
+        }
+        if ($supportsSizing) {
+            $files->write('bundle/RESOURCE-SIZING.txt', "The site allowance limits total environment reservations. The installer checks the actual container host and prompts for CPU and memory. On Docker Desktop or a shared host, other workloads share the detected capacity; leave them enough headroom.\n\nTo override defaults during installation, run:\n  ./install.sh --cpu-millis 2000 --memory-mb 4096\n\nDefine environment sizes in the portal under Infrastructure. Disk quotas are configured separately on the worker. A size may not fit the remaining resources; admission checks still apply.\n");
         }
         $files->write('bundle/bundle.json', json_encode($metadata, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
         $archive = $files->path.'/worker.tar.gz';
         $entries = ['aeris', 'install.sh', 'deploy', 'bundle.json', 'credentials'];
-        if (isset($data['resource_defaults'])) {
+        if ($supportsSizing) {
             $entries[] = 'RESOURCE-SIZING.txt';
         }
         $this->run(['tar', '-czf', $archive, '-C', $bundle, ...$entries], $files->path);

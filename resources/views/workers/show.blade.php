@@ -18,58 +18,126 @@
             <p>@copy('pages.workers.show.p-server') {{ $worker->server_label ?? \MM\Aeris\Support\Copy::text('pages.workers.show.text-not-specified') }}</p>
             @if ($worker->tags) <p>@copy('pages.workers.show.p-tags') {{ implode(', ', $worker->tags) }}</p> @endif
             <a href="{{ route('workers.edit', $worker) }}" wire:navigate>@copy('pages.workers.show.a-edit')</a>
-            <form method="post" action="{{ route('workers.check', $worker) }}" x-data="{ busy: false }" x-on:submit="busy = true">
-                @csrf
-                <button class="button button-secondary" type="submit" :disabled="busy"><span x-show="!busy">@copy('pages.workers.show.span-test-connection-refresh-status')</span><span class="spinner" x-cloak x-show="busy">@copy('pages.workers.show.span-testing-connection')</span></button>
-            </form>
+            <div class="form-actions">
+                <form method="post" action="{{ route('workers.check', $worker) }}" x-data="{ busy: false }" x-on:submit="busy = true">
+                    @csrf
+                    <button class="button button-secondary" type="submit" :disabled="busy"><span x-show="!busy">@copy('pages.workers.show.span-test-connection-refresh-status')</span><span class="spinner" x-cloak x-show="busy">@copy('pages.workers.show.span-testing-connection')</span></button>
+                </form>
+                <div x-data="{busy:false}">
+                    <button class="button-danger" type="button" x-on:click="$refs.removeConnection.showModal()">@copy('pages.workers.show.button-remove-connection')</button>
+                    @include('aeris::guides.trigger', ['guide' => 'workers.retirement', 'title' => \MM\Aeris\Support\Copy::text('pages.workers.retirement.title')])
+                    <x-aeris::modal class="dialog-sm" x-ref="removeConnection" aria-labelledby="remove-connection-heading" x-on:cancel="if(busy) $event.preventDefault()">
+                        <div class="dialog-header">
+                            <h3 id="remove-connection-heading">@copy('pages.workers.show.button-remove-connection')</h3>
+                            <button type="button" class="dialog-close" aria-label="@copy('pages.shared.notices.close')" x-on:click="$refs.removeConnection.close()" :disabled="busy">&times;</button>
+                        </div>
+                        <p>@copy('pages.workers.show.action-remove-this-connection-no-sites-will-be')</p>
+                        <form method="post" action="{{ route('workers.destroy', $worker) }}" x-on:submit="if(busy) $event.preventDefault(); else busy = true">
+                            @csrf @method('DELETE')
+                            <div class="dialog-actions">
+                                <button type="button" class="button-secondary" x-on:click="$refs.removeConnection.close()" :disabled="busy" autofocus>@copy('pages.shared.notices.close')</button>
+                                <button class="button-danger" type="submit" :disabled="busy">@copy('pages.workers.show.button-remove-connection')</button>
+                            </div>
+                        </form>
+                    </x-aeris::modal>
+                </div>
+            </div>
         </article>
         <article class="card">
             <h2>@copy('pages.workers.show.host-information')</h2>
             @if (is_array($worker->resource_status) && $worker->resource_status)
                 @php($capacity = $worker->resource_status)
-                @if (isset($capacity['hostname']))
-                    <p>@copy('pages.workers.show.hostname'): {{ $capacity['hostname'] }}</p>
-                    <p>@copy('pages.workers.show.hostname-help')</p>
-                @endif
-                <p>@copy('pages.workers.show.worker-id'): {{ $capacity['host_id'] }}.</p>
+                <div class="table-scroll">
+                    <table class="data-table">
+                        <tbody>
+                            @if (isset($capacity['hostname']))
+                                <tr><th scope="row">@copy('pages.workers.show.hostname')</th><td>{{ $capacity['hostname'] }}<small>@copy('pages.workers.show.hostname-description')</small></td></tr>
+                            @endif
+                            <tr><th scope="row">@copy('pages.workers.show.worker-id')</th><td>{{ $capacity['host_id'] }}<small>@copy('pages.workers.show.worker-id-description')</small></td></tr>
+                            @if (is_array($capacity['capacity'] ?? null))
+                                <tr><th scope="row">@copy('pages.workers.show.host-capacity')</th><td>{{ $capacity['capacity']['cpu_millis'] }}m / {{ $capacity['capacity']['memory_mb'] }} MiB<small>@copy('pages.workers.show.host-capacity-description')</small></td></tr>
+                            @endif
+                            @if (is_array($capacity['overhead'] ?? null))
+                                <tr><th scope="row">@copy('forms.sites.resource-plan.overhead')</th><td>{{ $capacity['overhead']['cpu_millis'] }}m / {{ $capacity['overhead']['memory_mb'] }} MiB<small>@copy('pages.workers.show.host-overhead-description')</small></td></tr>
+                            @endif
+                            @if ($capacity['configured'])
+                                <tr><th scope="row">@copy('pages.workers.show.host-budget')</th><td>{{ $capacity['budget']['cpu_millis'] }}m / {{ $capacity['budget']['memory_mb'] }} MiB<small>@copy('pages.workers.show.host-budget-description')</small></td></tr>
+                                <tr><th scope="row">@copy('pages.workers.show.host-reserved')</th><td>{{ $capacity['reserved']['cpu_millis'] }}m / {{ $capacity['reserved']['memory_mb'] }} MiB<small>@copy('pages.workers.show.host-reserved-description')</small></td></tr>
+                                <tr><th scope="row">@copy('pages.workers.show.host-remaining')</th><td>{{ $capacity['remaining']['cpu_millis'] }}m / {{ $capacity['remaining']['memory_mb'] }} MiB<small>@copy('pages.workers.show.host-remaining-description')</small></td></tr>
+                            @endif
+                            @if (isset($capacity['environments_registered']))
+                                <tr><th scope="row">@copy('pages.workers.show.host-registered')</th><td>{{ $capacity['environments_registered'] }}<small>@copy('pages.workers.show.host-registered-description')</small></td></tr>
+                            @endif
+                            <tr><th scope="row">@copy('pages.workers.show.host-disk-quota')</th><td>@copy($capacity['disk_quota_supported'] ? 'pages.workers.show.host-quota-available' : 'pages.workers.show.host-quota-unavailable')<small>@copy('pages.workers.show.host-disk-quota-description')</small></td></tr>
+                            @if ($capacity['disk_quota_supported'])
+                                <tr><th scope="row">@copy('pages.workers.show.host-disk-budget')</th><td>{{ $capacity['disk_budget_mb'] }} MiB<small>@copy('pages.workers.show.host-disk-budget-description')</small></td></tr>
+                                <tr><th scope="row">@copy('pages.workers.show.host-disk-reserved')</th><td>{{ $capacity['disk_reserved_mb'] }} MiB<small>@copy('pages.workers.show.host-disk-reserved-description')</small></td></tr>
+                                <tr><th scope="row">@copy('pages.workers.show.host-disk-remaining')</th><td>{{ $capacity['disk_remaining_mb'] }} MiB<small>@copy('pages.workers.show.host-disk-remaining-description')</small></td></tr>
+                            @endif
+                        </tbody>
+                    </table>
+                </div>
                 @if ($capacity['configured'])
-                    <p>Budget: {{ $capacity['budget']['cpu_millis'] }} millicores, {{ $capacity['budget']['memory_mb'] }} MiB.
-                        Remaining: {{ $capacity['remaining']['cpu_millis'] }} millicores, {{ $capacity['remaining']['memory_mb'] }} MiB.</p>
+                    <p class="muted">@copy('pages.workers.show.host-reservations-help')</p>
                 @else
-                    <p>Capacity is not configured or could not be verified; placement is disabled.</p>
+                    <p>@copy('pages.workers.show.host-unconfigured')</p>
                 @endif
-                @if (isset($capacity['environments_registered']))
-                    <p>Registered environments: {{ $capacity['environments_registered'] }} (including stopped and failed environments).</p>
-                @endif
-                @if (array_key_exists('environment_limit', $capacity))
-                    <p>Environment limit: {{ $capacity['environment_limit'] ?? 'Unlimited' }}.
-                        @if ($capacity['environment_limit'] !== null) Remaining: {{ $capacity['environments_remaining'] }}. @endif
-                    </p>
-                    <form method="post" action="{{ route('workers.environment-limit', $worker) }}">
-                        @csrf @method('PUT')
-                        <label for="environment-limit">Maximum registered environments</label>
-                        <input id="environment-limit" type="number" name="limit" min="1" max="100000" value="{{ old('limit', $capacity['environment_limit']) }}">
-                        <p>Leave blank for no limit. Existing environments are not removed if the limit is lowered. CPU, memory and disk limits still apply.</p>
-                        <button type="submit">Save environment limit</button>
-                    </form>
-                @endif
-                @if (isset($capacity['site_limit'], $capacity['sites_reserved'], $capacity['legacy_sites']))
-                    <p>@copy('forms.sites.resource-plan.slots'): {{ $capacity['sites_reserved'] }} / {{ $capacity['site_limit'] }}.
-                        @copy('forms.sites.resource-plan.legacy'): {{ $capacity['legacy_sites'] }}.</p>
-                    <p>@copy('pages.workers.show.site-slots-description')</p>
-                @endif
-                @if (is_array($capacity['overhead'] ?? null))
-                    <p>@copy('forms.sites.resource-plan.overhead'): {{ $capacity['overhead']['cpu_millis'] }} millicores / {{ $capacity['overhead']['memory_mb'] }} MiB.</p>
-                @endif
-                <p>Disk quota: {{ $capacity['disk_quota_supported'] ? 'available' : 'unavailable' }}.
-                    @if ($capacity['disk_quota_supported']) Budget: {{ $capacity['disk_budget_mb'] }} MiB; remaining: {{ $capacity['disk_remaining_mb'] }} MiB. @endif
-                    Status was last checked with the connection.</p>
             @else
-                <p>Host capacity has not been verified. Refresh the worker connection before placement.</p>
+                <p>@copy('pages.workers.show.host-unverified')</p>
             @endif
+        </article>
+        <article class="card" x-data="workerUsage(@js(route('workers.usage', $worker)), @js([
+            'failed' => \MM\Aeris\Support\Copy::text('pages.workers.show.usage-failed'),
+            'invalid' => \MM\Aeris\Support\Copy::text('pages.workers.show.usage-invalid'),
+            'not-checked' => \MM\Aeris\Support\Copy::text('pages.workers.show.usage-not-checked'),
+            'unavailable' => \MM\Aeris\Support\Copy::text('pages.workers.show.usage-unavailable-row'),
+        ]))">
+            <div class="card-header">
+                <h2>@copy('pages.workers.show.environments-title')</h2>
+                <button type="button" class="button button-secondary" x-on:click="refresh()" :disabled="loading">
+                    <span x-show="!loading">@copy('pages.workers.show.usage-refresh')</span>
+                    <span x-cloak x-show="loading">@copy('pages.workers.show.usage-refreshing')</span>
+                </button>
+            </div>
+            <p>@copy('pages.workers.show.environments-help')</p>
+            <p class="muted">@copy('pages.workers.show.usage-description')</p>
+            <p class="notice error" x-cloak x-show="error" x-text="error" role="alert"></p>
+            <p class="notice success" x-cloak x-show="checked" role="status">@copy('pages.workers.show.usage-checked')</p>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th scope="col">@copy('pages.workers.show.environment-site')</th>
+                        <th scope="col">@copy('pages.workers.show.environment-organization')</th>
+                        <th scope="col">@copy('pages.workers.show.environment-name')</th>
+                        <th scope="col">@copy('pages.workers.show.environment-status')</th>
+                        <th scope="col">@copy('pages.workers.show.environment-size')</th>
+                        <th scope="col">@copy('pages.workers.show.environment-allocation')</th>
+                        <th scope="col">@copy('pages.workers.show.environment-usage')</th>
+                    </tr></thead>
+                    <tbody>
+                        @forelse ($environments as $environment)
+                            @php($site = $environment->site)
+                            @php($totals = \MM\Aeris\Sites\Services\ResourceAllocations::valid($environment->resource_allocation, $environment->name) ? \MM\Aeris\Sites\Services\ResourcePlans::total([$environment->resource_allocation]) : null)
+                            <tr>
+                                <th scope="row"><a href="{{ $site->organization_id === null ? route('sites.show', $site->id) : route('organizations.sites.show', [$site->organization_id, $site->id]) }}">{{ $site->title }}</a></th>
+                                <td>{{ $site->organization?->name ?? \MM\Aeris\Support\Copy::text('pages.workers.show.environment-local') }}</td>
+                                <td>{{ ucfirst($environment->name) }}</td>
+                                <td>{{ ucfirst($environment->statusLabel()) }}</td>
+                                <td>{{ $environment->sizeLabel() }}</td>
+                                <td>@if ($totals) {{ $totals['cpu_millis'] }}m / {{ $totals['memory_mb'] }} MiB @else &mdash; @endif</td>
+                                <td x-text="display(@js($environment->worker_site_slug), @js($environment->name))">@copy('pages.workers.show.usage-not-checked')</td>
+                            </tr>
+                        @empty
+                            <tr><td colspan="7">@copy('pages.workers.show.environment-empty')</td></tr>
+                        @endforelse
+                    </tbody>
+                </table>
+            </div>
+            {{ $environments->links() }}
         </article>
         <article class="card">
             <h2>@copy('pages.workers.show.text-worker-updates') @include('aeris::guides.trigger', ['guide' => 'workers.show.updates', 'title' => \MM\Aeris\Support\Copy::text('pages.workers.show.text-worker-updates')])</h2>
+            <p><a href="{{ route('workers.runtime.show', $worker) }}" wire:navigate>@copy('pages.workers.runtime.title')</a></p>
             <p>@if ($discovery['checked_at']) @copy('pages.workers.show.p-checked-for-updates') @include('aeris::workers.time', ['at' => \Illuminate\Support\Carbon::parse($discovery['checked_at'])]) @else @copy('pages.workers.show.p-never-checked-for-updates') @endif</p>
             @if (in_array($worker->update_state, ['accepted', 'running', 'uncertain'], true))
                 <p>@copy('pages.workers.show.p-update') {{ $worker->update_state }}@if ($worker->update_version): {{ $worker->update_version }}@endif@copy('pages.workers.show.p-the-worker-may-restart') <a href="{{ route('workers.show', $worker) }}" wire:navigate>@copy('pages.workers.show.a-reload-status')</a> @copy('pages.workers.show.p-or-refresh-the-connection-before-retrying')</p>
@@ -135,26 +203,6 @@
             @endif
         </article>
         @endif
-        <article class="card">
-            <div class="form-actions" x-data="{busy:false}">
-                <button class="button-danger" type="button" x-on:click="$refs.removeConnection.showModal()">@copy('pages.workers.show.button-remove-connection')</button>
-                @include('aeris::guides.trigger', ['guide' => 'workers.retirement', 'title' => \MM\Aeris\Support\Copy::text('pages.workers.retirement.title')])
-                <x-aeris::modal class="dialog-sm" x-ref="removeConnection" aria-labelledby="remove-connection-heading" x-on:cancel="if(busy) $event.preventDefault()">
-                    <div class="dialog-header">
-                        <h3 id="remove-connection-heading">@copy('pages.workers.show.button-remove-connection')</h3>
-                        <button type="button" class="dialog-close" aria-label="@copy('pages.shared.notices.close')" x-on:click="$refs.removeConnection.close()" :disabled="busy">&times;</button>
-                    </div>
-                    <p>@copy('pages.workers.show.action-remove-this-connection-no-sites-will-be')</p>
-                    <form method="post" action="{{ route('workers.destroy', $worker) }}" x-on:submit="if(busy) $event.preventDefault(); else busy = true">
-                        @csrf @method('DELETE')
-                        <div class="dialog-actions">
-                            <button type="button" class="button-secondary" x-on:click="$refs.removeConnection.close()" :disabled="busy" autofocus>@copy('pages.shared.notices.close')</button>
-                            <button class="button-danger" type="submit" :disabled="busy">@copy('pages.workers.show.button-remove-connection')</button>
-                        </div>
-                    </form>
-                </x-aeris::modal>
-            </div>
-        </article>
         @if ($worker->tls_identity !== null)
             @include('aeris::workers.identity-renewal')
         @endif

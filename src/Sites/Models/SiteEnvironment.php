@@ -7,13 +7,14 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use MM\Aeris\Api\Services\WebhookEvents;
 use MM\Aeris\Sites\Support\SiteUrl;
 use MM\Aeris\Support\Concerns\TransactionalModelEvents;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Models\WorkerConnection;
 
 class SiteEnvironment extends Model
 {
     use TransactionalModelEvents;
 
-    protected $fillable = ['name', 'title', 'worker_site_slug', 'port', 'url', 'pending_url', 'status', 'error', 'worker_connection_id', 'worker_claim_confirmed', 'status_revision', 'worker_deletion_pending', 'worker_action_pending', 'status_checked_at', 'status_check_error', 'resource_allocation'];
+    protected $fillable = ['name', 'title', 'worker_site_slug', 'port', 'url', 'pending_url', 'status', 'error', 'worker_connection_id', 'worker_claim_confirmed', 'status_revision', 'worker_deletion_pending', 'worker_action_pending', 'status_checked_at', 'status_check_error', 'resource_allocation', 'size_snapshot'];
 
     /**
      * Capture actual state transitions rather than initial API acceptance or polling errors.
@@ -58,6 +59,22 @@ class SiteEnvironment extends Model
     }
 
     /**
+     * Show the selected size only while its recorded limits still match.
+     *
+     * @return string Recorded size name or a custom/unrecorded label.
+     */
+    public function sizeLabel(): string
+    {
+        $snapshot = $this->size_snapshot;
+        if (is_array($snapshot) && is_string($snapshot['name'] ?? null) && is_array($snapshot['allocation'] ?? null)
+            && ($snapshot['allocation'] ?? null) == $this->resource_allocation) {
+            return $snapshot['name'];
+        }
+
+        return Copy::text('pages.workers.show.size-custom');
+    }
+
+    /**
      * Avoid presenting failed or stale observations as a confirmed runtime state.
      *
      * @return string The current status for badges and browser links.
@@ -82,7 +99,7 @@ class SiteEnvironment extends Model
     {
         return ['port' => 'integer', 'worker_connection_id' => 'integer', 'worker_claim_confirmed' => 'boolean', 'status_revision' => 'integer', 'worker_deletion_pending' => 'boolean',
             'status_checked_at' => 'datetime', 'status_check_expires_at' => 'datetime', 'status_check_due_at' => 'datetime', 'status_check_started_at' => 'datetime',
-            'scheduled_backup_attempted_at' => 'datetime', 'resource_allocation' => 'array',
+            'scheduled_backup_attempted_at' => 'datetime', 'resource_allocation' => 'array', 'size_snapshot' => 'array',
             'uptime_enabled' => 'boolean', 'uptime_sequence' => 'integer', 'uptime_status' => 'array'];
     }
 

@@ -96,6 +96,7 @@ class WorkerMonitoringTest extends TestCase
         $event = collect(app(Schedule::class)->events())->first(fn ($event) => str_contains($event->command ?? '', 'aeris:environments-monitor'));
         $this->assertNotNull($event);
         $this->assertSame('* * * * *', $event->expression);
+        $this->assertSame(15, $event->repeatSeconds);
         $this->assertTrue($event->withoutOverlapping);
         $this->artisan('aeris:environments-monitor')->expectsOutput('Queued 1 environment status checks.')->assertSuccessful();
         $this->assertStringNotContainsString($worker->token, DB::table('jobs')->sole()->payload);
@@ -107,6 +108,28 @@ class WorkerMonitoringTest extends TestCase
             ->assertSee('status-ready')->assertSee('Refresh environment status')
             ->assertSee('data-environment-list', false)->assertSee('setInterval(() => this.check(), 10000)', false);
         Http::assertSentCount(1);
+    }
+
+    public function test_provisioning_is_rechecked_promptly_then_returns_to_normal_monitoring(): void
+    {
+        $environment = $this->environment($this->worker());
+        $status = 'provisioning';
+        Http::fake(function () use (&$status) {
+            return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 18082,
+                'url' => 'http://localhost:18082', 'status' => $status, 'error' => null]);
+        });
+        $monitor = app(EnvironmentStatusMonitor::class);
+        $this->assertSame(1, $monitor->dispatchDue());
+        $this->processCheck();
+        $this->assertSame(now()->addSeconds(15)->format('Y-m-d H:i:s'), $environment->fresh()->status_check_due_at->format('Y-m-d H:i:s'));
+        $this->travel(14)->seconds();
+        $this->assertSame(0, $monitor->dispatchDue());
+        $this->travel(1)->seconds();
+        $status = 'ready';
+        $this->assertSame(1, $monitor->dispatchDue());
+        $this->processCheck();
+        $this->assertSame('ready', $environment->fresh()->status);
+        $this->assertSame(now()->addSeconds(60)->format('Y-m-d H:i:s'), $environment->fresh()->status_check_due_at->format('Y-m-d H:i:s'));
     }
 
     public function test_environment_check_failure_preserves_last_status_and_recovery_clears_the_error(): void

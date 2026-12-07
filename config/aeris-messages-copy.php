@@ -133,6 +133,17 @@ return [
         'status' => [
             'worker-monitoring-requires-a-durable-database-redis' => 'Worker monitoring requires a durable database/Redis queue with retry_after greater than 20 seconds.',
         ],
+        'runtime' => [
+            'invalid-default' => 'The worker returned an invalid default runtime.',
+            'invalid-version' => 'Choose a valid runtime release.',
+            'confirmation-changed' => 'The worker name changed. Review it and confirm again.',
+            'different-release' => 'The worker returned a different runtime release.',
+            'invalid-selection' => 'The selected runtime release is invalid.',
+            'different-default' => 'The worker returned a different default runtime; refresh its status before retrying.',
+            'invalid-metadata' => 'The worker returned invalid runtime release metadata.',
+            'invalid-images' => 'The worker returned invalid runtime release images.',
+            'invalid-database-image' => 'The worker returned an invalid database image.',
+        ],
         'updates' => [
             'a-reachable-worker-with-a-valid-running' => 'A reachable worker with a valid running version and update support is required.',
             'an-update-is-active-or-its-outcome' => 'An update is active or its outcome is uncertain. Do not retry until its state is confirmed.',

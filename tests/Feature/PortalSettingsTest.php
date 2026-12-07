@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Storage;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareStatus;
+use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Portal\Models\PortalSetting;
 use Mockery;
 use RuntimeException;
@@ -97,6 +98,66 @@ class PortalSettingsTest extends TestCase
         ])->assertSessionHasNoErrors();
         $this->get('/sites/create')->assertNotFound();
         $this->assertNull(PortalSetting::current()->local_site_creation_enabled);
+    }
+
+    /**
+     * Require a connected, verified and writable Cloudflare domain service for demo sites.
+     *
+     * @return void
+     */
+    public function test_demo_feature_requires_cloudflare_domains_and_preserves_omitted_changes(): void
+    {
+        $input = ['organizations_enabled' => 'default', 'demo_site_enabled' => 'enabled'];
+        $this->put('/settings/features', $input)->assertSessionHasErrors('demo_site_enabled');
+        $integration = Integration::create([
+            'provider' => 'cloudflare', 'enabled' => true,
+            'credentials' => ['token' => 'read-token', 'write_token' => 'write-token'],
+            'settings' => ['connected' => true, 'domains_enabled' => true, 'zone_verified' => false,
+                'account_id' => str_repeat('a', 32), 'zone_id' => str_repeat('b', 32), 'zone_name' => 'example.test'],
+        ]);
+        $this->put('/settings/features', $input)->assertSessionHasErrors('demo_site_enabled');
+        $integration->settings = array_merge($integration->settings, ['zone_verified' => true]);
+        $integration->credentials = ['token' => 'read-token'];
+        $integration->saveOrFail();
+        $this->put('/settings/features', $input)->assertSessionHasErrors('demo_site_enabled');
+        $integration->credentials = ['token' => 'read-token', 'write_token' => 'write-token'];
+        $integration->saveOrFail();
+        $integration->settings = array_merge($integration->settings, ['zone_name' => '']);
+        $integration->saveOrFail();
+        $this->put('/settings/features', $input)->assertSessionHasErrors('demo_site_enabled');
+        $integration->settings = array_merge($integration->settings, ['zone_name' => 'example.test']);
+        $integration->saveOrFail();
+        $this->put('/settings/features', $input)->assertSessionHasNoErrors();
+        $this->assertTrue(PortalSetting::current()->demo_site_enabled);
+        $this->put('/settings/features', ['organizations_enabled' => 'enabled'])->assertSessionHasNoErrors();
+        $this->assertTrue(PortalSetting::current()->demo_site_enabled);
+        $this->put('/settings/features', ['organizations_enabled' => 'enabled', 'demo_site_enabled' => 'disabled'])
+            ->assertSessionHasNoErrors();
+        $this->assertFalse(PortalSetting::current()->demo_site_enabled);
+    }
+
+    /**
+     * Restrict demo settings to the enabled feature and validate worker-compatible input.
+     *
+     * @return void
+     */
+    public function test_demo_settings_are_gated_and_validate_lifetime_and_tables(): void
+    {
+        $this->get('/settings/demo')->assertNotFound();
+        $settings = PortalSetting::create(['portal_name' => 'Aeris', 'demo_site_enabled' => true]);
+        $this->get('/settings/demo')->assertOk()->assertSee('value="3600"', false)
+            ->assertSee('WordPress users and user metadata are always reset');
+        $this->put('/settings/demo', ['demo_lifetime_seconds' => 0])->assertSessionHasErrors('demo_lifetime_seconds');
+        $this->put('/settings/demo', ['demo_lifetime_seconds' => 3600, 'demo_reset_tables' => "wp_logs\nwp_logs"])
+            ->assertSessionHasErrors('demo_reset_tables');
+        $this->put('/settings/demo', ['demo_lifetime_seconds' => 3600, 'demo_reset_tables' => 'wp-invalid'])
+            ->assertSessionHasErrors('demo_reset_tables');
+        $this->put('/settings/demo', ['demo_lifetime_seconds' => 7200, 'demo_reset_tables' => "wp_logs\nwp_orders"])
+            ->assertRedirect('/settings/demo')->assertSessionHasNoErrors();
+        $this->assertSame(7200, $settings->fresh()->demo_lifetime_seconds);
+        $this->assertSame(['wp_logs', 'wp_orders'], $settings->fresh()->demo_reset_tables);
+        $settings->update(['demo_site_enabled' => false]);
+        $this->put('/settings/demo', ['demo_lifetime_seconds' => 10])->assertNotFound();
     }
 
     public function test_branding_and_uploaded_logo_are_saved_and_displayed(): void

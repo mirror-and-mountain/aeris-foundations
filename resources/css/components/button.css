@@ -52,6 +52,12 @@
         @apply text-fg;
     }
 
+    @media (hover: hover) {
+        :root:not(.dark) .button-secondary:hover:not(:disabled) {
+            @apply bg-primary-hover text-white;
+        }
+    }
+
     /* Spacing for buttons that end a form */
     form > :is(button, .button, .button-secondary, .button-danger),
     form > fieldset > :is(button, .button, .button-secondary, .button-danger) {

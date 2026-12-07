@@ -11,7 +11,7 @@ use MM\Aeris\Support\Models;
 
 class Site extends Model
 {
-    protected $fillable = ['slug', 'title', 'resource_plan', 'reserve_all_environments'];
+    protected $fillable = ['slug', 'title', 'resource_plan'];
 
     /**
      * Cast the managed synchronization policy and reconciliation timestamp.
@@ -20,7 +20,7 @@ class Site extends Model
      */
     protected function casts(): array
     {
-        return ['sync_templates' => 'array', 'sync_applied_at' => 'datetime', 'resource_plan' => 'array', 'reserve_all_environments' => 'boolean',
+        return ['sync_templates' => 'array', 'sync_applied_at' => 'datetime', 'resource_plan' => 'array',
             'emergency_stop_requested_at' => 'datetime', 'emergency_stop_results' => 'array'];
     }
 

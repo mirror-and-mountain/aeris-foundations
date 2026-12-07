@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use MM\Aeris\Backups\Jobs\RunSiteBackup;
 use MM\Aeris\Backups\Models\SiteBackup;
+use MM\Aeris\Demos\Models\DemoRequest;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
 use MM\Aeris\Portal\Services\OperationTelemetry;
 use MM\Aeris\Sites\Models\Site;
@@ -360,6 +361,9 @@ class SiteBackups
                     }
                     if (SiteSyncRun::where('safety_backup_id', $backup->id)->whereIn('state', ['queued', 'running', 'unknown', 'failed'])->exists()) {
                         throw new RuntimeException(Copy::text('messages.sites.backups.service.this-safety-backup-is-needed-by-an'));
+                    }
+                    if (DemoRequest::where('backup_id', $backup->id)->exists()) {
+                        throw new RuntimeException(Copy::text('messages.sites.backups.service.this-backup-is-needed-by-an-unfinished'));
                     }
                     if ($backup->worker_cleanup_pending || ($backup->state === 'failed' && $backup->phase !== 'not_started')) {
                         $connection = WorkerConnection::find($backup->worker_connection_id);

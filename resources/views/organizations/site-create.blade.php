@@ -48,25 +48,37 @@
     <form class="card" method="post" action="{{ route($siteRoutePrefix.'.sites.store', $organization->id) }}"
         x-on:submit.prevent="submit($el)" x-show="!complete">
         @csrf
-        <h2>@copy('forms.sites.organization-creation.1-your-site') @include('aeris::guides.trigger', ['guide' => 'organizations.site-create.site-details', 'title' => \MM\Aeris\Support\Copy::text('forms.sites.organization-creation.1-your-site')])</h2>
-        <label for="title">@copy('forms.sites.organization-creation.site-name')</label>
-        <input id="title" name="title" maxlength="160" value="{{ old('title') }}" required
-            x-on:input="if (!slugEdited) $refs.slug.value = $event.target.value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 41)">
-        <label for="slug">@copy('forms.sites.organization-creation.short-name')</label>
-        <input id="slug" name="slug" x-ref="slug" x-on:input="slugEdited = true" maxlength="41" pattern="[a-z0-9][a-z0-9_\-]*" value="{{ old('slug') }}" required>
+        <h2>@copy('forms.sites.organization-creation.site-provisioning') @include('aeris::guides.trigger', ['guide' => 'organizations.site-create.site-provisioning', 'title' => \MM\Aeris\Support\Copy::text('forms.sites.organization-creation.site-provisioning')])</h2>
         <label for="environment">@copy('forms.sites.organization-creation.first-environment')</label>
         <select id="environment" name="environment" x-model="environment" required>
             @foreach (['development', 'staging', 'production'] as $environment)
                 <option value="{{ $environment }}" @selected(old('environment', 'development') === $environment)>{{ \MM\Aeris\Support\Copy::text('forms.sites.organization-creation.environments.'.$environment) }}</option>
             @endforeach
         </select>
-        <h2>@copy('forms.sites.organization-creation.2-site-address') @include('aeris::guides.trigger', ['guide' => 'organizations.site-create.site-address', 'title' => \MM\Aeris\Support\Copy::text('forms.sites.organization-creation.2-site-address')])</h2>
+        @php($sizePlan = \MM\Aeris\Sites\Services\ResourcePlans::profiles()['standard'])
+        @php($sizeEndpoints = $workers->mapWithKeys(fn ($candidate) => [$candidate->id => route('organizations.sites.workers.capacity', [$organization->id, $candidate->id])]))
+        <div x-data="portalSizePicker(@js(\MM\Aeris\Sites\Services\EnvironmentSizes::options()), @js($sizePlan), @js($sizeEndpoints), false, @js(config('aeris-copy.forms.sites.resource-plan')))"
+            x-effect="$dispatch('resource-plan-status', { ready: ready })">
+        <input type="hidden" name="resource_plan" :value="JSON.stringify(plan)">
+        @include('aeris::environments.portal-size-select')
         @include('aeris::integrations.cloudflare.worker-compatibility', [
             'canChooseWorker' => $siteRoutePrefix === 'organizations',
+            'requireSizeBeforeWorker' => true,
             'workerCheckRoute' => $siteRoutePrefix.'.sites.workers.check',
             'workerCheckOrganization' => $organization->id,
         ])
-        <h2>@copy('forms.sites.organization-creation.3-wordpress-administrator') @include('aeris::guides.trigger', ['guide' => 'organizations.site-create.3-wordpress-administrator', 'title' => \MM\Aeris\Support\Copy::text('forms.sites.organization-creation.3-wordpress-administrator')])</h2>
+        @include('aeris::environments.portal-size-status')
+        <div x-cloak x-show="ready">
+        <section class="form-section">
+        <h2>@copy('forms.sites.organization-creation.site-information') @include('aeris::guides.trigger', ['guide' => 'organizations.site-create.site-details', 'title' => \MM\Aeris\Support\Copy::text('forms.sites.organization-creation.site-information')])</h2>
+        <label for="title">@copy('forms.sites.organization-creation.site-name')</label>
+        <input id="title" name="title" maxlength="160" value="{{ old('title') }}" required
+            x-on:input="if (!slugEdited) $refs.slug.value = $event.target.value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 41)">
+        <label for="slug">@copy('forms.sites.organization-creation.short-name')</label>
+        <input id="slug" name="slug" x-ref="slug" x-on:input="slugEdited = true" maxlength="41" pattern="[a-z0-9][a-z0-9_\-]*" value="{{ old('slug') }}" required>
+        </section>
+        <section class="form-section">
+        <h2>@copy('forms.sites.organization-creation.wordpress-administrator') @include('aeris::guides.trigger', ['guide' => 'organizations.site-create.3-wordpress-administrator', 'title' => \MM\Aeris\Support\Copy::text('forms.sites.organization-creation.wordpress-administrator')])</h2>
 
         <label for="admin_user">@copy('forms.sites.organization-creation.wordpress-administrator-username')</label>
         <input id="admin_user" name="admin_user" maxlength="60" value="{{ old('admin_user') }}" required>
@@ -76,7 +88,9 @@
         <input id="password" name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
         <label for="password_confirmation">@copy('forms.sites.organization-creation.confirm-password')</label>
         <input id="password_confirmation" name="password_confirmation" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
-        @include('aeris::environments.resource-plan-fields')
+        </section>
+        </div>
+        </div>
         <button type="submit" :disabled="busy || uncertain || !resourceReady">
             <span x-show="!busy">@copy('forms.sites.organization-creation.create-site')</span>
             <span class="spinner" x-cloak x-show="busy">@copy('forms.sites.organization-creation.creating-site')</span>

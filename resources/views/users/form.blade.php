@@ -18,7 +18,10 @@
             <label for="portal-confirm">@copy('forms.users.portal-account.confirm-password')</label>
             <input id="portal-confirm" name="password_confirmation" type="password" minlength="12" maxlength="72" autocomplete="new-password" required>
         @endunless
-        <h2><label for="portal-role">@copy('forms.users.portal-account.role')</label> @include('aeris::guides.trigger', ['guide' => 'users.form.role', 'title' => \MM\Aeris\Support\Copy::text('forms.users.portal-account.role')])</h2>
+        <div class="field-heading h-5">
+            <label for="portal-role">@copy('forms.users.portal-account.role')</label>
+            @include('aeris::guides.trigger', ['guide' => 'users.form.role', 'title' => \MM\Aeris\Support\Copy::text('forms.users.portal-account.role')])
+        </div>
         <select id="portal-role" name="role">
             <option value="view_only" @selected(old('role', $portalUser?->role->value ?? 'view_only') === 'view_only') @disabled($portalUser?->id === auth('web')->id())>@copy('forms.users.portal-account.view-only')</option>
             <option value="organization_manager" @selected(old('role', $portalUser?->role->value) === 'organization_manager') @disabled($portalUser?->id === auth('web')->id())>@copy('forms.users.portal-account.organization-manager')</option>

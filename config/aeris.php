@@ -130,6 +130,7 @@ return [
     | worker_status_queue_connection: Database or Redis queue connection.
     | worker_status_queue: Queue name; defaults to the connection's queue.
     | worker_status_interval: Check interval in seconds, bounded to 30-300.
+    | Confirmed provisioning environments are checked every 15 seconds instead.
     | worker_status_batch_size: Maximum checks dispatched per batch, 1-100.
     | worker_status_max_pending: Queue/lease capacity per monitor, 1-200.
     |

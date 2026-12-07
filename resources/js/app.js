@@ -7,4 +7,5 @@ import './theme-editor.js';
 import './cloudflare-integration.js';
 import './site-address.js';
 import './resource-plans.js';
+import './worker-usage.js';
 import './api-tokens.js';

@@ -11,6 +11,7 @@ use MM\Aeris\Auth\Middleware\RequireManagementMfa;
 use MM\Aeris\Auth\Middleware\RequireOperatorChallenge;
 use MM\Aeris\Backups\Controllers\BackupController;
 use MM\Aeris\Backups\Controllers\BackupSettingsController;
+use MM\Aeris\Demos\Controllers\DemoSettingsController;
 use MM\Aeris\Integrations\Cloudflare\Controllers\CloudflareHostnameController;
 use MM\Aeris\Integrations\Cloudflare\Controllers\CloudflareRoutingController;
 use MM\Aeris\Integrations\Cloudflare\Controllers\CloudflareStatusController;
@@ -35,6 +36,7 @@ use MM\Aeris\Sites\Controllers\SiteEnvironmentController;
 use MM\Aeris\Sites\Controllers\SiteRecoveryController;
 use MM\Aeris\Sites\Controllers\SiteTransferCancellationController;
 use MM\Aeris\Users\Controllers\OperatorUserController;
+use MM\Aeris\Workers\Controllers\EnvironmentSizeController;
 use MM\Aeris\Workers\Controllers\WorkerBundleController;
 use MM\Aeris\Workers\Controllers\WorkerConnectionController;
 use MM\Aeris\Workers\Controllers\WorkerIdentityController;
@@ -281,11 +283,17 @@ Route::middleware(PortalAccess::class)->group(function (): void {
             Route::get('/settings/features', [PortalSettingsController::class, 'features'])->name('settings.features');
             Route::put('/settings', [PortalSettingsController::class, 'update'])->name('settings.update');
             Route::put('/settings/features', [PortalSettingsController::class, 'updateFeatures'])->name('settings.features.update');
+            Route::get('/settings/demo', [DemoSettingsController::class, 'edit'])->name('settings.demo');
+            Route::put('/settings/demo', [DemoSettingsController::class, 'update'])->name('settings.demo.update');
+            Route::post('/settings/demo/source', [DemoSettingsController::class, 'createSource'])->name('settings.demo.source.store');
             Route::get('/organizations', [OrganizationDirectoryController::class, 'index'])
                 ->middleware(RequireOrganizationsEnabled::class)->name('organizations.index');
 
             Route::middleware('password.confirm')->group(function (): void {
+                Route::get('/infrastructure/sizes', [EnvironmentSizeController::class, 'edit'])->name('infrastructure.sizes');
+                Route::put('/infrastructure/sizes', [EnvironmentSizeController::class, 'update'])->name('infrastructure.sizes.update');
                 Route::get('/workers', [WorkerConnectionController::class, 'index'])->name('workers.index');
+                Route::get('/workers/{worker}/usage', [WorkerResourceController::class, 'usage'])->middleware('throttle:6,1')->name('workers.usage');
                 Route::get('/workers/bundle', [WorkerBundleController::class, 'create'])
                     ->middleware(NoWorkerBundleCache::class)->name('workers.bundle.create');
                 Route::post('/workers/bundle', [WorkerBundleController::class, 'store'])
@@ -298,8 +306,6 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::post('/workers', [WorkerConnectionController::class, 'store'])->name('workers.store');
                 Route::get('/workers/{worker}/edit', [WorkerConnectionController::class, 'edit'])->name('workers.edit');
                 Route::get('/workers/{worker}', [WorkerConnectionController::class, 'show'])->name('workers.show');
-                Route::put('/workers/{worker}/environment-limit', [WorkerResourceController::class, 'updateLimit'])
-                    ->middleware('throttle:10,1')->name('workers.environment-limit');
                 Route::post('/workers/{worker}/identity', [WorkerIdentityController::class, 'store'])
                     ->middleware(['throttle:2,1', NoWorkerBundleCache::class])->name('workers.identity.store');
                 Route::post('/workers/{worker}/identity/download', [WorkerIdentityController::class, 'download'])
@@ -312,6 +318,11 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     ->middleware('throttle:10,1')->name('workers.identity.destroy');
                 Route::post('/workers/{worker}/updates', [WorkerConnectionController::class, 'remoteUpdate'])
                     ->middleware('throttle:3,1')->name('workers.updates.store');
+                Route::get('/workers/{worker}/runtime', [WorkerConnectionController::class, 'runtime'])->name('workers.runtime.show');
+                Route::post('/workers/{worker}/runtime/resolve', [WorkerConnectionController::class, 'resolveRuntime'])
+                    ->middleware('throttle:3,1')->name('workers.runtime.resolve');
+                Route::post('/workers/{worker}/runtime/default', [WorkerConnectionController::class, 'selectRuntime'])
+                    ->middleware('throttle:3,1')->name('workers.runtime.default');
                 Route::put('/workers/{worker}', [WorkerConnectionController::class, 'update'])->name('workers.update');
                 Route::post('/workers/{worker}/check', [WorkerConnectionController::class, 'check'])
                     ->middleware('throttle:10,1')->name('workers.check');

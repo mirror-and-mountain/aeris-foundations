@@ -7,6 +7,7 @@
 |   .checkbox-label  inline label that wraps a checkbox or radio
 |   .field-heading   label row with a help trigger
 |   .field-error     validation message under a field
+|   .form-section    consistent spacing between form sections
 |   .form-grid       responsive multi-column field layout
 */
 
@@ -77,6 +78,10 @@
 
     .field-error {
         @apply mt-1.5 mb-0 text-sm text-danger;
+    }
+
+    .form-section {
+        @apply flow-root mt-8;
     }
 
     input + small,

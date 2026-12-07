@@ -3,13 +3,12 @@
 namespace MM\Aeris\Workers\Controllers;
 
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Organizations\Services\OrganizationAccess;
+use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\AerisWorker;
@@ -18,47 +17,41 @@ use RuntimeException;
 class WorkerResourceController extends Controller
 {
     /**
-     * Configure the worker's durable, authoritative environment ceiling.
+     * Return the portal-defined sizes without querying or reserving worker capacity.
      *
-     * @param  Request  $request  Operator request or portal-wide API token.
-     * @param  int  $worker  Registered worker identifier.
-     * @return JsonResponse|RedirectResponse Updated capacity or an explicit error.
+     * @param  Request  $request  Authenticated API request.
+     * @return JsonResponse The complete catalog or one environment's sizes.
      */
-    public function updateLimit(Request $request, int $worker): JsonResponse|RedirectResponse
+    public function catalog(Request $request): JsonResponse
     {
-        $token = $request->attributes->get(ApiToken::class);
-        if ($token instanceof ApiToken) {
-            abort_unless($token->organization_id === null && $token->allows('workers:write'), 403);
-        }
-        $data = $request->validate(['limit' => ['present', 'nullable', 'integer', 'min:1', 'max:100000']]);
-        $limit = $data['limit'] === null ? null : (int) $data['limit'];
-        try {
-            $status = DB::transaction(function () use ($worker, $limit): array {
-                $connection = WorkerConnection::whereKey($worker)->lockForUpdate()->firstOrFail();
-                $client = AerisWorker::forConnection($connection);
-                $client->setEnvironmentLimit($limit);
-                $status = $client->resourceStatus();
-                $connection->forceFill(['resource_status' => $status, 'checked_at' => now()])->saveOrFail();
+        $data = $request->validate(['environment' => ['sometimes', 'required', 'in:development,staging,production']]);
+        $catalog = EnvironmentSizes::current();
 
-                return $status;
-            });
-        } catch (RuntimeException $exception) {
-            $message = 'The worker limit could not be confirmed. Refresh the connection before retrying. '.$exception->getMessage();
-            if ($token instanceof ApiToken) {
-                return response()->json(['message' => $message], 502);
-            }
-
-            return redirect()->route('workers.show', $worker)->withErrors(['worker' => $message]);
-        }
-        if ($token instanceof ApiToken) {
-            return response()->json(['capacity' => ResourcePlans::publicStatus($status)])->header('Cache-Control', 'no-store');
-        }
-
-        return redirect()->route('workers.show', $worker)->with('status', 'Worker environment limit updated.');
+        return response()->json(['data' => isset($data['environment']) ? $catalog[$data['environment']] : $catalog])
+            ->header('Cache-Control', 'no-store');
     }
 
     /**
-     * Inspect advertised sizes and capacity without placing or reserving an environment.
+     * Refresh a worker's running container usage without saving a stale snapshot.
+     *
+     * @param  int  $worker  Registered worker identifier.
+     * @return JsonResponse Validated usage or an explicit unavailable response.
+     */
+    public function usage(int $worker): JsonResponse
+    {
+        try {
+            $rows = AerisWorker::forConnection(WorkerConnection::findOrFail($worker))->usage();
+        } catch (RuntimeException $exception) {
+            report($exception);
+
+            return response()->json(['message' => $exception->getMessage()], 502)->header('Cache-Control', 'no-store');
+        }
+
+        return response()->json(['environments' => $rows])->header('Cache-Control', 'no-store');
+    }
+
+    /**
+     * Inspect portal sizes and capacity without placing or reserving an environment.
      *
      * @param  Request  $request  Authenticated API request.
      * @param  int  $worker  Registered worker visible to the token.
@@ -71,7 +64,7 @@ class WorkerResourceController extends Controller
         $connection = $token->workersQuery()->findOrFail($worker);
         $data = $request->validate([
             'environment' => ['required', 'in:development,staging,production'],
-            'disk_mb' => ['sometimes', 'integer', 'min:0', 'max:1048576'],
+            'disk_mb' => ['prohibited'],
             'site_id' => ['sometimes', 'integer', 'min:1'],
         ]);
         $site = null;
@@ -80,37 +73,25 @@ class WorkerResourceController extends Controller
             $site = $token->sitesQuery()->with('rootEnvironment', 'environments')->findOrFail($data['site_id']);
         }
         $environment = $data['environment'];
-        $disk = (int) ($data['disk_mb'] ?? 0);
         $sameWorker = $site?->rootEnvironment !== null
             && (int) $site->rootEnvironment->worker_connection_id === (int) $connection->id;
         $hasGroup = $site?->environments->contains('worker_connection_id', $connection->id) ?? false;
         $workerClient = AerisWorker::forConnection($connection);
         $status = ResourcePlans::status($workerClient);
         $placementSupported = $site === null || $sameWorker;
-        if ($site !== null && ! $sameWorker && $site->organization_id !== null && ! $site->reserve_all_environments) {
+        if ($site !== null && ! $sameWorker && $site->organization_id !== null) {
             try {
+                if ($site->rootEnvironment === null || $site->rootEnvironment->worker_connection_id === null) {
+                    throw new RuntimeException('The source environment has no assigned worker.');
+                }
+                AerisWorker::forConnection(WorkerConnection::findOrFail($site->rootEnvironment->worker_connection_id))->checkThemeSeedSupport();
                 $workerClient->checkThemeSeedSupport(group: $hasGroup);
                 $placementSupported = true;
             } catch (RuntimeException $exception) {
                 report($exception);
             }
         }
-        $sizes = [];
-        foreach (ResourcePlans::advertisedProfiles($status) as $name => $plan) {
-            $allocation = $plan[$environment];
-            $allocation['disk_mb'] = $disk;
-            $errors = [];
-            try {
-                if ($site !== null && ($hasGroup || ! $site->reserve_all_environments)) {
-                    ResourcePlans::assertSlotCapacity($status, $site, $allocation, $environment, newSite: ! $hasGroup);
-                } else {
-                    ResourcePlans::assertCapacity($status, [$environment => $allocation]);
-                }
-            } catch (ValidationException $exception) {
-                $errors = $exception->errors();
-            }
-            $sizes[] = ['name' => $name, 'resources' => $allocation, 'available' => $errors === [], 'errors' => $errors];
-        }
+        $sizes = EnvironmentSizes::withCapacity($environment, $status);
         $assigned = $site?->organization_id === null ? null
             : $site->organization->workerAssignments()->where('worker_connection_id', $worker)->exists();
 
@@ -141,16 +122,18 @@ class WorkerResourceController extends Controller
         }
         $data = $request->validate([
             'environment' => ['sometimes', 'required', 'in:development,staging,production'],
-            'reserve_all_environments' => ['sometimes', 'boolean'],
+            'reserve_all_environments' => ['prohibited'],
         ]);
         $environment = $data['environment'] ?? 'development';
-        $reserveAll = $request->boolean('reserve_all_environments');
         $status = ResourcePlans::status(AerisWorker::forConnection(WorkerConnection::findOrFail($worker)));
         $capacity = ResourcePlans::publicStatus($status);
-        $profiles = ResourcePlans::advertisedProfiles($status);
+        if ($token instanceof ApiToken) {
+            return response()->json(['capacity' => $capacity])->header('Cache-Control', 'no-store');
+        }
+        $profiles = ResourcePlans::profiles();
         try {
             $plan = ResourcePlans::suggest(ResourcePlans::profiles()['standard'], $status,
-                states: [$environment => 'provisioning'], reserveAll: $reserveAll);
+                states: [$environment => 'provisioning']);
         } catch (ValidationException $exception) {
             return response()->json(['capacity' => $capacity, 'profiles' => $profiles, 'errors' => $exception->errors()], 422)
                 ->header('Cache-Control', 'no-store');

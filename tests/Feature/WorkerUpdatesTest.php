@@ -57,7 +57,7 @@ class WorkerUpdatesTest extends TestCase
             $this->assertSame($capacity, json_decode($worker->fresh()->getRawOriginal('resource_status'), true, flags: JSON_THROW_ON_ERROR));
         }
         $this->get(route('workers.show', $worker))->assertOk()
-            ->assertSee($capacity['host_id'])->assertSee('worker.example')->assertSee('Budget: 100000 millicores, 100000 MiB.');
+            ->assertSee($capacity['host_id'])->assertSee('worker.example')->assertSee('Configured site allowance')->assertSee('100000m / 100000 MiB');
     }
 
     /**
@@ -74,28 +74,56 @@ class WorkerUpdatesTest extends TestCase
         $response = $this->get(route('workers.show', $worker))->assertOk()
             ->assertSeeInOrder(['Connection status', 'Host information', 'Reported hostname', 'Worker updates'])
             ->assertSee('&lt;worker-host&gt;', false)->assertDontSee('<worker-host>', false)
+            ->assertDontSee('A containerized worker may report its container hostname rather than the physical server.')
+            ->assertDontSee('Status was last checked with the connection.')
             ->assertDontSee('Separate workers on the same server do not automatically coordinate their resource budgets.');
         $this->assertMatchesRegularExpression('/<\\/article>\\s*<article class="card">\\s*<h2>Host information<\\/h2>/',
+            $response->getContent());
+        $this->assertMatchesRegularExpression('/Host information<\\/h2>.*?<table class="data-table">.*?Reported hostname.*?&lt;worker-host&gt;.*?<\\/table>/s',
+            $response->getContent());
+        $this->assertMatchesRegularExpression('/Connection status.*?Test connection.*?Remove connection.*?<\\/article>\\s*<article class="card">\\s*<h2>Host information/s',
             $response->getContent());
     }
 
     /**
-     * Show logical site slots independently of the environment ceiling on hybrid workers.
+     * Show resource allowances in the host overview.
      *
      * @return void
      */
-    public function test_worker_host_information_shows_site_slots_for_hybrid_reservations(): void
+    public function test_worker_host_information_shows_resource_allowances(): void
     {
         $worker = $this->worker();
         $capacity = array_replace($this->workerCapacity(), [
+            'hostname' => 'worker.example',
+            'capacity' => ['cpu_millis' => 120000, 'memory_mb' => 120000],
+            'overhead' => ['cpu_millis' => 12000, 'memory_mb' => 12000],
+            'environments_registered' => 1,
+            'disk_quota_supported' => true, 'disk_budget_mb' => 1000, 'disk_reserved_mb' => 400, 'disk_remaining_mb' => 600,
             'full_site_reservations' => false, 'hybrid_reservations' => true,
             'site_limit' => 1, 'sites_reserved' => 0, 'sites_remaining' => 1,
         ]);
         $worker->update(['resource_status' => $capacity]);
 
         $this->get(route('workers.show', $worker))->assertOk()
-            ->assertSee('Reserved sites / worker limit: 0 / 1')
-            ->assertSee('independently of the environment limit');
+            ->assertSeeInOrder([
+                'Reported hostname', 'Name reported by the worker or configured by its operator.',
+                'Worker identity', 'Identifier for the worker data directory.',
+                'Detected host capacity', 'CPU and memory detected for the container host, subject to worker limits.',
+                'Reserved host headroom', 'Minimum CPU and memory kept out of the allowance for host overhead.',
+                'Configured site allowance', 'CPU and memory available for environment reservations, after host headroom.',
+                'Reserved allowance', 'CPU and memory reserved by environments, not their current usage.',
+                'Unreserved allowance', 'Allowance available for additional environment reservations.',
+                'Registered environments (including stopped and failed)', 'Environments recorded by this worker, regardless of state.',
+                'Disk quotas', 'Whether this worker can enforce disk limits for environment sizes.',
+                'Disk quota allowance', 'Total disk quota configured for environment reservations.',
+                'Reserved disk quota', 'Quota reserved by installed environments, not actual disk usage.',
+                'Unreserved disk quota', 'Quota available for additional environments; physical free disk may differ.',
+            ]);
+        $capacity['disk_quota_supported'] = false;
+        $worker->update(['resource_status' => $capacity]);
+        $this->get(route('workers.show', $worker))->assertOk()
+            ->assertSee('Whether this worker can enforce disk limits for environment sizes.')
+            ->assertDontSee('Total disk quota configured for environment reservations.');
     }
 
     /**
@@ -118,7 +146,29 @@ class WorkerUpdatesTest extends TestCase
         $this->assertSame($capacity, $worker->fresh()->resource_status);
         $this->assertNull($worker->fresh()->status_check_lease);
         $this->get(route('workers.show', $worker))->assertOk()
-            ->assertSee('Budget: 100000 millicores, 100000 MiB.');
+            ->assertSee('Configured site allowance')->assertSee('100000m / 100000 MiB');
+    }
+
+    /**
+     * Report only validated snapshots and make worker failures explicit.
+     *
+     * @return void
+     */
+    public function test_worker_usage_is_manual_validated_and_reports_errors(): void
+    {
+        $worker = $this->worker();
+        $this->get(route('workers.show', $worker))->assertOk()->assertSee('Refresh usage');
+        Http::assertNothingSent();
+        $row = ['slug' => 'example', 'environment' => 'development', 'containers' => 2,
+            'cpu_percent' => 110.5, 'memory_bytes' => 1048576, 'memory_limit_bytes' => 2097152, 'secret' => 'discard'];
+        Http::fake(['*/v1/worker/usage' => Http::sequence()
+            ->push(['environments' => [$row]])
+            ->push(['environments' => [$row, $row]])
+            ->push(['error' => 'usage_unsupported'], 501)]);
+        $this->getJson(route('workers.usage', $worker))->assertOk()->assertJsonPath('environments.0.cpu_percent', 110.5)
+            ->assertJsonMissingPath('environments.0.secret');
+        $this->getJson(route('workers.usage', $worker))->assertStatus(502)->assertJsonPath('message', 'The worker returned an invalid usage response.');
+        $this->getJson(route('workers.usage', $worker))->assertStatus(502)->assertJsonPath('message', 'This worker does not support Docker usage inspection.');
     }
 
     /**
@@ -345,6 +395,19 @@ class WorkerUpdatesTest extends TestCase
         $manager->update(['role' => PortalRole::ViewOnly]);
         $this->get(route('workers.show', $worker))->assertForbidden();
         $this->post(route('workers.updates.store', $worker), [])->assertForbidden();
+    }
+
+    /**
+     * Restrict worker usage snapshots to infrastructure managers.
+     *
+     * @return void
+     */
+    public function test_worker_usage_requires_management_access(): void
+    {
+        $worker = $this->worker();
+        auth('web')->user()->update(['role' => PortalRole::ViewOnly]);
+        $this->getJson(route('workers.usage', $worker))->assertForbidden();
+        Http::assertNothingSent();
     }
 
     public function test_bad_acceptance_and_worker_failure_diagnostics_are_never_success_or_secret_exposure(): void

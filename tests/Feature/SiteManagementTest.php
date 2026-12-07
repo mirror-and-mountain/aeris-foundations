@@ -4,8 +4,13 @@ namespace Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
+use MM\Aeris\Demos\Services\DemoFeature;
+use MM\Aeris\Enums\PortalRole;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Livewire\CreateLocalSiteForm;
@@ -16,6 +21,7 @@ use MM\Aeris\Sites\Services\LocalSiteRegistry;
 use MM\Aeris\Sites\Services\ResourceAllocations;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Workers\Models\WorkerConnection;
+use Mockery;
 use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
 
@@ -53,6 +59,132 @@ class SiteManagementTest extends TestCase
         Http::assertSent(fn ($request) => $request->method() === 'POST' && $request->hasHeader('Authorization', 'Bearer '.str_repeat('a', 32))
             && $request['admin_password'] === 'example-password'
             && $request['port'] === 8082);
+    }
+
+    /**
+     * Reserve a single demo source before sending credentials to the worker.
+     *
+     * @return void
+     */
+    public function test_demo_source_is_reserved_and_uncertain_creation_cannot_be_retried_as_a_new_source(): void
+    {
+        PortalSetting::current()->fill(['demo_site_enabled' => true, 'local_site_creation_enabled' => false])->saveOrFail();
+        $feature = Mockery::mock(DemoFeature::class);
+        $feature->shouldReceive('assertCloudflareReady')->twice();
+        $this->app->instance(DemoFeature::class, $feature);
+        $routing = Mockery::mock(CloudflareRouting::class);
+        $routing->shouldReceive('siteUrl')->twice()->andReturn('https://example.example.test');
+        $routing->shouldReceive('ensureWorkerTunnel')->once();
+        $this->app->instance(CloudflareRouting::class, $routing);
+        Http::fake(['127.0.0.1:8081/v1/sites' => Http::response([], 503)]);
+
+        $this->post('/settings/demo/source', $this->siteInput())
+            ->assertRedirect(route('settings.demo'))->assertSessionHasErrors('worker');
+        $site = Site::where('slug', 'example')->firstOrFail();
+        $this->assertSame($site->id, PortalSetting::current()->demo_source_site_id);
+        $this->assertFalse($site->rootEnvironment->worker_claim_confirmed);
+        $this->get('/settings/demo')->assertOk()->assertSee(route('sites.show', $site), false)
+            ->assertDontSee('Provision demo source');
+        Http::assertSentCount(2);
+        try {
+            app(CreateLocalSite::class)->create(array_replace($this->siteInput(), ['slug' => 'second']), app(LocalSiteRegistry::class), true);
+            $this->fail('A second source should be rejected.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('site', $exception->errors());
+        }
+        Http::assertSentCount(2);
+    }
+
+    /**
+     * Provision the source as a routed development site even when local creation is disabled.
+     *
+     * @return void
+     */
+    public function test_demo_source_creation_uses_selected_worker_and_publishes_its_route(): void
+    {
+        PortalSetting::current()->fill(['demo_site_enabled' => true, 'local_site_creation_enabled' => false])->saveOrFail();
+        $feature = Mockery::mock(DemoFeature::class);
+        $feature->shouldReceive('assertCloudflareReady')->once();
+        $this->app->instance(DemoFeature::class, $feature);
+        $routing = Mockery::mock(CloudflareRouting::class);
+        $routing->shouldReceive('siteUrl')->twice()->andReturn('https://example.example.test');
+        $routing->shouldReceive('ensureWorkerTunnel')->once();
+        $routing->shouldReceive('publishSite')->once();
+        $this->app->instance(CloudflareRouting::class, $routing);
+        Http::fake(['127.0.0.1:8081/v1/sites' => Http::response(array_replace($this->workerSite(), ['url' => 'https://example.example.test']), 202)]);
+
+        $this->post('/settings/demo/source', $this->siteInput())->assertRedirect(route('settings.demo'))->assertSessionHasNoErrors();
+        $site = Site::where('slug', 'example')->firstOrFail();
+        $this->assertSame($site->id, PortalSetting::current()->demo_source_site_id);
+        $this->assertSame('development', $site->rootEnvironment->name);
+        $this->assertTrue($site->rootEnvironment->worker_claim_confirmed);
+        Http::assertSent(fn ($request) => $request->method() === 'POST'
+            && $request['managed_ingress'] === true && $request['public_url'] === 'https://example.example.test');
+    }
+
+    /**
+     * Reject a source on a worker without Cloudflare routing before creating a reservation.
+     *
+     * @return void
+     */
+    public function test_demo_source_requires_a_cloudflare_enabled_worker(): void
+    {
+        PortalSetting::current()->fill(['demo_site_enabled' => true])->saveOrFail();
+        $feature = Mockery::mock(DemoFeature::class);
+        $feature->shouldReceive('assertCloudflareReady')->once();
+        $this->app->instance(DemoFeature::class, $feature);
+        $routing = Mockery::mock(CloudflareRouting::class);
+        $routing->shouldReceive('siteUrl')->once()->andReturnNull();
+        $this->app->instance(CloudflareRouting::class, $routing);
+        Http::fake();
+
+        $this->post('/settings/demo/source', $this->siteInput())->assertSessionHasErrors('worker_connection_id');
+        $this->assertNull(PortalSetting::current()->demo_source_site_id);
+        $this->assertDatabaseCount('sites', 0);
+    }
+
+    /**
+     * Commit the source reservation before making the worker request.
+     *
+     * @return void
+     */
+    public function test_demo_source_worker_request_is_outside_the_authorization_transaction(): void
+    {
+        PortalSetting::current()->fill(['demo_site_enabled' => true])->saveOrFail();
+        $feature = Mockery::mock(DemoFeature::class);
+        $feature->shouldReceive('assertCloudflareReady')->once();
+        $this->app->instance(DemoFeature::class, $feature);
+        $routing = Mockery::mock(CloudflareRouting::class);
+        $routing->shouldReceive('siteUrl')->twice()->andReturn('https://example.example.test');
+        $routing->shouldReceive('ensureWorkerTunnel')->once();
+        $this->app->instance(CloudflareRouting::class, $routing);
+        $testTransactionLevel = DB::transactionLevel();
+        Http::fake(['127.0.0.1:8081/v1/sites' => function () use ($testTransactionLevel) {
+            $this->assertSame($testTransactionLevel, DB::transactionLevel());
+            $this->assertNotNull(PortalSetting::current()->demo_source_site_id);
+
+            return Http::response([], 503);
+        }]);
+        $this->post('/settings/demo/source', $this->siteInput())
+            ->assertRedirect(route('settings.demo'))->assertSessionHasErrors('worker');
+        $this->assertSame(Site::where('slug', 'example')->value('id'), PortalSetting::current()->demo_source_site_id);
+    }
+
+    /**
+     * Only portal super administrators may provision the source.
+     *
+     * @return void
+     */
+    public function test_demo_source_creation_is_restricted_to_super_administrators(): void
+    {
+        PortalSetting::current()->fill(['demo_site_enabled' => true])->saveOrFail();
+        $user = auth('web')->user();
+        $user->role = PortalRole::ViewOnly;
+        $user->saveOrFail();
+        Http::fake();
+        $this->post('/settings/demo/source', $this->siteInput())->assertForbidden();
+        $this->assertDatabaseCount('sites', 0);
+        Http::assertNothingSent();
     }
 
     public function test_configured_default_worker_is_selected_unless_the_user_chose_another(): void

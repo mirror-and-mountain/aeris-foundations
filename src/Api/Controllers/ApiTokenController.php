@@ -42,10 +42,15 @@ class ApiTokenController extends Controller
     public function store(Request $request): JsonResponse
     {
         $organization = $this->owner($request);
-        $categories = $organization === null ? ['users', 'workers', 'organizations', 'sites', 'domains', 'webhooks'] : ['workers', 'organizations', 'sites', 'domains', 'webhooks'];
+        $categories = $organization === null ? ['users', 'workers', 'organizations', 'sites', 'domains', 'webhooks', 'demos'] : ['workers', 'organizations', 'sites', 'domains', 'webhooks'];
         $rules = ['label' => ['required', 'string', 'max:100'], 'permissions' => ['required', 'array:'.implode(',', $categories)]];
         foreach ($categories as $category) {
-            $rules['permissions.'.$category] = ['sometimes', 'string', Rule::in($category === 'workers' && $organization !== null ? ['none', 'read'] : ['none', 'read', 'write'])];
+            $choices = match (true) {
+                $category === 'demos' => ['none', 'write'],
+                $category === 'workers' && $organization !== null => ['none', 'read'],
+                default => ['none', 'read', 'write'],
+            };
+            $rules['permissions.'.$category] = ['sometimes', 'string', Rule::in($choices)];
         }
         $data = $request->validate($rules);
         $abilities = [];

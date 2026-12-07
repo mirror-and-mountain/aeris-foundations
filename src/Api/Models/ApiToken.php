@@ -37,7 +37,7 @@ class ApiToken extends Model
      */
     public static function supportedAbilities(bool $organization): array
     {
-        return [...($organization ? [] : ['users:read', 'users:write', 'workers:write']), 'workers:read',
+        return [...($organization ? [] : ['users:read', 'users:write', 'workers:write', 'demos:read', 'demos:write']), 'workers:read',
             'organizations:read', 'organizations:write', 'sites:read', 'sites:write',
             'domains:read', 'domains:write', 'webhooks:read', 'webhooks:write'];
     }

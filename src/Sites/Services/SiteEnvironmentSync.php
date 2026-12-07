@@ -353,7 +353,7 @@ class SiteEnvironmentSync
                     abort_unless($from->status === 'ready' && $to->status === 'ready', 409, Copy::text('messages.shared.guards.start-both-environments-before-synchronizing'));
                     $distributed = $from->worker_connection_id !== $to->worker_connection_id;
                     if ($members->contains(fn ($member) => $member->worker_connection_id !== $root->worker_connection_id)) {
-                        abort_unless(! $current->reserve_all_environments && $current->organization_id !== null, 409);
+                        abort_unless($current->organization_id !== null, 409);
                         $workerIds = $members->pluck('worker_connection_id')->unique()->all();
                         abort_unless($current->organization->workerAssignments()->whereIn('worker_connection_id', $workerIds)
                             ->distinct()->count('worker_connection_id') === count($workerIds), 409);
@@ -564,7 +564,7 @@ class SiteEnvironmentSync
         $source = $members->firstWhere('name', $run->source);
         $destination = $members->firstWhere('name', $run->destination);
         $root = $members->first();
-        abort_unless($root && $source && $destination && $site->organization_id !== null && ! $site->reserve_all_environments
+        abort_unless($root && $source && $destination && $site->organization_id !== null
             && $current->source === $run->source && $current->destination === $run->destination
             && $current->selection === $run->selection && $current->placement === $run->placement
             && $source->worker_connection_id === $destination->worker_connection_id
@@ -590,7 +590,7 @@ class SiteEnvironmentSync
     private function reconcileDistributed(SiteSyncRun $run, Collection $members, SiteEnvironment $source, SiteEnvironment $destination, bool $inspectOnly): SiteSyncRun
     {
         $site = $source->site;
-        abort_unless($site->organization_id !== null && ! $site->reserve_all_environments, 409);
+        abort_unless($site->organization_id !== null, 409);
         $workerIds = [$source->worker_connection_id, $destination->worker_connection_id];
         abort_unless($site->organization->workerAssignments()->whereIn('worker_connection_id', $workerIds)->distinct()->count('worker_connection_id') === 2, 409);
         $operations = app(SiteEnvironmentOperations::class);
@@ -816,7 +816,7 @@ class SiteEnvironmentSync
     private function releaseDistributed(SiteSyncRun $run, Collection $members, SiteEnvironment $source, SiteEnvironment $destination): void
     {
         $site = $source->site;
-        abort_unless($site->organization_id !== null && ! $site->reserve_all_environments, 409);
+        abort_unless($site->organization_id !== null, 409);
         $workerIds = [$source->worker_connection_id, $destination->worker_connection_id];
         abort_unless($site->organization->workerAssignments()->whereIn('worker_connection_id', $workerIds)->distinct()->count('worker_connection_id') === 2, 409);
         $operations = app(SiteEnvironmentOperations::class);
@@ -942,7 +942,7 @@ class SiteEnvironmentSync
         abort_unless($source && $destination && $source->worker_connection_id !== $destination->worker_connection_id
             && $source->worker_claim_confirmed && $destination->worker_claim_confirmed
             && ! $source->worker_deletion_pending && ! $destination->worker_deletion_pending
-            && $site->organization_id !== null && ! $site->reserve_all_environments, 409);
+            && $site->organization_id !== null, 409);
         $backup = SiteBackup::findOrFail($run->safety_backup_id);
         abort_unless($backup->site_id === $site->id && $backup->organization_id === $site->organization_id
             && $backup->site_environment_id === $destination->id && $backup->environment === $destination->name

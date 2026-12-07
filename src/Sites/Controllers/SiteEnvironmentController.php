@@ -21,6 +21,7 @@ use MM\Aeris\Applications\Meros\Exceptions\ThemeEditingOpen;
 use MM\Aeris\Applications\Meros\Services\SiteThemeSeeds;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Backups\Services\SiteBackups;
+use MM\Aeris\Demos\Models\DemoRequest;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
@@ -36,6 +37,7 @@ use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Sites\Models\SiteSyncRun;
 use MM\Aeris\Sites\Services\EnvironmentDeletionCleanup;
+use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Sites\Services\EnvironmentUptime;
 use MM\Aeris\Sites\Services\ResourceAllocations;
 use MM\Aeris\Sites\Services\ResourcePlans;
@@ -343,7 +345,7 @@ class SiteEnvironmentController extends Controller
         }
 
         $workers = WorkerConnection::whereKey($site->rootEnvironment?->worker_connection_id)->get();
-        if ($site->organization_id !== null && ! $site->reserve_all_environments) {
+        if ($site->organization_id !== null) {
             $workers = WorkerConnection::where(fn ($query) => $query->whereKey($site->rootEnvironment?->worker_connection_id)
                 ->orWhereIn('id', $site->organization->workerAssignments()->select('worker_connection_id')))
                 ->orderBy('name')->get();
@@ -447,15 +449,23 @@ class SiteEnvironmentController extends Controller
      * @param  Request  $request  The environment creation input.
      * @param  SiteEnvironmentOperations  $operations  The worker operations service.
      * @param  CloudflareRouting  $routing  Optional automatic domain routing.
+     * @param  SiteThemeSeeds  $seeds  Remote theme preparation coordinator.
      * @return RedirectResponse|JsonResponse The durable provisioning result.
      */
-    public function store(Request $request, SiteEnvironmentOperations $operations, CloudflareRouting $routing): RedirectResponse|JsonResponse
+    public function store(Request $request, SiteEnvironmentOperations $operations, CloudflareRouting $routing, SiteThemeSeeds $seeds): RedirectResponse|JsonResponse
     {
         $site = $this->site($request);
         $operations->assertSyncIdle($site);
+        $api = $request->attributes->get(ApiToken::class) instanceof ApiToken;
+        if ($api && $request->has('worker_connection_id')) {
+            $selection = $request->validate(['worker_connection_id' => ['required', 'integer', 'min:1']]);
+            if ($site->rootEnvironment && (int) $selection['worker_connection_id'] !== (int) $site->rootEnvironment->worker_connection_id) {
+                return $this->prepareRemote($request, $seeds, $operations, $routing);
+            }
+        }
         $data = $request->validate([
             'name' => ['required', 'in:development,staging,production'],
-            'worker_connection_id' => ['prohibited'],
+            'worker_connection_id' => [$api ? 'sometimes' : 'prohibited', 'integer', 'min:1'],
             'uptime_enabled' => ['sometimes', 'boolean'],
             'public_url' => ['nullable', 'string', 'max:261'],
             'admin_user' => ['required', 'string', 'max:60', 'not_regex:/[\r\n]/'],
@@ -473,6 +483,7 @@ class SiteEnvironmentController extends Controller
         }
         $worker = $operations->workerFor($root);
         $allocation = ResourceAllocations::fromInput($request->all(), $data['name']);
+        $size = EnvironmentSizes::assertAvailable($allocation, $data['name'], $request->input('size'));
         $automatic = blank($data['public_url'] ?? null);
         try {
             $addresses = $operations->creationAddresses($site);
@@ -480,7 +491,7 @@ class SiteEnvironmentController extends Controller
                 throw ValidationException::withMessages(['public_url' => Copy::text('messages.sites.environments.actions.choose-one-of-the-available-site-addresses')]);
             }
             $url = $automatic ? $addresses['vanity'][$data['name']] : $this->address($site, $data['public_url']);
-            ResourcePlans::checkSlot($worker, $site, $allocation, $data['name'], requireSize: true);
+            ResourcePlans::checkEnvironment($worker, $allocation, $data['name'], requireSize: true);
             if ($automatic && $url !== null) {
                 $routing->ensureWorkerTunnel($root->worker_connection_id);
             }
@@ -493,7 +504,7 @@ class SiteEnvironmentController extends Controller
             throw ValidationException::withMessages(['public_url' => Copy::text('messages.sites.environments.actions.this-address-is-already-assigned-to-an')]);
         }
         try {
-            $environment = DB::transaction(function () use ($site, $root, $data, $operations, $url, $automatic, $routing, $allocation): SiteEnvironment {
+            $environment = DB::transaction(function () use ($site, $root, $data, $operations, $url, $automatic, $routing, $allocation, $size): SiteEnvironment {
                 $current = Site::lockForUpdate()->findOrFail($site->id);
                 WorkerConnection::lockForUpdate()->findOrFail($root->worker_connection_id);
                 $currentDefault = $routing->siteUrl($site->slug, $data['name'], $root->worker_connection_id);
@@ -517,6 +528,7 @@ class SiteEnvironmentController extends Controller
                     }.'-'.Str::lower(Str::random(6)),
                     'worker_claim_confirmed' => false, 'status' => 'provisioning', 'pending_url' => $url,
                     'resource_allocation' => $allocation,
+                    'size_snapshot' => ['name' => $size['name'], 'allocation' => $allocation],
                 ]);
                 app(EnvironmentUptime::class)->setEnabled($environment, (bool) ($data['uptime_enabled'] ?? false));
                 if ($url !== null) {
@@ -549,7 +561,7 @@ class SiteEnvironmentController extends Controller
                     'worker_claim_confirmed' => true, 'port' => $result['port'], 'url' => $result['url'],
                     'status' => $result['status'], 'title' => $result['title'], 'error' => $result['error'], 'pending_url' => null,
                 ]);
-                $this->saveResourcePlanAllocation($current, $allocation, hybridOnly: true);
+                $this->saveResourcePlanAllocation($current, $allocation);
             });
         } catch (RuntimeException $exception) {
             report($exception);
@@ -592,7 +604,7 @@ class SiteEnvironmentController extends Controller
             'admin_user' => ['prohibited'], 'admin_email' => ['prohibited'],
         ]);
         $workerId = (int) $data['worker_connection_id'];
-        abort_unless($site->organization_id !== null && ! $site->reserve_all_environments
+        abort_unless($site->organization_id !== null
             && $site->rootEnvironment && $site->rootEnvironment->worker_connection_id !== $workerId
             && $site->organization->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
         $allocation = ResourceAllocations::fromInput($request->all(), $data['name']);
@@ -610,7 +622,7 @@ class SiteEnvironmentController extends Controller
         }
         try {
             $recovery = $seeds->reserve($site, $data['name'], $workerId, $allocation, $url, $automatic,
-                (bool) ($data['uptime_enabled'] ?? false));
+                (bool) ($data['uptime_enabled'] ?? false), $request->input('size'));
         } catch (ThemeEditingOpen $exception) {
             $response = $this->mutationError($request, ['worker' => $exception->getMessage()]);
 
@@ -852,7 +864,7 @@ class SiteEnvironmentController extends Controller
         $capacity['disk_remaining_mb'] += $budget['credit']['disk_mb'];
 
         $profiles = [];
-        foreach (ResourcePlans::advertisedProfiles($budget['capacity']) as $name => $plan) {
+        foreach (ResourcePlans::profiles() as $name => $plan) {
             $profiles[$name] = $plan[$environment->name];
         }
 
@@ -878,34 +890,34 @@ class SiteEnvironmentController extends Controller
         abort_if($site->environments()->where('name', $data['name'])->exists(), 409);
         $workerId = (int) ($data['worker_connection_id'] ?? $root->worker_connection_id);
         $remote = $workerId !== $root->worker_connection_id;
-        $newSite = $remote && ! $site->environments->contains('worker_connection_id', $workerId);
+        $hasGroup = $remote && $site->environments->contains('worker_connection_id', $workerId);
         if ($remote) {
-            abort_unless($site->organization_id !== null && ! $site->reserve_all_environments
+            abort_unless($site->organization_id !== null
                 && $site->organization->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
             $worker = AerisWorker::forConnection(WorkerConnection::findOrFail($workerId));
-            if (! $newSite) {
-                $worker->checkThemeSeedSupport(group: true);
+            try {
+                $operations->workerForIndividual($root)->checkThemeSeedSupport();
+                $worker->checkThemeSeedSupport(group: $hasGroup);
+            } catch (RuntimeException $exception) {
+                report($exception);
+                throw ValidationException::withMessages(['worker' => $exception->getMessage()]);
             }
         } else {
             $worker = $operations->workerFor($root);
         }
         $status = ResourcePlans::status($worker);
-        $ceiling = null;
-        if ($site->reserve_all_environments) {
-            if (! ResourcePlans::valid($site->resource_plan)) {
-                throw ValidationException::withMessages(['resources' => 'The guaranteed site plan could not be verified.']);
-            }
-            $ceiling = $site->resource_plan[$data['name']];
-            $total = ResourcePlans::total([$ceiling]);
-            $status['remaining'] = array_intersect_key($total, array_flip(['cpu_millis', 'memory_mb']));
-            $status['disk_remaining_mb'] = $total['disk_mb'];
+        if ($request->attributes->get(ApiToken::class) instanceof ApiToken) {
+            return response()->json([
+                'capacity' => ResourcePlans::publicStatus($status),
+                'sizes' => EnvironmentSizes::withCapacity($data['name'], $status),
+            ])->header('Cache-Control', 'no-store');
         }
         $profiles = [];
-        foreach (ResourcePlans::advertisedProfiles($status) as $name => $plan) {
+        foreach (ResourcePlans::profiles() as $name => $plan) {
             $profiles[$name] = $plan[$data['name']];
         }
 
-        return response()->json(['capacity' => ResourcePlans::publicStatus($status), 'profiles' => $profiles, 'ceiling' => $ceiling, 'new_site' => $newSite])
+        return response()->json(['capacity' => ResourcePlans::publicStatus($status), 'profiles' => $profiles])
             ->header('Cache-Control', 'no-store');
     }
 
@@ -941,10 +953,6 @@ class SiteEnvironmentController extends Controller
                 || $result['status'] !== 'stopped') {
                 throw new RuntimeException('The worker returned an unexpected environment state.');
             }
-            if ($environment->site->resource_plan !== null
-                && (! ResourcePlans::valid($result['resource_plan'] ?? null) || $result['resource_plan'][$environment->name] != $allocation)) {
-                throw new RuntimeException('The worker did not confirm the updated site resource plan.');
-            }
         } catch (WorkerCapacityRejected $exception) {
             $this->clearRejectedResourceAction($environment, $revision, 'resources');
 
@@ -961,9 +969,7 @@ class SiteEnvironmentController extends Controller
                 && $current->worker_connection_id === $environment->worker_connection_id, 409);
             $current->update(['worker_action_pending' => null, 'resource_allocation' => $allocation,
                 'status' => $result['status'], 'status_revision' => $revision + 1]);
-            if (isset($result['resource_plan'])) {
-                $this->saveResourcePlanAllocation($current, $allocation);
-            }
+            $this->saveResourcePlanAllocation($current, $allocation);
         });
 
         return back()->with('status', 'Resource limits updated. They take effect when the environment starts.');
@@ -974,14 +980,13 @@ class SiteEnvironmentController extends Controller
      *
      * @param  SiteEnvironment  $environment  Environment locked by the current transaction.
      * @param  array<string, mixed>  $allocation  Worker-confirmed allocation.
-     * @param  bool  $hybridOnly  Leave guaranteed plans unchanged.
      * @return void
      */
-    private function saveResourcePlanAllocation(SiteEnvironment $environment, array $allocation, bool $hybridOnly = false): void
+    private function saveResourcePlanAllocation(SiteEnvironment $environment, array $allocation): void
     {
         $site = Site::lockForUpdate()->findOrFail($environment->site_id);
         $plan = $site->resource_plan;
-        if ($plan !== null && (! $hybridOnly || ! $site->reserve_all_environments)) {
+        if ($plan !== null) {
             $plan[$environment->name] = $allocation;
             $site->update(['resource_plan' => $plan]);
         }
@@ -1068,12 +1073,15 @@ class SiteEnvironmentController extends Controller
     public function recover(Request $request, SiteEnvironmentOperations $operations): RedirectResponse
     {
         $environment = $this->environment($request);
+        abort_if(DemoRequest::where('site_id', $environment->site_id)->exists(), 409,
+            Copy::text('messages.shared.guards.use-the-site-operation-controls-this-operation'));
         if (Site::whereKey($environment->site_id)->whereNotNull('emergency_stop_requested_at')->exists()) {
             throw ValidationException::withMessages(['emergency_stop' => 'Emergency stop inspection is required before releasing this operation.'])->status(409);
         }
         $data = $request->validate(['confirmation' => ['required', 'string'], 'inspected' => ['accepted']]);
         abort_if(str_starts_with($environment->worker_action_pending ?? '', 'recovery:') || str_starts_with($environment->worker_action_pending ?? '', 'sync:')
-            || str_starts_with($environment->worker_action_pending ?? '', 'cleanup:'), 409, Copy::text('messages.shared.guards.use-the-site-operation-controls-this-operation'));
+            || str_starts_with($environment->worker_action_pending ?? '', 'cleanup:')
+            || str_starts_with($environment->worker_action_pending ?? '', 'demo:'), 409, Copy::text('messages.shared.guards.use-the-site-operation-controls-this-operation'));
         abort_unless($data['confirmation'] === $environment->worker_site_slug, 422);
         abort_unless(! $environment->worker_claim_confirmed || $environment->worker_action_pending || $environment->worker_deletion_pending, 409);
         $root = $environment->site->rootEnvironment;
@@ -1095,11 +1103,8 @@ class SiteEnvironmentController extends Controller
                 throw new RuntimeException(Copy::text('messages.sites.environments.actions.worker-ownership-address-port-or-stable-state'));
             }
             if ($result !== null && $environment->worker_action_pending === 'resources'
-                && (! ResourceAllocations::valid($result['resources'] ?? null, $environment->name)
-                    || ($environment->site->resource_plan !== null
-                        && (! ResourcePlans::valid($result['resource_plan'] ?? null)
-                            || $result['resource_plan'][$environment->name] != $result['resources'])))) {
-                throw new RuntimeException('The worker did not confirm consistent resource limits and a site resource plan. This operation remains blocked.');
+                && ! ResourceAllocations::valid($result['resources'] ?? null, $environment->name)) {
+                throw new RuntimeException('The worker did not confirm valid environment resource limits. This operation remains blocked.');
             }
         } catch (RuntimeException $exception) {
             report($exception);
@@ -1109,6 +1114,7 @@ class SiteEnvironmentController extends Controller
         DB::transaction(function () use ($environment, $result, $remove, $root): void {
             $site = Site::lockForUpdate()->findOrFail($environment->site_id);
             abort_if($site->emergency_stop_requested_at !== null, 409);
+            abort_if(DemoRequest::where('site_id', $site->id)->exists(), 409);
             $current = SiteEnvironment::lockForUpdate()->findOrFail($environment->id);
             abort_unless($current->status_revision === $environment->status_revision
                 && $current->worker_claim_confirmed === $environment->worker_claim_confirmed

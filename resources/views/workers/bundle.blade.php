@@ -19,37 +19,37 @@
         <select id="arch" name="arch"><option value="amd64">@copy('pages.workers.bundle.option-amd64-intel-amd')</option><option value="arm64">@copy('pages.workers.bundle.option-arm64-apple-silicon-arm')</option></select>
         <fieldset x-data="{
             cores: @js(old('host_cpu_cores', '')), memory: @js(old('host_memory_mb', '')),
-            costs: @js(\MM\Aeris\Workers\Services\WorkerBundleSizing::environmentCosts()),
-            standard: @js(\MM\Aeris\Sites\Services\ResourcePlans::total(\MM\Aeris\Sites\Services\ResourcePlans::profiles()['standard'])),
+            costs: @js(\MM\Aeris\Sites\Services\EnvironmentSizes::current()),
             get valid() { return Number.isInteger(Number(this.cores)) && Number(this.cores) >= 1 && Number(this.cores) <= 1024 && Number.isInteger(Number(this.memory)) && Number(this.memory) >= 512 && Number(this.memory) <= 16777216; },
             get cpu() { let n = Number(this.cores) * 1000; return n - Math.max(250, Math.floor(n / 10)); },
             get ram() { let n = Number(this.memory); return n - Math.max(256, Math.floor(n / 10)); },
             fit(cost) { return Math.min(Math.floor(this.cpu / cost.cpu_millis), Math.floor(this.ram / cost.memory_mb)); }
         }">
-            <legend>Optional host resource planning</legend>
-            <p>Enter the resources available to the container host. The bundle will suggest an initial CPU and RAM budget and advertise Aeris recommended sizes. The installer checks the actual host and lets you change the budget and logical-site ceiling. Leave both fields blank for the existing installer defaults.</p>
-            <label for="host_cpu_cores">Container host CPU cores</label>
+            <legend>@copy('pages.workers.bundle.planning-title')</legend>
+            <p>@copy('pages.workers.bundle.resource-planning-help')</p>
+            <label for="host_cpu_cores">@copy('pages.workers.bundle.planning-cpu')</label>
             <input id="host_cpu_cores" name="host_cpu_cores" type="number" min="1" max="1024" x-model="cores">
-            <label for="host_memory_mb">Container host RAM (MiB)</label>
+            <label for="host_memory_mb">@copy('pages.workers.bundle.planning-memory')</label>
             <input id="host_memory_mb" name="host_memory_mb" type="number" min="512" max="16777216" x-model="memory">
             <div x-show="valid" x-cloak>
-                <p>Suggested site budget: <strong x-text="cpu"></strong> millicores and <strong x-text="ram"></strong> MiB.
-                    Suggested logical-site ceiling: <strong x-text="Math.max(1, fit(standard))"></strong>.</p>
-                <p>This reserves 10% of CPU and RAM for the host, with minimums of 250 millicores and 256 MiB. Leave more headroom on shared hosts. The site ceiling is not a reservation.</p>
+                <p>@copy('pages.workers.bundle.planning-allowance') <strong x-text="cpu"></strong> millicores / <strong x-text="ram"></strong> MiB.</p>
+                <p>@copy('pages.workers.bundle.planning-headroom')</p>
                 <table>
-                    <caption>Estimated number of identical running environments on an otherwise empty worker</caption>
-                    <thead><tr><th scope="col">Size</th><th scope="col">Development</th><th scope="col">Staging</th><th scope="col">Production</th></tr></thead>
+                    <caption>@copy('pages.workers.bundle.planning-estimate')</caption>
+                    <thead><tr><th scope="col">@copy('pages.workers.bundle.planning-environment')</th><th scope="col">@copy('pages.workers.bundle.planning-size')</th><th scope="col">@copy('pages.workers.bundle.planning-count')</th></tr></thead>
                     <tbody>
-                        <template x-for="(plan, size) in costs" :key="size">
-                            <tr><th scope="row" x-text="size"></th><td x-text="fit(plan.development)"></td><td x-text="fit(plan.staging)"></td><td x-text="fit(plan.production)"></td></tr>
-                        </template>
+                        @foreach (\MM\Aeris\Sites\Services\ResourcePlans::ENVIRONMENTS as $environment)
+                            <template x-for="size in costs.{{ $environment }}" :key="size.id">
+                                <tr><td>{{ ucfirst($environment) }}</td><th scope="row" x-text="size.name"></th><td x-text="fit(size)"></td></tr>
+                            </template>
+                        @endforeach
                     </tbody>
                 </table>
-                <p>These are CPU/RAM estimates, not guarantees; actual mixes, logical-site limits, disk and other workloads reduce capacity. A zero means that size cannot fit even once. Disk quotas are configured separately.</p>
-                <p>Run <code>./install.sh</code> to review the suggested budget. Override it with <code>--cpu-millis</code>, <code>--memory-mb</code> and <code>--max-sites</code>; use <code>--size-presets none</code> to disable recommended sizes. The bundle includes these instructions.</p>
-                <p>To customize the sizes themselves, configure an operator-controlled JSON file using <code>AERIS_SIZE_PROFILES_FILE</code> in the Linux service drop-in or macOS launch agent and restart the worker. See the worker README for the required format.</p>
-                <p>Resource defaults require a worker version supporting bundle resource sizing; older versions cannot use them.</p>
+                <p>@copy('pages.workers.bundle.planning-limits')</p>
+                <p>@copy('pages.workers.bundle.planning-version')</p>
             </div>
+            <p>@copy('pages.workers.bundle.install-sizing-help')</p>
+            <p>@copy('pages.workers.bundle.custom-sizes-help')</p>
         </fieldset>
         <button type="submit">@copy('pages.workers.bundle.button-queue-private-bundle-build')</button>
     </form>

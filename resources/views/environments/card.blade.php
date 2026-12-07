@@ -129,7 +129,7 @@
                                 @endif
                             @endforeach
                         </select></label>
-                        @if ($site->organization_id !== null && ! $site->reserve_all_environments)
+                        @if ($site->organization_id !== null)
                             <div x-cloak x-show="cloneDestination && !existingDestinations.includes(cloneDestination)">
                                 <label>@copy('pages.sites.show.environment-card.clone-worker')<select name="worker_connection_id" required :disabled="!cloneDestination || existingDestinations.includes(cloneDestination)">
                                     <option value="" disabled @selected(! $cloneWorkers->contains('id', $site->rootEnvironment?->worker_connection_id))>@copy('pages.sites.show.recovery-status.choose-a-worker')</option>

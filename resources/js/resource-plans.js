@@ -1,18 +1,9 @@
 const minimumServiceLimits = {cpu_millis: 10, memory_mb: 16};
 
-const hasEnvironmentSpace = (capacity, count = 1) =>
-    capacity?.environment_limit == null || capacity.environments_remaining >= count;
-
-const validResourceCapacity = capacity => !!capacity && typeof capacity.full_site_reservations === 'boolean'
-    && (capacity.hybrid_reservations === undefined || typeof capacity.hybrid_reservations === 'boolean')
-    && typeof capacity.configured === 'boolean' && Number.isInteger(capacity.sites_remaining)
-    && Number.isInteger(capacity.site_limit) && Number.isInteger(capacity.sites_reserved)
-    && Number.isInteger(capacity.legacy_sites) && typeof capacity.disk_quota_supported === 'boolean'
-    && ((!('environment_limit' in capacity) && !('environments_remaining' in capacity))
-        || (Number.isInteger(capacity.environments_registered) && capacity.environments_registered >= 0
-            && ((capacity.environment_limit === null && capacity.environments_remaining === null)
-                || (Number.isInteger(capacity.environment_limit) && capacity.environment_limit >= 1 && capacity.environment_limit <= 100000
-                    && capacity.environments_remaining === Math.max(0, capacity.environment_limit - capacity.environments_registered)))))
+const validResourceCapacity = capacity => !!capacity && capacity.environment_reservations === true
+    && typeof capacity.configured === 'boolean' && typeof capacity.disk_quota_supported === 'boolean'
+    && (!('environments_registered' in capacity)
+        || (Number.isInteger(capacity.environments_registered) && capacity.environments_registered >= 0))
     && Number.isInteger(capacity.disk_remaining_mb) && ['budget', 'remaining'].every(field =>
         ['cpu_millis', 'memory_mb'].every(unit => Number.isInteger(capacity[field]?.[unit])));
 
@@ -57,8 +48,7 @@ const validReservationStates = states => !!states && typeof states === 'object'
     && Object.entries(states).every(([name, state]) => ['development', 'staging', 'production'].includes(name)
         && ['ready', 'stopped'].includes(state));
 
-const reservationTotals = (plan, states, restoreStopped, reserveAll) => {
-    if (reserveAll) return resourceTotals(plan);
+const reservationTotals = (plan, states, restoreStopped) => {
     const total = {cpu_millis: 0, memory_mb: 0, disk_mb: 0};
     const temporary = {cpu_millis: 0, memory_mb: 0};
     for (const [name, state] of Object.entries(states)) {
@@ -72,6 +62,125 @@ const reservationTotals = (plan, states, restoreStopped, reserveAll) => {
     for (const unit of Object.keys(temporary)) total[unit] += temporary[unit];
     return total;
 };
+
+export const environmentSizeCatalog = (sizes, workers, copy) => ({
+    sizes,
+    workers,
+    copy,
+    referenceWorker: '',
+    nextId: 0,
+    add(environment) {
+        this.sizes[environment].push({id: 'new-' + Date.now() + '-' + this.nextId++, name: '', cpu_millis: '', memory_mb: '', disk_mb: 0});
+    },
+    estimate(size) {
+        const capacity = this.workers[this.referenceWorker];
+        if (!this.referenceWorker) return this.copy['select-worker'];
+        if (!capacity?.configured || !capacity.budget) return this.copy.unverified;
+        const cpu = Number(size.cpu_millis), memory = Number(size.memory_mb), disk = Number(size.disk_mb);
+        if (!Number.isInteger(cpu) || cpu <= 0 || !Number.isInteger(memory) || memory <= 0 || !Number.isInteger(disk) || disk < 0) return '—';
+        if (disk > 0 && !capacity.disk_quota_supported) return this.copy['quota-unavailable'];
+        return Math.min(Math.floor(capacity.budget.cpu_millis / cpu), Math.floor(capacity.budget.memory_mb / memory),
+            disk > 0 ? Math.floor(capacity.disk_budget_mb / disk) : Infinity);
+    },
+});
+
+export const portalSizePicker = (catalog, initialPlan, endpoints, environmentMode, copy) => ({
+    catalog,
+    endpoints,
+    environmentMode,
+    plan: JSON.parse(JSON.stringify(initialPlan)),
+    selected: '',
+    capacity: null,
+    loading: false,
+    error: '',
+    request: 0,
+    form: null,
+    listener: null,
+    selectedWorkerId: '',
+    selectedEnvironmentName: 'development',
+    init() {
+        this.form = this.$el.closest('form');
+        this.refreshSelection();
+        this.listener = event => {
+            if (event.target.matches('[name="environment"], [name="name"], [name="worker_connection_id"], [data-resource-worker]')) {
+                if (event.target.matches('[name="environment"], [name="name"]')) this.selected = '';
+                return this.loadCapacity();
+            }
+        };
+        this.form.addEventListener('change', this.listener);
+    },
+    destroy() {
+        this.request++;
+        this.form.removeEventListener('change', this.listener);
+    },
+    refreshSelection() {
+        this.selectedEnvironmentName = this.form?.querySelector(this.environmentMode ? '[name="name"]' : '[name="environment"]')?.value || 'development';
+        this.selectedWorkerId = this.form?.querySelector('[data-resource-worker], [name="worker_connection_id"]')?.value || '';
+    },
+    environmentName() {
+        return this.selectedEnvironmentName;
+    },
+    workerId() {
+        return this.selectedWorkerId;
+    },
+    get currentSize() {
+        return this.catalog[this.environmentName()]?.find(size => size.id === this.selected);
+    },
+    choose() {
+        if (this.currentSize) this.plan[this.environmentName()] = JSON.parse(JSON.stringify(this.currentSize.allocation));
+        this.loadCapacity();
+    },
+    get problem() {
+        if (!this.selected || !this.currentSize) return copy['choose-size'];
+        if (!this.workerId()) return copy['select-worker'];
+        if (this.loading) return copy.checking;
+        if (this.error) return this.error;
+        if (!this.capacity) return copy['capacity-unknown'];
+        if (!this.capacity.configured) return copy.unconfigured;
+        const allocation = this.currentSize.allocation;
+        const total = resourceTotals({allocation});
+        if (total.disk_mb > 0 && !this.capacity.disk_quota_supported) return copy['quota-unavailable'];
+        if (total.cpu_millis > this.capacity.remaining.cpu_millis || total.memory_mb > this.capacity.remaining.memory_mb
+            || total.disk_mb > this.capacity.disk_remaining_mb) return copy['over-capacity'];
+        return '';
+    },
+    get ready() {
+        return !this.problem && !!this.capacity && this.currentSize != null;
+    },
+    async loadCapacity() {
+        this.refreshSelection();
+        const request = ++this.request;
+        this.capacity = null;
+        this.error = '';
+        this.loading = false;
+        const worker = this.workerId();
+        const environment = this.environmentName();
+        if (!this.currentSize || !worker) return;
+        const endpoint = this.environmentMode ? this.endpoints : this.endpoints[worker];
+        if (!endpoint) {
+            this.error = copy.failed;
+            return;
+        }
+        this.loading = true;
+        try {
+            const url = new URL(endpoint, window.location.href);
+            url.searchParams.set(this.environmentMode ? 'name' : 'environment', environment);
+            if (this.environmentMode) url.searchParams.set('worker_connection_id', worker);
+            const response = await fetch(url, {headers: {'Accept': 'application/json'}, cache: 'no-store'});
+            if (response.redirected || !response.headers.get('content-type')?.includes('application/json')) throw new Error(copy.failed);
+            const body = await response.json();
+            if (request !== this.request) return;
+            if (!body.capacity) throw new Error(Object.values(body.errors || {}).flat().join(' ') || body.message || copy.failed);
+            if (!validResourceCapacity(body.capacity)) throw new Error(copy['invalid-response']);
+            this.capacity = body.capacity;
+        } catch (error) {
+            console.error('Loading worker capacity failed.', error);
+            if (request === this.request) this.error = error.message || copy.failed;
+        } finally {
+            if (request === this.request) this.loading = false;
+        }
+    },
+});
 
 const resourceProfiles = (profiles, initialPlan, copy, planField = 'plan') => {
     const names = ['lightweight', 'standard', 'expanded'];
@@ -168,7 +277,6 @@ export const siteResourcePlan = (endpoints, initialPlan, restored, copy, profile
     capacity: null,
     suggestion: null,
     edited: restored,
-    reserveAll: false,
     loading: false,
     error: '',
     suggestionError: '',
@@ -181,10 +289,8 @@ export const siteResourcePlan = (endpoints, initialPlan, restored, copy, profile
     init() {
         this.workerForm = this.$el.closest('form');
         this.workerSelect = this.workerForm.querySelector('[name="worker_connection_id"]');
-        this.reserveAll = !!this.workerForm.querySelector('[name="reserve_all_environments"]')?.checked;
         this.workerListener = event => {
-            if (event.target.name === 'reserve_all_environments') this.reserveAll = event.target.checked;
-            if (['worker_connection_id', 'environment', 'reserve_all_environments'].includes(event.target.name)) return this.loadCapacity();
+            if (['worker_connection_id', 'environment'].includes(event.target.name)) return this.loadCapacity();
         };
         this.pageShowListener = event => {
             if (event.persisted || this.workerValue() !== this.capacityWorker) return this.loadCapacity();
@@ -205,7 +311,7 @@ export const siteResourcePlan = (endpoints, initialPlan, restored, copy, profile
         return this.workerForm?.querySelector('[name="environment"]')?.value || 'development';
     },
     reservationPlan(plan = this.plan) {
-        return this.reserveAll ? plan : {[this.environmentValue()]: plan[this.environmentValue()]};
+        return {[this.environmentValue()]: plan[this.environmentValue()]};
     },
     profileScope(plan) {
         return this.reservationPlan(plan);
@@ -222,8 +328,6 @@ export const siteResourcePlan = (endpoints, initialPlan, restored, copy, profile
     get problemCode() {
         if (this.loading || !this.capacity || this.error) return '';
         if (!this.capacity.configured) return 'unconfigured';
-        if (this.capacity.sites_remaining <= 0) return 'site-limit';
-        if (!hasEnvironmentSpace(this.capacity)) return 'environment-limit';
         if (!this.valid) return 'invalid-plan';
         const services = Object.values(this.reservationPlan()).flatMap(allocation => Object.entries(allocation))
             .filter(([service, limits]) => service !== 'disk_mb' && limits.cpu_millis > 0).length;
@@ -246,7 +350,7 @@ export const siteResourcePlan = (endpoints, initialPlan, restored, copy, profile
         return this.planFits(plan);
     },
     planFits(plan) {
-        if (!this.capacity?.configured || this.capacity.sites_remaining <= 0 || !hasEnvironmentSpace(this.capacity) || !validResourcePlan(plan)) return false;
+        if (!this.capacity?.configured || !validResourcePlan(plan)) return false;
         const total = this.reservationTotal(plan);
         return total.cpu_millis <= this.capacity.remaining.cpu_millis
             && total.memory_mb <= this.capacity.remaining.memory_mb
@@ -260,14 +364,14 @@ export const siteResourcePlan = (endpoints, initialPlan, restored, copy, profile
     },
     environmentProfileAvailable(index, environment) {
         const profile = this.sizeProfiles[['lightweight', 'standard', 'expanded'][index]]?.[environment];
-        if (!profile || !this.capacity?.configured || this.capacity.sites_remaining <= 0 || this.loading || this.error || this.profileError) return false;
+        if (!profile || !this.capacity?.configured || this.loading || this.error || this.profileError) return false;
         const plan = JSON.parse(JSON.stringify(this.plan));
         plan[environment] = {...profile, disk_mb: plan[environment].disk_mb};
         return this.planFits(plan);
     },
     profileAvailable(index) {
         if (!this.sizeProfiles[['lightweight', 'standard', 'expanded'][index]]) return false;
-        if (!this.capacity?.configured || this.capacity.sites_remaining <= 0 || !hasEnvironmentSpace(this.capacity) || this.loading || this.error || this.profileError) return false;
+        if (!this.capacity?.configured || this.loading || this.error || this.profileError) return false;
         const total = this.reservationTotal(this.sizeProfiles[['lightweight', 'standard', 'expanded'][index]]);
         const disk = this.reservationTotal().disk_mb;
         return total.cpu_millis <= this.capacity.remaining.cpu_millis && total.memory_mb <= this.capacity.remaining.memory_mb
@@ -298,13 +402,13 @@ export const siteResourcePlan = (endpoints, initialPlan, restored, copy, profile
     maximum(name, service, unit) {
         const bound = unit === 'cpu_millis' ? 1000000 : 1048576;
         if (!this.capacity) return bound;
-        if (!this.reserveAll && name !== this.environmentValue()) return bound;
+        if (name !== this.environmentValue()) return bound;
         return Math.max(minimumServiceLimits[unit], Math.min(bound,
             this.capacity.remaining[unit] - this.reservationTotal()[unit] + Number(this.plan[name][service][unit])));
     },
     diskMaximum(name) {
         if (!this.capacity?.disk_quota_supported) return 0;
-        if (!this.reserveAll && name !== this.environmentValue()) return 1048576;
+        if (name !== this.environmentValue()) return 1048576;
         return Math.max(0, Math.min(1048576,
             this.capacity.disk_remaining_mb - this.reservationTotal().disk_mb + Number(this.plan[name].disk_mb)));
     },
@@ -319,7 +423,6 @@ export const siteResourcePlan = (endpoints, initialPlan, restored, copy, profile
         const request = ++this.request;
         const worker = this.workerValue();
         const environment = this.environmentValue();
-        const reserveAll = this.reserveAll;
         this.capacityWorker = worker;
         this.capacity = null;
         this.suggestion = null;
@@ -332,14 +435,13 @@ export const siteResourcePlan = (endpoints, initialPlan, restored, copy, profile
         try {
             const url = new URL(endpoint, window.location.href);
             url.searchParams.set('environment', environment);
-            url.searchParams.set('reserve_all_environments', reserveAll ? '1' : '0');
             const response = await fetch(url, {headers: {'Accept': 'application/json'}, cache: 'no-store'});
             if (response.redirected || !response.headers.get('content-type')?.includes('application/json')) {
                 throw new Error(copy.failed);
             }
             const body = await response.json();
             if (request !== this.request) return;
-            if (worker !== this.workerValue() || environment !== this.environmentValue() || reserveAll !== this.reserveAll) {
+            if (worker !== this.workerValue() || environment !== this.environmentValue()) {
                 this.loadCapacity();
                 return;
             }
@@ -351,7 +453,6 @@ export const siteResourcePlan = (endpoints, initialPlan, restored, copy, profile
             if (!validResourceCapacity(capacity)) {
                 throw new Error(copy['invalid-response']);
             }
-            if (capacity.hybrid_reservations !== true) throw new Error(copy.unsupported);
             if ((response.ok || body.suggested_plan != null) && !validResourcePlan(body.suggested_plan)) {
                 throw new Error(copy['invalid-response']);
             }
@@ -376,8 +477,6 @@ export const environmentResourceAllocation = (profiles, allocation, environment,
         {[environment]: allocation}, copy.profiles),
     edited: false,
     capacity: null,
-    ceiling: null,
-    newSite: false,
     loading: false,
     error: '',
     request: 0,
@@ -391,20 +490,15 @@ export const environmentResourceAllocation = (profiles, allocation, environment,
         if (this.error) return this.error;
         if (!this.capacity || this.loading) return copy['resize-checking'];
         if (!validResourceAllocation(this.plan[environment], environment)) return copy['invalid-plan'];
-        if (!existing && !hasEnvironmentSpace(this.capacity)) return copy['environment-limit'];
-        if (!existing && this.newSite && this.capacity.sites_remaining <= 0) return copy['site-limit'];
         if (!existing && this.environmentProfileIndex(environment) < 0) return copy['choose-size'];
         if (existing && this.plan[environment].disk_mb !== allocation.disk_mb
             && (this.plan[environment].disk_mb === 0 || allocation.disk_mb === 0)) return copy['disk-change'];
         return this.allocationFits(this.plan[environment]) ? '' : copy['resize-capacity'];
     },
     allocationFits(limits) {
-        if (!this.capacity?.configured || (!existing && (!hasEnvironmentSpace(this.capacity) || (this.newSite && this.capacity.sites_remaining <= 0))) || this.loading || this.error || this.profileError) return false;
+        if (!this.capacity?.configured || this.loading || this.error || this.profileError) return false;
         const total = resourceTotals({[environment]: limits});
-        return (!this.ceiling || Object.entries(limits).every(([service, value]) => service === 'disk_mb'
-            ? this.ceiling.disk_mb === 0 || (value > 0 && value <= this.ceiling.disk_mb)
-            : ['cpu_millis', 'memory_mb'].every(unit => value[unit] <= this.ceiling[service][unit])))
-            && total.cpu_millis <= this.capacity.remaining.cpu_millis && total.memory_mb <= this.capacity.remaining.memory_mb
+        return total.cpu_millis <= this.capacity.remaining.cpu_millis && total.memory_mb <= this.capacity.remaining.memory_mb
             && (total.disk_mb === 0 || this.capacity.disk_quota_supported) && total.disk_mb <= this.capacity.disk_remaining_mb;
     },
     environmentProfileAvailable(index, name) {
@@ -432,11 +526,8 @@ export const environmentResourceAllocation = (profiles, allocation, environment,
             const body = await response.json();
             if (request !== this.request) return;
             if (!response.ok) throw new Error(Object.values(body.errors || {}).flat().join(' ') || body.message || copy.failed);
-            if (!validResourceCapacity(body.capacity) || body.capacity.hybrid_reservations !== true) throw new Error(copy['invalid-response']);
+            if (!validResourceCapacity(body.capacity)) throw new Error(copy['invalid-response']);
             this.setSizeProfiles(Object.fromEntries(Object.entries(body.profiles).map(([name, limits]) => [name, {[environment]: limits}])));
-            if (body.ceiling != null && !validResourceAllocation(body.ceiling, environment)) throw new Error(copy['invalid-response']);
-            this.ceiling = body.ceiling ?? null;
-            this.newSite = body.new_site === true;
             this.capacity = body.capacity;
         } catch (error) {
             console.error('Loading environment resize capacity failed.', error);
@@ -460,7 +551,6 @@ export const siteMigrationResources = (endpoint, plans, copy, initialPlan, profi
         resourceError: '',
         destinationStatus: null,
         reservationStates: null,
-        reserveAll: false,
         sizingMode: 'recommended',
         editablePlan: validResourcePlan(initialPlan) ? JSON.parse(JSON.stringify(initialPlan)) : null,
         request: 0,
@@ -477,18 +567,17 @@ export const siteMigrationResources = (endpoint, plans, copy, initialPlan, profi
         },
         profileScope(plan) {
             if (!plan) return null;
-            return this.reserveAll || !this.reservationStates ? plan
+            return !this.reservationStates ? plan
                 : Object.fromEntries(Object.keys(this.reservationStates).map(name => [name, plan[name]]));
         },
         profileAvailable(index) {
             const status = this.destinationStatus;
-            if (!status?.configured || status.hybrid_reservations !== true || status.sites_remaining <= 0
-                || this.resourceLoading || this.profileError || !this.editablePlan || !this.reservationStates
-                || !hasEnvironmentSpace(status, Object.keys(this.reservationStates).length)) return false;
+            if (!status?.configured || status.environment_reservations !== true
+                || this.resourceLoading || this.profileError || !this.editablePlan || !this.reservationStates) return false;
             const proposed = this.sizeProfiles[['lightweight', 'standard', 'expanded'][index]];
             if (!proposed) return false;
-            const total = reservationTotals(proposed, this.reservationStates, true, this.reserveAll);
-            total.disk_mb = reservationTotals(this.editablePlan, this.reservationStates, true, this.reserveAll).disk_mb;
+            const total = reservationTotals(proposed, this.reservationStates, true);
+            total.disk_mb = reservationTotals(this.editablePlan, this.reservationStates, true).disk_mb;
             return total.cpu_millis <= status.remaining.cpu_millis && total.memory_mb <= status.remaining.memory_mb
                 && (total.disk_mb === 0 || status.disk_quota_supported) && total.disk_mb <= status.disk_remaining_mb;
         },
@@ -543,13 +632,11 @@ export const siteMigrationResources = (endpoint, plans, copy, initialPlan, profi
                 const body = await response.json();
                 if (request !== this.request) return;
                 if (body.status != null) {
-                    if (!validResourceCapacity(body.status) || body.status.hybrid_reservations !== true
-                        || !validReservationStates(body.reservation_states) || typeof body.reserve_all_environments !== 'boolean') {
+                    if (!validResourceCapacity(body.status) || !validReservationStates(body.reservation_states)) {
                         throw new Error(copy['invalid-response']);
                     }
                     this.destinationStatus = body.status;
                     this.reservationStates = body.reservation_states;
-                    this.reserveAll = body.reserve_all_environments;
                     this.setSizeProfiles(body.profiles);
                 }
                 if (!response.ok) throw new Error(Object.values(body.errors || {}).flat().join(' ') || body.message || copy['move-failed']);
@@ -572,5 +659,7 @@ export const siteMigrationResources = (endpoint, plans, copy, initialPlan, profi
 };
 
 window.siteResourcePlan = siteResourcePlan;
+window.portalSizePicker = portalSizePicker;
+window.environmentSizeCatalog = environmentSizeCatalog;
 window.environmentResourceAllocation = environmentResourceAllocation;
 window.siteMigrationResources = siteMigrationResources;

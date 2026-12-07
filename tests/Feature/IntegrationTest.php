@@ -949,8 +949,7 @@ class IntegrationTest extends TestCase
 
                 return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 45678,
                     'url' => $request['public_url'] ?? 'http://localhost:45678', 'status' => 'provisioning', 'error' => null,
-                    'resources' => $request['resources'], 'resource_plan' => $request['resource_plan'],
-                    'reserve_all_environments' => $request['reserve_all_environments']], 202);
+                    'resources' => $request['resources']], 202);
             }
             if (str_contains($request->url(), '/dns_records')) {
                 return Http::response(['success' => true, 'result' => $request->method() === 'GET' ? [] : $request->data() + ['id' => str_repeat('c', 32)]]);
