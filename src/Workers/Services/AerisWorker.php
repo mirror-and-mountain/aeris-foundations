@@ -1,0 +1,1639 @@
+<?php
+
+namespace MM\Aeris\Workers\Services;
+
+use Carbon\CarbonImmutable;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
+use MM\Aeris\Applications\Meros\Exceptions\ThemeEditingOpen;
+use MM\Aeris\Portal\Services\OperationTelemetry;
+use MM\Aeris\Sites\Services\ResourceAllocations;
+use MM\Aeris\Sites\Services\ResourcePlans;
+use MM\Aeris\Sites\Support\SiteUrl;
+use MM\Aeris\Support\Copy;
+use MM\Aeris\Workers\Exceptions\WorkerCapacityRejected;
+use MM\Aeris\Workers\Exceptions\WorkerUpdateRejected;
+use MM\Aeris\Workers\Models\WorkerConnection;
+use RuntimeException;
+
+class AerisWorker
+{
+    private ?int $connectionId = null;
+
+    /**
+     * Use a registered worker connection.
+     *
+     * @param  string  $url
+     * @param  string  $token
+     * @param  array<string, string>|null  $tlsIdentity  Optional per-worker CA and portal client identity.
+     * @return void
+     */
+    public function __construct(private string $url, #[\SensitiveParameter] private string $token, #[\SensitiveParameter] private ?array $tlsIdentity = null) {}
+
+    /**
+     * Use a saved worker's encrypted token and optional per-worker TLS identity.
+     *
+     * @param  WorkerConnection  $connection  Registered worker.
+     * @return AerisWorker
+     */
+    public static function forConnection(WorkerConnection $connection): self
+    {
+        $client = new self($connection->url, $connection->token, $connection->tls_identity);
+        $client->connectionId = $connection->id;
+
+        return $client;
+    }
+
+    /**
+     * Check whether a worker URL has an allowed transport and no embedded credentials.
+     *
+     * @param  string  $url
+     * @return bool
+     */
+    public static function validUrl(string $url): bool
+    {
+        if (preg_match('/[\x00-\x20\x7f]/', $url) || filter_var($url, FILTER_VALIDATE_URL) === false) {
+            return false;
+        }
+        $parts = parse_url($url);
+        $scheme = $parts['scheme'] ?? null;
+        $host = $parts['host'] ?? null;
+
+        return is_array($parts) && is_string($host)
+            && ! isset($parts['user']) && ! isset($parts['pass'])
+            && ! isset($parts['query']) && ! isset($parts['fragment'])
+            && ($scheme === 'https' || (config('aeris.access_mode') === 'local' && $scheme === 'http' && in_array($host, ['localhost', '127.0.0.1', '[::1]'], true)));
+    }
+
+    /**
+     * Verify the configured worker identity.
+     *
+     * @return void
+     */
+    public function check(): void
+    {
+        $this->identity();
+    }
+
+    /**
+     * Read running identity, tolerating older workers without update support.
+     *
+     * @return array{version: ?string, updates_supported: bool, updates_unavailable_reason: ?string, emergency_stop_supported: bool, emergency_release_supported: bool, environment_limit_supported: bool, resources: ?array}
+     */
+    public function identity(): array
+    {
+        $response = $this->request('GET', '/v1/worker', timeout: 5);
+        if ($response->json('service') !== 'aeris-worker' || $response->json('api_version') !== '1') {
+            throw new RuntimeException(Copy::text('messages.workers.transport.worker-authentication-failed-or-the-worker-returned'));
+        }
+        $version = $response->json('version');
+        $supported = $response->json('updates_supported') === true;
+        $reason = $response->json('updates_unavailable_reason');
+        if (! is_string($reason) || trim($reason) === '') {
+            $reason = Copy::text('messages.shared.runtime.update-unsupported');
+        } elseif (mb_strlen($reason) > 300 || preg_match('/[\x00-\x1f\x7f]/', $reason)) {
+            $reason = Copy::text('messages.shared.runtime.update-reason-invalid');
+        }
+
+        return ['version' => is_string($version) && WorkerVersion::valid($version) ? $version : null,
+            'updates_supported' => $supported, 'updates_unavailable_reason' => $supported ? null : trim($reason),
+            'emergency_stop_supported' => $response->json('emergency_stop_supported') === true,
+            'emergency_release_supported' => $response->json('emergency_release_supported') === true,
+            'environment_limit_supported' => $response->json('environment_limit_supported') === true,
+            'resources' => $this->validResourceStatus($response->json('resources')) ? $response->json('resources') : null];
+    }
+
+    /**
+     * Return verified host capacity or fail closed if the worker cannot report it.
+     *
+     * @return array<string, mixed>
+     */
+    public function resourceStatus(): array
+    {
+        $status = $this->identity()['resources'];
+        if ($status === null) {
+            throw new RuntimeException('The worker did not report a valid resource capacity.');
+        }
+
+        return $status;
+    }
+
+    /** Check current certificate maintenance state, including changes since client creation. */
+    public function mutationsPaused(): bool
+    {
+        return $this->connectionId !== null
+            && WorkerConnection::whereKey($this->connectionId)->whereNotNull('pending_tls_renewal')->exists();
+    }
+
+    private function validResourceStatus(mixed $status): bool
+    {
+        if (! is_array($status) || ! is_string($status['host_id'] ?? null)
+            || ! preg_match('/\A[0-9a-f]{32}\z/', $status['host_id'])
+            || ! is_bool($status['configured'] ?? null) || ! is_bool($status['disk_quota_supported'] ?? null)) {
+            return false;
+        }
+        foreach (['budget', 'reserved', 'remaining'] as $field) {
+            if (! is_array($status[$field] ?? null) || ! is_int($status[$field]['cpu_millis'] ?? null)
+                || ! is_int($status[$field]['memory_mb'] ?? null)) {
+                return false;
+            }
+        }
+        foreach (['disk_budget_mb', 'disk_reserved_mb', 'disk_remaining_mb'] as $field) {
+            if (! is_int($status[$field] ?? null)) {
+                return false;
+            }
+        }
+        if (array_key_exists('full_site_reservations', $status)) {
+            if (! is_bool($status['full_site_reservations'])) {
+                return false;
+            }
+            if (array_key_exists('hybrid_reservations', $status) && ! is_bool($status['hybrid_reservations'])) {
+                return false;
+            }
+            foreach (['site_limit', 'sites_reserved', 'sites_remaining', 'legacy_sites'] as $field) {
+                if (! is_int($status[$field] ?? null)) {
+                    return false;
+                }
+            }
+            if ($status['site_limit'] < 0 || $status['sites_reserved'] < 0 || $status['legacy_sites'] < 0
+                || $status['legacy_sites'] > $status['sites_reserved']
+                || $status['sites_remaining'] !== $status['site_limit'] - $status['sites_reserved']) {
+                return false;
+            }
+        }
+        foreach (['capacity', 'overhead'] as $field) {
+            if (isset($status[$field]) && (! is_array($status[$field])
+                || ! is_int($status[$field]['cpu_millis'] ?? null) || $status[$field]['cpu_millis'] < 0
+                || ! is_int($status[$field]['memory_mb'] ?? null) || $status[$field]['memory_mb'] < 0)) {
+                return false;
+            }
+        }
+        if (array_key_exists('size_profiles', $status)) {
+            if (! ResourcePlans::validProfileOverrides($status['size_profiles'])) {
+                return false;
+            }
+        }
+        if (array_key_exists('size_presets', $status) && $status['size_presets'] !== 'recommended') {
+            return false;
+        }
+        if (array_key_exists('environments_registered', $status)
+            && (! is_int($status['environments_registered']) || $status['environments_registered'] < 0
+                || (isset($status['sites_reserved']) && $status['environments_registered'] < $status['sites_reserved']))) {
+            return false;
+        }
+        if (array_key_exists('environment_limit', $status) || array_key_exists('environments_remaining', $status)) {
+            if (! array_key_exists('environment_limit', $status) || ! array_key_exists('environments_remaining', $status)
+                || ! is_int($status['environments_registered'] ?? null)
+                || ($status['environment_limit'] === null && $status['environments_remaining'] !== null)
+                || ($status['environment_limit'] !== null && (! is_int($status['environment_limit'])
+                    || $status['environment_limit'] < 1 || $status['environment_limit'] > 100000
+                    || $status['environments_remaining'] !== max(0, $status['environment_limit'] - $status['environments_registered'])))) {
+                return false;
+            }
+        }
+        if (array_key_exists('hostname', $status)
+            && (! is_string($status['hostname']) || $status['hostname'] === '' || strlen($status['hostname']) > 255
+                || trim($status['hostname']) !== $status['hostname'] || ! preg_match('//u', $status['hostname'])
+                || preg_match('/\p{Cc}/u', $status['hostname']))) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Change the authoritative worker-wide environment ceiling.
+     *
+     * @param  int|null  $limit  Maximum registered environments, or null for unlimited.
+     * @return void
+     */
+    public function setEnvironmentLimit(?int $limit): void
+    {
+        if (! $this->identity()['environment_limit_supported']) {
+            throw new RuntimeException('Update the worker before configuring its environment limit.');
+        }
+        $response = $this->request('PUT', '/v1/worker/environment-limit', ['limit' => $limit], 5);
+        $data = $response->json();
+        if ($response->status() !== 200 || ! is_array($data) || ! array_key_exists('limit', $data) || $data['limit'] !== $limit) {
+            throw new RuntimeException('The worker did not confirm the requested environment limit. Refresh its status before retrying.');
+        }
+    }
+
+    /**
+     * Read authenticated update state without trusting worker-provided error text.
+     *
+     * @return array{state: string, version: ?string, error: ?string}
+     */
+    public function updateStatus(): array
+    {
+        $data = $this->request('GET', '/v1/worker/updates', timeout: 5)->json();
+        if (! is_array($data) || ! in_array($data['state'] ?? null, ['idle', 'accepted', 'running', 'succeeded', 'failed'], true)
+            || ! array_key_exists('version', $data) || ! array_key_exists('error', $data)
+            || ($data['version'] !== null && (! is_string($data['version']) || ! WorkerVersion::valid($data['version'])))
+            || ($data['error'] !== null && ! is_string($data['error']))) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-invalid-update-status'));
+        }
+
+        return ['state' => $data['state'], 'version' => $data['version'],
+            'error' => $data['error'] !== null ? Copy::text('messages.workers.transport.the-worker-reported-an-update-error-inspect') : null];
+    }
+
+    /**
+     * Request an update, accepting only an explicit 202 for the exact tag.
+     *
+     * @param  string  $version  Validated fixed-repository release tag.
+     * @return void
+     */
+    public function requestUpdate(string $version): void
+    {
+        if (! WorkerVersion::valid($version)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.invalid-worker-update-version'));
+        }
+        $response = $this->request('POST', '/v1/worker/updates', ['version' => $version], 5);
+        if ($response->status() !== 202 || $response->json('state') !== 'accepted' || $response->json('version') !== $version) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-did-not-confirm-acceptance-of'));
+        }
+    }
+
+    /**
+     * List sites managed by the worker.
+     *
+     * @return array<int, array{slug: string, title: string, port: int, url: string, status: string, error: ?string}>
+     */
+    public function sites(): array
+    {
+        $data = $this->request('GET', '/v1/sites')->json();
+        if (! is_array($data) || ! array_is_list($data)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-invalid-site-list'));
+        }
+
+        return array_map(fn ($site) => $this->site($site), $data);
+    }
+
+    /**
+     * Read a single worker site without changing it.
+     *
+     * @param  string  $slug
+     * @return array{slug: string, title: string, port: int, url: string, status: string, error: ?string}
+     */
+    public function getSite(string $slug): array
+    {
+        if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.invalid-site-identifier'));
+        }
+        $site = $this->site($this->request('GET', '/v1/sites/'.$slug)->json());
+        if ($site['slug'] !== $slug) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-unexpected-site'));
+        }
+
+        return $site;
+    }
+
+    /**
+     * Apply a worker-side down-detection preference only to the expected environment.
+     *
+     * @param  string  $slug  Confirmed worker environment identifier.
+     * @param  bool  $enabled  Desired monitoring state.
+     * @param  string  $token  Idempotent preference revision.
+     * @param  string  $url  Expected canonical environment URL.
+     * @return array<string, mixed> Validated monitoring status.
+     */
+    public function configureUptime(string $slug, bool $enabled, string $token, string $url): array
+    {
+        if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug) || ! Str::isUuid($token)) {
+            throw new RuntimeException('Invalid environment monitoring identity.');
+        }
+        $status = $this->uptime($this->request('PUT', '/v1/sites/'.$slug.'/uptime',
+            ['enabled' => $enabled, 'token' => $token, 'expected_url' => $url], timeout: 5)->json());
+        if ($status['enabled'] !== $enabled || ($status['token'] ?? null) !== $token) {
+            throw new RuntimeException('The worker did not confirm the requested monitoring revision.');
+        }
+
+        return $status;
+    }
+
+    /**
+     * Validate bounded worker observations before persisting or emailing their timestamps.
+     *
+     * @param  mixed  $value  Worker monitoring representation.
+     * @return array<string, mixed>
+     */
+    private function uptime(mixed $value): array
+    {
+        if (! is_array($value) || ! is_bool($value['enabled'] ?? null)
+            || ! in_array($value['state'] ?? null, ['disabled', 'waiting', 'paused', 'up', 'degraded', 'down'], true)
+            || ! is_int($value['sequence'] ?? null) || $value['sequence'] < 0
+            || ! is_int($value['consecutive_failures'] ?? null) || $value['consecutive_failures'] < 0 || $value['consecutive_failures'] > 3
+            || ! is_array($value['transitions'] ?? null) || ! array_is_list($value['transitions']) || count($value['transitions']) > 100
+            || ! array_key_exists('checked_at', $value)
+            || ($value['enabled'] && ! is_string($value['token'] ?? null))
+            || (isset($value['token']) && (! is_string($value['token']) || ! Str::isUuid($value['token'])))) {
+            throw new RuntimeException('The worker returned invalid down-detection data.');
+        }
+        $times = $value['checked_at'] === null ? [] : [$value['checked_at']];
+        $sequence = $value['sequence'] - count($value['transitions']);
+        if ($sequence < 0 || ($value['sequence'] > 0 && $value['transitions'] === [])) {
+            throw new RuntimeException('The worker returned invalid down-detection history.');
+        }
+        foreach ($value['transitions'] as $transition) {
+            if (! is_array($transition) || ($transition['sequence'] ?? null) !== ++$sequence
+                || ! in_array($transition['state'] ?? null, ['down', 'up'], true)) {
+                throw new RuntimeException('The worker returned invalid down-detection history.');
+            }
+            $times[] = $transition['at'] ?? null;
+        }
+        foreach ($times as $time) {
+            if (! is_string($time) || ! preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\z/', $time)) {
+                throw new RuntimeException('The worker returned an invalid down-detection timestamp.');
+            }
+            $parsed = date_parse($time);
+            if ($parsed['warning_count'] > 0 || $parsed['error_count'] > 0) {
+                throw new RuntimeException('The worker returned an invalid down-detection timestamp.');
+            }
+            try {
+                $date = CarbonImmutable::parse($time);
+            } catch (\InvalidArgumentException $exception) {
+                throw new RuntimeException('The worker returned an invalid down-detection timestamp.', previous: $exception);
+            }
+            if ($date->gt(now()->addMinutes(5))) {
+                throw new RuntimeException('The worker clock is ahead of the portal; check time synchronization.');
+            }
+        }
+
+        return array_intersect_key($value, array_flip(['enabled', 'token', 'state', 'sequence', 'consecutive_failures', 'checked_at', 'transitions']));
+    }
+
+    public function emergencyStop(string $slug): void
+    {
+        if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug)) {
+            throw new RuntimeException('Invalid worker environment identifier.');
+        }
+
+        try {
+            $response = $this->request('POST', '/v1/sites/'.$slug.'/abort', ['confirmation' => $slug], timeout: 8);
+        } catch (RuntimeException $exception) {
+            if (in_array($exception->getCode(), [404, 405, 501], true)) {
+                throw new RuntimeException('The worker does not support emergency stop or this environment was not found.', previous: $exception);
+            }
+            throw new RuntimeException('The worker did not confirm stopping; inspect this placement.', previous: $exception);
+        }
+        if ($response->json('stopped') !== true || $response->json('inspection_required') !== true) {
+            throw new RuntimeException('The worker returned an unconfirmed stop result.');
+        }
+    }
+
+    public function inspectEmergency(string $slug): array
+    {
+        if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug)) {
+            throw new RuntimeException('Invalid worker environment identifier.');
+        }
+        try {
+            $proof = $this->request('GET', '/v1/sites/'.$slug.'/abort', timeout: 8)->json();
+        } catch (RuntimeException $exception) {
+            throw new RuntimeException('Worker inspection is unconfirmed. Update and restart unsupported workers, retry the stop, and inspect this placement.', previous: $exception);
+        }
+        if (! is_array($proof) || ! is_string($proof['generation'] ?? null)
+            || ! preg_match('/\A[0-9a-f]{32}\z/', $proof['generation'])
+            || ! is_string($proof['metadata'] ?? null) || ! preg_match('/\A[0-9a-f]{64}\z/', $proof['metadata'])
+            || ! is_bool($proof['present'] ?? null)
+            || ! in_array($proof['status'] ?? null, ['missing', 'failed', 'stopped', 'removed'], true)
+            || (($proof['status'] === 'missing') === $proof['present'])) {
+            throw new RuntimeException('Worker inspection returned an invalid proof.');
+        }
+
+        return $proof;
+    }
+
+    public function releaseEmergency(string $slug, array $proof): void
+    {
+        if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug)) {
+            throw new RuntimeException('Invalid worker environment identifier.');
+        }
+        try {
+            $response = $this->request('POST', '/v1/sites/'.$slug.'/abort/release',
+                ['confirmation' => $slug, 'inspected' => true, 'proof' => $proof], timeout: 8);
+        } catch (RuntimeException $exception) {
+            throw new RuntimeException('Worker release was not confirmed. Inspect this placement and retry.', previous: $exception);
+        }
+        if ($response->json('released') !== true) {
+            throw new RuntimeException('Worker release was not confirmed. Inspect this placement and retry.');
+        }
+    }
+
+    /**
+     * Refresh a running site's title and URL without changing its worker identifier.
+     *
+     * @param  string  $slug  The worker's immutable site identifier.
+     * @return array{slug: string, title: string, port: int, url: string, status: string, error: ?string}
+     */
+    public function updateSiteInformation(string $slug): array
+    {
+        if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.invalid-site-identifier'));
+        }
+        $site = $this->site($this->request('POST', '/v1/sites/'.$slug.'/refresh-wordpress', timeout: 15)->json());
+        if ($site['slug'] !== $slug || $site['status'] !== 'ready'
+            || trim($site['title']) === '' || strlen($site['title']) > 160 || strpbrk($site['title'], "\r\n") !== false) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-wordpress-site-details'));
+        }
+
+        return $site;
+    }
+
+    /**
+     * Create a new administrator on a single WordPress environment.
+     *
+     * @param  string  $slug  The worker's immutable environment identifier.
+     * @param  string  $username  The new WordPress username.
+     * @param  string  $email  The new WordPress email address.
+     * @param  string  $password  The initial password, never persisted by the portal.
+     * @return void
+     */
+    public function createWordPressAdministrator(string $slug, string $username, string $email, #[\SensitiveParameter] string $password): void
+    {
+        $this->validSlug($slug);
+        $response = $this->request('POST', '/v1/sites/'.$slug.'/wordpress-administrators', [
+            'username' => $username, 'email' => $email, 'password' => $password,
+        ], 45, true);
+        if ($response->status() === 400) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.wordpress-did-not-accept-the-username-or'), 400);
+        }
+        if ($response->status() === 409) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.that-username-or-email-is-already-in'), 409);
+        }
+        if ($response->status() !== 201 || $response->json('status') !== 'created') {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-administrator-could-not-be-confirmed-check'));
+        }
+    }
+
+    /**
+     * Request creation of an environment and verify its resource reservation.
+     *
+     * @param  array<string, mixed>  $data  Request data, which may contain private credentials.
+     * @return array<string, mixed> Confirmed worker environment.
+     */
+    public function createSite(#[\SensitiveParameter] array $data): array
+    {
+        $response = $this->request('POST', '/v1/sites', $data, timeout: ($data['theme_source'] ?? null) === 'seed' ? 900 : 10);
+        if ($response->status() !== 202) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-unexpected-creation-response'));
+        }
+
+        $site = $this->site($response->json());
+        if (isset($data['resources']) && ($site['resources'] ?? null) !== $data['resources']) {
+            throw new RuntimeException('The worker did not confirm the requested resource allocation.');
+        }
+        if (isset($data['resource_plan']) && ($site['resource_plan'] ?? null) != $data['resource_plan']) {
+            throw new RuntimeException('The worker did not confirm the complete site reservation.');
+        }
+        if (array_key_exists('reserve_all_environments', $data)
+            && ($site['reserve_all_environments'] ?? null) !== $data['reserve_all_environments']) {
+            throw new RuntimeException('The worker did not confirm the requested reservation policy.');
+        }
+        if ($site['slug'] !== $data['slug']) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-unexpected-site'));
+        }
+        $expectedPort = empty($data['auto_port']) ? $data['port'] : $site['port'];
+        $expectedUrl = $data['public_url'] ?? ('http://localhost:'.$expectedPort);
+        if ($site['url'] !== $expectedUrl || (empty($data['auto_port']) && $site['port'] !== $data['port'])) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-unexpected-site-url'));
+        }
+
+        return $site;
+    }
+
+    /**
+     * Update a stopped environment and require the worker to confirm its limits.
+     *
+     * @param  array<string, mixed>  $allocation
+     * @return array<string, mixed>
+     */
+    public function updateResources(string $slug, array $allocation): array
+    {
+        if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug)) {
+            throw new RuntimeException('Invalid site identifier.');
+        }
+        $site = $this->site($this->request('PUT', '/v1/sites/'.$slug.'/resources', $allocation)->json());
+        if ($site['slug'] !== $slug || ($site['resources'] ?? null) !== $allocation) {
+            throw new RuntimeException('The worker did not confirm the requested resource allocation.');
+        }
+
+        return $site;
+    }
+
+    /**
+     * Fund future environments without changing any running container limits.
+     *
+     * @param  string  $slug  Original worker site identifier.
+     * @param  array<string, mixed>|null  $expected  Previously observed worker plan.
+     * @param  array<string, mixed>  $plan  Explicitly approved complete reservation.
+     * @return array<string, mixed> Confirmed worker site.
+     */
+    public function updateResourcePlan(string $slug, ?array $expected, array $plan): array
+    {
+        if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug) || ! ResourcePlans::valid($plan)) {
+            throw new RuntimeException('Invalid site resource reservation.');
+        }
+        $site = $this->site($this->request('PUT', '/v1/sites/'.$slug.'/resource-plan', [
+            'expected_plan' => $expected, 'plan' => $plan,
+        ])->json());
+        if ($site['slug'] !== $slug || ($site['resource_plan'] ?? null) != $plan) {
+            throw new RuntimeException('The worker did not confirm the complete site reservation.');
+        }
+
+        return $site;
+    }
+
+    /**
+     * Start, stop, or remove a site's containers without deleting its data.
+     *
+     * @param  string  $slug
+     * @param  string  $action
+     * @return array{slug: string, title: string, port: int, url: string, status: string, error: ?string}
+     */
+    public function operateSite(string $slug, string $action): array
+    {
+        if (! preg_match('/^[a-z0-9][a-z0-9_-]{0,40}$/D', $slug) || ! in_array($action, ['start', 'stop', 'remove'], true)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.invalid-site-lifecycle-request'));
+        }
+        $site = $this->site($this->request('POST', '/v1/sites/'.$slug.'/'.$action, timeout: 150)->json());
+        if ($site['slug'] !== $slug) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-unexpected-site'));
+        }
+
+        return $site;
+    }
+
+    /**
+     * Permanently delete a site after explicit slug confirmation.
+     *
+     * @param  string  $slug
+     * @param  string  $confirmation
+     * @return void
+     */
+    public function deleteSite(string $slug, string $confirmation): void
+    {
+        if (! preg_match('/^[a-z0-9][a-z0-9_-]{0,40}$/D', $slug) || $confirmation !== $slug) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.site-deletion-confirmation-does-not-match'));
+        }
+        $response = $this->request('DELETE', '/v1/sites/'.$slug, ['confirmation' => $confirmation], 150);
+        if ($response->json('status') !== 'deleted') {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-unexpected-deletion-response'));
+        }
+    }
+
+    /**
+     * Read the worker's managed connector availability and state.
+     *
+     * @return array{available: bool, running: bool, enabled: bool|null, tunnel_id: string|null} The connector status.
+     */
+    public function connectorStatus(): array
+    {
+        $status = $this->request('GET', '/v1/cloudflare/connector')->json();
+        if (! is_array($status) || ! is_bool($status['available'] ?? null) || ! is_bool($status['running'] ?? null)
+            || (isset($status['tunnel_id']) && ! is_string($status['tunnel_id']))
+            || (array_key_exists('enabled', $status) && ! is_bool($status['enabled']))
+            || ($status['running'] && ($status['enabled'] ?? true) === false)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-invalid-managed-connector'));
+        }
+
+        return ['available' => $status['available'], 'running' => $status['running'],
+            'enabled' => $status['enabled'] ?? null, 'tunnel_id' => $status['tunnel_id'] ?? null];
+    }
+
+    /**
+     * Start a worker-owned Cloudflare connector without retaining its token.
+     *
+     * @param  string  $tunnelId  The expected tunnel UUID.
+     * @param  string  $token  The provider-issued private connector credential.
+     * @return void
+     */
+    public function configureConnector(string $tunnelId, string $token): void
+    {
+        $status = $this->request('PUT', '/v1/cloudflare/connector', ['tunnel_id' => $tunnelId, 'token' => $token])->json();
+        if (! is_array($status) || ($status['running'] ?? null) !== true || ($status['tunnel_id'] ?? null) !== $tunnelId) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-did-not-confirm-the-expected-managed-connector-is-running'));
+        }
+    }
+
+    /**
+     * Read or replace human SSH enrollment without retrieving private keys.
+     *
+     * @param  string  $slug  The immutable worker identifier.
+     * @param  array<int, string>|null  $publicKeys  Null reads status; otherwise replace human keys.
+     * @param  int  $port  Zero requests a worker-selected free SSH port.
+     * @return array<string, mixed> The validated public SSH connection details.
+     */
+    public function ssh(string $slug, ?array $publicKeys = null, int $port = 0): array
+    {
+        $this->validSlug($slug);
+        $result = $this->request($publicKeys === null ? 'GET' : 'PUT', '/v1/sites/'.$slug.'/ssh', $publicKeys === null ? [] : ['public_keys' => $publicKeys, 'port' => $port], $publicKeys === null ? 10 : 150)->json();
+        if (! is_array($result) || ! is_bool($result['enabled'] ?? null) || ! is_int($result['port'] ?? null)
+            || ! is_string($result['username'] ?? null) || ! is_string($result['path'] ?? null)
+            || ! is_string($result['host_key'] ?? null) || ! is_array($result['fingerprints'] ?? null)
+            || array_filter($result['fingerprints'], fn ($value) => ! is_string($value))
+            || ($result['enabled'] && ($result['port'] < 1024 || $result['port'] > 65535
+                || ! preg_match('/\A[a-z_][a-z0-9_-]*\z/', $result['username']) || ! str_starts_with($result['path'], '/')
+                || ! str_starts_with($result['host_key'], 'ssh-ed25519 ')))) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-ssh-connection-details'));
+        }
+
+        return $result;
+    }
+
+    /**
+     * Read or manage an isolated development theme workspace.
+     *
+     * @param  string  $slug  Confirmed worker environment identifier.
+     * @param  string  $action  Status, start, stop or desktop enrollment.
+     * @param  string|null  $publicKey  A developer's public key, never a private key.
+     * @return array<string, mixed> Validated workspace and public connection metadata.
+     */
+    public function themeEditor(string $slug, string $action = 'status', ?string $publicKey = null): array
+    {
+        $this->validSlug($slug);
+        [$method, $suffix] = match ($action) {
+            'status' => ['GET', ''], 'start' => ['POST', ''], 'stop' => ['DELETE', ''],
+            'desktop' => ['POST', '/desktop'],
+            default => throw new RuntimeException(Copy::text('messages.workers.transport.invalid-theme-editor-operation')),
+        };
+        $data = $this->request($method, '/v1/sites/'.$slug.'/theme-editor'.$suffix,
+            $publicKey === null ? [] : ['public_key' => $publicKey], $action === 'status' ? 10 : 150)->json();
+        if (! is_array($data) || ! in_array($data['state'] ?? null, ['stopped', 'starting', 'ready', 'failed'], true)
+            || ! is_string($data['theme_path'] ?? null)
+            || ! preg_match('#\A/var/www/html/public/wp-content/themes/[a-z0-9][a-z0-9_-]{0,40}\z#', $data['theme_path'])
+            || ! is_bool($data['browser_available'] ?? null) || ! is_bool($data['desktop_available'] ?? null)
+            || ! is_string($data['ssh_host'] ?? null)
+            || (! filter_var($data['ssh_host'], FILTER_VALIDATE_IP)
+                && ! preg_match('/\A[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?\z/', $data['ssh_host']))) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-theme-editor-details'));
+        }
+        foreach (['error', 'browser_unavailable_reason', 'desktop_unavailable_reason'] as $field) {
+            if (! array_key_exists($field, $data) || ($data[$field] !== null && (! is_string($data[$field]) || strlen($data[$field]) > 2000))) {
+                throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-theme-editor-status'));
+            }
+        }
+        if (array_key_exists('idle_timeout_seconds', $data)
+            && (! is_int($data['idle_timeout_seconds']) || $data['idle_timeout_seconds'] <= 0
+                || ! is_int($data['idle_warning_seconds'] ?? null) || $data['idle_warning_seconds'] <= 0
+                || $data['idle_warning_seconds'] >= $data['idle_timeout_seconds']
+                || (isset($data['idle_expires_at']) && (! is_string($data['idle_expires_at'])
+                    || ! preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\z/', $data['idle_expires_at'])
+                    || strtotime($data['idle_expires_at']) === false)))) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-theme-editor-idle'));
+        }
+        $ssh = $data['ssh'] ?? null;
+        if ($ssh !== null && (! is_array($ssh) || ! is_bool($ssh['enabled'] ?? null)
+            || ! is_int($ssh['port'] ?? null) || ! is_string($ssh['username'] ?? null)
+            || ! is_string($ssh['host_key'] ?? null)
+            || ($ssh['enabled'] && ($ssh['port'] < 1024 || $ssh['port'] > 65535
+                || ! preg_match('/\A[a-z_][a-z0-9_-]*\z/', $ssh['username'])
+                || ! preg_match('/\Assh-ed25519 [A-Za-z0-9+\/]+={0,2}\z/', trim($ssh['host_key'])))))) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-theme-editor-connection'));
+        }
+
+        return $data;
+    }
+
+    /**
+     * Reject queued data operations while a supported development workspace is open.
+     *
+     * @param  string  $slug  Confirmed development environment identifier.
+     * @return void
+     */
+    public function assertThemeEditingClosed(string $slug): void
+    {
+        $this->validSlug($slug);
+        $data = $this->request('GET', '/v1/worker', timeout: 5)->json();
+        if (! is_array($data) || ($data['service'] ?? null) !== 'aeris-worker' || ($data['api_version'] ?? null) !== '1') {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-unexpected-response-while'));
+        }
+        if (($data['theme_editor_supported'] ?? false) === true && $this->themeEditor($slug)['state'] !== 'stopped') {
+            throw new ThemeEditingOpen(Copy::text('messages.workers.transport.close-theme-editing-in-the-development-environment'));
+        }
+    }
+
+    /**
+     * Mint a short-lived browser handoff without exposing worker credentials.
+     *
+     * @param  string  $slug  Confirmed development environment identifier.
+     * @return array{url: string, ticket: string} Single-use form target and opaque ticket.
+     */
+    public function themeEditorBrowser(string $slug): array
+    {
+        $this->validSlug($slug);
+        $data = $this->request('POST', '/v1/sites/'.$slug.'/theme-editor/browser')->json();
+        $url = is_array($data) ? ($data['url'] ?? null) : null;
+        $parts = is_string($url) ? parse_url($url) : false;
+        if (! is_array($data) || ! is_string($data['ticket'] ?? null)
+            || ! preg_match('/\A[A-Za-z0-9_-]{32,256}\z/', $data['ticket'])
+            || ! is_array($parts) || ! is_string($parts['host'] ?? null)
+            || filter_var($url, FILTER_VALIDATE_URL) === false
+            || preg_match('/[\x00-\x20\x7f]/', $url)
+            || isset($parts['user']) || isset($parts['pass'])
+            || isset($parts['query']) || isset($parts['fragment'])
+            || (($parts['scheme'] ?? null) !== 'https'
+                && ! (($parts['scheme'] ?? null) === 'http' && in_array($parts['host'], ['localhost', '127.0.0.1', '[::1]'], true)))) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-invalid-browser-editor'));
+        }
+
+        return ['url' => $url, 'ticket' => $data['ticket']];
+    }
+
+    /**
+     * Disable SSH and confirm the worker has terminated its sidecar.
+     *
+     * @param  string  $slug  The immutable worker identifier.
+     * @return void
+     */
+    public function disableSsh(string $slug): void
+    {
+        $this->validSlug($slug);
+        $result = $this->request('DELETE', '/v1/sites/'.$slug.'/ssh', timeout: 45)->json();
+        if (! is_array($result) || ($result['enabled'] ?? null) !== false) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-did-not-confirm-ssh-is'));
+        }
+    }
+
+    /**
+     * Install a dedicated portal public key without replacing human or group keys.
+     *
+     * @param  string  $slug  The immutable worker identifier.
+     * @param  string  $publicKey  The portal's public Ed25519 key.
+     * @param  bool  $enable  Explicitly enable SSH, or preserve its current state.
+     * @return array<string, mixed> The confirmed public identity and SSH status.
+     */
+    public function configureSshAutomation(string $slug, string $publicKey, bool $enable): array
+    {
+        $this->validSlug($slug);
+        $result = $this->request('PUT', '/v1/sites/'.$slug.'/ssh/automation', ['public_key' => $publicKey, 'enable' => $enable], $enable ? 150 : 45)->json();
+        if (! is_array($result) || ! is_bool($result['enabled'] ?? null)
+            || ! is_string($result['automation_fingerprint'] ?? null)
+            || ! preg_match('/\ASHA256:[A-Za-z0-9+\/]{43}\z/', $result['automation_fingerprint'])) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-portal-ssh-identity'));
+        }
+
+        return $result;
+    }
+
+    /**
+     * Start an idempotent background sync using an ephemeral first-hop private key.
+     *
+     * @param  string  $slug  The development root identifier.
+     * @param  string  $id  The durable portal operation UUID.
+     * @param  string  $source  The source environment name.
+     * @param  string  $destination  The destination environment name.
+     * @param  string  $privateKey  The decrypted first-hop key, never persisted by the worker.
+     * @param  bool  $temporarySsh  Explicit permission to restore temporarily enabled SSH afterward.
+     * @return array<string, mixed> The public operation status.
+     */
+    public function startEnvironmentSync(string $slug, string $id, string $source, string $destination, #[\SensitiveParameter] string $privateKey, bool $temporarySsh): array
+    {
+        $this->validSlug($slug);
+        $result = $this->request('POST', '/v1/sites/'.$slug.'/environment-sync', [
+            'operation_id' => $id, 'source' => $source, 'destination' => $destination,
+            'private_key' => $privateKey, 'temporary_ssh' => $temporarySsh,
+        ], 45)->json();
+
+        return $this->syncStatus($id, $result);
+    }
+
+    /**
+     * Start a worker-owned sync without enabling SSH or loading theme commands.
+     *
+     * @param  string  $slug  Collection anchor on this worker.
+     * @param  string  $id  Durable approved operation UUID.
+     * @param  string  $source  Source environment name.
+     * @param  string  $destination  Destination environment name.
+     * @param  array<string, mixed>  $selection  Explicit content selection.
+     * @return array<string, mixed> Validated worker progress.
+     */
+    public function startSelectiveEnvironmentSync(string $slug, string $id, string $source, string $destination, array $selection): array
+    {
+        $this->validSlug($slug);
+
+        return $this->syncStatus($id, $this->request('POST', '/v1/sites/'.$slug.'/environment-sync', [
+            'operation_id' => $id, 'source' => $source, 'destination' => $destination, 'selection' => $selection,
+        ], 45)->json());
+    }
+
+    /**
+     * Reject legacy workers before reserving backups or changing destination data.
+     *
+     * @return void
+     */
+    public function checkSelectiveSyncSupport(): void
+    {
+        $data = $this->request('GET', '/v1/worker', timeout: 5)->json();
+        if (! is_array($data) || ($data['service'] ?? null) !== 'aeris-worker' || ($data['api_version'] ?? null) !== '1'
+            || ($data['selective_sync_supported'] ?? null) !== true) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.update-the-worker-before-synchronizing-environments'));
+        }
+    }
+
+    /**
+     * Require the fenced distributed synchronization protocol.
+     *
+     * @return void
+     */
+    public function checkDistributedSyncSupport(): void
+    {
+        $data = $this->request('GET', '/v1/worker', timeout: 5)->json();
+        if (! is_array($data) || ($data['service'] ?? null) !== 'aeris-worker' || ($data['api_version'] ?? null) !== '1'
+            || ($data['distributed_sync_supported'] ?? null) !== true) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.update-the-worker-before-synchronizing-environments'));
+        }
+    }
+
+    /**
+     * Require the worker protocol for safely transferring fresh-install themes.
+     *
+     * @param  bool  $group  Require support for adding a seed to a worker-local group.
+     * @return void
+     */
+    public function checkThemeSeedSupport(bool $group = false): void
+    {
+        $data = $this->request('GET', '/v1/worker', timeout: 5)->json();
+        if (! is_array($data) || ($data['service'] ?? null) !== 'aeris-worker' || ($data['api_version'] ?? null) !== '1'
+            || ($data['distributed_sync_supported'] ?? null) !== true || ($data['theme_seed_supported'] ?? null) !== true
+            || ($group && ($data['theme_seed_group_supported'] ?? null) !== true)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.update-the-worker-before-provisioning-from-a-remote-theme'));
+        }
+    }
+
+    /**
+     * Acquire, cancel, or release one worker's distributed synchronization fence.
+     *
+     * @param  string  $slug  Local endpoint identifier.
+     * @param  array<string, mixed>  $fence  Immutable approved operation identity and selection.
+     * @param  string  $action  Fence, cancel, or release.
+     * @param  bool  $inspected  Explicit inspection confirmation for a failed release.
+     * @return array<string, mixed> Confirmed worker fence status.
+     */
+    public function distributedSyncFence(string $slug, array $fence, string $action, bool $inspected = false): array
+    {
+        $id = $this->validateDistributedSyncFence($slug, $fence);
+        if (! in_array($action, ['fence', 'cancel', 'release'], true)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.invalid-sync-operation-identifier'));
+        }
+        $payload = $action === 'release' ? ['fence' => $fence, 'inspected' => $inspected] : $fence;
+        $result = $this->request('POST', '/v1/sites/'.$slug.'/distributed-sync/'.$action, $payload, 45)->json();
+        if (! is_array($result) || ($result['operation_id'] ?? null) !== $id
+            || ! in_array($result['state'] ?? null, ['held', 'released', 'inspection_required'], true)
+            || ! is_string($result['safety_backup_id'] ?? null)
+            || ! is_bool($result['safety_backup_missing'] ?? null)
+            || ($result['safety_backup_id'] !== '' && (! Str::isUuid($result['safety_backup_id'])
+                || strtolower($result['safety_backup_id']) !== $result['safety_backup_id']))
+            || ($fence['role'] === 'source' && ($result['safety_backup_id'] !== '' || $result['safety_backup_missing']))
+            || ($fence['role'] === 'destination' && $result['safety_backup_id'] === '' && ! $result['safety_backup_missing'])
+            || ($action === 'release' && $result['state'] !== 'released')) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-invalid-sync-operation'));
+        }
+
+        return $result;
+    }
+
+    /**
+     * Inspect or start the original worker-side selective transfer without replaying it.
+     *
+     * @param  string  $slug  Local endpoint identifier.
+     * @param  array<string, mixed>  $fence  Immutable approved operation identity and selection.
+     * @param  string  $action  Status, export, seed-export, or import.
+     * @return array<string, mixed> Validated worker progress and bundle receipt.
+     */
+    public function distributedSyncProgress(string $slug, array $fence, string $action): array
+    {
+        $id = $this->validateDistributedSyncFence($slug, $fence);
+        if (! in_array($action, ['status', 'export', 'seed-export', 'import'], true)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.invalid-sync-operation-identifier'));
+        }
+        $result = $this->request('POST', '/v1/sites/'.$slug.'/distributed-sync/'.$action, $fence, 45)->json();
+        if (! is_array($result) || ($result['operation_id'] ?? null) !== $id
+            || ! in_array($result['state'] ?? null, ['running', 'succeeded', 'failed'], true)
+            || ! is_string($result['phase'] ?? null) || $result['phase'] === ''
+            || ! is_int($result['size'] ?? null) || $result['size'] < 0 || $result['size'] > 10 * 1024 * 1024 * 1024
+            || ! is_bool($result['cancel_requested'] ?? null) || ! is_bool($result['resolved'] ?? null)
+            || ! array_key_exists('error', $result) || ($result['error'] !== null && (! is_string($result['error']) || strlen($result['error']) > 4096))
+            || ($result['state'] === 'failed' && ! $result['resolved'] && blank($result['error']))
+            || (in_array($result['phase'], ['exported', 'received', 'complete'], true)
+                && ($result['size'] < 1 || ! is_string($result['sha256'] ?? null)
+                    || ! preg_match('/\A[a-f0-9]{64}\z/', $result['sha256'])))) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-invalid-sync-operation'));
+        }
+
+        return $result;
+    }
+
+    /**
+     * Start a destination safety backup under the held distributed fence.
+     *
+     * @param  string  $slug  Destination worker identifier.
+     * @param  string  $backupId  Durable backup operation UUID.
+     * @param  array<string, mixed>  $fence  Immutable approved operation identity and selection.
+     * @return array<string, mixed> Validated backup operation status.
+     */
+    public function startDistributedSyncSafetyBackup(string $slug, string $backupId, array $fence): array
+    {
+        $this->validateDistributedSyncFence($slug, $fence);
+        $this->validateBackupIdentity($slug, $backupId);
+        $result = $this->request('POST', '/v1/sites/'.$slug.'/distributed-sync/safety-backup', [
+            'fence' => $fence, 'backup_id' => $backupId,
+        ], 45)->json();
+
+        return $this->backupResult($slug, $backupId, $result);
+    }
+
+    /**
+     * Download a fenced source bundle to private seekable staging.
+     *
+     * @param  string  $slug  Source worker identifier.
+     * @param  string  $id  Approved synchronization UUID.
+     * @param  resource  $destination  Writable private stream.
+     * @param  callable|null  $check  Recheck operation authorization during transfer.
+     * @return void
+     */
+    public function downloadDistributedSyncBundle(string $slug, string $id, $destination, ?callable $check = null): void
+    {
+        $this->validateBackupIdentity($slug, $id);
+        if (! is_resource($destination)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.a-writable-backup-destination-is-required'));
+        }
+        $options = ['sink' => $destination];
+        if ($check !== null) {
+            $options['progress'] = static function () use ($check): void {
+                $check();
+            };
+        }
+        $this->request('GET', '/v1/sites/'.$slug.'/distributed-sync/'.$id.'/bundle', timeout: 900, requestOptions: $options);
+    }
+
+    /**
+     * Upload a verified selective bundle to the fenced destination.
+     *
+     * @param  string  $slug  Destination worker identifier.
+     * @param  string  $id  Approved synchronization UUID.
+     * @param  resource  $source  Verified private archive stream.
+     * @param  int  $size  Verified byte count.
+     * @param  string  $sha256  Verified archive digest.
+     * @param  callable|null  $check  Recheck operation authorization during transfer.
+     * @return array<string, mixed> Confirmed destination receipt.
+     */
+    public function uploadDistributedSyncBundle(string $slug, string $id, $source, int $size, string $sha256, ?callable $check = null): array
+    {
+        $this->validateBackupIdentity($slug, $id);
+        if (! is_resource($source) || $size < 1 || $size > 10 * 1024 * 1024 * 1024 || ! preg_match('/\A[a-f0-9]{64}\z/', $sha256)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.invalid-restore-archive'));
+        }
+        $options = [
+            'body' => $source, 'headers' => ['Content-Type' => 'application/gzip', 'Content-Length' => (string) $size,
+                'X-Backup-Size' => (string) $size, 'X-Backup-SHA256' => $sha256],
+        ];
+        if ($check !== null) {
+            $options['progress'] = static function () use ($check): void {
+                $check();
+            };
+        }
+        $result = $this->request('PUT', '/v1/sites/'.$slug.'/distributed-sync/'.$id.'/bundle', timeout: 900, requestOptions: $options)->json();
+        if (! is_array($result) || ($result['operation_id'] ?? null) !== $id || ($result['phase'] ?? null) !== 'received'
+            || ($result['size'] ?? null) !== $size || ($result['sha256'] ?? null) !== $sha256
+            || ($result['state'] ?? null) !== 'running' || ($result['resolved'] ?? null) !== false
+            || ($result['cancel_requested'] ?? null) !== false) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-did-not-confirm-the-uploaded'));
+        }
+
+        return $result;
+    }
+
+    /**
+     * Validate the durable identity used by all distributed synchronization requests.
+     *
+     * @param  string  $slug  Local worker identifier.
+     * @param  array<string, mixed>  $fence  Approved endpoint and selection data.
+     * @return string The validated operation UUID.
+     */
+    private function validateDistributedSyncFence(string $slug, array $fence): string
+    {
+        $id = $fence['operation_id'] ?? null;
+        if (! is_string($id)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.invalid-sync-operation-identifier'));
+        }
+        $this->validateBackupIdentity($slug, $id);
+        if (! in_array($fence['role'] ?? null, ['source', 'destination'], true)
+            || ! is_array($fence['selection'] ?? null)
+            || ! is_string($fence['source_slug'] ?? null) || ! is_string($fence['destination_slug'] ?? null)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.invalid-sync-operation-identifier'));
+        }
+        $this->validSlug($fence['source_slug']);
+        $this->validSlug($fence['destination_slug']);
+        if (($fence[$fence['role'].'_slug'] ?? null) !== $slug
+            || ! in_array($fence['source'] ?? null, ['development', 'staging', 'production'], true)
+            || ! in_array($fence['destination'] ?? null, ['development', 'staging', 'production'], true)
+            || $fence['source'] === $fence['destination']) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.invalid-sync-operation-identifier'));
+        }
+
+        return $id;
+    }
+
+    /**
+     * Read exact source table identifiers for the selective-sync chooser.
+     *
+     * @param  string  $slug  Confirmed source worker placement.
+     * @return array<int, string> Available WordPress database table names.
+     */
+    public function databaseTables(string $slug): array
+    {
+        $this->validSlug($slug);
+        $data = $this->request('GET', '/v1/sites/'.$slug.'/tables', timeout: 30)->json();
+        if (! is_array($data) || ! is_array($data['tables'] ?? null) || ! array_is_list($data['tables']) || count($data['tables']) > 500) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-invalid-database-table-list'));
+        }
+        foreach ($data['tables'] as $table) {
+            if (! is_string($table) || ! preg_match('/\A[A-Za-z0-9_]{1,64}\z/', $table)) {
+                throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-invalid-database-table-name'));
+            }
+        }
+        if (count(array_unique($data['tables'])) !== count($data['tables'])) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-duplicate-database-table-names'));
+        }
+
+        return $data['tables'];
+    }
+
+    /**
+     * Inspect an existing operation, optionally retrying only SSH-state restoration.
+     *
+     * @param  string  $slug  The development root identifier.
+     * @param  string  $id  The durable operation UUID.
+     * @param  bool  $restore  Whether explicitly restoring SSH state, never rerunning sync.
+     * @return array<string, mixed> The public operation status.
+     */
+    public function environmentSyncStatus(string $slug, string $id, bool $restore = false): array
+    {
+        $this->validSlug($slug);
+        if (! Str::isUuid($id)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.invalid-sync-operation-identifier'));
+        }
+        $result = $this->request($restore ? 'POST' : 'GET', '/v1/sites/'.$slug.'/environment-sync/'.$id.($restore ? '/restore' : ''), timeout: $restore ? 90 : 15)->json();
+
+        return $this->syncStatus($id, $result);
+    }
+
+    /**
+     * Durably cancel an operation UUID, including a request not yet accepted.
+     *
+     * @param  string  $slug  The development root identifier.
+     * @param  string  $id  The approved operation UUID.
+     * @param  string  $source  The approved source environment.
+     * @param  string  $destination  The approved destination environment.
+     * @param  bool  $retainFence  Keep a failed native operation reserved for inspection.
+     * @return array<string, mixed> The cancellation and restoration status.
+     */
+    public function cancelEnvironmentSync(string $slug, string $id, string $source, string $destination, bool $retainFence = false): array
+    {
+        $this->validSlug($slug);
+        if (! Str::isUuid($id)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.invalid-sync-operation-identifier'));
+        }
+
+        $data = ['source' => $source, 'destination' => $destination];
+        if ($retainFence) {
+            $capabilities = $this->request('GET', '/v1/worker', timeout: 5)->json();
+            if (! is_array($capabilities) || ($capabilities['service'] ?? null) !== 'aeris-worker'
+                || ($capabilities['api_version'] ?? null) !== '1'
+                || ($capabilities['retained_sync_cancellation_supported'] ?? null) !== true) {
+                throw new RuntimeException(Copy::text('messages.workers.transport.update-the-worker-before-synchronizing-environments'));
+            }
+            $data['retain_fence'] = true;
+        }
+
+        return $this->syncStatus($id, $this->request('POST', '/v1/sites/'.$slug.'/environment-sync/'.$id.'/cancel', $data, 90)->json());
+    }
+
+    /**
+     * Reject success-shaped or mismatched asynchronous operation responses.
+     *
+     * @param  string  $id  The expected operation UUID.
+     * @param  mixed  $result  The decoded response.
+     * @return array<string, mixed> The validated public status.
+     */
+    private function syncStatus(string $id, mixed $result): array
+    {
+        if (! is_array($result) || ($result['operation_id'] ?? null) !== $id
+            || ! in_array($result['state'] ?? null, ['queued', 'running', 'succeeded', 'failed'], true)
+            || ! is_bool($result['ssh_restored'] ?? null) || ! array_key_exists('error', $result)
+            || ($result['error'] !== null && (! is_string($result['error']) || strlen($result['error']) > 4096))
+            || ($result['state'] === 'failed' && blank($result['error']))) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-invalid-sync-operation'));
+        }
+
+        return array_intersect_key($result, array_flip(['operation_id', 'state', 'ssh_restored', 'error']));
+    }
+
+    /**
+     * Reconcile private same-worker sync identities and the theme configuration file.
+     *
+     * @param  string  $slug  The development environment's worker identifier.
+     * @param  array<string, mixed>  $templates  Explicit synchronization policies.
+     * @return array{configured: bool, environments: array<int, string>, pending: array<int, string>} The reconciliation result.
+     */
+    public function configureEnvironments(string $slug, array $templates): array
+    {
+        $this->validSlug($slug);
+        $result = $this->request('PUT', '/v1/sites/'.$slug.'/environment-config', ['sync_templates' => $templates], 150)->json();
+        if (! is_array($result) || ! is_bool($result['configured'] ?? null)
+            || ! is_array($result['environments'] ?? null) || ! array_is_list($result['environments'])
+            || ! is_array($result['pending'] ?? null) || ! array_is_list($result['pending'])
+            || array_filter([...$result['environments'], ...$result['pending']], fn ($name) => ! is_string($name))
+            || (! $result['configured'] && $result['pending'] === [])
+            || array_diff([...$result['environments'], ...$result['pending']], ['development', 'staging', 'production'])) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-invalid-managed-environment'));
+        }
+
+        return $result;
+    }
+
+    /**
+     * Change WordPress URLs with optimistic concurrency and worker-side SQL backup.
+     *
+     * @param  string  $slug  The worker identifier.
+     * @param  string  $expectedUrl  The current reserved URL.
+     * @param  string  $newUrl  The confirmed new HTTPS origin.
+     * @return array<string, mixed> The updated public site metadata.
+     */
+    public function changeAddress(string $slug, string $expectedUrl, string $newUrl): array
+    {
+        $this->validSlug($slug);
+        $result = $this->site($this->request('POST', '/v1/sites/'.$slug.'/address', ['expected_url' => $expectedUrl, 'public_url' => $newUrl], 150)->json());
+        if ($result['slug'] !== $slug || $result['url'] !== $newUrl || $result['status'] !== 'ready') {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-did-not-confirm-the-requested'));
+        }
+
+        return $result;
+    }
+
+    /**
+     * Reject unsafe worker path identifiers before sending new management requests.
+     *
+     * @param  string  $slug  The worker identifier.
+     * @return void
+     */
+    private function validSlug(string $slug): void
+    {
+        if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.invalid-site-identifier'));
+        }
+    }
+
+    /**
+     * Stop only the connector associated with the expected deployment.
+     *
+     * @param  string|null  $tunnelId  The owned tunnel UUID.
+     * @return void
+     */
+    public function stopConnector(?string $tunnelId): void
+    {
+        if ($tunnelId === null) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.resolve-the-tunnel-reservation-before-stopping-its'));
+        }
+
+        $status = $this->request('DELETE', '/v1/cloudflare/connector', ['tunnel_id' => $tunnelId])->json();
+        if (! is_array($status) || ($status['running'] ?? null) !== false || ($status['tunnel_id'] ?? null) !== $tunnelId) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-did-not-confirm-the-expected-managed-connector-has-stopped'));
+        }
+    }
+
+    /**
+     * Forget a disabled connector after its provider tunnel has been removed.
+     *
+     * @param  string  $tunnelId  The deleted owned tunnel UUID.
+     * @return void
+     */
+    public function forgetConnector(string $tunnelId): void
+    {
+        $status = $this->request('POST', '/v1/cloudflare/connector', ['tunnel_id' => $tunnelId])->json();
+        if (! is_array($status) || ($status['running'] ?? null) !== false || ($status['enabled'] ?? null) !== false
+            || isset($status['tunnel_id'])) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-did-not-confirm-removal-of'));
+        }
+    }
+
+    /**
+     * Release a site's port-reuse guard only after managed DNS and ingress removal.
+     *
+     * @param  string  $slug  The immutable worker identifier.
+     * @param  string  $hostname  The exact removed public hostname.
+     * @return void
+     */
+    public function releaseManagedIngress(string $slug, string $hostname): void
+    {
+        if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.invalid-site-identifier'));
+        }
+        $result = $this->request('DELETE', '/v1/sites/'.$slug.'/ingress', ['hostname' => $hostname, 'confirmed_removed' => true])->json();
+        if (! is_array($result) || ($result['status'] ?? null) !== 'released') {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-did-not-confirm-release-of'));
+        }
+    }
+
+    /**
+     * Start or inspect an idempotent worker backup.
+     *
+     * @param  string  $slug  Confirmed worker site identifier.
+     * @param  string  $id  Backup operation UUID.
+     * @param  bool  $start  Whether to submit the operation.
+     * @param  bool  $keepStopped  Keep migration sources paused after their snapshot.
+     * @return array<string, mixed> Validated worker status.
+     */
+    public function backupStatus(string $slug, string $id, bool $start = false, bool $keepStopped = false): array
+    {
+        $this->validateBackupIdentity($slug, $id);
+        $data = $this->request($start ? 'POST' : 'GET', '/v1/sites/'.$slug.'/backups'.($start ? '' : '/'.$id),
+            $start ? ['operation_id' => $id, 'keep_stopped' => $keepStopped] : [], 15)->json();
+
+        return $this->backupResult($slug, $id, $data);
+    }
+
+    /**
+     * Validate one worker backup response against its immutable identity.
+     *
+     * @param  string  $slug  Expected worker site identifier.
+     * @param  string  $id  Expected backup operation UUID.
+     * @param  mixed  $data  Decoded worker response.
+     * @return array<string, mixed> Validated backup operation status.
+     */
+    private function backupResult(string $slug, string $id, mixed $data): array
+    {
+        if (! is_array($data) || ($data['operation_id'] ?? null) !== $id || ($data['site_slug'] ?? null) !== $slug
+            || ! in_array($data['state'] ?? null, ['queued', 'running', 'succeeded', 'failed', 'deleted'], true)
+            || ! is_string($data['phase'] ?? null) || ! is_int($data['size'] ?? null)
+            || $data['size'] < 0 || ! array_key_exists('error', $data)
+            || ($data['error'] !== null && ! is_string($data['error']))
+            || ($data['state'] === 'succeeded' && ($data['size'] < 1 || ! is_string($data['sha256'] ?? null)
+                || ! preg_match('/\A[a-f0-9]{64}\z/', $data['sha256'])))) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-backup-status'));
+        }
+
+        return $data;
+    }
+
+    /**
+     * Upload verified archive bytes to private worker staging.
+     *
+     * @param  string  $id  Restore operation UUID.
+     * @param  resource  $source  Private archive stream.
+     * @param  int  $size  Verified byte count.
+     * @param  string  $sha256  Verified digest.
+     * @param  callable|null  $check  Recheck operation authorization during upload.
+     * @return void
+     */
+    public function uploadRestore(string $id, $source, int $size, string $sha256, ?callable $check = null): void
+    {
+        $this->validateBackupIdentity('restore', $id);
+        if (! is_resource($source) || $size < 1 || ! preg_match('/\A[a-f0-9]{64}\z/', $sha256)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.invalid-restore-archive'));
+        }
+        $options = [
+            'body' => $source, 'headers' => ['Content-Type' => 'application/gzip', 'Content-Length' => (string) $size,
+                'X-Backup-Size' => (string) $size, 'X-Backup-SHA256' => $sha256],
+        ];
+        if ($check !== null) {
+            $options['progress'] = static function () use ($check): void {
+                $check();
+            };
+        }
+        $data = $this->request('PUT', '/v1/restores/'.$id.'/bundle', timeout: 900, requestOptions: $options)->json();
+        if (! is_array($data) || ($data['operation_id'] ?? null) !== $id
+            || ($data['size'] ?? null) !== $size || ($data['sha256'] ?? null) !== $sha256) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-did-not-confirm-the-uploaded'));
+        }
+    }
+
+    /**
+     * Fence a seed upload and observe whether an earlier request is still draining.
+     *
+     * @param  string  $id  Approved seed operation UUID.
+     * @param  int  $size  Approved archive size.
+     * @param  string  $sha256  Approved archive digest.
+     * @return bool Whether a previously started upload is still active.
+     */
+    public function cancelThemeSeedUpload(string $id, int $size, string $sha256): bool
+    {
+        $this->validateBackupIdentity('restore', $id);
+        if ($size < 1 || $size > 10 * 1024 * 1024 * 1024 || ! preg_match('/\A[a-f0-9]{64}\z/', $sha256)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.invalid-restore-archive'));
+        }
+        $data = $this->request('POST', '/v1/restores/'.$id.'/seed-cancel', [
+            'operation_id' => $id, 'size' => $size, 'sha256' => $sha256,
+        ], 45)->json();
+        if (! is_array($data) || ($data['operation_id'] ?? null) !== $id || ! is_bool($data['active'] ?? null)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-invalid-sync-operation'));
+        }
+
+        return $data['active'];
+    }
+
+    /**
+     * Start or poll one idempotent restoration without replaying a completed import.
+     *
+     * @param  string  $slug  Destination worker identity.
+     * @param  string  $id  Restore operation UUID.
+     * @param  int  $size  Verified archive size.
+     * @param  string  $sha256  Verified archive digest.
+     * @param  array<string, mixed>|null  $create  New destination infrastructure, never source credentials.
+     * @param  array{site_slug: string, environment: string}|null  $externalSource  Approved source identity.
+     * @return array<string, mixed> Validated worker progress.
+     */
+    public function restoreStatus(string $slug, string $id, int $size, string $sha256, ?array $create = null, ?array $externalSource = null): array
+    {
+        $this->validateBackupIdentity($slug, $id);
+        $payload = ['operation_id' => $id, 'size' => $size, 'sha256' => $sha256];
+        if ($create !== null) {
+            $payload['create'] = $create;
+        }
+        if ($externalSource !== null) {
+            $payload['external_source'] = $externalSource;
+        }
+        $data = $this->request('POST', '/v1/sites/'.$slug.'/restores', $payload, 15)->json();
+
+        return $this->restoreResult($slug, $id, $data);
+    }
+
+    /**
+     * Inspect an operation without starting or repeating a restore.
+     *
+     * @param  string  $slug  Destination worker identity.
+     * @param  string  $id  Original operation UUID.
+     * @return array<string, mixed>|null Settled or active status, or confirmed absence.
+     */
+    public function inspectRestore(string $slug, string $id): ?array
+    {
+        $this->validateBackupIdentity($slug, $id);
+        try {
+            $data = $this->request('GET', '/v1/sites/'.$slug.'/restores/'.$id, timeout: 15)->json();
+        } catch (RuntimeException $exception) {
+            if ($exception->getCode() !== 404) {
+                throw $exception;
+            }
+
+            return null;
+        }
+
+        return $this->restoreResult($slug, $id, $data);
+    }
+
+    /**
+     * Validate restore progress consistently for mutation and inspection responses.
+     *
+     * @param  string  $slug  Expected destination identity.
+     * @param  string  $id  Expected operation UUID.
+     * @param  mixed  $data  Worker response.
+     * @return array<string, mixed> Validated progress.
+     */
+    private function restoreResult(string $slug, string $id, mixed $data): array
+    {
+        if (! is_array($data) || ($data['operation_id'] ?? null) !== $id || ($data['site_slug'] ?? null) !== $slug
+            || ! in_array($data['state'] ?? null, ['queued', 'running', 'succeeded', 'failed'], true)
+            || ! is_string($data['phase'] ?? null) || ! array_key_exists('error', $data)
+            || ($data['error'] !== null && ! is_string($data['error']))) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-restoration-status'));
+        }
+
+        return $data;
+    }
+
+    /**
+     * Remove only a settled worker-side restore upload.
+     *
+     * @param  string  $id  Restore operation UUID.
+     * @return void
+     */
+    public function deleteRestoreUpload(string $id): void
+    {
+        $this->validateBackupIdentity('restore', $id);
+        $this->request('DELETE', '/v1/restores/'.$id.'/bundle');
+    }
+
+    /**
+     * Reject older destinations before taking safety backups or pausing migration sources.
+     *
+     * @param  bool  $pausedBackups  Require support for migration snapshots that stay paused.
+     * @param  bool  $externalSource  Require explicit external source validation.
+     * @return void
+     */
+    public function checkRecoverySupport(bool $pausedBackups = false, bool $externalSource = false): void
+    {
+        $data = $this->request('GET', '/v1/worker', timeout: 5)->json();
+        if (! is_array($data) || ($data['service'] ?? null) !== 'aeris-worker' || ($data['api_version'] ?? null) !== '1'
+            || ($data[$pausedBackups ? 'backup_keep_stopped_supported' : 'restores_supported'] ?? null) !== true
+            || ($externalSource && ($data['external_restore_supported'] ?? null) !== true)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.update-the-worker-before-restoring-or-moving'));
+        }
+    }
+
+    /**
+     * Stream a completed bundle to a private file without loading it into memory.
+     *
+     * @param  string  $slug  Confirmed worker site identifier.
+     * @param  string  $id  Backup operation UUID.
+     * @param  resource  $destination  Writable private stream.
+     * @return void
+     */
+    public function downloadBackup(string $slug, string $id, $destination, ?callable $check = null): void
+    {
+        $this->validateBackupIdentity($slug, $id);
+        if (! is_resource($destination)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.a-writable-backup-destination-is-required'));
+        }
+        $options = ['sink' => $destination];
+        if ($check !== null) {
+            $options['progress'] = static function () use ($check): void {
+                $check();
+            };
+        }
+        $this->request('GET', '/v1/sites/'.$slug.'/backups/'.$id.'/bundle', timeout: 900, requestOptions: $options);
+    }
+
+    /**
+     * Delete a transferred worker-side temporary backup.
+     *
+     * @param  string  $slug  Confirmed worker site identifier.
+     * @param  string  $id  Backup operation UUID.
+     * @return void
+     */
+    public function deleteWorkerBackup(string $slug, string $id): void
+    {
+        $this->validateBackupIdentity($slug, $id);
+        $this->request('DELETE', '/v1/sites/'.$slug.'/backups/'.$id);
+    }
+
+    /**
+     * Validate worker path components before sending backup requests.
+     *
+     * @param  string  $slug  Worker site identifier.
+     * @param  string  $id  Backup operation UUID.
+     * @return void
+     */
+    private function validateBackupIdentity(string $slug, string $id): void
+    {
+        if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug) || ! Str::isUuid($id) || strtolower($id) !== $id) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.invalid-backup-identity'));
+        }
+    }
+
+    /**
+     * Send an authenticated request to the configured worker.
+     *
+     * @param  array<string, mixed>  $data
+     * @param  string  $method
+     * @param  string  $path
+     * @param  int  $timeout
+     * @param  bool  $allowWordPressUserErrors  Return administrator validation and duplicate-account responses.
+     * @param  array<string, mixed>  $requestOptions  Additional HTTP client options.
+     * @return Response
+     */
+    private function request(string $method, string $path, #[\SensitiveParameter] array $data = [], int $timeout = 10, bool $allowWordPressUserErrors = false, array $requestOptions = []): Response
+    {
+        if ($method !== 'GET' && $this->mutationsPaused()) {
+            throw new RuntimeException(Copy::text('pages.workers.show.identity.paused'));
+        }
+        $url = $this->url;
+        $token = $this->token;
+        if (! self::validUrl($url)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.set-an-https-worker-url-without-credentials'));
+        }
+        if (strlen($token) < 32 || preg_match('/\s/', $token)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.set-the-worker-token-to-at-least'));
+        }
+        $files = null;
+        $started = hrtime(true);
+        $status = null;
+        try {
+            $options = ['verify' => true];
+            if ($this->tlsIdentity !== null) {
+                $files = new WorkerPrivateFiles;
+                foreach (['ca_cert' => 'verify', 'client_cert' => 'cert', 'client_key' => 'ssl_key'] as $setting => $option) {
+                    if (! is_string($this->tlsIdentity[$setting] ?? null) || $this->tlsIdentity[$setting] === '') {
+                        throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-tls-identity-is-incomplete'));
+                    }
+                    $options[$option] = $files->write($setting.'.pem', $this->tlsIdentity[$setting]);
+                }
+            }
+            $request = Http::acceptJson()->withToken($token)->withOptions(array_merge($options, $requestOptions))->timeout($timeout)->withoutRedirecting();
+            if (isset($requestOptions['body'])) {
+                $request->withBody($requestOptions['body'], 'application/gzip');
+            }
+            $response = match ($method) {
+                'GET' => $request->get(rtrim($url, '/').$path),
+                'POST' => $request->post(rtrim($url, '/').$path, $data),
+                'PUT' => $request->put(rtrim($url, '/').$path, $data),
+                'DELETE' => $request->delete(rtrim($url, '/').$path, $data),
+                default => throw new RuntimeException(Copy::text('messages.workers.transport.unsupported-worker-request-method')),
+            };
+            $status = $response->status();
+        } catch (ConnectionException) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.could-not-connect-to-the-worker-or'));
+        } finally {
+            $files?->clean();
+            try {
+                OperationTelemetry::rpc($method, $path, $this->connectionId, $status, (int) ((hrtime(true) - $started) / 1_000_000));
+            } catch (\Throwable) {
+                error_log('Aeris worker telemetry could not be recorded.');
+            }
+        }
+        if (! $response->successful()) {
+            if ($method === 'POST' && $path === '/v1/worker/updates'
+                && in_array($response->status(), [400, 401, 403, 404, 409, 422, 429], true)
+                && ! in_array($response->json('state'), ['accepted', 'running', 'succeeded'], true)) {
+                throw new WorkerUpdateRejected('Worker rejected this update request (HTTP '.$response->status().'). Refresh status and check the version, permissions and worker prerequisites before retrying.');
+            }
+            if ($response->status() === 409) {
+                if ($response->json('error') === 'insufficient_resources'
+                    && (($method === 'POST' && preg_match('#\A/v1/sites/[a-z0-9][a-z0-9_-]{0,40}/start\z#', $path))
+                        || ($method === 'PUT' && preg_match('#\A/v1/sites/[a-z0-9][a-z0-9_-]{0,40}/resources\z#', $path)))) {
+                    throw new WorkerCapacityRejected(Copy::text('forms.sites.resource-plan.resize-capacity'));
+                }
+                if ($allowWordPressUserErrors && $response->json('error') === 'wordpress_user_exists') {
+                    return $response;
+                }
+                throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-cannot-perform-this-operation-because'));
+            }
+            if ($response->status() === 400) {
+                if ($allowWordPressUserErrors) {
+                    return $response;
+                }
+                throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-rejected-the-site-details'));
+            }
+            if ($response->status() === 404) {
+                throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-could-not-find-this-site'), 404);
+            }
+            if ($response->serverError()) {
+                throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-operation-failed-inspect-the-worker'));
+            }
+            throw new RuntimeException(Copy::text('messages.workers.transport.worker-authentication-failed-or-the-worker-returned'));
+        }
+
+        return $response;
+    }
+
+    /**
+     * Validate the public site representation returned by a worker.
+     *
+     * @param  mixed  $value
+     * @return array{slug: string, title: string, port: int, url: string, status: string, error: ?string}
+     */
+    private function site(mixed $value): array
+    {
+        if (! is_array($value) ||
+            ! is_string($value['slug'] ?? null) || ! preg_match('/^[a-z0-9][a-z0-9_-]{0,40}$/D', $value['slug']) ||
+            ! is_string($value['title'] ?? null) || ! is_int($value['port'] ?? null) ||
+            $value['port'] < 1024 || $value['port'] > 65535 ||
+            ! SiteUrl::valid($value['url'] ?? null, $value['port']) ||
+            ! in_array($value['status'] ?? null, ['provisioning', 'operating', 'ready', 'failed', 'stopped', 'removed', 'purging', 'purge_failed'], true) ||
+            (isset($value['error']) && ! is_string($value['error']))) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-site-data'));
+        }
+        foreach (['theme_slug', 'source_site_slug'] as $field) {
+            if (array_key_exists($field, $value) && (! is_string($value[$field]) || ! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $value[$field]))) {
+                throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-environment-identity'));
+            }
+        }
+        if (array_key_exists('environment', $value) && ! in_array($value['environment'], ['development', 'staging', 'production'], true)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-invalid-environment-name'));
+        }
+        if (array_key_exists('resources', $value) && ! ResourceAllocations::valid($value['resources'], $value['environment'] ?? 'development')) {
+            throw new RuntimeException('The worker returned invalid resource limits.');
+        }
+        if (array_key_exists('resource_plan', $value) && ! ResourcePlans::valid($value['resource_plan'])) {
+            throw new RuntimeException('The worker returned an invalid complete site reservation.');
+        }
+        if (array_key_exists('reserve_all_environments', $value) && ! is_bool($value['reserve_all_environments'])) {
+            throw new RuntimeException('The worker returned an invalid reservation policy.');
+        }
+        if (array_key_exists('reserved_resources', $value)) {
+            if (! is_array($value['reserved_resources'])) {
+                throw new RuntimeException('The worker returned an invalid environment reservation.');
+            }
+            foreach (['cpu_millis', 'memory_mb', 'disk_mb'] as $unit) {
+                if (! is_int($value['reserved_resources'][$unit] ?? null) || $value['reserved_resources'][$unit] < 0) {
+                    throw new RuntimeException('The worker returned an invalid environment reservation.');
+                }
+            }
+        }
+        if (array_key_exists('uptime', $value)) {
+            $value['uptime'] = $this->uptime($value['uptime']);
+        }
+
+        return [
+            'slug' => $value['slug'],
+            'title' => $value['title'],
+            'port' => $value['port'],
+            'url' => $value['url'],
+            'status' => $value['status'],
+            'error' => $value['error'] ?? null,
+        ] + array_intersect_key($value, array_flip(['theme_slug', 'source_site_slug', 'environment', 'resources', 'resource_plan',
+            'reserve_all_environments', 'reserved_resources', 'uptime']));
+    }
+}

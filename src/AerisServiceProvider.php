@@ -1,0 +1,219 @@
+<?php
+
+namespace MM\Aeris;
+
+use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests;
+use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Contracts\Http\Kernel;
+use Illuminate\Foundation\Configuration\Exceptions;
+use Illuminate\Foundation\Exceptions\Handler;
+use Illuminate\Queue\Events\JobExceptionOccurred;
+use Illuminate\Queue\Events\JobProcessed;
+use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Queue\Events\Looping;
+use Illuminate\Queue\Events\WorkerStopping;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Blade;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\View;
+use Illuminate\Support\ServiceProvider;
+use Livewire\Livewire;
+use MM\Aeris\Alerts\Services\AlertEvents;
+use MM\Aeris\Api\Middleware\AuthenticatePortalApi;
+use MM\Aeris\Auth\OperatorSessionGuard;
+use MM\Aeris\Organizations\Livewire\OrganizationManager;
+use MM\Aeris\Organizations\Models\Organization;
+use MM\Aeris\Portal\Middleware\PortalAccess;
+use MM\Aeris\Portal\Middleware\TrustPortalProxies;
+use MM\Aeris\Portal\Services\MailLog;
+use MM\Aeris\Portal\Services\OperationTelemetry;
+use MM\Aeris\Portal\Services\PortalLogRetention;
+use MM\Aeris\Portal\Services\QueueWorkerHealth;
+use MM\Aeris\Providers\AppServiceProvider;
+use MM\Aeris\Sites\Jobs\RotateSiteSshKey;
+use MM\Aeris\Sites\Livewire\CreateLocalSiteForm;
+use MM\Aeris\Sites\Livewire\LocalSiteRecord;
+use MM\Aeris\Sites\Livewire\SiteList;
+use MM\Aeris\Sites\Models\SiteSshCredential;
+use MM\Aeris\Support\Models;
+use MM\Aeris\Users\Models\User;
+use RuntimeException;
+
+class AerisServiceProvider extends ServiceProvider
+{
+    /**
+     * Copy config files keyed by the group they populate under aeris-copy.
+     *
+     * @var array<string, string>
+     */
+    public const COPY_FILES = [
+        'pages' => 'aeris-page-copy',
+        'guides' => 'aeris-guides-copy',
+        'forms' => 'aeris-forms-copy',
+        'messages' => 'aeris-messages-copy',
+    ];
+
+    /**
+     * Merge each application copy file over the package defaults into the aeris-copy config.
+     *
+     * @return void
+     */
+    protected function mergeCopyConfig(): void
+    {
+        if ($this->app->configurationIsCached()) {
+            return;
+        }
+        $copy = [];
+        foreach (self::COPY_FILES as $group => $file) {
+            $overrides = config($file, []);
+            if (! is_array($overrides)) {
+                throw new \InvalidArgumentException('Aeris copy configuration must be a hierarchical array: '.$file);
+            }
+            $copy[$group] = array_replace_recursive(require __DIR__.'/../config/'.$file.'.php', $overrides);
+        }
+        config(['aeris-copy' => $copy]);
+    }
+
+    /**
+     * Register package defaults without replacing the application's other configuration.
+     *
+     * @return void
+     */
+    public function register(): void
+    {
+        if (is_array(config('logging.channels')) && config('logging.channels.aeris-operations') === null) {
+            config(['logging.channels.aeris-operations' => [
+                'driver' => 'daily', 'path' => storage_path('logs/aeris-operations.log'), 'days' => 30, 'level' => 'info',
+            ]]);
+        }
+        if (is_array(config('logging.channels')) && config('logging.channels.aeris-mail') === null) {
+            config(['logging.channels.aeris-mail' => [
+                'driver' => 'daily', 'path' => storage_path('logs/aeris-mail.log'), 'days' => 30, 'level' => 'info', 'permission' => 0640,
+            ]]);
+        }
+        PortalLogRetention::configureChannels();
+        $this->mergeConfigFrom(__DIR__.'/../config/aeris.php', 'aeris');
+        $this->mergeConfigFrom(__DIR__.'/../config/fortify.php', 'fortify');
+        $this->mergeConfigFrom(__DIR__.'/../config/services.php', 'services');
+        $this->mergeCopyConfig();
+        config(['fortify' => array_replace(config('fortify', []), require __DIR__.'/../config/fortify.php')]);
+        $this->app->register(AppServiceProvider::class);
+        $this->app->singleton(TrustPortalProxies::class);
+        $this->app->resolving(ExceptionHandler::class, function ($handler): void {
+            if ($handler instanceof Handler) {
+                (new Exceptions($handler))->dontFlash(['token', 'write_token', 'private_key', 'connector_token', 'r2_access_key_id', 'r2_secret_access_key']);
+            }
+        });
+    }
+
+    /**
+     * Boot package migrations, namespaced views, guarded routes and console integration.
+     *
+     * @return void
+     */
+    public function boot(): void
+    {
+        OperationTelemetry::observe();
+        AlertEvents::observe();
+        MailLog::observe();
+        $this->app->singleton(QueueWorkerHealth::class);
+        Event::listen(Looping::class, fn (Looping $event) => app(QueueWorkerHealth::class)->looping($event));
+        Event::listen(JobProcessing::class, fn (JobProcessing $event) => app(QueueWorkerHealth::class)->processing($event->connectionName, $event->job));
+        Event::listen(JobProcessed::class, fn (JobProcessed $event) => app(QueueWorkerHealth::class)->finished($event->connectionName, $event->job));
+        Event::listen(JobExceptionOccurred::class, fn (JobExceptionOccurred $event) => app(QueueWorkerHealth::class)->finished($event->connectionName, $event->job));
+        Event::listen(WorkerStopping::class, fn () => app(QueueWorkerHealth::class)->stopped());
+        $kernel = $this->app->make(Kernel::class);
+        $kernel->addToMiddlewarePriorityBefore(AuthenticatesRequests::class, TrustPortalProxies::class);
+        $kernel->addToMiddlewarePriorityBefore(AuthenticatesRequests::class, PortalAccess::class);
+
+        foreach ([
+            User::class => Models::user(),
+            Organization::class => Models::organization(),
+        ] as $base => $configured) {
+            if ($base !== $configured) {
+                $this->app->bind($base, $configured);
+            }
+        }
+        Auth::extend('aeris-operator-session', function ($app, $name, $config) {
+            $guard = new OperatorSessionGuard(
+                $name,
+                Auth::createUserProvider($config['provider'] ?? null),
+                $app['session.store'],
+                rehashOnLogin: $app['config']->get('hashing.rehash_on_login', true),
+                timeboxDuration: $app['config']->get('auth.timebox_duration', 200000),
+                hashKey: $app['config']->get('app.key'),
+            );
+            $guard->setCookieJar($app['cookie']);
+            $guard->setDispatcher($app['events']);
+            $guard->setRequest($app->refresh('request', $guard, 'setRequest'));
+            if (isset($config['remember'])) {
+                $guard->setRememberDuration($config['remember']);
+            }
+
+            return $guard;
+        });
+        config([
+            'auth.guards.web' => ['driver' => 'aeris-operator-session', 'provider' => 'users'],
+            'auth.providers.users' => ['driver' => 'eloquent', 'model' => Models::user()],
+        ]);
+        $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+        $this->loadViewsFrom(__DIR__.'/../resources/views', 'aeris');
+        View::composer(['aeris::layouts.app', 'aeris::layouts.auth'], function (\Illuminate\View\View $view): void {
+            $hashes = [];
+            foreach (['js/aeris.js', 'css/aeris.css'] as $asset) {
+                $path = __DIR__.'/../public/'.$asset;
+                $hash = is_file($path) && is_readable($path) ? hash_file('sha256', $path) : false;
+                if ($hash === false) {
+                    throw new RuntimeException('The Aeris frontend assets are missing or unreadable ('.$asset.'). Run npm run build in aeris-foundations and publish the Aeris assets before serving the portal.');
+                }
+                $hashes[] = $hash;
+            }
+            $view->with('aerisAssetsVersion', hash('sha256', implode('', $hashes)));
+        });
+        Blade::anonymousComponentPath(__DIR__.'/../resources/views/components', 'aeris');
+        Blade::directive('copy', fn (string $expression): string => '<?php echo e(\\MM\\Aeris\\Support\\Copy::text('.$expression.')); ?>');
+        if (! $this->app->routesAreCached()) {
+            Route::middleware(['web', TrustPortalProxies::class])->group(__DIR__.'/../routes/web.php');
+            Route::middleware([TrustPortalProxies::class, 'throttle:120,1', AuthenticatePortalApi::class, PortalAccess::class])
+                ->group(__DIR__.'/../routes/api.php');
+        }
+        foreach ([
+            'site-list' => SiteList::class,
+            'local-site-record' => LocalSiteRecord::class,
+            'create-local-site-form' => CreateLocalSiteForm::class,
+            'organization-manager' => OrganizationManager::class,
+        ] as $name => $component) {
+            Livewire::component($name, $component);
+        }
+        $this->publishes([__DIR__.'/../config/aeris.php' => config_path('aeris.php')], 'aeris-config');
+        foreach (self::COPY_FILES as $file) {
+            $this->publishes([__DIR__.'/../config/'.$file.'.php' => config_path($file.'.php')], ['aeris-config', 'aeris-copy', $file]);
+        }
+        $this->publishes([__DIR__.'/../resources/views' => resource_path('views/vendor/aeris')], 'aeris-views');
+        $this->publishes([__DIR__.'/../public' => public_path('vendor/aeris')], 'aeris-assets');
+        if ($this->app->runningInConsole()) {
+            require __DIR__.'/../routes/console.php';
+        }
+        $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
+            $schedule->command('aeris:workers-monitor')->everyMinute()->withoutOverlapping(1);
+            $schedule->command('aeris:environments-monitor')->everyMinute()->withoutOverlapping(1);
+            $schedule->command('aeris:webhooks-dispatch')->everyMinute()->withoutOverlapping(1);
+            $schedule->command('aeris:alerts-dispatch')->everyMinute()->withoutOverlapping(1);
+            $schedule->command('aeris:backups-schedule')->everyMinute()->withoutOverlapping(20);
+            $schedule->command('aeris:backups-retain')->hourly()->withoutOverlapping(20);
+            $schedule->command('aeris:sync-backup-cleanup')->everyFiveMinutes()->withoutOverlapping(20);
+            $schedule->command('aeris:logs-prune')->daily()->withoutOverlapping(30);
+            $schedule->command('aeris:worker-bundles-clean')->everyMinute()->withoutOverlapping();
+            $schedule->call(function (): void {
+                SiteSshCredential::where(fn ($query) => $query->where('state', 'pending')->orWhereNotNull('error')->orWhere('rotate_after', '<=', now()))
+                    ->chunkById(100, function ($credentials): void {
+                        foreach ($credentials as $credential) {
+                            RotateSiteSshKey::dispatch($credential->site_environment_id);
+                        }
+                    });
+            })->name('rotate-site-ssh-keys')->hourly()->withoutOverlapping();
+        });
+    }
+}

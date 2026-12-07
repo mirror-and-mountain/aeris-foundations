@@ -1,0 +1,17 @@
+/* Loading indicators. */
+
+@layer components {
+    .spinner::before {
+        content: '';
+        @apply mr-1.5 inline-block size-[0.8em] animate-spin-fast rounded-full border-2 border-current border-r-transparent align-[-0.1em];
+    }
+
+    .progress-track {
+        @apply mt-3 h-1 overflow-hidden rounded-full bg-line;
+    }
+
+    .progress-track::after {
+        content: '';
+        @apply block h-full w-[35%] animate-progress bg-primary;
+    }
+}

@@ -1,0 +1,308 @@
+# Aeris Foundations
+
+The reusable Laravel portal package, `MM\Aeris`, requires PHP 8.3+ and Laravel 13.
+Use the [Aeris starter](https://github.com/mirror-and-mountain/aeris) for a
+ready application.
+
+## Documentation
+
+See [Aeris documentation](https://github.com/mirror-and-mountain/aeris-docs),
+[package setup](https://github.com/mirror-and-mountain/aeris-docs/blob/main/portal/package-setup.md),
+[portal workflows](https://github.com/mirror-and-mountain/aeris-docs/blob/main/portal/workflows.md),
+and the [portal API](https://github.com/mirror-and-mountain/aeris-docs/blob/main/api/portal.md). The prospective repository
+`https://github.com/mirror-and-mountain/aeris-docs` is not yet published.
+
+## Portal customisation
+
+The portal has automatic, light and dark themes, a sticky header and responsive
+sidebar. Branding settings still provide the portal name, uploaded logo and
+favicon.
+
+- **Styles:** [resources/css/README.md](resources/css/README.md) maps buttons,
+  cards, fields, tables and other components to their Tailwind stylesheets.
+  `resources/css/app.css` imports the theme, layout, component and page layers.
+  Set `AERIS_STYLESHEET` in a host to use its own complete stylesheet.
+- **Frontend:** `resources/js/app.js` imports feature modules and builds to
+  `public/js/aeris.js`; CSS builds to `public/css/aeris.css`.
+- **Copy:** `config/aeris-page-copy.php`, `aeris-guides-copy.php`,
+  `aeris-forms-copy.php` and `aeris-messages-copy.php` merge into the existing
+  `aeris-copy.*` runtime keys. Publish all four with `--tag=aeris-copy`, or use
+  the corresponding per-file tag. Host files can contain only changed keys.
+- **Views:** shared shells and components live in `resources/views/layouts/`
+  and `components/`; feature pages, environments, Meros UI and Cloudflare UI
+  have their own directories. Publish overrides with `--tag=aeris-views`.
+- **PHP:** `src/` is domain-first (`Portal`, `Users`, `Organizations`, `Sites`,
+  `Alerts`, `Backups`, `Workers`, `Api`, `Applications/Meros`, `Integrations/Cloudflare`),
+  with controllers, models, services and jobs inside each domain.
+
+See [portal structure and customisation](https://github.com/mirror-and-mountain/aeris-docs/blob/main/development/portal-customization.md)
+and [interface copy](https://github.com/mirror-and-mountain/aeris-docs/blob/main/development/interface-copy.md)
+for examples and migration notes. Existing development hosts must update old
+namespace/view overrides and drain queues before deploying the namespace move.
+Restart long-lived consumers, rebuild caches and republish assets afterward.
+The structure supports future extension; provisioning still targets Meros/WordPress.
+
+## Email alerts and mail log
+
+Apply the package migrations before deploying the new code, then restart
+long-lived queue consumers. Email subscriptions and environment monitoring are
+**off by default**.
+
+- Users choose their own emails on **Account security**. Super administrators
+  can also manage the card on a user's edit page.
+- Each organisation has an **Email alerts** tab for the current user's
+  organisation-specific selections. These combine with account-wide selections;
+  overlapping selections produce one message. Clear an event in both places
+  to opt out completely.
+- Super administrators can subscribe to new accounts and explicit account
+  password changes. Environment events cover creation/deletion, start, stop,
+  provisioning, clone, sync, backup and restore success or failure, and
+  down/recovery. Start/stop alerts describe requested operations, not ordinary
+  status polling; an unconfirmed worker outcome is an attention/failure alert.
+- Delivery rechecks the recipient address, current subscription and current
+  access. Organisation managers receive only their assigned organisations'
+  events. View-only accounts can subscribe without gaining management rights.
+
+Alerts use the host's normal Laravel mail configuration. `MAIL_MAILER=log`
+is suitable for local testing; configure a sending transport for real email.
+All Laravel-sent portal emails, including Cloudflare alerts, use the current
+portal name from branding settings as their From display name. Their configured
+sender addresses and mail drivers are unchanged.
+The scheduler runs `php artisan aeris:alerts-dispatch` every minute. A durable
+database or Redis queue consumer must be running; `retry_after` must exceed
+the alert job's 60-second timeout. Keep the environment-monitoring queue
+consumer running too.
+
+`AERIS_ALERT_QUEUE_CONNECTION` defaults to `QUEUE_CONNECTION` (or `database`);
+`AERIS_ALERT_QUEUE` defaults to that connection's queue. For a separate queue,
+set `AERIS_ALERT_QUEUE=alerts` and run, for example:
+
+```sh
+php artisan queue:work database --queue=alerts --timeout=60 --tries=1
+```
+
+The transactional outbox retries failed transport attempts with backoff, up to
+eight attempts. The normal scheduler recovers abandoned queue leases. A mailer
+can accept a message immediately before a process crashes, so a recovery retry
+can occasionally duplicate it; SMTP delivery is not exactly-once.
+
+**Logs > Mail** is a password-confirmed, super-administrator audit of message
+times, subjects and To/Cc/Bcc recipients, including messages sent outside the alert
+system. It works with log-only and sending transports. Alert records also show
+queued, failed and cancelled attempts. **Processed by mailer** means transport
+acceptance, not inbox delivery. Subjects are searchable; older entries without a
+recorded subject show a dash. The dedicated `aeris-mail` daily channel contains
+no bodies or shared logging context and uses the portal's log-retention setting.
+Laravel's separate log mail transport still writes the complete email
+to its configured normal log channel.
+
+### Cloudflare alert email
+
+The Cloudflare integration can optionally send **alert emails only** through
+Cloudflare Email Sending. Enable it and provide a From address on the integration
+page. Aeris checks the connected token using Cloudflare SMTP authentication
+without sending a test email; it requires **Email Sending: Edit**. Onboard the
+sender's domain in Cloudflare Email Sending for the selected account first.
+Authentication does not verify domain ownership or recipient eligibility, and
+Cloudflare's plan limits apply. Other Laravel emails continue to use the
+application's configured mail driver. Delivery failures remain in the alert
+outbox for retry; no fallback to another driver occurs while Cloudflare is enabled.
+
+## Environment down detection
+
+Enable **Down detection** on an individual environment, then opt into down and
+recovery emails on the account or organisation. A compatible worker advertises
+`uptime_supported`; older workers must be updated before monitoring can be
+applied. The portal reconciles the preference at its next scheduled environment
+status check. `AERIS_WORKER_STATUS_ENABLED` must remain enabled.
+
+REST clients with `sites:write` can opt in during provisioning by including
+`"uptime_enabled": true` in `POST /api/v1/sites` (local or organisation sites),
+`POST /api/v1/sites/{site}/environments`, or
+`POST /api/v1/sites/{site}/environment-seeds` (remote environment preparation).
+Omitting this optional boolean leaves monitoring disabled on the new environment.
+The preference is retained while provisioning and reconciled once worker ownership
+is confirmed; it does not mean the worker is already monitoring.
+
+For an existing environment, use
+`PUT /api/v1/sites/{site}/environments/{environment}/uptime` with
+`{"enabled": true}` or `{"enabled": false}`. Enabling an unconfirmed environment
+or one with a pending worker action/deletion returns `409`. Repeating an unchanged
+preference preserves its revision. Organisation tokens can update only their own
+sites. Environment resources expose `uptime_enabled`, `uptime_state` and
+`uptime_error`, without internal monitoring tokens or transition history.
+Older workers report monitoring unavailable during reconciliation; email
+subscriptions remain a separate opt-in.
+
+The worker checks its local application at one-minute intervals with a
+five-second probe deadline. Three consecutive unsuccessful checks produce one
+down event; the next successful check produces a recovery. A healthy initial
+baseline does not send recovery mail. HTTP 2xx/3xx responses count as responding;
+redirects are not followed. Planned worker operations and intentional stops
+pause checks. Unexpected application/container failure is still monitored.
+
+This is **worker-local application monitoring**, not a public DNS, Cloudflare
+or external network check. An unreachable worker or a stale observation is
+shown as unknown rather than being presented as a confirmed application outage.
+There is no down email solely because the worker or portal is unreachable.
+The worker retains its last 100 transitions across restarts so outages and
+recoveries between portal polls can still be collected. Expired history is
+reported explicitly. Worker moves restart the portal's history cursor for the
+new placement, and disabling monitoring cancels pending availability emails.
+Allow for worker checks, portal polling and queue processing when testing alerts.
+
+## Worker size inspection API
+
+With `workers:read`, `GET /api/v1/workers/{id}/sizes?environment=production`
+returns the worker's exact advertised sizes and an `available` capacity verdict
+for each. Optionally add `disk_mb` (0 means no quota) and `site_id`; the latter
+requires `sites:read` and accounts for that site's existing funded slot on its
+current worker. The response includes `worker_assigned` for organization sites
+and `placement_supported` for fresh environment creation. Compatible workers also report
+`capacity.environments_registered`, counting all their environment records,
+including stopped and failed ones. Older workers omit this count. Availability is a point-in-time preview, not a
+reservation; admission is checked again when provisioning.
+
+Portal-wide credentials can inspect any registered worker and, with
+`organizations:write`, assign it using
+`POST /api/v1/organizations/{id}/workers` and `worker_connection_id`.
+Organization credentials can inspect only assigned workers and cannot assign
+workers. Assigning a worker does not itself move any environments.
+
+Operators can set an environment count ceiling on the worker page or with a
+portal-wide `workers:write` token using
+`PUT /api/v1/workers/{id}/environment-limit` and `{"limit": 10}`.
+Send `{"limit": null}` to remove it. The worker persists and enforces the limit
+atomically for new environments, including direct requests and restore-created
+environments. Stopped and failed records count; lowering the limit does not remove
+existing environments. CPU, memory and disk admission remain independent.
+Refresh the worker connection after updates, and refresh after an uncertain
+request outcome before retrying.
+
+To provision, send the selected size's `resources` as
+`resource_<service>_cpu_millis` and `resource_<service>_memory_mb`, plus
+`resource_disk_mb`, to the site or environment creation endpoint. The worker
+must still advertise that exact CPU/memory size when the request is admitted.
+Existing guaranteed site reservations remain in force; new sites cannot reserve
+future environments.
+
+On the worker bundle form, optionally enter the container host's CPU cores and
+RAM to review estimated environment capacity. The bundle includes initial
+resource defaults, opts into recommended sizes, and includes customization
+instructions. The installer checks the actual host and lets the installer
+override those defaults. These estimates do not reserve capacity or include
+disk quotas; additional headroom is needed when the host is shared. Resource
+defaults require a worker release that supports bundle resource sizing.
+
+Selective synchronization can be requested with
+`POST /api/v1/sites/{site}/synchronizations` using `source`, `destination`,
+`overwrite_confirmation: true` and a `selection` containing `theme`, `plugins`,
+`uploads`, `database` and `tables`. A production destination also requires
+`production_confirmation: "production"`. Source table names can be read from
+`GET /api/v1/sites/{site}/environments/{environment}/sync-tables`.
+Clone with `POST /api/v1/sites/{site}/clone`, `source`, `destination` and
+`confirmation: "overwrite"`. For a new destination, optionally specify an
+organization-assigned `worker_connection_id`; it must have environment capacity
+and, unless joining a verified existing worker-local group, a site slot. The clone
+inherits its source's common resource limits. The full database and administrator
+accounts are copied. Existing destinations remain on their current worker, and whole-site
+resource guarantees cannot be split. Both requests return an operation ID; inspect it
+at `GET /api/v1/sites/{site}/synchronizations/{id}` or
+`GET /api/v1/sites/{site}/recoveries/{id}`, respectively. These operations
+retain their normal backup and safety checks. Inspect an uncertain sync without
+repeating it using `POST /api/v1/sites/{site}/synchronizations/{id}/reconcile`;
+`resume_monitoring: true` resumes monitoring of the original operation.
+For a fresh environment on a different worker, first inspect
+`GET /api/v1/sites/{site}/environments/capacity?name=staging&worker_connection_id={id}`,
+then submit the advertised resource allocation, `name`, and an assigned
+`worker_connection_id` to `POST /api/v1/sites/{site}/environment-seeds`.
+Do not include administrator credentials in this request. The operation ID is
+returned for inspection at `GET /api/v1/sites/{site}/recoveries/{id}`. Once its
+phase is `awaiting_credentials`, submit `admin_user`, `admin_email`, `password`
+and `password_confirmation` to
+`POST /api/v1/sites/{site}/environment-seeds/{id}/create`. The original theme
+is transferred; WordPress and its administrator are installed fresh, without
+copying the source database. The browser uses the same two-step workflow.
+Both workers must support theme seeds and distributed synchronization. A new
+worker-local group requires a site slot; an additional environment in a verified
+existing group does not. Grouped fresh provisioning also requires the destination
+worker to advertise `theme_seed_group_supported`. Environment and resource
+capacity are checked again at admission.
+
+To pause preparation, POST to `environment-seeds/{id}/pause`; after inspecting
+the operation, POST `{"confirmation":"inspect"}` to its `resume` endpoint.
+Creation is never replayed after an uncertain outcome. Inspect the worker and
+any managed route, then use `environment-seeds/{id}/release` with
+`{"confirmation":"release","inspected":true}` only after resolving any
+inconsistent state. Unconfirmed source exports, uploads or routing retain their
+reservations. These paths are relative to `/api/v1/sites/{site}/`; mutating them
+requires `sites:write`. Apply migration 031000 before enabling this workflow.
+
+Environments on different workers can synchronize when every worker is
+assigned to the organization, the site has no whole-site guarantee, and both
+workers advertise distributed synchronization support. A pair on the same
+worker uses that worker's verified local group root, even when other
+environments are remote.
+Distributed synchronization uses Aeris's native worker protocol and the
+selection submitted for each operation; it does not apply the legacy
+worker-local synchronization policy or require cross-worker SSH. Meros's
+standalone synchronization remains separate.
+After a completed sync, retained worker-side safety backups are retried by the
+scheduled `aeris:sync-backup-cleanup` command; the portal backup is preserved.
+When SSH revocation interrupts a distributed sync, the cancellation request is
+recorded before waiting for the coordinator. SSH is not disabled until both
+worker fences and the safety backup have settled; an uncertain result remains
+reserved for inspection.
+For native selective sync, SSH revocation requests cancellation while retaining
+the worker fence and waits for the reserved destination safety backup to
+settle; the snapshot may still need to be started or completed. An operator
+must inspect and release the sync before retrying SSH revocation. A worker
+without retained cancellation support cannot perform this cancellation.
+SSH revocation is currently a service-level operation, not a portal UI or REST
+endpoint.
+Cross-worker recovery requires its originally approved organization and
+placements to remain unchanged and assigned. If those checks fail, or an older
+recovery lacks its placement snapshot, the recovery remains fenced for
+inspection rather than continuing automatically.
+
+## Interrupted backup transfers
+
+The site record shows active and uncertain operations. A super administrator can
+request cancellation of a backup transfer by confirming the site slug. This
+pauses related retries and asks current portal transfer code to stop; it does
+not stop worker backups or containers. Existing processes running older code or
+blocked storage drivers may continue. Inspect the worker and queue process
+before resuming or releasing reservations; cancellation remains unconfirmed
+until that inspection. No site data or volumes are deleted by the request.
+
+The site record also offers a super-administrator emergency stop. It first
+records a site inspection block, pauses tracked transfers and advances recovery
+and sync generations, then requests worker stops for the current environments
+and any affected migration placements. Results are recorded per placement;
+unsupported, unreachable or timed-out workers are unconfirmed. Already-running
+portal requests and daemon-side work may continue, particularly on older
+versions. Inspect processes, worker state and data; manual cleanup may be
+required. The site record can check worker observations and retry unconfirmed
+placements after an unsupported worker is updated and restarted. These checks
+do not prove portal requests or daemon-side work have stopped. The site remains
+blocked until manual cleanup is acknowledged and all recorded worker placements
+pass generation-bound inspection and release. An unconfirmed portal transfer,
+move, restore or sync remains blocked: this version cannot prove that its
+original queue process exited. A worker that did not support the original
+stop also remains unconfirmed after an upgrade. Apply migrations
+023000, 024000 and 025000 before deploying these controls or their associated
+job changes.
+
+## Development and testing
+
+```sh
+composer install
+npm ci
+npm run build
+npm run test:js
+vendor/bin/phpunit
+vendor/bin/pint --test
+```
+
+See [testing](https://github.com/mirror-and-mountain/aeris-docs/blob/main/development/foundations-testing.md) and
+[extension guides](https://github.com/mirror-and-mountain/aeris-docs/blob/main/development/README.md) for details.

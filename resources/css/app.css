@@ -1,0 +1,52 @@
+/*
+|--------------------------------------------------------------------------
+| Aeris portal stylesheet
+|--------------------------------------------------------------------------
+|
+| Every portal style lives in this tree and is compiled by Tailwind CSS:
+|
+|   theme/        design tokens (colours, radii, shadows), light and dark
+|                 palettes, and element-level base styles
+|   layout/       the application shell: header, sidebar, page frame
+|   components/   one file per reusable component (buttons, cards, tables...)
+|   pages/        styles that belong to a single portal page or workflow
+|
+| See resources/css/README.md for a component-to-file map and customisation
+| guide. Build with `npm run build:css`.
+|
+*/
+
+@import 'tailwindcss' source(none);
+
+@source '../views';
+@source '../js';
+
+@import './theme/tokens.css';
+@import './theme/light.css';
+@import './theme/dark.css';
+@import './theme/base.css';
+
+@import './layout/shell.css';
+@import './layout/header.css';
+@import './layout/sidebar.css';
+
+@import './components/button.css';
+@import './components/card.css';
+@import './components/form.css';
+@import './components/table.css';
+@import './components/badge.css';
+@import './components/notice.css';
+@import './components/dialog.css';
+@import './components/drawer.css';
+@import './components/menu.css';
+@import './components/tabs.css';
+@import './components/loader.css';
+@import './components/details.css';
+
+@import './pages/auth.css';
+@import './pages/sites.css';
+@import './pages/environments.css';
+@import './pages/resources.css';
+@import './pages/sync.css';
+@import './pages/organizations.css';
+@import './pages/integrations.css';

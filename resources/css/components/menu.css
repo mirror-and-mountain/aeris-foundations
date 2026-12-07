@@ -1,0 +1,76 @@
+/*
+| Action bars and dropdown menus (row and card actions).
+|
+|   .action-bar      horizontal group of .icon-action buttons
+|   .icon-action     square icon button (add .danger for destructive actions)
+|   .action-icon     the svg inside an icon action
+|   .action-spinner  busy indicator that replaces the icon
+|   .action-menu     the menu panel
+*/
+
+@layer components {
+    .action-bar {
+        @apply flex items-start gap-0.5;
+    }
+
+    .action-bar form {
+        @apply m-0;
+    }
+
+    .card > .action-bar {
+        @apply flex-wrap gap-2;
+    }
+
+    .icon-action {
+        @apply m-0 inline-flex size-10 cursor-pointer list-none items-center justify-center rounded-control border-0 bg-transparent p-0 text-fg-muted no-underline shadow-none transition-colors hover:bg-surface-hover hover:text-primary-text hover:no-underline disabled:cursor-not-allowed disabled:opacity-50;
+    }
+
+    .icon-action::-webkit-details-marker {
+        display: none;
+    }
+
+    .icon-action.danger {
+        @apply text-danger hover:bg-danger-soft hover:text-danger;
+    }
+
+    .action-icon {
+        @apply size-5 fill-none stroke-current stroke-[1.8] [stroke-linecap:round] [stroke-linejoin:round];
+    }
+
+    .action-spinner {
+        @apply size-[1.1rem] animate-spin-fast rounded-full border-2 border-current border-r-transparent;
+    }
+
+    .action-menu {
+        @apply mt-1.5 w-56 rounded-card border border-line bg-surface p-1 shadow-popover;
+    }
+
+    .action-menu > a,
+    .action-menu > button,
+    .action-menu > form > button,
+    .action-menu > details > summary {
+        @apply m-0 flex w-full cursor-pointer list-none items-center justify-start gap-2.5 rounded-control border-0 bg-transparent p-2 text-left text-sm font-normal text-fg no-underline shadow-none hover:bg-surface-hover hover:no-underline;
+    }
+
+    .action-menu .danger {
+        @apply text-danger;
+    }
+
+    .action-menu .action-icon,
+    .action-menu .action-spinner {
+        @apply shrink-0;
+    }
+
+    .action-menu > form,
+    .action-menu > details {
+        @apply m-0;
+    }
+
+    .action-menu > details > summary::-webkit-details-marker {
+        display: none;
+    }
+
+    .action-menu > details > form {
+        @apply p-2;
+    }
+}

@@ -1,0 +1,3 @@
+<p>@copy('guides.site-environments.administrator.account.create-a-new-administrator-for') <strong>{{ $site->title }} / {{ \MM\Aeris\Support\Copy::text('pages.sites.environments.administrator.environment-names.'.$environment->name) }}</strong>@copy('guides.site-environments.administrator.account.they-will-have-full-control-of-this-wordpress-environment')</p>
+<p>@copy('guides.site-environments.administrator.account.this-creates-a-new-account-only-in-the-selected-environment-existing-acc')</p>
+<small>@copy('guides.site-environments.administrator.account.use-at-least-12-characters-the-portal-does-not-save-this-password-or-ema')</small>

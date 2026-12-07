@@ -1,0 +1,35 @@
+/* Sign-in, two-factor and password-confirmation pages (layouts/auth). */
+
+@layer components {
+    .auth-main {
+        @apply mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center gap-6 px-4 py-10;
+    }
+
+    .auth-brand {
+        @apply flex items-center justify-center gap-3 text-lg font-semibold text-fg no-underline hover:no-underline;
+    }
+
+    .auth-brand img {
+        @apply max-h-10 w-auto;
+    }
+
+    .auth-theme {
+        @apply fixed top-4 right-4 z-10;
+    }
+
+    .auth-main h1 {
+        @apply m-0 text-center text-2xl;
+    }
+
+    .auth-main > .muted {
+        @apply -mt-4 text-center;
+    }
+
+    .auth-main .card {
+        @apply m-0 p-6;
+    }
+
+    .auth-main :is(input:not([type='radio'], [type='checkbox']), select) {
+        max-width: none;
+    }
+}

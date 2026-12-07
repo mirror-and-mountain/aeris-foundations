@@ -1,0 +1,64 @@
+/* Sticky left-hand navigation. Collapses to icons on desktop, slides over the page on mobile. */
+
+@layer components {
+    .app-sidebar {
+        @apply invisible fixed top-(--aeris-header-height) bottom-0 left-0 z-20 flex w-64 max-w-[85vw] -translate-x-full flex-col overflow-y-auto border-r border-line bg-surface p-3 transition-transform duration-200 md:visible md:sticky md:top-(--aeris-header-height) md:z-10 md:h-[calc(100vh-var(--aeris-header-height))] md:w-auto md:max-w-none md:translate-x-0 md:self-start;
+    }
+
+    .app-sidebar.is-open {
+        @apply visible translate-x-0 shadow-popover md:shadow-none;
+    }
+
+    .app-sidebar-backdrop {
+        @apply fixed inset-0 top-(--aeris-header-height) z-10 bg-overlay md:hidden;
+    }
+
+    .nav-group + .nav-group {
+        @apply mt-4;
+    }
+
+    .nav-group-title {
+        @apply mb-1 px-3 text-[0.6875rem] font-semibold tracking-wider text-fg-subtle uppercase;
+    }
+
+    .nav-list {
+        @apply m-0 flex list-none flex-col gap-0.5 p-0;
+    }
+
+    .nav-list > li + li {
+        @apply mt-0;
+    }
+
+    .nav-link {
+        @apply flex min-h-9 items-center gap-3 rounded-control px-3 py-2 text-sm font-medium text-fg-muted no-underline hover:bg-surface-hover hover:text-fg hover:no-underline;
+    }
+
+    .nav-link[aria-current='page'] {
+        @apply bg-primary-soft text-primary-text;
+    }
+
+    .nav-icon {
+        @apply size-[1.15rem] shrink-0 fill-none stroke-current stroke-[1.7] [stroke-linecap:round] [stroke-linejoin:round];
+    }
+
+    .sidebar-toggle {
+        @apply mt-auto hidden w-full items-center justify-start gap-3 rounded-control border-0 bg-transparent px-3 py-2 text-sm font-medium text-fg-subtle shadow-none hover:bg-surface-hover hover:text-fg md:flex;
+    }
+
+    .is-collapsed .nav-group-title {
+        @apply md:sr-only;
+    }
+
+    .is-collapsed .nav-label {
+        @apply md:sr-only;
+    }
+
+    .is-collapsed .nav-link,
+    .is-collapsed .sidebar-toggle {
+        @apply md:justify-center md:px-0;
+    }
+
+    .is-collapsed .sidebar-toggle .nav-icon {
+        @apply md:rotate-180;
+    }
+}

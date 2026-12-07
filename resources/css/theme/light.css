@@ -1,0 +1,41 @@
+/* Light palette (the default). Override these variables to re-skin the light theme. */
+
+:root {
+    color-scheme: light;
+
+    --aeris-canvas: #f6f7f9;
+    --aeris-surface: #ffffff;
+    --aeris-surface-muted: #f3f4f7;
+    --aeris-surface-hover: #eef0f4;
+    --aeris-overlay: rgb(17 20 26 / 0.45);
+
+    --aeris-line: #e2e5ea;
+    --aeris-line-strong: #c8ced8;
+
+    --aeris-fg: #1d2129;
+    --aeris-fg-muted: #586174;
+    --aeris-fg-subtle: #8a93a4;
+
+    --aeris-primary: #0f5bd8;
+    --aeris-primary-hover: #0a49b0;
+    --aeris-primary-soft: #e8f0fd;
+    --aeris-primary-fg: #ffffff;
+    --aeris-primary-text: #0a4fc0;
+
+    --aeris-success: #0c7a4b;
+    --aeris-success-soft: #e5f6ed;
+    --aeris-warning: #96580a;
+    --aeris-warning-soft: #fff3d9;
+    --aeris-danger: #c3262c;
+    --aeris-danger-solid: #c3262c;
+    --aeris-danger-solid-hover: #a01e23;
+    --aeris-danger-soft: #fdeceb;
+
+    --aeris-ring: #3b82f6;
+
+    --aeris-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23586174' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+
+    --aeris-shadow-card: 0 1px 2px rgb(16 24 40 / 0.04);
+    --aeris-shadow-popover: 0 8px 24px rgb(16 24 40 / 0.12), 0 2px 6px rgb(16 24 40 / 0.06);
+    --aeris-shadow-drawer: -12px 0 32px rgb(16 24 40 / 0.16);
+}

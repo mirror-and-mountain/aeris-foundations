@@ -1,0 +1,244 @@
+<?php
+
+namespace MM\Aeris\Sites\Services;
+
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+use MM\Aeris\Backups\Models\SiteBackup;
+use MM\Aeris\Sites\Models\Site;
+use MM\Aeris\Sites\Models\SiteEnvironment;
+use MM\Aeris\Sites\Models\SiteRecovery;
+use MM\Aeris\Sites\Models\SiteSyncRun;
+use MM\Aeris\Workers\Models\WorkerConnection;
+use MM\Aeris\Workers\Services\AerisWorker;
+use RuntimeException;
+use Throwable;
+
+class SiteEmergencyStop
+{
+    public function stop(Site $site): array
+    {
+        $targets = DB::transaction(function () use ($site): array {
+            $current = Site::lockForUpdate()->findOrFail($site->id);
+            if ($current->emergency_stop_requested_at !== null) {
+                throw ValidationException::withMessages(['emergency_stop' => 'An emergency stop is already recorded; inspection is required.'])->status(409);
+            }
+
+            $activeBackupStates = ['queued', 'running', 'transferring', 'unknown'];
+            $recoveryIds = SiteBackup::where('site_id', $site->id)->whereIn('state', $activeBackupStates)
+                ->whereNotNull('site_recovery_id')->pluck('site_recovery_id');
+            $recoveries = SiteRecovery::where('site_id', $site->id)
+                ->where(fn ($query) => $query->whereIn('state', ['queued', 'running', 'unknown', 'failed'])->orWhereIn('id', $recoveryIds))
+                ->orderBy('id')->lockForUpdate()->get();
+            $pendingSyncIds = SiteEnvironment::where('site_id', $site->id)->where('worker_action_pending', 'like', 'sync:%')
+                ->pluck('worker_action_pending')->map(fn ($action) => substr($action, 5));
+            $syncs = SiteSyncRun::where('site_id', $site->id)
+                ->where(fn ($query) => $query->whereIn('state', ['queued', 'running', 'unknown'])->orWhereIn('id', $pendingSyncIds))
+                ->orderBy('id')->lockForUpdate()->get();
+            SiteBackup::where('site_id', $site->id)->whereIn('state', $activeBackupStates)
+                ->orderBy('id')->lockForUpdate()->get();
+            $environments = SiteEnvironment::where('site_id', $site->id)->orderBy('id')->lockForUpdate()->get();
+
+            $targets = [];
+            $add = function ($workerId, $slug) use (&$targets): void {
+                $workerId = (int) $workerId;
+                $slug = is_string($slug) ? $slug : '';
+                $targets[$workerId.':'.$slug] = ['worker_id' => $workerId, 'slug' => $slug,
+                    'state' => 'pending', 'message' => 'Stop has not yet been confirmed.'];
+            };
+            foreach ($environments as $environment) {
+                $add($environment->worker_connection_id, $environment->worker_site_slug);
+                $environment->update(['worker_action_pending' => $environment->worker_action_pending ?? 'emergency-stop',
+                    'status_revision' => $environment->status_revision + 1]);
+            }
+            foreach ($recoveries as $recovery) {
+                foreach ($recovery->environments as $entry) {
+                    $add($entry['worker_id'] ?? null, $entry['slug'] ?? null);
+                    $add($recovery->destination_worker_id, $entry['slug'] ?? null);
+                }
+                if (in_array($recovery->state, ['queued', 'running', 'unknown', 'failed'], true)) {
+                    $recovery->update(['state' => 'unknown', 'operation_generation' => $recovery->operation_generation + 1,
+                        'error' => 'Emergency stop requested. Work and data require inspection.']);
+                } else {
+                    $recovery->update(['operation_generation' => $recovery->operation_generation + 1]);
+                }
+            }
+            foreach ($syncs as $run) {
+                $run->update(['state' => 'unknown', 'cancel_requested' => true,
+                    'operation_generation' => $run->operation_generation + 1,
+                    'error' => 'Emergency stop requested. Work and data require inspection.']);
+            }
+            // Re-read after locking environments to include backups reserved concurrently.
+            $backups = SiteBackup::where('site_id', $site->id)->whereIn('state', $activeBackupStates)
+                ->orderBy('id')->lockForUpdate()->get();
+            foreach ($backups as $backup) {
+                $add($backup->worker_connection_id, $backup->worker_site_slug);
+                $backup->update(['state' => 'unknown', 'phase' => 'cancellation_requested',
+                    'transfer_cancel_requested_at' => now(), 'error' => 'Emergency stop requested. Transfer and worker status are unconfirmed.']);
+            }
+            $targets = array_values($targets);
+            $current->forceFill(['emergency_stop_requested_at' => now(), 'emergency_stop_results' => $targets])->saveOrFail();
+
+            return $targets;
+        }, attempts: 3);
+
+        return $this->requestStops($site, $targets);
+    }
+
+    public function retry(Site $site): array
+    {
+        $site = $site->fresh();
+        abort_if($site->emergency_stop_requested_at === null, 409);
+
+        return $this->requestStops($site, $site->emergency_stop_results ?? []);
+    }
+
+    public function check(Site $site): array
+    {
+        $site = $site->fresh();
+        abort_if($site->emergency_stop_requested_at === null, 409);
+        $targets = $site->emergency_stop_results ?? [];
+        foreach ($targets as $index => $target) {
+            try {
+                $connection = WorkerConnection::findOrFail($target['worker_id']);
+                $worker = AerisWorker::forConnection($connection);
+                if (! $worker->identity()['emergency_stop_supported']) {
+                    $observation = 'This worker does not support emergency stop. Update and restart it, then retry the stop.';
+                    try {
+                        $state = $worker->getSite($target['slug']);
+                        $observation .= ' The worker reports environment status: '.$state['status'].'. This does not confirm that interrupted work has finished.';
+                    } catch (Throwable) {
+                        $observation .= ' The environment status could not be checked.';
+                    }
+                } else {
+                    $state = $worker->getSite($target['slug']);
+                    $observation = 'Worker reports environment status: '.$state['status'].'. This does not confirm that interrupted work or portal transfers have finished.';
+                }
+            } catch (Throwable $exception) {
+                report($exception);
+                $observation = 'Status could not be checked. Inspect this worker and its connection; stopping remains unconfirmed.';
+            }
+            $targets[$index]['observation'] = $observation;
+            $targets[$index]['checked_at'] = now()->toIso8601String();
+            $this->saveTarget($site, $index, $targets[$index], observationOnly: true);
+        }
+
+        return $targets;
+    }
+
+    public function release(Site $site): array
+    {
+        return DB::transaction(function () use ($site): array {
+            $current = Site::lockForUpdate()->findOrFail($site->id);
+            if ($current->emergency_stop_requested_at === null) {
+                return ['released' => false, 'message' => 'No emergency stop is recorded.'];
+            }
+            $results = $current->emergency_stop_results ?? [];
+            if ($results === []) {
+                return ['released' => false, 'message' => 'No placements were recorded. Inspect the site manually; the block remains.'];
+            }
+            if (collect($results)->contains(fn ($target) => $target['legacy_unconfirmed'] ?? false)) {
+                return ['released' => false, 'message' => 'An older worker could not confirm termination of its original operations. Updating it does not prove those processes exited; the block remains.'];
+            }
+            // A lease expiring is not evidence that an older PHP process exited.
+            if (SiteBackup::where('site_id', $site->id)
+                ->where(fn ($query) => $query->whereIn('state', ['queued', 'running', 'transferring', 'unknown'])
+                    ->orWhereNotNull('transfer_cancel_requested_at'))->exists()) {
+                return ['released' => false, 'message' => 'A portal backup or transfer remains unconfirmed. This version cannot prove that the original queue process exited, so release is unavailable; the block remains. Inspect the process and data manually.'];
+            }
+            if (SiteRecovery::where('site_id', $site->id)->whereIn('state', ['queued', 'running', 'unknown'])->exists()
+                || SiteSyncRun::where('site_id', $site->id)->whereIn('state', ['queued', 'running', 'unknown'])->exists()) {
+                return ['released' => false, 'message' => 'A portal move, restore, or sync remains unconfirmed. This version cannot prove that the original queue process exited, so release is unavailable; the block remains. Inspect the process and data manually.'];
+            }
+            $proofs = [];
+            foreach ($results as $index => $target) {
+                try {
+                    $connection = WorkerConnection::findOrFail($target['worker_id']);
+                    $proofs[$index] = AerisWorker::forConnection($connection)->inspectEmergency($target['slug']);
+                    $results[$index]['observation'] = 'Worker inspection confirmed no active operation or running owned containers.';
+                } catch (Throwable $exception) {
+                    report($exception);
+                    $results[$index]['observation'] = $exception instanceof RuntimeException
+                        ? $exception->getMessage() : 'Worker inspection was not confirmed.';
+                    $current->forceFill(['emergency_stop_results' => $results])->saveOrFail();
+
+                    return ['released' => false, 'message' => 'Worker inspection was not confirmed. Review the placement details; the block remains.'];
+                }
+            }
+            foreach ($results as $index => $target) {
+                try {
+                    $connection = WorkerConnection::findOrFail($target['worker_id']);
+                    AerisWorker::forConnection($connection)->releaseEmergency($target['slug'], $proofs[$index]);
+                    $results[$index]['observation'] = 'Worker inspection fence released; data cleanup remains your responsibility.';
+                } catch (Throwable $exception) {
+                    report($exception);
+                    $results[$index]['observation'] = $exception instanceof RuntimeException
+                        ? $exception->getMessage() : 'Worker release was not confirmed.';
+                    $current->forceFill(['emergency_stop_results' => $results])->saveOrFail();
+
+                    return ['released' => false, 'message' => 'Worker release was incomplete. Some worker fences may already be released; the portal block remains. Review the placement details and retry.'];
+                }
+            }
+            SiteEnvironment::where('site_id', $site->id)->where('worker_action_pending', 'emergency-stop')
+                ->update(['worker_action_pending' => null]);
+            $current->forceFill(['emergency_stop_requested_at' => null, 'emergency_stop_results' => null])->saveOrFail();
+
+            return ['released' => true, 'message' => 'The emergency stop block was released. Other operation review blocks remain in place.'];
+        });
+    }
+
+    private function requestStops(Site $site, array $targets): array
+    {
+        foreach ($targets as $index => $target) {
+            DB::transaction(function () use ($site, $index, $target): void {
+                $current = Site::lockForUpdate()->findOrFail($site->id);
+                $results = $current->emergency_stop_results ?? [];
+                if ($current->emergency_stop_requested_at === null || ! isset($results[$index])
+                    || $results[$index]['worker_id'] !== $target['worker_id'] || $results[$index]['slug'] !== $target['slug']
+                    || $results[$index]['state'] === 'confirmed') {
+                    return;
+                }
+                try {
+                    $connection = WorkerConnection::find($target['worker_id']);
+                    if (! $connection) {
+                        throw new RuntimeException('Worker connection not found; inspect this placement.');
+                    }
+                    AerisWorker::forConnection($connection)->emergencyStop($target['slug']);
+                    $results[$index]['state'] = 'confirmed';
+                    $results[$index]['message'] = 'Worker confirmed its owned containers stopped. Data inspection is still required.';
+                } catch (Throwable $exception) {
+                    report($exception);
+                    $results[$index]['state'] = 'unconfirmed';
+                    $results[$index]['message'] = $exception instanceof RuntimeException
+                        ? $exception->getMessage() : 'Stop was not confirmed; inspect this placement.';
+                    if (str_contains($results[$index]['message'], 'does not support emergency stop')) {
+                        $results[$index]['legacy_unconfirmed'] = true;
+                    }
+                }
+                $current->forceFill(['emergency_stop_results' => $results])->saveOrFail();
+            });
+        }
+
+        return $site->fresh()->emergency_stop_results ?? [];
+    }
+
+    private function saveTarget(Site $site, int $index, array $target, bool $observationOnly = false): void
+    {
+        DB::transaction(function () use ($site, $index, $target, $observationOnly): void {
+            $current = Site::lockForUpdate()->findOrFail($site->id);
+            abort_if($current->emergency_stop_requested_at === null, 409);
+            $results = $current->emergency_stop_results ?? [];
+            if (! isset($results[$index]) || $results[$index]['worker_id'] !== $target['worker_id']
+                || $results[$index]['slug'] !== $target['slug']) {
+                return;
+            }
+            if ($observationOnly) {
+                $results[$index]['observation'] = $target['observation'];
+                $results[$index]['checked_at'] = $target['checked_at'];
+            } elseif ($results[$index]['state'] !== 'confirmed') {
+                $results[$index] = $target;
+            }
+            $current->forceFill(['emergency_stop_results' => $results])->saveOrFail();
+        });
+    }
+}

@@ -1,0 +1,71 @@
+/* Organisation pages: the site/environment overview table and the domain-setup dialog. */
+
+@layer components {
+    .organization-sites-table {
+        @apply min-w-[35rem];
+    }
+
+    .organization-sites-table :is(th, td) {
+        @apply px-3 py-2 align-middle;
+    }
+
+    .organization-site-heading {
+        @apply border-t border-line bg-surface-muted;
+    }
+
+    .organization-site-heading th {
+        @apply text-sm text-fg;
+    }
+
+    .organization-site-heading .site-meta {
+        @apply ml-3 inline-block font-normal;
+    }
+
+    .organization-site-review {
+        @apply ml-3 inline-block text-xs font-normal;
+    }
+
+    .organization-environment-row td {
+        @apply text-[0.8125rem];
+    }
+
+    .organization-environment-row td:first-child {
+        @apply pl-7;
+    }
+
+    .organization-environment-row .status {
+        @apply m-0;
+    }
+
+    .operation-review-list > li + li {
+        @apply mt-2.5;
+    }
+
+    .operation-review-item-actions {
+        @apply mt-2;
+    }
+
+    .emergency-placement-list > li + li {
+        @apply mt-5;
+    }
+
+    .emergency-placement-list .emergency-placement-detail {
+        @apply mx-0 mb-0 mt-1.5;
+    }
+
+    .domain-setup-dialog .status {
+        @apply whitespace-normal;
+    }
+
+    .domain-setup-dialog .data-table {
+        @apply min-w-0;
+    }
+
+    .domain-setup-dialog :is(td, th) {
+        @apply [overflow-wrap:anywhere];
+    }
+
+    .domain-setup-address {
+        @apply font-semibold;
+    }
+}

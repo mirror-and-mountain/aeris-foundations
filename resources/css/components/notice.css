@@ -1,0 +1,54 @@
+/*
+| Notices: inline messages and the page-level notice bar.
+|
+|   .notice            informational (default)
+|   .notice.success    positive confirmation
+|   .notice.warning    needs attention
+|   .notice.error      something failed
+*/
+
+@layer components {
+    .notice {
+        @apply rounded-control border border-primary/25 bg-primary-soft px-4 py-3 text-fg;
+    }
+
+    .notice.success {
+        @apply border-success/30 bg-success-soft text-fg;
+    }
+
+    .notice.warning {
+        @apply border-warning/35 bg-warning-soft text-fg;
+    }
+
+    .notice.error {
+        @apply border-danger/30 bg-danger-soft text-fg;
+    }
+
+    .notice-details {
+        @apply pl-5 [overflow-wrap:anywhere];
+    }
+
+    .notice-details li + li {
+        @apply mt-2.5;
+    }
+
+    .page-notice {
+        @apply flex flex-wrap items-center justify-between gap-x-4 gap-y-3;
+    }
+
+    .page-notice > :first-child {
+        @apply min-w-0 flex-[1_1_18rem];
+    }
+
+    .page-notice p {
+        @apply mt-1 mb-0 [overflow-wrap:anywhere];
+    }
+
+    .page-notice-actions {
+        @apply flex flex-wrap items-center gap-2.5;
+    }
+
+    .page-notice-actions button {
+        @apply m-0;
+    }
+}

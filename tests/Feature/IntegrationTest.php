@@ -1,0 +1,1290 @@
+<?php
+
+namespace Tests\Feature;
+
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use MM\Aeris\Backups\Models\SiteBackup;
+use MM\Aeris\Enums\PortalRole;
+use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
+use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareApi;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareEmail;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareSmtpCheck;
+use MM\Aeris\Integrations\Models\Integration;
+use MM\Aeris\Organizations\Models\Organization;
+use MM\Aeris\Sites\Models\Site;
+use MM\Aeris\Support\Copy;
+use MM\Aeris\Users\Models\User;
+use MM\Aeris\Workers\Models\WorkerConnection;
+use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
+use RuntimeException;
+use Symfony\Component\Mailer\Exception\TransportException;
+use Symfony\Component\Mailer\Transport\Smtp\SmtpTransport;
+use Symfony\Component\Mailer\Transport\Smtp\Stream\AbstractStream;
+use Tests\Concerns\UsesPortalAuthentication;
+use Tests\TestCase;
+
+class IntegrationTest extends TestCase
+{
+    use RefreshDatabase;
+    use UsesPortalAuthentication;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->fakeWorkerCapacity();
+        $this->setUpPortalAuthentication();
+        $this->signInManager();
+        config([
+            'services.aeris_worker.local_portal_enabled' => true,
+            'services.aeris_worker.url' => 'http://127.0.0.1:8081',
+        ]);
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        Http::preventStrayRequests();
+    }
+
+    public function test_credentials_are_encrypted_write_only_and_not_flashed_on_validation_failure(): void
+    {
+        Http::fake(fn ($request) => Http::response(['success' => true, 'result' => str_ends_with($request->url(), '/r2/buckets') ? ['buckets' => []] : []]));
+        $data = ['token' => str_repeat('secret', 8), 'account_id' => str_repeat('a', 32)];
+        $test = $this->postJson('/integrations/cloudflare/connection/test', $data)->assertOk()->assertJsonPath('verified', true);
+        $this->assertDatabaseCount('integrations', 0);
+        $this->from('/integrations/cloudflare')->post('/integrations/cloudflare/connection', $data + ['verification' => $test->json('verification')])
+            ->assertRedirect('/integrations/cloudflare')->assertSessionHasNoErrors();
+        $record = Integration::firstOrFail();
+        $this->assertSame($data['token'], $record->credentials['token']);
+        $raw = DB::connection()->table('integrations')->value('credentials');
+        $this->assertStringNotContainsString($data['token'], $raw);
+        $this->get('/integrations/cloudflare')->assertOk()->assertDontSee($data['token']);
+        $this->put('/integrations/cloudflare', ['enabled' => '0'])
+            ->assertSessionHasNoErrors();
+        $this->assertSame($data['token'], $record->fresh()->credentials['token']);
+        $this->put('/integrations/cloudflare', $data + ['zone_id' => 'invalid'])
+            ->assertSessionHasErrors('zone_id');
+        $this->assertNull(session('_old_input.token'));
+        $this->put('/integrations/cloudflare', ['token' => 'different-token'])->assertSessionHasErrors('token');
+        Http::assertSentCount(2);
+    }
+
+    /**
+     * Enable alert email only after a successful credential check, without changing other services.
+     *
+     * @return void
+     */
+    public function test_cloudflare_alert_email_requires_authentication_and_preserves_service_settings(): void
+    {
+        $integration = $this->connectedAccount();
+        $page = $this->get('/integrations/cloudflare')->assertOk()->assertSee('Cloudflare alert emails')
+            ->assertSee('Email Sending: Edit')->assertDontSee('read-token')
+            ->assertSee('data-guide-title="Email sending"', false);
+        $this->assertMatchesRegularExpression(
+            '/<template id="aeris-guide-[^"]+"><p>'.preg_quote(Copy::text('guides.cloudflare.integration.email.help'), '/').'<\/p>\s*<\/template>/',
+            $page->getContent(),
+        );
+        $this->put('/integrations/cloudflare', ['service' => 'email', 'email_enabled' => '1'])
+            ->assertSessionHasErrors('email_from');
+        $email = Mockery::mock(CloudflareEmail::class);
+        $email->shouldReceive('verify')->once()->andThrow(new TransportException('Authentication failed.'));
+        $this->app->instance(CloudflareEmail::class, $email);
+        $data = ['service' => 'email', 'email_enabled' => '1', 'email_from' => 'alerts@example.test'];
+        $this->put('/integrations/cloudflare', $data)->assertSessionHasErrors('email_enabled');
+        $this->assertArrayNotHasKey('email_enabled', $integration->fresh()->settings);
+
+        $email = Mockery::mock(CloudflareEmail::class);
+        $email->shouldReceive('verify')->once()->andReturnNull();
+        $this->app->instance(CloudflareEmail::class, $email);
+        $this->put('/integrations/cloudflare', $data)->assertSessionHasNoErrors();
+        $this->assertTrue($integration->fresh()->settings['email_enabled']);
+        $this->assertFalse($integration->fresh()->settings['domains_enabled']);
+        $this->assertFalse($integration->fresh()->settings['storage_enabled']);
+        $this->get('/integrations')->assertOk()->assertSee('Alert emails: Enabled');
+        $this->put('/integrations/cloudflare', ['service' => 'domains', 'enabled' => '0'])->assertSessionHasNoErrors();
+        $this->assertTrue($integration->fresh()->enabled);
+        $this->assertTrue($integration->fresh()->settings['email_enabled']);
+        $this->put('/integrations/cloudflare', ['service' => 'email', 'email_enabled' => '0'])->assertSessionHasNoErrors();
+        $this->assertFalse($integration->fresh()->enabled);
+        Http::assertNothingSent();
+    }
+
+    /**
+     * Verify the SMTP check requires a successful AUTH exchange and never sends a message.
+     *
+     * @return void
+     */
+    public function test_cloudflare_smtp_check_requires_authentication_without_sending(): void
+    {
+        $stream = new CloudflareSmtpTestStream(["220 ready\r\n", "250-local\r\n", "250 AUTH PLAIN\r\n",
+            "235 authenticated\r\n", "221 bye\r\n"]);
+        $transport = new CloudflareSmtpCheck('synthetic-token');
+        (new \ReflectionProperty(SmtpTransport::class, 'stream'))->setValue($transport, $stream);
+        $transport->start();
+        $transport->stop();
+        $this->assertCount(3, $stream->commands);
+        $this->assertStringStartsWith('AUTH PLAIN ', $stream->commands[1]);
+        $this->assertSame("QUIT\r\n", $stream->commands[2]);
+
+        $stream = new CloudflareSmtpTestStream(["220 ready\r\n", "250-local\r\n", "250 OK\r\n", "221 bye\r\n"]);
+        $transport = new CloudflareSmtpCheck('synthetic-token');
+        (new \ReflectionProperty(SmtpTransport::class, 'stream'))->setValue($transport, $stream);
+        $this->expectException(TransportException::class);
+        $this->expectExceptionMessage('did not confirm SMTP authentication');
+        $transport->start();
+    }
+
+    /**
+     * Reject a token when the SMTP server refuses authentication.
+     *
+     * @return void
+     */
+    public function test_cloudflare_smtp_check_rejects_failed_authentication(): void
+    {
+        $stream = new CloudflareSmtpTestStream(["220 ready\r\n", "250-local\r\n", "250 AUTH PLAIN\r\n",
+            "535 authentication failed\r\n", "250 reset\r\n"]);
+        $transport = new CloudflareSmtpCheck('synthetic-token');
+        (new \ReflectionProperty(SmtpTransport::class, 'stream'))->setValue($transport, $stream);
+        $this->expectException(TransportException::class);
+        $transport->start();
+    }
+
+    /**
+     * Generate single-label vanity hostnames only from the verified zone.
+     *
+     * @return void
+     */
+    public function test_site_base_is_derived_from_the_verified_zone(): void
+    {
+        $this->connectedAccount();
+        Http::fake(['api.cloudflare.com/*' => Http::response(['success' => true, 'result' => [
+            'id' => str_repeat('b', 32), 'account' => ['id' => str_repeat('a', 32)], 'name' => 'example.com',
+        ]])]);
+        $data = [
+            'operation' => 'test',
+            'enabled' => '0', 'token' => 'read-token', 'account_id' => str_repeat('a', 32),
+            'zone_id' => str_repeat('b', 32), 'automatic_domains' => '1',
+        ];
+        $this->put('/integrations/cloudflare', $data)->assertSessionHasNoErrors();
+        $this->assertSame('example.com', Integration::firstOrFail()->settings['base_domain']);
+        $data['enabled'] = '1';
+        $data['operation'] = 'save';
+        $this->put('/integrations/cloudflare', $data)->assertSessionHasNoErrors();
+        $record = Integration::firstOrFail();
+        $record->update(['settings' => array_replace($record->settings, ['base_domain' => 'sites.example.com'])]);
+        WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)])
+            ->forceFill(['cloudflare_enabled' => true])->saveOrFail();
+        $routing = app(CloudflareRouting::class);
+        $this->assertSame('https://theme-dev.example.com', $routing->siteUrl('theme', 'development', 1));
+        $this->assertSame('https://theme-stage.example.com', $routing->siteUrl('theme', 'staging', 1));
+        $this->assertSame('https://theme.example.com', $routing->siteUrl('theme', 'production', 1));
+        $this->get('/integrations/cloudflare')->assertOk()
+            ->assertDontSee('name="site_subdomain"', false)->assertDontSee('name="update_site_subdomain"', false);
+        Http::assertSentCount(1);
+    }
+
+    /**
+     * Reject removed hostname overrides and account changes.
+     *
+     * @return void
+     */
+    public function test_site_base_rejects_invalid_input_and_a_zone_from_another_account(): void
+    {
+        $this->connectedAccount();
+        Http::fake(['api.cloudflare.com/*' => Http::response(['success' => true, 'result' => [
+            'id' => str_repeat('b', 32), 'account' => ['id' => str_repeat('a', 32)], 'name' => 'example.com',
+        ]])]);
+        $data = [
+            'operation' => 'test',
+            'enabled' => '0', 'token' => 'read-token', 'account_id' => str_repeat('a', 32),
+            'zone_id' => str_repeat('b', 32), 'site_subdomain' => 'bad_label', 'automatic_domains' => '1',
+        ];
+        $this->put('/integrations/cloudflare', $data)->assertSessionHasErrors('site_subdomain');
+        $this->put('/integrations/cloudflare', array_replace($data, ['site_subdomain' => 'sites.example.com']))
+            ->assertSessionHasErrors('site_subdomain');
+        unset($data['site_subdomain']);
+        $this->put('/integrations/cloudflare', array_replace($data, ['update_site_subdomain' => '1']))
+            ->assertSessionHasErrors('update_site_subdomain');
+        $this->put('/integrations/cloudflare', array_replace($data, ['account_id' => str_repeat('c', 32)]))
+            ->assertSessionHasErrors('account_id');
+        $this->put('/integrations/cloudflare', array_replace($data, ['base_domain' => 'outside.example']))
+            ->assertSessionHasErrors('base_domain');
+        $this->assertDatabaseCount('integrations', 1);
+        Http::assertNothingSent();
+    }
+
+    /**
+     * Require verification before replacing a legacy base with unknown zone metadata.
+     *
+     * @return void
+     */
+    public function test_existing_site_base_survives_unrelated_saves_and_failed_verification(): void
+    {
+        $this->integration();
+        $integration = Integration::firstOrFail();
+        $settings = $integration->settings + ['base_domain' => 'sites.example.com'];
+        unset($settings['zone_name']);
+        $integration->update(['settings' => $settings]);
+        $data = [
+            'enabled' => '1', 'token' => '', 'account_id' => str_repeat('a', 32),
+            'zone_id' => str_repeat('b', 32), 'automatic_domains' => '0',
+        ];
+        $this->put('/integrations/cloudflare', $data)->assertSessionHasErrors('zone_id');
+        $this->assertSame('sites.example.com', $integration->fresh()->settings['base_domain']);
+        WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)])
+            ->forceFill(['cloudflare_enabled' => true])->saveOrFail();
+        $this->expectException(CloudflareOperationException::class);
+        $this->expectExceptionMessage('Test and save the Cloudflare Zone ID');
+        app(CloudflareRouting::class)->siteUrl('theme', 'development', 1);
+    }
+
+    /**
+     * Preserve legacy settings and credentials when zone verification fails.
+     *
+     * @return void
+     */
+    public function test_failed_zone_verification_preserves_the_saved_configuration(): void
+    {
+        $this->integration();
+        $integration = Integration::firstOrFail();
+        $integration->update(['settings' => $integration->settings + ['base_domain' => 'sites.example.com']]);
+        $data = ['enabled' => '1', 'zone_id' => str_repeat('b', 32), 'operation' => 'test'];
+        Http::assertNothingSent();
+        Http::fake(['api.cloudflare.com/*' => Http::response(['success' => false, 'errors' => [['code' => 9109]]], 403)]);
+        $credentials = $integration->fresh()->credentials;
+        $this->put('/integrations/cloudflare', $data)->assertSessionHasErrors('zone_id');
+        $this->assertSame('sites.example.com', $integration->fresh()->settings['base_domain']);
+        $this->assertSame($credentials, $integration->fresh()->credentials);
+    }
+
+    /**
+     * Normalize saved defaults to the zone without rewriting existing site addresses.
+     *
+     * @return void
+     */
+    public function test_verified_zone_replaces_the_default_base_without_rewriting_existing_addresses(): void
+    {
+        $this->integration();
+        $integration = Integration::firstOrFail();
+        $integration->update(['settings' => $integration->settings + [
+            'base_domain' => 'sites.example.com', 'zone_name' => 'example.com',
+        ]]);
+        $site = Site::create(['slug' => 'legacy', 'title' => 'Legacy']);
+        $environment = $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'legacy',
+            'url' => 'https://dev-legacy.sites.example.com', 'status' => 'ready']);
+        $data = [
+            'enabled' => '1', 'token' => '', 'account_id' => str_repeat('a', 32),
+            'zone_id' => str_repeat('b', 32), 'automatic_domains' => '0',
+        ];
+        $this->put('/integrations/cloudflare', $data)->assertSessionHasNoErrors();
+        $this->assertSame('example.com', $integration->fresh()->settings['base_domain']);
+        $this->assertSame('https://dev-legacy.sites.example.com', $environment->fresh()->url);
+        Http::assertNothingSent();
+    }
+
+    /**
+     * Replace the legacy default base after successful zone verification.
+     *
+     * @return void
+     */
+    public function test_legacy_site_base_can_be_explicitly_replaced_by_the_verified_zone(): void
+    {
+        $this->integration();
+        $integration = Integration::firstOrFail();
+        $integration->update(['settings' => $integration->settings + ['base_domain' => 'sites.example.com']]);
+        Http::fake(['api.cloudflare.com/*' => Http::response(['success' => true, 'result' => [
+            'id' => str_repeat('b', 32), 'account' => ['id' => str_repeat('a', 32)], 'name' => 'example.com',
+        ]])]);
+        $this->put('/integrations/cloudflare', [
+            'operation' => 'test',
+            'enabled' => '1', 'account_id' => str_repeat('a', 32), 'zone_id' => str_repeat('b', 32),
+            'automatic_domains' => '1',
+        ])->assertSessionHasNoErrors();
+        $this->assertSame('example.com', $integration->fresh()->settings['base_domain']);
+        $this->assertSame('example.com', $integration->fresh()->settings['zone_name']);
+        Http::assertSentCount(1);
+    }
+
+    /**
+     * Keep unresolved states visible without exposing manual infrastructure controls.
+     *
+     * @return void
+     */
+    public function test_tunnel_screen_explains_automatic_setup_and_unconfirmed_creation(): void
+    {
+        $this->integration();
+        $deployment = CloudflareDeployment::create([
+            'worker_key' => 'worker:7', 'account_id' => str_repeat('a', 32),
+            'zone_id' => str_repeat('b', 32), 'name' => 'aeris-test', 'state' => 'uncertain',
+        ]);
+        $deployment->routes()->create([
+            'hostname' => 'pending.example.com', 'origin' => 'http://localhost:18082', 'kind' => 'site', 'state' => 'pending',
+        ]);
+        $this->get('/integrations/cloudflare')->assertOk()
+            ->assertSee('manual tunnel creation is not required')
+            ->assertSee('theme-dev.example.com')->assertSee('theme-stage.example.com')->assertSee('theme.example.com')
+            ->assertDontSee('dev-theme.sites.example.com')
+            ->assertSee('Do not create another tunnel')->assertSee('pending.example.com')
+            ->assertDontSee('Check for created tunnel')
+            ->assertDontSee('Advanced tunnel and route controls')
+            ->assertDontSee('/integrations/cloudflare/tunnels', false)
+            ->assertDontSee('/integrations/cloudflare/routes', false)
+            ->assertSee('Customer domains need not be within the selected zone');
+        $deployment->update(['state' => 'configured', 'tunnel_id' => '11111111-1111-4111-8111-111111111111']);
+        $this->get('/integrations/cloudflare')->assertOk()
+            ->assertDontSee('Add portal route')->assertDontSee('Reconcile route')
+            ->assertDontSee('Delete route')->assertDontSee('Start / reconcile connector')
+            ->assertDontSee('/integrations/cloudflare/tunnels', false)
+            ->assertDontSee('/integrations/cloudflare/routes', false);
+    }
+
+    public function test_provider_failures_expose_only_safe_diagnostic_codes(): void
+    {
+        $this->integration();
+        Http::fake(['api.cloudflare.com/*' => Http::response([
+            'success' => false, 'errors' => [['code' => 10000, 'message' => 'sensitive provider detail']],
+        ], 403)]);
+        foreach ([
+            fn () => app(CloudflareApi::class)->request('POST', '/accounts/test/cfd_tunnel', [], true),
+            fn () => app(CloudflareApi::class)->assertR2BucketPrivate(Integration::firstOrFail(), str_repeat('a', 32), 'aeris-backups'),
+        ] as $operation) {
+            try {
+                $operation();
+                $this->fail('A failed Cloudflare request was accepted.');
+            } catch (CloudflareOperationException $exception) {
+                $this->assertStringContainsString('HTTP 403; Cloudflare error codes: 10000', $exception->getMessage());
+                $this->assertStringNotContainsString('sensitive provider detail', $exception->getMessage());
+            }
+        }
+    }
+
+    public function test_cloudflare_setup_guide_explains_configuration_and_disabling(): void
+    {
+        $this->get('/integrations/cloudflare')->assertOk()
+            ->assertSee('data-aeris-guide', false)->assertSee('Zone ID')
+            ->assertSee('Cloudflare Tunnel')->assertSee('SSL and Certificates')
+            ->assertSee('tunnel and DNS write permissions are checked when those operations run')
+            ->assertSee('Workers default to local-only addressing')
+            ->assertSee('first move or delete the sites and environments using its public addresses');
+    }
+
+    /**
+     * Keep account-management and S3 credentials out of validation session state.
+     *
+     * @return void
+     */
+    public function test_r2_credentials_are_not_flashed_when_configuration_is_invalid(): void
+    {
+        $this->put('/integrations/cloudflare', [
+            'enabled' => '0', 'automatic_domains' => '0', 'storage_enabled' => '1',
+            'backup_storage' => 'r2', 'account_id' => 'invalid',
+            'r2_access_key_id' => 'private-access-key', 'r2_secret_access_key' => 'private-secret-key',
+        ])->assertSessionHasErrors('account_id')
+            ->assertSessionMissing('_old_input.r2_access_key_id')
+            ->assertSessionMissing('_old_input.r2_secret_access_key');
+        $this->assertDatabaseCount('integrations', 0);
+        Http::assertNothingSent();
+    }
+
+    /**
+     * Permit storage-only configuration without requiring or checking a domain zone.
+     *
+     * @return void
+     */
+    public function test_r2_only_setup_does_not_enable_domains_or_require_a_zone(): void
+    {
+        $this->connectedAccount('r2-management-token');
+        $this->partialMock(CloudflareR2Storage::class, fn ($mock) => $mock->shouldReceive('testConnection')->once());
+        Http::fake(fn ($request) => Http::response(['success' => true, 'result' => match (true) {
+            str_ends_with($request->url(), '/managed') => ['enabled' => false],
+            str_ends_with($request->url(), '/custom') => ['domains' => []],
+            default => ['name' => 'aeris-backups'],
+        }]));
+        $configuration = [
+            'service' => 'storage', 'operation' => 'test',
+            'r2_bucket' => 'aeris-backups', 'r2_access_key_id' => 'access-key', 'r2_secret_access_key' => 'secret-key',
+        ];
+        $this->put('/integrations/cloudflare', $configuration)->assertSessionHasNoErrors();
+        $record = Integration::firstOrFail();
+        $this->assertFalse($record->enabled);
+        $this->assertTrue($record->settings['storage_verified']);
+        $this->assertFalse($record->settings['storage_enabled']);
+        $this->get('/integrations/cloudflare')->assertSee('Save storage settings');
+        $this->put('/integrations/cloudflare', [
+            'service' => 'storage', 'storage_enabled' => '1', 'backup_storage' => 'r2', 'r2_bucket' => 'aeris-backups',
+        ])->assertSessionHasNoErrors();
+        $this->assertTrue(Integration::firstOrFail()->enabled);
+        $this->assertFalse(app(CloudflareApi::class)->automaticDomains());
+        $this->assertFalse(app(CloudflareApi::class)->provisioningEnabled());
+        $this->put('/integrations/cloudflare', [
+            'service' => 'storage', 'storage_enabled' => '1', 'r2_bucket' => 'changed-bucket',
+        ])->assertSessionHasErrors('r2_bucket');
+        $this->assertSame('aeris-backups', $record->fresh()->settings['r2_profiles'][$record->fresh()->settings['r2_profile_id']]['bucket']);
+        Http::assertSentCount(3);
+        Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
+    }
+
+    /**
+     * Create a missing bucket with connected credentials during configuration testing.
+     *
+     * @return void
+     */
+    public function test_missing_bucket_is_created_during_testing_and_saved_disabled(): void
+    {
+        $this->connectedAccount();
+        $record = Integration::firstOrFail();
+        $this->partialMock(CloudflareR2Storage::class, fn ($mock) => $mock->shouldReceive('testConnection')->once());
+        Http::fake(function ($request) {
+            if ($request->method() === 'GET' && str_ends_with($request->url(), '/aeris-backups')) {
+                return Http::response(['success' => false, 'errors' => [['code' => 10006]]], 404);
+            }
+
+            return Http::response(['success' => true, 'result' => match (true) {
+                $request->method() === 'POST' => ['name' => 'aeris-backups'],
+                str_ends_with($request->url(), '/managed') => ['enabled' => false],
+                default => ['domains' => []],
+            }]);
+        });
+        $this->put('/integrations/cloudflare', [
+            'service' => 'storage', 'operation' => 'test', 'r2_bucket' => 'aeris-backups',
+            'r2_access_key_id' => 'access-key', 'r2_secret_access_key' => 'secret-key',
+        ])->assertSessionHasNoErrors();
+        $this->assertFalse($record->fresh()->settings['storage_enabled']);
+        $this->assertTrue($record->fresh()->settings['storage_verified']);
+        Http::assertSent(fn ($request) => $request->method() === 'POST' && $request['name'] === 'aeris-backups'
+            && $request->hasHeader('Authorization', 'Bearer read-token'));
+        Http::assertSentCount(4);
+    }
+
+    /**
+     * Surface an unconfirmed bucket operation without persisting or hiding it.
+     *
+     * @return void
+     */
+    public function test_unconfirmed_bucket_creation_is_reported_as_a_failure(): void
+    {
+        $this->integration();
+        $this->mock(CloudflareR2Storage::class, function ($mock): void {
+            $mock->shouldReceive('configure')->once()
+                ->andThrow(new CloudflareOperationException('Bucket creation could not be confirmed. Inspect Cloudflare before retrying.'));
+        });
+        $this->put('/integrations/cloudflare', [
+            'service' => 'storage', 'operation' => 'test', 'r2_bucket' => 'aeris-backups',
+        ])->assertSessionHasErrors('r2_bucket');
+        $this->assertDatabaseCount('integrations', 1);
+    }
+
+    /**
+     * Prepare a missing bucket before Cloudflare can issue bucket-scoped S3 credentials.
+     *
+     * @return void
+     */
+    public function test_new_bucket_can_be_created_before_scoped_keys_without_enabling_storage(): void
+    {
+        $record = $this->connectedAccount();
+        $this->partialMock(CloudflareR2Storage::class, fn ($mock) => $mock->shouldNotReceive('testConnection'));
+        Http::fake(function ($request) {
+            if ($request->method() === 'GET' && str_ends_with($request->url(), '/new-backups')) {
+                return Http::response(['success' => false, 'errors' => [['code' => 10006]]], 404);
+            }
+
+            return Http::response(['success' => true, 'result' => match (true) {
+                $request->method() === 'POST' => ['name' => 'new-backups'],
+                str_ends_with($request->url(), '/managed') => ['enabled' => false],
+                default => ['domains' => []],
+            }]);
+        });
+        $this->put('/integrations/cloudflare', [
+            'service' => 'storage', 'operation' => 'test', 'r2_bucket' => 'new-backups',
+        ])->assertSessionHasErrors(['r2_bucket' => 'The private bucket was created. Create bucket-scoped Object Read & Write credentials in Cloudflare, enter both access keys, then test again. This configuration has not passed storage verification. Configuration was not saved. Any bucket created remains in Cloudflare.']);
+        $this->assertFalse($record->fresh()->settings['storage_enabled']);
+        $this->assertArrayNotHasKey('storage_verified', $record->fresh()->settings);
+        $this->assertArrayNotHasKey('r2_profiles', $record->fresh()->settings);
+        Http::assertSentCount(4);
+    }
+
+    /**
+     * Test only the saved storage configuration and report successful private cleanup.
+     *
+     * @return void
+     */
+    public function test_storage_connection_check_uses_saved_integration(): void
+    {
+        $this->integration();
+        $record = Integration::firstOrFail();
+        $this->mock(CloudflareR2Storage::class, function ($mock) use ($record): void {
+            $mock->shouldReceive('testConnection')->once()
+                ->with(Mockery::on(fn ($integration) => $integration->is($record)));
+        });
+        $this->from('/integrations/cloudflare')
+            ->post('/integrations/cloudflare/storage/check')
+            ->assertRedirect('/integrations/cloudflare')->assertSessionHasNoErrors();
+        Http::assertNothingSent();
+    }
+
+    public function test_global_integration_settings_are_not_available_to_scoped_operators(): void
+    {
+        auth('web')->user()->update(['role' => PortalRole::OrganizationManager]);
+        $this->get('/integrations')->assertForbidden();
+        $this->put('/integrations/cloudflare', [])->assertForbidden();
+        $this->post('/integrations/cloudflare/storage/check')->assertForbidden();
+        $this->postJson('/integrations/cloudflare/connection/test', [])->assertForbidden();
+        $this->post('/integrations/cloudflare/connection', [])->assertForbidden();
+        $this->delete('/integrations/cloudflare/connection', [])->assertForbidden();
+        Http::assertNothingSent();
+    }
+
+    /**
+     * Require successful read-only checks for both services before accepting a connection.
+     *
+     * @return void
+     */
+    public function test_connection_failure_reports_each_service_without_saving_or_exposing_credentials(): void
+    {
+        Http::fake(fn ($request) => str_contains($request->url(), '/cfd_tunnel')
+            ? Http::response(['success' => true, 'result' => []])
+            : Http::response(['success' => false, 'errors' => [['code' => 10000, 'message' => 'private-provider-message']]], 403));
+        $data = ['account_id' => str_repeat('a', 32), 'token' => 'private-api-token'];
+        $this->postJson('/integrations/cloudflare/connection/test', $data)
+            ->assertOk()->assertJsonPath('verified', false)->assertJsonPath('verification', null)
+            ->assertJsonPath('checks.domains.ok', true)->assertJsonPath('checks.storage.ok', false)
+            ->assertDontSee('private-api-token')->assertDontSee('private-provider-message')
+            ->assertHeader('Cache-Control', 'no-store, private');
+        $this->post('/integrations/cloudflare/connection', $data + ['verification' => str_repeat('x', 64)])
+            ->assertSessionHasErrors('connection')->assertSessionMissing('_old_input.token');
+        $this->assertDatabaseCount('integrations', 0);
+        Http::assertSentCount(2);
+        Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
+    }
+
+    /**
+     * Bind successful checks to the exact credentials, session and expiry.
+     *
+     * @return void
+     */
+    public function test_connection_proof_rejects_changed_expired_or_stale_credentials(): void
+    {
+        Http::fake(fn ($request) => Http::response(['success' => true,
+            'result' => str_contains($request->url(), '/r2/buckets') ? ['buckets' => []] : []]));
+        $data = ['account_id' => str_repeat('a', 32), 'token' => 'private-api-token'];
+        $test = $this->postJson('/integrations/cloudflare/connection/test', $data)->assertOk();
+        $this->assertArrayNotHasKey('token', session('cloudflare.connection_test'));
+        $this->post('/integrations/cloudflare/connection', array_replace($data, [
+            'token' => 'different-token', 'verification' => $test->json('verification'),
+        ]))->assertSessionHasErrors('connection');
+        $this->travel(6)->minutes();
+        $this->post('/integrations/cloudflare/connection', $data + ['verification' => $test->json('verification')])
+            ->assertSessionHasErrors('connection');
+        $this->travelBack();
+        Integration::create(['provider' => 'cloudflare', 'enabled' => false,
+            'credentials' => [], 'settings' => ['connected' => false, 'connection_revision' => 'changed']]);
+        $this->post('/integrations/cloudflare/connection', $data + ['verification' => $test->json('verification')])
+            ->assertSessionHasErrors('connection');
+        $this->assertFalse(Integration::firstOrFail()->connected());
+        $this->assertSame([], Integration::firstOrFail()->credentials);
+    }
+
+    /**
+     * Prevent forged service requests and bucket creation before connecting.
+     *
+     * @return void
+     */
+    public function test_services_are_read_only_and_server_gated_until_account_connection(): void
+    {
+        $this->get('/integrations/cloudflare')->assertOk()
+            ->assertSee('Connect your Cloudflare account above before configuring services.')
+            ->assertDontSee('id="enabled"', false)->assertDontSee('name="automatic_domains"', false);
+        $this->put('/integrations/cloudflare', ['storage_enabled' => '1'])->assertSessionHasErrors('connection');
+        $this->assertDatabaseCount('integrations', 0);
+        Http::assertNothingSent();
+    }
+
+    /**
+     * Verify the zone separately before exposing and accepting the service enable switch.
+     *
+     * @return void
+     */
+    public function test_zone_must_be_verified_before_enabling_automatic_domains(): void
+    {
+        $record = $this->connectedAccount();
+        $zone = str_repeat('b', 32);
+        $this->get('/integrations/cloudflare')->assertDontSee('id="enabled"', false);
+        $this->put('/integrations/cloudflare', ['enabled' => '1', 'zone_id' => $zone])
+            ->assertSessionHasErrors('enabled');
+        Http::assertNothingSent();
+        Http::fake(['api.cloudflare.com/*' => Http::sequence()
+            ->push(['success' => true, 'result' => ['id' => $zone, 'account' => ['id' => str_repeat('c', 32)], 'name' => 'example.com']])
+            ->push(['success' => true, 'result' => ['id' => $zone, 'account' => ['id' => str_repeat('a', 32)], 'name' => 'example.com']])]);
+        $this->put('/integrations/cloudflare', ['zone_id' => $zone, 'operation' => 'test'])->assertSessionHasErrors('zone_id');
+        $this->assertArrayNotHasKey('zone_id', $record->fresh()->settings);
+        $this->put('/integrations/cloudflare', ['zone_id' => $zone, 'operation' => 'test'])->assertSessionHasNoErrors();
+        $this->assertTrue($record->fresh()->settings['zone_verified']);
+        $this->assertFalse($record->fresh()->settings['domains_enabled']);
+        $this->get('/integrations/cloudflare')->assertSee('id="enabled"', false);
+        $this->put('/integrations/cloudflare', ['enabled' => '1', 'zone_id' => $zone, 'automatic_domains' => '0'])
+            ->assertSessionHasNoErrors();
+        $this->assertTrue(app(CloudflareApi::class)->automaticDomains());
+        $this->assertTrue($record->fresh()->settings['automatic_domains']);
+        Http::assertSentCount(2);
+    }
+
+    /**
+     * Keep vanity-address users protected even when a legacy route has no inventory row.
+     *
+     * @return void
+     */
+    public function test_vanity_addresses_prevent_disabling_domains_or_disconnecting(): void
+    {
+        $this->integration();
+        $record = Integration::firstOrFail();
+        $record->update(['settings' => $record->settings + ['base_domain' => 'example.com']]);
+        $site = Site::create(['slug' => 'theme', 'title' => 'Theme', 'source' => 'composer']);
+        $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'theme', 'status' => 'ready',
+            'url' => 'https://dev-theme.example.com']);
+        $this->put('/integrations/cloudflare', ['enabled' => '0'])->assertSessionHasErrors('enabled');
+        $this->put('/integrations/cloudflare', ['enabled' => '1', 'zone_id' => str_repeat('b', 32),
+            'site_subdomain' => 'replacement', 'update_site_subdomain' => '1'])->assertSessionHasErrors('site_subdomain');
+        $this->delete('/integrations/cloudflare/connection', ['confirmed' => '1'])->assertSessionHasErrors('connection');
+        $this->assertTrue($record->fresh()->enabled);
+        $this->assertTrue($record->fresh()->connected());
+        Http::assertNothingSent();
+    }
+
+    /**
+     * Reject zone replacements for every managed dependency, even with no tunnel inventory.
+     *
+     * @param  string  $dependency  The existing public-address dependency.
+     * @return void
+     */
+    #[DataProvider('zoneDependencies')]
+    public function test_zone_changes_are_locked_while_dependencies_remain(string $dependency): void
+    {
+        $this->integration();
+        $record = Integration::firstOrFail();
+        if (in_array($dependency, ['current-address', 'pending-address'], true)) {
+            $site = Site::create(['slug' => 'theme', 'title' => 'Theme', 'source' => 'composer']);
+            $site->environments()->create([
+                'name' => 'development', 'status' => 'ready',
+                'url' => $dependency === 'current-address' ? 'https://theme.example.com' : 'http://localhost:18082',
+                'pending_url' => $dependency === 'pending-address' ? 'https://theme.example.com' : null,
+            ]);
+        } elseif ($dependency === 'hostname') {
+            $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
+            $domain = $organization->domains()->create(['hostname' => 'customer.example', 'verification_token' => str_repeat('v', 64)]);
+            $domain->cloudflareHostname()->create([
+                'zone_id' => str_repeat('b', 32), 'request_key' => '11111111-1111-4111-8111-111111111111', 'state' => 'creating',
+            ]);
+        } elseif ($dependency === 'worker') {
+            WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)])
+                ->forceFill(['cloudflare_enabled' => true])->saveOrFail();
+        } else {
+            $this->deployment();
+        }
+        $attributes = $record->getAttributes();
+        foreach (['test', 'save'] as $operation) {
+            $this->put('/integrations/cloudflare', [
+                'service' => 'domains', 'operation' => $operation, 'enabled' => '1', 'zone_id' => str_repeat('c', 32),
+            ])->assertSessionHasErrors('zone_id');
+            $this->assertSame($attributes, $record->fresh()->getAttributes());
+        }
+        $this->get('/integrations/cloudflare')->assertOk()
+            ->assertSee('The Zone ID cannot be changed while sites')
+            ->assertSee('value="'.str_repeat('b', 32).'" maxlength="32" readonly', false)
+            ->assertDontSee('value="'.str_repeat('c', 32).'"', false);
+        Http::assertNothingSent();
+    }
+
+    /**
+     * Cover active addresses, pending cutovers and unresolved provider reservations.
+     *
+     * @return array<string, array{string}> Zone dependency cases.
+     */
+    public static function zoneDependencies(): array
+    {
+        return [
+            'legacy current address without inventory' => ['current-address'],
+            'pending address without inventory' => ['pending-address'],
+            'unresolved custom hostname' => ['hostname'],
+            'assigned worker' => ['worker'],
+            'managed tunnel' => ['tunnel'],
+        ];
+    }
+
+    /**
+     * Allow harmless zone retesting with dependent sites and replacement without dependencies.
+     *
+     * @return void
+     */
+    public function test_zone_lock_allows_retesting_and_unlocks_after_dependencies_are_removed(): void
+    {
+        $this->integration();
+        $record = Integration::firstOrFail();
+        $site = Site::create(['slug' => 'theme', 'title' => 'Theme', 'source' => 'composer']);
+        $environment = $site->environments()->create([
+            'name' => 'development', 'status' => 'ready', 'url' => 'https://theme.example.com',
+        ]);
+        Http::fake(['api.cloudflare.com/*' => fn ($request) => Http::response(['success' => true, 'result' => [
+            'id' => basename($request->url()), 'account' => ['id' => str_repeat('a', 32)], 'name' => 'example.com',
+        ]])]);
+        $this->put('/integrations/cloudflare', [
+            'service' => 'domains', 'operation' => 'test', 'zone_id' => str_repeat('B', 32),
+        ])->assertSessionHasNoErrors();
+        $this->assertSame(str_repeat('b', 32), $record->fresh()->settings['zone_id']);
+        $environment->delete();
+        $this->put('/integrations/cloudflare', [
+            'service' => 'domains', 'enabled' => '0', 'zone_id' => str_repeat('b', 32),
+        ])->assertSessionHasNoErrors();
+        $this->get('/integrations/cloudflare')->assertOk()
+            ->assertDontSee('id="cloudflare-zone-lock"', false);
+        $this->put('/integrations/cloudflare', [
+            'service' => 'domains', 'operation' => 'test', 'zone_id' => str_repeat('c', 32),
+        ])->assertSessionHasNoErrors();
+        $this->assertSame(str_repeat('c', 32), $record->fresh()->settings['zone_id']);
+        Http::assertSentCount(2);
+    }
+
+    /**
+     * Preserve all connection settings while tunnels or historical R2 backups still depend on them.
+     *
+     * @return void
+     */
+    public function test_disconnect_is_blocked_by_managed_tunnels_and_historical_r2_backups(): void
+    {
+        $this->integration();
+        $record = Integration::firstOrFail();
+        $attributes = $record->getAttributes();
+        $deployment = $this->deployment();
+        $this->delete('/integrations/cloudflare/connection', ['confirmed' => '1'])->assertSessionHasErrors('connection');
+        $deployment->delete();
+        SiteBackup::create(['worker_site_slug' => 'theme', 'site_slug' => 'theme', 'environment' => 'development',
+            'storage_disk' => 'aeris-r2:'.str_repeat('a', 64)]);
+        $this->delete('/integrations/cloudflare/connection', ['confirmed' => '1'])->assertSessionHasErrors('connection');
+        $this->assertSame($attributes, $record->fresh()->getAttributes());
+        Http::assertNothingSent();
+    }
+
+    /**
+     * Clear local configuration only after confirmation and keep environment fallback disabled.
+     *
+     * @return void
+     */
+    public function test_confirmed_disconnect_clears_all_cloudflare_configuration_without_provider_mutations(): void
+    {
+        $record = $this->connectedAccount();
+        $this->delete('/integrations/cloudflare/connection')->assertSessionHasErrors('confirmed');
+        $this->assertTrue($record->fresh()->connected());
+        $this->delete('/integrations/cloudflare/connection', ['confirmed' => '1'])->assertSessionHasNoErrors();
+        $record->refresh();
+        $this->assertFalse($record->connected());
+        $this->assertFalse($record->enabled);
+        $this->assertSame([], $record->credentials);
+        $this->assertSame(['connected', 'connection_revision'], array_keys($record->settings));
+        config(['aeris.cloudflare_provisioning_enabled' => true, 'services.cloudflare.token' => 'environment-fallback']);
+        $this->assertFalse(app(CloudflareApi::class)->provisioningEnabled());
+        $this->get('/integrations/cloudflare')->assertSee('Test connection')->assertDontSee('Stored securely');
+        Http::assertNothingSent();
+    }
+
+    /**
+     * Keep historical credentials intact when a disconnected record still has dependent resources.
+     *
+     * @return void
+     */
+    public function test_reconnecting_cannot_erase_credentials_needed_by_existing_backups(): void
+    {
+        $record = $this->connectedAccount();
+        $record->update(['settings' => array_replace($record->settings, ['connected' => false])]);
+        $credentials = $record->credentials;
+        SiteBackup::create(['worker_site_slug' => 'theme', 'site_slug' => 'theme', 'environment' => 'development',
+            'storage_disk' => 'aeris-r2:'.str_repeat('a', 64)]);
+        Http::fake(fn ($request) => Http::response(['success' => true,
+            'result' => str_contains($request->url(), '/r2/buckets') ? ['buckets' => []] : []]));
+        $data = ['account_id' => str_repeat('a', 32), 'token' => 'replacement-token'];
+        $test = $this->postJson('/integrations/cloudflare/connection/test', $data)->assertOk();
+        $this->post('/integrations/cloudflare/connection', $data + ['verification' => $test->json('verification')])
+            ->assertSessionHasErrors('connection');
+        $this->assertSame($credentials, $record->fresh()->credentials);
+        $this->assertFalse($record->fresh()->connected());
+        Http::assertSentCount(2);
+    }
+
+    public function test_dns_conflicts_do_not_change_existing_dns_or_tunnel_ingress(): void
+    {
+        $this->integration();
+        $deployment = $this->deployment();
+        $route = $deployment->routes()->create(['hostname' => 'dev.example.sites.example.com', 'origin' => 'http://localhost:18082', 'kind' => 'site']);
+        Http::fake(['api.cloudflare.com/client/v4/zones/*/dns_records*' => Http::response([
+            'success' => true, 'result' => [['name' => $route->hostname, 'type' => 'A', 'content' => '192.0.2.1']],
+        ])]);
+        try {
+            app(CloudflareRouting::class)->reconcile($route);
+            $this->fail('An unrelated DNS record was adopted.');
+        } catch (CloudflareOperationException $exception) {
+            $this->assertStringContainsString('not owned', $exception->getMessage());
+        }
+        Http::assertSentCount(1);
+        $this->assertSame('error', $route->fresh()->state);
+    }
+
+    public function test_reconciliation_preserves_unmanaged_ingress_and_recovers_owned_dns_without_duplicates(): void
+    {
+        $this->integration();
+        $deployment = $this->deployment();
+        $route = $deployment->routes()->create(['hostname' => 'dev.example.sites.example.com', 'origin' => 'http://localhost:18082', 'kind' => 'site']);
+        $existing = [
+            'id' => str_repeat('c', 32), 'type' => 'CNAME', 'name' => $route->hostname,
+            'content' => $deployment->tunnel_id.'.cfargotunnel.com', 'proxied' => true,
+            'comment' => 'aeris:instance:route:'.$route->id,
+        ];
+        Http::fake(function ($request) use ($existing) {
+            if (str_contains($request->url(), '/dns_records')) {
+                return Http::response(['success' => true, 'result' => [$existing]]);
+            }
+            if ($request->method() === 'GET') {
+                return Http::response(['success' => true, 'result' => ['config' => [
+                    'ingress' => [['hostname' => 'other.example.com', 'service' => 'http://localhost:9000'], ['service' => 'http_status:404']],
+                    'warp-routing' => ['enabled' => true],
+                ]]]);
+            }
+
+            return Http::response(['success' => true, 'result' => []]);
+        });
+        app(CloudflareRouting::class)->reconcile($route);
+        $this->assertSame('configured', $route->fresh()->state);
+        $this->assertSame($existing['id'], $route->fresh()->dns_id);
+        Http::assertSent(fn ($request) => $request->method() === 'PUT'
+            && $request['config']['ingress'] === [
+                ['hostname' => $route->hostname, 'service' => $route->origin],
+                ['hostname' => 'other.example.com', 'service' => 'http://localhost:9000'],
+                ['service' => 'http_status:404'],
+            ] && $request['config']['warp-routing']['enabled'] === true);
+        Http::assertNotSent(fn ($request) => $request->method() === 'POST');
+    }
+
+    public function test_new_tunnel_with_empty_initial_configuration_can_publish_its_first_route(): void
+    {
+        $this->integration();
+        $deployment = $this->deployment();
+        $route = $deployment->routes()->create(['hostname' => 'dev.example.sites.example.com', 'origin' => 'http://localhost:18082', 'kind' => 'site']);
+        Http::fake(function ($request) use ($deployment) {
+            if (str_contains($request->url(), '/dns_records')) {
+                return Http::response(['success' => true, 'result' => $request->method() === 'GET'
+                    ? [] : $request->data() + ['id' => str_repeat('c', 32)]]);
+            }
+
+            return Http::response(['success' => true, 'result' => $request->method() === 'GET'
+                ? ['tunnel_id' => $deployment->tunnel_id, 'version' => 0, 'config' => null, 'source' => 'cloudflare']
+                : $request->data()]);
+        });
+        app(CloudflareRouting::class)->reconcile($route);
+        $this->assertSame('configured', $route->fresh()->state);
+        Http::assertSent(fn ($request) => $request->method() === 'PUT' && $request['config']['ingress'] === [
+            ['hostname' => $route->hostname, 'service' => $route->origin], ['service' => 'http_status:404'],
+        ]);
+    }
+
+    #[DataProvider('routeKinds')]
+    public function test_stale_reconciliation_does_not_restore_a_deleting_route(string $kind): void
+    {
+        $this->integration();
+        $deployment = $this->deployment();
+        $route = $deployment->routes()->create(['hostname' => 'site.example.com', 'origin' => 'http://localhost:18082',
+            'kind' => $kind, 'state' => 'configured']);
+        $deployment->routes()->whereKey($route->id)->update(['state' => 'deleting']);
+        Http::fake();
+        try {
+            $routing = app(CloudflareRouting::class);
+            $kind === 'custom' ? $routing->reconcileCustomHost($route) : $routing->reconcile($route);
+            $this->fail('A deleting route was reconciled from a stale snapshot.');
+        } catch (CloudflareOperationException $exception) {
+            $this->assertNotSame('', $exception->getMessage());
+        }
+        $this->assertSame('deleting', $route->fresh()->state);
+        Http::assertNothingSent();
+    }
+
+    public static function routeKinds(): array
+    {
+        return ['vanity' => ['site'], 'custom' => ['custom']];
+    }
+
+    #[DataProvider('siteTypes')]
+    public function test_worker_address_policy_controls_local_and_organization_site_provisioning(bool $organizationSite, bool $public): void
+    {
+        config(['services.aeris_worker.token' => str_repeat('w', 32), 'aeris.user_site_provisioning_enabled' => true,
+            'aeris.organizations_enabled' => true, 'aeris.users_enabled' => true]);
+        $this->integration();
+        $integration = Integration::firstOrFail();
+        $settings = $integration->settings;
+        $settings['automatic_domains'] = true;
+        $settings['base_domain'] = 'sites.example.com';
+        $integration->update(['settings' => $settings]);
+        $deployment = $this->deployment();
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
+        $deployment->update(['worker_key' => 'worker:'.$worker->id, 'worker_connection_id' => $worker->id]);
+        $worker->forceFill(['cloudflare_enabled' => $public])->saveOrFail();
+        $path = '/sites';
+        if ($organizationSite) {
+            $organization = Organization::create(['name' => 'User', 'slug' => 'user']);
+            $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
+            $user = User::factory()->create(['role' => 'super_admin']);
+            $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
+            $path = "/organizations/{$organization->id}/sites";
+        }
+        Http::fake(function ($request) use ($deployment, $public) {
+            if (str_ends_with($request->url(), '/v1/cloudflare/connector')) {
+                return Http::response(['available' => true, 'running' => true, 'tunnel_id' => $deployment->tunnel_id]);
+            }
+            if (str_ends_with($request->url(), '/v1/sites')) {
+                if ($public) {
+                    $this->assertSame('https://example-dev.example.com', $request['public_url']);
+                    $this->assertTrue($request['managed_ingress']);
+                } else {
+                    $this->assertArrayNotHasKey('public_url', $request->data());
+                    $this->assertFalse($request['managed_ingress'] ?? false);
+                }
+
+                return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 45678,
+                    'url' => $request['public_url'] ?? 'http://localhost:45678', 'status' => 'provisioning', 'error' => null,
+                    'resources' => $request['resources'], 'resource_plan' => $request['resource_plan'],
+                    'reserve_all_environments' => $request['reserve_all_environments']], 202);
+            }
+            if (str_contains($request->url(), '/dns_records')) {
+                return Http::response(['success' => true, 'result' => $request->method() === 'GET' ? [] : $request->data() + ['id' => str_repeat('c', 32)]]);
+            }
+            if (str_contains($request->url(), '/configurations')) {
+                return Http::response(['success' => true, 'result' => $request->method() === 'GET'
+                    ? ['config' => ['ingress' => [['service' => 'http_status:404']]]]
+                    : $request->data()]);
+            }
+
+            return Http::response(['success' => true, 'result' => ['id' => str_repeat('b', 32), 'name' => 'example.com', 'account' => ['id' => str_repeat('a', 32)]]]);
+        });
+        $this->post($path, ['slug' => 'example', 'title' => 'Example', 'auto_port' => '1',
+            'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
+            'password' => 'example-password', 'password_confirmation' => 'example-password', 'resource_disk_mb' => 0] + ['worker_connection_id' => $worker->id])
+            ->assertRedirect()->assertSessionHasNoErrors();
+
+        $this->assertDatabaseHas('site_environments', ['name' => 'development',
+            'url' => $public ? 'https://example-dev.example.com' : 'http://localhost:45678', 'port' => 45678, 'worker_claim_confirmed' => true]);
+        if ($public) {
+            $this->assertDatabaseHas('site_address_claims', ['hostname' => 'example-dev.example.com']);
+            $this->assertDatabaseHas('cloudflare_routes', ['hostname' => 'example-dev.example.com', 'origin' => 'http://localhost:45678', 'state' => 'configured']);
+        } else {
+            $this->assertDatabaseCount('site_address_claims', 0);
+            $this->assertDatabaseCount('cloudflare_routes', 0);
+            Http::assertNotSent(fn ($request) => str_contains($request->url(), 'api.cloudflare.com'));
+        }
+    }
+
+    public static function siteTypes(): array
+    {
+        return ['local-cloudflare' => [false, true], 'organization-cloudflare' => [true, true],
+            'local-only' => [false, false], 'organization-local-only' => [true, false]];
+    }
+
+    public function test_automatic_tunnel_is_created_and_started_on_its_worker(): void
+    {
+        $this->integration();
+        $integration = Integration::firstOrFail();
+        $integration->update(['settings' => $integration->settings + ['automatic_domains' => true]]);
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
+        $id = '12345678-1234-1234-1234-123456789abc';
+        $running = false;
+        Http::fake(function ($request) use ($id, &$running) {
+            if (str_ends_with($request->url(), '/v1/cloudflare/connector')) {
+                if ($request->method() === 'PUT') {
+                    $running = true;
+                }
+
+                return Http::response(['available' => true, 'running' => $running, 'enabled' => $running]
+                    + ($running ? ['tunnel_id' => $id] : []));
+            }
+            if (str_ends_with($request->url(), '/token')) {
+                return Http::response(['success' => true, 'result' => str_repeat('t', 32)]);
+            }
+
+            return Http::response(['success' => true, 'result' => ['id' => $id, 'name' => $request['name']]]);
+        });
+        $this->put("/integrations/cloudflare/workers/{$worker->id}", ['mode' => 'cloudflare'])->assertSessionHasNoErrors();
+        $deployment = CloudflareDeployment::where('worker_connection_id', $worker->id)->firstOrFail();
+        $this->assertSame('running', $deployment->state);
+        $this->assertSame($id, $deployment->tunnel_id);
+        $this->assertTrue($worker->fresh()->cloudflare_compatible);
+        $this->assertTrue($worker->fresh()->cloudflare_connector_status['running']);
+        $this->assertTrue($worker->fresh()->cloudflare_enabled);
+        Http::assertSent(fn ($request) => $request->method() === 'PUT'
+            && $request->url() === 'https://worker.example/v1/cloudflare/connector' && $request['tunnel_id'] === $id);
+    }
+
+    public function test_unavailable_cloudflared_does_not_create_a_tunnel(): void
+    {
+        $this->integration();
+        $integration = Integration::firstOrFail();
+        $integration->update(['settings' => $integration->settings + ['automatic_domains' => true]]);
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
+        Http::fake(['worker.example/*' => Http::response(['available' => false, 'running' => false])]);
+        try {
+            app(CloudflareRouting::class)->ensureWorkerTunnel($worker->id);
+            $this->fail('Provisioning succeeded without cloudflared.');
+        } catch (CloudflareOperationException $exception) {
+            $this->assertStringContainsString('Install cloudflared', $exception->getMessage());
+        }
+        $this->assertDatabaseCount('cloudflare_deployments', 0);
+        Http::assertSentCount(1);
+    }
+
+    public function test_uncertain_automatic_tunnel_creation_does_not_retry_the_provider_mutation(): void
+    {
+        $this->integration();
+        $integration = Integration::firstOrFail();
+        $integration->update(['settings' => $integration->settings + ['automatic_domains' => true]]);
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
+        $providerAttempts = 0;
+        Http::fake(function ($request) use (&$providerAttempts) {
+            if (str_ends_with($request->url(), '/v1/cloudflare/connector')) {
+                return Http::response(['available' => true, 'running' => false]);
+            }
+
+            $providerAttempts++;
+            throw new ConnectionException('timeout');
+        });
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            try {
+                app(CloudflareRouting::class)->ensureWorkerTunnel($worker->id);
+                $this->fail('An uncertain tunnel creation was accepted.');
+            } catch (CloudflareOperationException $exception) {
+                $this->assertNotSame('', $exception->getMessage());
+            }
+        }
+        $this->assertDatabaseHas('cloudflare_deployments', ['worker_connection_id' => $worker->id, 'state' => 'uncertain']);
+        $this->assertSame(1, $providerAttempts);
+    }
+
+    public function test_connector_start_fences_concurrent_stop_and_retains_uncertain_worker_outcome(): void
+    {
+        $this->integration();
+        $deployment = $this->deployment();
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
+        $deployment->update(['worker_connection_id' => $worker->id]);
+        $routing = app(CloudflareRouting::class);
+        Http::fake(function ($request) use ($deployment, $routing) {
+            if (str_ends_with($request->url(), '/token')) {
+                return Http::response(['success' => true, 'result' => str_repeat('t', 32)]);
+            }
+            if ($request->method() === 'GET') {
+                return Http::response(['available' => true, 'running' => true, 'tunnel_id' => $deployment->tunnel_id]);
+            }
+            try {
+                $routing->stop($deployment);
+                $this->fail('A concurrent stop bypassed the start fence.');
+            } catch (CloudflareOperationException $exception) {
+                $this->assertStringContainsString('Resolve', $exception->getMessage());
+            }
+            throw new ConnectionException('timeout');
+        });
+        try {
+            $routing->start($deployment);
+            $this->fail('An uncertain connector start was accepted.');
+        } catch (RuntimeException $exception) {
+            $this->assertNotSame('', $exception->getMessage());
+        }
+        $this->assertSame('starting', $deployment->fresh()->state);
+        $path = "/integrations/cloudflare/tunnels/{$deployment->id}/recover-connector";
+        $this->post($path, ['confirmation' => $deployment->name])->assertSessionHasErrors('inspected');
+        Http::assertSentCount(1);
+        $this->post($path, ['confirmation' => $deployment->name, 'inspected' => '1'])->assertSessionHasNoErrors();
+        $this->assertSame('running', $deployment->fresh()->state);
+        Http::assertSentCount(2);
+    }
+
+    public function test_deletion_fences_new_routes_and_retains_an_unconfirmed_stop(): void
+    {
+        $this->integration();
+        $deployment = $this->deployment();
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
+        $deployment->update(['worker_connection_id' => $worker->id]);
+        $routing = app(CloudflareRouting::class);
+        Http::fake(function ($request) use ($deployment, $routing) {
+            if (str_contains($request->url(), '/zones/')) {
+                return Http::response(['success' => true, 'result' => [
+                    'id' => $deployment->zone_id, 'name' => 'example.com', 'account' => ['id' => $deployment->account_id],
+                ]]);
+            }
+            try {
+                $routing->reserve($deployment, 'site.example.com', 'http://localhost:18082', 'site');
+                $this->fail('A route was reserved while the tunnel was being deleted.');
+            } catch (CloudflareOperationException $exception) {
+                $this->assertStringContainsString('Resolve', $exception->getMessage());
+            }
+            throw new ConnectionException('timeout');
+        });
+        try {
+            $routing->delete($deployment, $deployment->name);
+            $this->fail('An uncertain connector stop was accepted.');
+        } catch (RuntimeException $exception) {
+            $this->assertNotSame('', $exception->getMessage());
+        }
+        $this->assertSame('deleting', $deployment->fresh()->state);
+        $this->assertDatabaseCount('cloudflare_routes', 0);
+        Http::assertNotSent(fn ($request) => $request->method() === 'DELETE' && str_contains($request->url(), '/cfd_tunnel/'));
+    }
+
+    public function test_confirmed_tunnel_deletion_forgets_its_disabled_worker_connector(): void
+    {
+        $this->integration();
+        $deployment = $this->deployment();
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
+        $deployment->update(['worker_connection_id' => $worker->id]);
+        $operations = [];
+        Http::fake(function ($request) use ($deployment, &$operations) {
+            $operations[] = $request->method().' '.parse_url($request->url(), PHP_URL_HOST);
+            if (str_contains($request->url(), '/cfd_tunnel/')) {
+                return Http::response(['success' => true, 'result' => ['id' => $deployment->tunnel_id]]);
+            }
+
+            return Http::response($request->method() === 'DELETE'
+                ? ['running' => false, 'enabled' => false, 'tunnel_id' => $deployment->tunnel_id]
+                : ['running' => false, 'enabled' => false]);
+        });
+        app(CloudflareRouting::class)->delete($deployment, $deployment->name);
+        $this->assertSame(['DELETE worker.example', 'DELETE api.cloudflare.com', 'POST worker.example'], $operations);
+        $this->assertNull($deployment->fresh());
+    }
+
+    #[DataProvider('deletionRecoveryCases')]
+    public function test_inspected_deletion_recovery_never_repeats_a_mutation(bool $exists): void
+    {
+        $this->integration();
+        $deployment = $this->deployment();
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
+        $deployment->update(['worker_connection_id' => $worker->id, 'state' => 'deleting']);
+        Http::fake(function ($request) use ($deployment, $exists) {
+            if ($request->method() === 'POST') {
+                return Http::response(['available' => true, 'running' => false, 'enabled' => false]);
+            }
+
+            return str_contains($request->url(), '/cfd_tunnel')
+                ? Http::response(['success' => true, 'result' => $exists ? [['name' => $deployment->name, 'id' => $deployment->tunnel_id]] : []])
+                : Http::response(['available' => true, 'running' => false, 'enabled' => false, 'tunnel_id' => $deployment->tunnel_id]);
+        });
+        $path = "/integrations/cloudflare/tunnels/{$deployment->id}/recover-deletion";
+        $this->post($path, ['confirmation' => $deployment->name])->assertSessionHasErrors('inspected');
+        Http::assertNothingSent();
+        $this->post($path, ['confirmation' => $deployment->name, 'inspected' => '1'])->assertSessionHasNoErrors();
+        if ($exists) {
+            $this->assertSame('configured', $deployment->fresh()->state);
+        } else {
+            $this->assertNull($deployment->fresh());
+        }
+        Http::assertNotSent(fn ($request) => $request->method() === 'DELETE');
+        Http::assertSentCount($exists ? 2 : 3);
+    }
+
+    public static function deletionRecoveryCases(): array
+    {
+        return ['tunnel exists' => [true], 'tunnel absent' => [false]];
+    }
+
+    public function test_automatic_tunnel_does_not_replace_an_unowned_disabled_connector(): void
+    {
+        $this->integration();
+        $integration = Integration::firstOrFail();
+        $integration->update(['settings' => $integration->settings + ['automatic_domains' => true]]);
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
+        Http::fake(['worker.example/*' => Http::response(['available' => true, 'running' => false,
+            'enabled' => false, 'tunnel_id' => '22345678-1234-1234-1234-123456789abc'])]);
+        try {
+            app(CloudflareRouting::class)->ensureWorkerTunnel($worker->id);
+            $this->fail('An unowned disabled connector was replaced.');
+        } catch (CloudflareOperationException $exception) {
+            $this->assertStringContainsString('already has a managed connector', $exception->getMessage());
+        }
+        $this->assertDatabaseCount('cloudflare_deployments', 0);
+        Http::assertSentCount(1);
+    }
+
+    /**
+     * Create a connected account before either service is configured.
+     *
+     * @param  string  $token  Saved test management credential.
+     * @return Integration The connected account.
+     */
+    private function connectedAccount(string $token = 'read-token'): Integration
+    {
+        return Integration::create([
+            'provider' => 'cloudflare', 'enabled' => false,
+            'credentials' => ['token' => $token, 'write_token' => $token],
+            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32),
+                'domains_enabled' => false, 'zone_verified' => false, 'storage_enabled' => false],
+        ]);
+    }
+
+    private function integration(): void
+    {
+        Integration::create([
+            'provider' => 'cloudflare', 'enabled' => true,
+            'credentials' => ['token' => str_repeat('r', 32), 'write_token' => str_repeat('w', 32)],
+            'settings' => ['account_id' => str_repeat('a', 32), 'zone_id' => str_repeat('b', 32),
+                'zone_name' => 'example.com', 'instance_id' => 'instance'],
+        ]);
+    }
+
+    private function deployment(): CloudflareDeployment
+    {
+        return CloudflareDeployment::create([
+            'worker_key' => 'default', 'account_id' => str_repeat('a', 32), 'zone_id' => str_repeat('b', 32),
+            'tunnel_id' => '12345678-1234-1234-1234-123456789abc', 'name' => 'aeris-test', 'state' => 'configured',
+        ]);
+    }
+}
+
+class CloudflareSmtpTestStream extends AbstractStream
+{
+    /** @var list<string> */
+    public array $commands = [];
+
+    /**
+     * Queue an isolated SMTP server transcript.
+     *
+     * @param  list<string>  $responses  Server responses.
+     * @return void
+     */
+    public function __construct(private array $responses) {}
+
+    /** @return void */
+    public function initialize(): void {}
+
+    /** @return bool */
+    public function isTLS(): bool
+    {
+        return true;
+    }
+
+    /**
+     * Record a command without making a network request.
+     *
+     * @param  string  $bytes  Command bytes.
+     * @param  bool  $debug  Whether debug output is enabled.
+     * @return void
+     */
+    public function write(string $bytes, bool $debug = true): void
+    {
+        $this->commands[] = $bytes;
+    }
+
+    /** @return string */
+    public function readLine(): string
+    {
+        return array_shift($this->responses) ?? '';
+    }
+
+    /** @return string */
+    protected function getReadConnectionDescription(): string
+    {
+        return 'isolated SMTP test';
+    }
+}

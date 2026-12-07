@@ -1,0 +1,38 @@
+/* Resource-plan pickers (CPU/RAM profiles and size tables). */
+
+@layer components {
+    .resource-profile {
+        @apply my-6 max-w-xl;
+    }
+
+    .dialog-lg .resource-profile {
+        @apply max-w-none;
+    }
+
+    .resource-profile-options {
+        @apply flex gap-1.5;
+    }
+
+    .resource-profile-options button {
+        @apply min-w-0 flex-[1_1_0] px-1.5 py-2.5 [overflow-wrap:anywhere];
+        @apply border-line bg-surface text-fg hover:bg-surface-hover;
+    }
+
+    .resource-profile-options button[aria-pressed='true'],
+    .resource-size-selected button[aria-pressed='true'] {
+        @apply border-primary bg-primary text-primary-fg hover:bg-primary-hover;
+    }
+
+    .resource-size-selected,
+    tbody tr.resource-size-selected:hover {
+        @apply bg-primary-soft;
+    }
+
+    .resource-size-selected-label {
+        @apply mt-1.5 block text-[0.8125rem] font-semibold text-primary-text;
+    }
+
+    .worker-assignment-remove {
+        @apply m-0;
+    }
+}

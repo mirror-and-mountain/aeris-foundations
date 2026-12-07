@@ -1,0 +1,51 @@
+/*
+| Status badges: <span class="status status-ready">Ready</span>.
+| Unknown statuses fall back to the neutral style.
+*/
+
+@layer components {
+    .status {
+        @apply inline-flex items-center gap-1.5 rounded-full bg-surface-muted px-2.5 py-0.5 text-xs/5 font-semibold tracking-wide whitespace-nowrap text-fg-muted uppercase;
+    }
+
+    .status::before {
+        content: '';
+        @apply size-1.5 rounded-full bg-fg-subtle;
+    }
+
+    .status-ready {
+        @apply bg-success-soft text-success;
+    }
+
+    .status-ready::before {
+        @apply bg-success;
+    }
+
+    .status-provisioning,
+    .status-operating,
+    .status-purging {
+        @apply bg-warning-soft text-warning;
+    }
+
+    .status-provisioning::before,
+    .status-operating::before,
+    .status-purging::before {
+        @apply bg-warning;
+    }
+
+    .status-failed,
+    .status-purge_failed,
+    .status-missing {
+        @apply bg-danger-soft text-danger;
+    }
+
+    .status-failed::before,
+    .status-purge_failed::before,
+    .status-missing::before {
+        @apply bg-danger;
+    }
+
+    article[id^='domain-'] .status {
+        @apply whitespace-normal;
+    }
+}

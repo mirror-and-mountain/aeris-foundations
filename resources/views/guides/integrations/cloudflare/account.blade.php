@@ -1,0 +1,11 @@
+<p>@copy('guides.cloudflare.integration.account.p-enter-your-account-credentials-test-access-to')</p>
+<p>@copy('guides.cloudflare.integration.account.p-paste-the-api-token-itself-not-its')</p>
+<p>@copy('guides.cloudflare.integration.account.p-enable-r2-on-the-account-first-scope')</p>
+<ul>
+    <li>@copy('guides.cloudflare.integration.account.li-account-cloudflare-tunnel-edit-or-cloudflare-one')</li>
+    <li>@copy('guides.cloudflare.integration.account.li-account-workers-r2-storage-edit')</li>
+    <li>@copy('guides.cloudflare.integration.account.li-account-email-sending-edit')</li>
+    <li>@copy('guides.cloudflare.integration.account.li-zone-zone-read-and-zone-dns-edit')</li>
+    <li>@copy('guides.cloudflare.integration.account.li-for-customer-owned-domains-zone-ssl-and')</li>
+</ul>
+<p>@copy('guides.cloudflare.integration.account.p-the-connection-test-checks-tunnel-and-r2')</p>

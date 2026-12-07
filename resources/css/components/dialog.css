@@ -1,0 +1,56 @@
+/*
+| Modal dialogs: <x-aeris::modal class="dialog-sm"> renders a native <dialog>.
+|
+|   .dialog          default width (40rem)
+|   .dialog-sm|md|lg width variants
+|   .dialog-header   title row with a close button
+|   .dialog-close    x button
+|   .dialog-actions  right-aligned button row
+*/
+
+@layer components {
+    .dialog {
+        @apply m-auto max-h-[calc(100dvh-2rem)] w-[min(40rem,calc(100%-2rem))] max-w-none overflow-y-auto overscroll-contain rounded-card border border-line bg-surface p-6 text-fg shadow-popover [overflow-wrap:anywhere];
+    }
+
+    .dialog::backdrop {
+        @apply bg-overlay backdrop-blur-[2px];
+    }
+
+    .dialog-sm {
+        @apply w-[min(30rem,calc(100%-2rem))];
+    }
+
+    .dialog-md {
+        @apply w-[min(47.5rem,calc(100%-2rem))];
+    }
+
+    .dialog-lg {
+        @apply w-[min(56rem,calc(100%-2rem))];
+    }
+
+    .dialog-header,
+    .dialog-actions {
+        @apply flex items-center justify-between gap-3;
+    }
+
+    .dialog-header {
+        @apply mb-4;
+    }
+
+    .dialog-header :is(h2, h3) {
+        @apply m-0 text-lg/7;
+    }
+
+    .dialog-close {
+        @apply m-0 inline-grid size-8 shrink-0 cursor-pointer place-items-center rounded-control border-0 bg-transparent p-0 text-2xl leading-none text-fg-muted shadow-none hover:bg-surface-hover hover:text-fg;
+    }
+
+    .dialog-actions {
+        @apply mt-5 flex-wrap justify-end;
+    }
+
+    .dialog-actions :where(button, .button, .button-secondary, .button-danger) {
+        @apply m-0;
+    }
+}

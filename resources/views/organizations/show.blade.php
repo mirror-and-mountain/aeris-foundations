@@ -1,0 +1,115 @@
+@extends('aeris::layouts.app')
+
+@section('title', $organization->name)
+
+@section('content')
+    @php($canManageInfrastructure = auth('web')->user()->role === \MM\Aeris\Enums\PortalRole::SuperAdmin)
+    <nav aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('organizations.index') }}">@copy('pages.organizations.show.organizations')</a> / <span aria-current="page">{{ $organization->name }}</span></nav>
+    <h1>{{ $organization->name }}</h1>
+    @include('aeris::organizations.navigation')
+
+    @if (request()->routeIs('organizations.show'))
+    <div class="card-grid">
+        <section class="card stat-card"><div><h2>@copy('pages.organizations.show.sites')</h2><p>{{ $sites->count() }} {{ $sites->count() === 1 ? \MM\Aeris\Support\Copy::text('pages.organizations.show.site') : \MM\Aeris\Support\Copy::text('pages.organizations.show.sites-2') }}</p><a href="{{ route('organizations.sites.create', $organization) }}">@copy('pages.organizations.show.create-a-site')</a></div><svg class="nav-icon" aria-hidden="true"><use href="#icon-sites"></use></svg></section>
+        <section class="card stat-card"><div><h2>@copy('pages.organizations.show.domains')</h2><p>{{ $domains->count() }} {{ $domains->count() === 1 ? \MM\Aeris\Support\Copy::text('pages.organizations.show.domain') : \MM\Aeris\Support\Copy::text('pages.organizations.show.domains-2') }}</p><a href="{{ route('organizations.domains', $organization) }}">@copy('pages.organizations.show.manage-domains')</a></div><svg class="nav-icon" aria-hidden="true"><use href="#icon-open-site"></use></svg></section>
+    </div>
+    <h2>@copy('pages.organizations.show.sites-and-environments')</h2>
+    @include('aeris::sites.partials.organization-table', ['siteTableMode' => 'management'])
+    @endif
+
+    @if (request()->routeIs('organizations.settings'))
+    <form class="card" method="post" action="{{ route('organizations.details.update', $organization) }}">
+        @csrf @method('PUT')
+        <h2>@copy('pages.organizations.show.organization-details')</h2>
+        <label for="name">@copy('pages.organizations.show.name')</label>
+        <input id="name" name="name" maxlength="255" value="{{ old('name', $organization->name) }}" required>
+        <label for="slug">@copy('pages.organizations.show.slug')</label>
+        <input id="slug" name="slug" maxlength="63" pattern="[a-z0-9]+(-[a-z0-9]+)*" value="{{ old('slug', $organization->slug) }}" required>
+        @include('aeris::forms.fields', ['form' => 'organization', 'operation' => 'update', 'record' => $organization])
+        <button class="button" type="submit">@copy('pages.organizations.show.save-details')</button>
+    </form>
+
+    @if ($canManageInfrastructure)
+    <form class="card" method="post" action="{{ route('organizations.limits.update', $organization) }}">
+        @csrf @method('PUT')
+        <h2>@copy('pages.organizations.show.organization-limits') @include('aeris::guides.trigger', ['guide' => 'organizations.show.organization-limits', 'title' => \MM\Aeris\Support\Copy::text('pages.organizations.show.organization-limits')])</h2>
+        <label for="domain_limit">@copy('pages.organizations.show.maximum-domain-claims')</label>
+        <input id="domain_limit" name="domain_limit" type="number" min="0" max="100000" value="{{ old('domain_limit', $organization->domain_limit) }}">
+
+        <label for="site_limit">@copy('pages.organizations.show.maximum-organization-sites')</label>
+        <input id="site_limit" name="site_limit" type="number" min="0" max="100000" value="{{ old('site_limit', $organization->site_limit) }}">
+
+        <button class="button" type="submit">@copy('pages.organizations.show.save-limit')</button>
+    </form>
+    @endif
+    <form class="card" method="post" action="{{ route('organizations.destroy', $organization) }}">
+        @csrf @method('DELETE')
+        <h2>@copy('pages.organizations.show.delete-organization')</h2>
+        <p>@copy('pages.organizations.show.sites-domains-and-worker-assignments-must-be')</p>
+        <label for="confirmation">@copy('pages.organizations.show.type') {{ $organization->slug }} @copy('pages.organizations.show.to-confirm')</label>
+        <input id="confirmation" name="confirmation" required>
+        <button class="button-danger" type="submit">@copy('pages.organizations.show.delete-organization')</button>
+    </form>
+    @endif
+
+    @if ($canManageInfrastructure && request()->routeIs('organizations.workers'))
+    <h2>@copy('pages.organizations.show.assigned-workers') @include('aeris::guides.trigger', ['guide' => 'organizations.show.assigned-workers', 'title' => \MM\Aeris\Support\Copy::text('pages.organizations.show.assigned-workers')])</h2>
+
+    <div class="card table-scroll">
+        <table class="data-table">
+            <thead><tr><th scope="col">@copy('pages.organizations.show.worker')</th><th scope="col">@copy('pages.organizations.show.server')</th><th scope="col">@copy('pages.organizations.show.actions')</th></tr></thead>
+            <tbody>
+            @forelse ($workerAssignments as $assignment)
+                <tr>
+                    <td>
+                        @if ($assignment->workerConnection)
+                            <a class="site-name" href="{{ route('workers.show', $assignment->workerConnection) }}">{{ $assignment->workerConnection->name }}</a>
+                        @else
+                            @copy('pages.organizations.show.missing-worker-connection') {{ $assignment->worker_connection_id }}
+                        @endif
+                    </td>
+                    <td>{{ $assignment->workerConnection?->server_label ?? \MM\Aeris\Support\Copy::text('pages.organizations.show.not-specified') }}</td>
+                    <td x-data="{busy:false}">
+                        @if (in_array($assignment->worker_connection_id, $workersInUse))
+                            <button type="button" class="button-secondary worker-assignment-remove" disabled aria-label="@copy('pages.organizations.show.remove-worker-assignment')" aria-describedby="worker-in-use-{{ $assignment->id }}">×</button>
+                            <span id="worker-in-use-{{ $assignment->id }}">@copy('pages.organizations.show.worker-in-use')</span>
+                        @else
+                            <button type="button" class="button-secondary worker-assignment-remove" aria-label="@copy('pages.organizations.show.remove-worker-assignment')" x-on:click="$refs.removeWorker.showModal()">×</button>
+                            <x-aeris::modal class="dialog-sm" x-ref="removeWorker" aria-labelledby="remove-worker-heading-{{ $assignment->id }}" x-on:cancel="if(busy) $event.preventDefault()">
+                                <div class="dialog-header">
+                                    <h3 id="remove-worker-heading-{{ $assignment->id }}">@copy('pages.organizations.show.remove-worker-assignment')</h3>
+                                    <button type="button" class="dialog-close" aria-label="@copy('pages.shared.notices.close')" x-on:click="$refs.removeWorker.close()" :disabled="busy">×</button>
+                                </div>
+                                <p>@copy('pages.organizations.show.confirm-remove-worker-assignment') {{ $assignment->workerConnection?->name ?? $assignment->worker_connection_id }}?</p>
+                                <form method="post" action="{{ route('organizations.workers.destroy', [$organization, $assignment->worker_connection_id]) }}" x-on:submit="if(busy) $event.preventDefault(); else busy = true">
+                                    @csrf @method('DELETE')
+                                    <input type="hidden" name="confirmation" value="1">
+                                    <div class="dialog-actions">
+                                        <button type="button" class="button-secondary" x-on:click="$refs.removeWorker.close()" :disabled="busy" autofocus>@copy('pages.shared.notices.close')</button>
+                                        <button type="submit" class="button-danger" :disabled="busy">@copy('pages.organizations.show.remove-worker-assignment')</button>
+                                    </div>
+                                </form>
+                            </x-aeris::modal>
+                        @endif
+                    </td>
+                </tr>
+            @empty
+                <tr><td colspan="3">@copy('pages.organizations.show.no-workers-assigned')</td></tr>
+            @endforelse
+            </tbody>
+        </table>
+    </div>
+    <form class="card" method="post" action="{{ route('organizations.workers.store', $organization) }}">
+        @csrf
+        <label for="worker_connection_id">@copy('pages.organizations.show.assign-a-saved-worker')</label>
+        <select id="worker_connection_id" name="worker_connection_id" required>
+            <option value="">@copy('pages.organizations.show.select-a-worker')</option>
+            @foreach ($workers as $worker)
+                <option value="{{ $worker->id }}">{{ $worker->name }}@if ($worker->server_label) — {{ $worker->server_label }}@endif</option>
+            @endforeach
+        </select>
+        <button type="submit">@copy('pages.organizations.show.assign-worker')</button>
+    </form>
+    @endif
+
+@endsection

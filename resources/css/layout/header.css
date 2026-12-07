@@ -1,0 +1,82 @@
+/* Sticky top bar: logo, portal name, theme switcher and account menu. */
+
+@layer components {
+    .app-header {
+        @apply sticky top-0 z-30 flex h-(--aeris-header-height) items-center gap-3 border-b border-line bg-surface px-4 md:px-6;
+    }
+
+    .app-header-start {
+        @apply flex min-w-0 flex-1 items-center gap-2;
+    }
+
+    .app-brand {
+        @apply inline-flex min-w-0 items-center gap-2.5 font-semibold tracking-tight text-fg no-underline hover:no-underline;
+    }
+
+    .app-brand img {
+        @apply block h-8 max-w-36 shrink-0 rounded-sm object-contain;
+    }
+
+    .app-brand span {
+        @apply truncate;
+    }
+
+    .app-header-actions {
+        @apply flex shrink-0 items-center gap-2;
+    }
+
+    .mobile-menu-toggle {
+        @apply inline-grid size-9 place-items-center rounded-control border border-transparent bg-transparent p-0 text-fg-muted shadow-none hover:bg-surface-hover hover:text-fg;
+    }
+
+    .mobile-menu-toggle {
+        @apply md:hidden;
+    }
+
+    /* Light / system / dark switcher */
+    .theme-toggle {
+        @apply inline-flex items-center gap-0.5 rounded-full border border-line bg-surface-muted p-0.5;
+    }
+
+    .theme-toggle-option {
+        @apply inline-grid size-7 place-items-center rounded-full border-0 bg-transparent p-0 text-fg-subtle shadow-none transition-colors hover:text-fg;
+    }
+
+    .theme-toggle-option[aria-pressed='true'] {
+        @apply bg-surface text-fg shadow-card;
+    }
+
+    /* Account dropdown */
+    .account-menu-wrapper {
+        @apply relative;
+    }
+
+    .account-toggle {
+        @apply inline-grid size-9 cursor-pointer list-none place-items-center rounded-full border border-line bg-surface-muted text-fg-muted hover:bg-surface-hover hover:text-fg;
+    }
+
+    .account-toggle::-webkit-details-marker {
+        display: none;
+    }
+
+    .account-menu-wrapper[open] .account-toggle {
+        @apply bg-surface-hover text-fg;
+    }
+
+    .account-menu {
+        @apply absolute top-[calc(100%+0.5rem)] right-0 z-40 w-60 max-w-[calc(100vw-2rem)] rounded-card border border-line bg-surface p-1.5 shadow-popover;
+    }
+
+    .account-menu-name {
+        @apply block px-3 pt-2 pb-2.5 font-semibold text-fg [overflow-wrap:anywhere];
+    }
+
+    .account-menu-meta {
+        @apply mb-1 block border-b border-line px-3 pb-2.5 text-xs text-fg-muted [overflow-wrap:anywhere];
+    }
+
+    .account-menu a,
+    .account-menu button {
+        @apply block w-full rounded-control border-0 bg-transparent px-3 py-2 text-left font-normal text-fg no-underline shadow-none hover:bg-surface-hover hover:no-underline;
+    }
+}

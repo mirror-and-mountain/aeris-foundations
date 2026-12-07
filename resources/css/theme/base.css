@@ -1,0 +1,141 @@
+/*
+| Element defaults.
+|
+| Tailwind's preflight strips browser styling, so the typography the portal
+| views rely on (headings, paragraphs, lists, links, code) is restored here.
+| Selectors use :where() so any component or utility class overrides them.
+| They live in the components layer because preflight's element rules
+| (which sit in the base layer) would otherwise win on specificity.
+*/
+
+@layer base {
+    html {
+        @apply bg-canvas font-sans text-fg antialiased;
+        text-size-adjust: 100%;
+    }
+
+    body {
+        @apply min-h-screen bg-canvas text-sm/6 text-fg;
+    }
+
+    [x-cloak],
+    [hidden] {
+        display: none !important;
+    }
+
+    :focus-visible {
+        @apply outline-2 outline-offset-2 outline-ring;
+    }
+
+    ::selection {
+        @apply bg-primary/25;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+            animation-duration: 0.01ms !important;
+            animation-iteration-count: 1 !important;
+            transition-duration: 0.01ms !important;
+        }
+    }
+}
+
+@layer components {
+    :where(h1, h2, h3, h4) {
+        @apply font-semibold tracking-tight text-fg [overflow-wrap:anywhere];
+    }
+
+    :where(h1) {
+        @apply mt-0 mb-5 text-2xl/8;
+    }
+
+    :where(h2) {
+        @apply mt-0 mb-3 text-lg/7;
+    }
+
+    :where(h3) {
+        @apply mt-0 mb-2 text-base/6;
+    }
+
+    :where(h4) {
+        @apply mt-0 mb-2 text-sm/6;
+    }
+
+    :where(* + h2) {
+        @apply mt-8;
+    }
+
+    :where(* + h3) {
+        @apply mt-6;
+    }
+
+    :where(p) {
+        @apply my-3;
+    }
+
+    :where(p:first-child, h1:first-child, h2:first-child, h3:first-child) {
+        margin-top: 0;
+    }
+
+    :where(ul) {
+        @apply my-3 list-disc pl-5;
+    }
+
+    :where(ol) {
+        @apply my-3 list-decimal pl-5;
+    }
+
+    :where(li + li) {
+        @apply mt-1;
+    }
+
+    :where(a) {
+        @apply text-primary-text underline-offset-2 hover:underline;
+    }
+
+    :where(strong, b) {
+        @apply font-semibold;
+    }
+
+    :where(code, kbd, samp, pre) {
+        @apply font-mono text-[0.8125rem];
+    }
+
+    :where(code) {
+        @apply rounded-sm bg-surface-muted px-1 py-0.5 [overflow-wrap:anywhere];
+    }
+
+    :where(pre) {
+        @apply my-3 max-w-full overflow-x-auto rounded-control border border-line bg-surface-muted p-3;
+    }
+
+    :where(pre code) {
+        @apply bg-transparent p-0;
+    }
+
+    :where(small, .muted) {
+        @apply text-fg-muted;
+    }
+
+    :where(small) {
+        @apply block text-xs/5;
+    }
+
+    :where(hr) {
+        @apply my-5 border-line;
+    }
+
+    :where(summary) {
+        @apply cursor-pointer font-medium;
+    }
+
+    :where(dl) {
+        @apply m-0;
+    }
+
+    :where(img, svg) {
+        @apply max-w-full;
+    }
+}

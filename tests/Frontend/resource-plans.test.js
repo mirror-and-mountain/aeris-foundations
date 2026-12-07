@@ -1,0 +1,592 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+globalThis.window = {location: {href: 'http://localhost/site'}, addEventListener() {}, removeEventListener() {}};
+const {siteResourcePlan, siteMigrationResources, environmentResourceAllocation} = await import('../../resources/js/resource-plans.js');
+
+const standardPlan = () => Object.fromEntries(['development', 'staging', 'production'].map(name => [name, {
+    ...Object.fromEntries(['wordpress', 'database', 'setup', 'ssh', 'dev_tools', 'editor', 'test_db'].map(service => {
+        const unused = name !== 'development' && ['dev_tools', 'editor', 'test_db'].includes(service);
+        const small = ['ssh', 'test_db'].includes(service);
+        return [service, {cpu_millis: unused ? 0 : small ? 250 : 500, memory_mb: unused ? 0 : small ? 256 : 512}];
+    })),
+    disk_mb: 0,
+}]));
+
+const capacity = () => ({
+    configured: true, full_site_reservations: false, hybrid_reservations: true, sites_remaining: 1, sites_reserved: 0, site_limit: 1, legacy_sites: 0,
+    budget: {cpu_millis: 3000, memory_mb: 3072}, remaining: {cpu_millis: 3000, memory_mb: 3072},
+    disk_quota_supported: false, disk_remaining_mb: 0,
+});
+const copy = {
+    failed: 'load failed', 'invalid-response': 'invalid response', 'invalid-plan': 'invalid plan',
+    'over-capacity': 'over capacity', 'site-limit': 'no slots', 'environment-limit': 'no environment slots', 'quota-unavailable': 'no quotas', unconfigured: 'no budget',
+    'capacity-fits': 'all three fit', 'capacity-unknown': 'capacity unknown', 'select-worker': 'select worker', checking: 'checking',
+    'capacity-adjusted': 'reduced limits applied', 'capacity-adjustable': 'apply suggested limits',
+    'capacity-manual': 'custom limits allowed with a warning', 'capacity-custom': 'custom limits fit with a warning',
+    'capacity-smaller': 'smaller than recommended',
+    'minimum-capacity': 'below allowed minimum',
+    'resize-checking': 'checking resize', 'resize-capacity': 'above available capacity', 'disk-change': 'storage migration required',
+    profiles: {
+        custom: 'Custom limits', invalid: 'invalid profiles', fits: 'fits CPU/RAM', 'too-large': 'too large',
+        'funded-limit': 'above reserved limits', 'within-allowance': 'within allowance', 'above-allowance': 'above allowance',
+        lightweight: {label: 'Lightweight'}, standard: {label: 'Standard'}, expanded: {label: 'Expanded'},
+    },
+};
+const profiles = () => {
+    const standard = standardPlan();
+    const lightweight = standardPlan();
+    const expanded = standardPlan();
+    const floors = {
+        wordpress: [100, 256], database: [100, 256], setup: [100, 512], ssh: [25, 64],
+        dev_tools: [100, 512], editor: [100, 512], test_db: [50, 256],
+    };
+    for (const name of Object.keys(standard)) {
+        for (const service of Object.keys(floors)) {
+            lightweight[name][service].cpu_millis = Math.min(standard[name][service].cpu_millis, floors[service][0]);
+            lightweight[name][service].memory_mb = Math.min(standard[name][service].memory_mb, floors[service][1]);
+            expanded[name][service].cpu_millis *= 2;
+            expanded[name][service].memory_mb *= 2;
+        }
+    }
+    return {lightweight, standard, expanded};
+};
+const state = () => siteResourcePlan({one: '/one', two: '/two'}, standardPlan(), false, copy, profiles());
+const response = (body, status = 200) => new Response(JSON.stringify(body.capacity && !('profiles' in body)
+    ? {...body, profiles: profiles()} : body), {status, headers: {'Content-Type': 'application/json'}});
+
+test('environment ceiling blocks new installations without blocking resize', () => {
+    const full = {...capacity(), environment_limit: 2, environments_remaining: 0};
+    const site = state();
+    site.capacity = full;
+    site.applyProfile(0);
+    assert.equal(site.problemCode, 'environment-limit');
+    assert.equal(site.environmentProfileAvailable(0, 'development'), false);
+    assert.equal(site.canSubmit, false);
+
+    const named = Object.fromEntries(Object.entries(profiles()).map(([name, plan]) => [name, plan.staging]));
+    const create = environmentResourceAllocation(named, standardPlan().staging, 'staging', '/capacity', copy, false);
+    const resize = environmentResourceAllocation(named, standardPlan().staging, 'staging', '/capacity', copy, true);
+    create.capacity = full;
+    resize.capacity = full;
+    create.applyProfile(0);
+    resize.applyProfile(0);
+    assert.equal(create.allowanceProblem, 'no environment slots');
+    assert.equal(create.profileAvailable(0), false);
+    assert.equal(resize.profileAvailable(0), true);
+});
+
+test('a remote fresh environment requires a worker site slot', async t => {
+    const named = Object.fromEntries(Object.entries(profiles()).map(([name, plan]) => [name, plan.staging]));
+    const create = environmentResourceAllocation(named, standardPlan().staging, 'staging', '/capacity', copy, false);
+    t.mock.method(globalThis, 'fetch', async () => response({
+        capacity: {...capacity(), sites_remaining: 0, sites_reserved: 1}, profiles: named, new_site: true,
+    }));
+    await create.loadCapacity();
+    create.applyProfile(0);
+    assert.equal(create.allowanceProblem, 'no slots');
+    assert.equal(create.profileAvailable(0), false);
+    create.newSite = false;
+    assert.equal(create.profileAvailable(0), true);
+});
+
+test('three discrete site profiles replace all CPU/RAM limits but preserve each disk choice', () => {
+    const form = state();
+    form.capacity = capacity();
+    form.capacity.disk_quota_supported = true;
+    form.capacity.disk_remaining_mb = 900;
+    for (const [index, name] of Object.keys(form.plan).entries()) form.plan[name].disk_mb = (index + 1) * 100;
+    for (const index of [0, 1, 2]) {
+        form.applyProfile(index);
+        const expected = Object.values(profiles())[index];
+        for (const name of Object.keys(expected)) expected[name].disk_mb = form.plan[name].disk_mb;
+        assert.deepEqual(form.plan, expected);
+        assert.equal(form.profileIndex(), index);
+        assert.equal(form.edited, true);
+        assert.equal(form.total().disk_mb, 600);
+    }
+    assert.equal(form.profileAvailable(2), false);
+    assert.equal(form.canSubmit, false);
+    form.capacity.sites_remaining = 0;
+    form.applyProfile(0);
+    assert.equal(form.canSubmit, false);
+    form.capacity.sites_remaining = 1;
+    assert.equal(form.canSubmit, true);
+    form.plan.development.wordpress.cpu_millis++;
+    assert.equal(form.profileIndex(), -1);
+    assert.equal(form.profileLabel(), 'Custom limits');
+});
+
+test('worker refreshes do not silently apply suggested limits or replace a selection', async t => {
+    const form = state();
+    const suggestion = standardPlan();
+    suggestion.development.wordpress.memory_mb--;
+    t.mock.method(globalThis, 'fetch', async () => response({capacity: capacity(), suggested_plan: suggestion}));
+    form.workerSelect = {value: 'one'};
+    await form.loadCapacity();
+    assert.deepEqual(form.plan, standardPlan());
+    form.applyProfile(0);
+    const selected = structuredClone(form.plan);
+    form.workerSelect.value = 'two';
+    await form.loadCapacity();
+    assert.deepEqual(form.plan, selected);
+    assert.equal(form.canApplySuggestion, false);
+});
+
+test('environment profiles preserve disk and can exceed old service ceilings when live capacity fits', () => {
+    const named = Object.fromEntries(Object.entries(profiles()).map(([name, plan]) => [name, plan.staging]));
+    const allocation = standardPlan().staging;
+    allocation.disk_mb = 100;
+    const form = environmentResourceAllocation(named, allocation, 'staging', '/resize', copy);
+    assert.equal(form.allowanceProblem, 'checking resize');
+    form.capacity = capacity();
+    form.capacity.remaining = {cpu_millis: 1750, memory_mb: 1792};
+    form.capacity.disk_quota_supported = true;
+    form.capacity.disk_remaining_mb = 100;
+    form.applyProfile(2);
+    assert.equal(form.plan.staging.disk_mb, 100);
+    assert.deepEqual(form.plan.staging.editor, {cpu_millis: 0, memory_mb: 0});
+    assert.equal(form.allowanceProblem, 'above available capacity');
+    assert.equal(form.profileAvailable(2), false);
+    form.applyProfile(0);
+    assert.equal(form.allowanceProblem, '');
+    form.plan.staging.wordpress.memory_mb = 513;
+    assert.equal(form.allowanceProblem, '');
+    assert.equal(form.profileIndex(), -1);
+    form.plan.staging.wordpress.memory_mb = 2000;
+    assert.equal(form.allowanceProblem, 'above available capacity');
+});
+
+test('environment selection tracks the chosen size even when advertised allocations match', () => {
+    const named = Object.fromEntries(Object.entries(profiles()).map(([name, plan]) => [name, plan.staging]));
+    named.standard = structuredClone(named.lightweight);
+    const form = environmentResourceAllocation(named, named.lightweight, 'staging', '/capacity', copy, false);
+    form.capacity = capacity();
+    assert.equal(form.environmentProfileIndex('staging'), 0);
+    form.selectEnvironmentProfile(1, 'staging');
+    assert.equal(form.environmentProfileIndex('staging'), 1);
+    form.plan.staging.wordpress.memory_mb += 1;
+    assert.equal(form.environmentProfileIndex('staging'), -1);
+    form.selectEnvironmentProfile(0, 'staging');
+    assert.equal(form.environmentProfileIndex('staging'), 0);
+});
+
+test('invalid profiles and out-of-range selections surface an error without altering allocations', t => {
+    t.mock.method(console, 'error', () => {});
+    const form = state();
+    const before = structuredClone(form.plan);
+    form.applyProfile(3);
+    assert.deepEqual(form.plan, before);
+    assert.equal(form.profileError, 'invalid profiles');
+    const invalid = profiles();
+    delete invalid.lightweight.staging;
+    const broken = siteResourcePlan({}, standardPlan(), false, copy, invalid);
+    broken.capacity = capacity();
+    assert.equal(broken.canSubmit, false);
+    assert.equal(broken.profileError, 'invalid profiles');
+});
+
+test('only fitting profiles are offered and zero or one choices require no selector', () => {
+    const form = state();
+    assert.deepEqual(form.availableProfileIndexes(), []);
+    form.capacity = capacity();
+    assert.deepEqual(form.availableProfileIndexes(), [0, 1]);
+    form.capacity.remaining = {cpu_millis: 13000, memory_mb: 13312};
+    assert.deepEqual(form.availableProfileIndexes(), [0, 1, 2]);
+    form.capacity.remaining = {cpu_millis: 575, memory_mb: 2368};
+    assert.deepEqual(form.availableProfileIndexes(), [0]);
+    form.capacity.remaining.memory_mb--;
+    assert.deepEqual(form.availableProfileIndexes(), []);
+    const named = Object.fromEntries(Object.entries(profiles()).map(([name, plan]) => [name, plan.development]));
+    const environment = environmentResourceAllocation(named, named.lightweight, 'development', '/resize', copy);
+    environment.capacity = capacity();
+    environment.capacity.remaining = {cpu_millis: 575, memory_mb: 2368};
+    assert.deepEqual(environment.availableProfileIndexes(), [0]);
+    const move = siteMigrationResources('/preview', {}, copy, standardPlan(), profiles());
+    move.destinationStatus = capacity();
+    move.reservationStates = {development: 'ready'};
+    assert.deepEqual(move.availableProfileIndexes(), [0, 1]);
+    move.destinationStatus.sites_remaining = 0;
+    assert.deepEqual(move.availableProfileIndexes(), []);
+});
+test('capacity verdict distinguishes enough capacity, insufficient capacity and an unverifiable worker', () => {
+    const form = state();
+    assert.equal(form.capacitySummary, 'select worker');
+    form.loading = true;
+    assert.equal(form.capacitySummary, 'checking');
+    form.loading = false;
+    form.capacity = capacity();
+    assert.equal(form.capacitySummary, 'all three fit');
+    form.capacity.remaining.memory_mb--;
+    assert.equal(form.capacitySummary, 'custom limits allowed with a warning');
+    form.capacity = null;
+    form.error = 'Unsupported worker';
+    assert.equal(form.capacitySummary, 'capacity unknown');
+    assert.equal(form.canSubmit, false);
+});
+
+test('capacity follows the current worker select after form morphs and browser restoration', async t => {
+    const form = state();
+    let select = {value: 'one', name: 'worker_connection_id'};
+    const listeners = new Map();
+    let pageShow;
+    form.$el = {closest: () => ({
+        querySelector: selector => selector.includes('worker_connection_id') ? select : null,
+        addEventListener: (name, handler) => listeners.set(name, handler),
+        removeEventListener: (name, handler) => { if (listeners.get(name) === handler) listeners.delete(name); },
+    })};
+    t.mock.method(window, 'addEventListener', (name, handler) => { pageShow = handler; });
+    t.mock.method(window, 'removeEventListener', () => {});
+    t.mock.method(globalThis, 'fetch', async endpoint => {
+        const available = capacity();
+        available.remaining = endpoint.pathname === '/one' ? {cpu_millis: 9, memory_mb: 6} : {cpu_millis: 2000, memory_mb: 2048};
+        return response({capacity: available, errors: {resources: ['Automatic recommendation does not fit.']}}, 422);
+    });
+    await form.init();
+    assert.deepEqual(form.capacity.remaining, {cpu_millis: 9, memory_mb: 6});
+    select = {value: 'two', name: 'worker_connection_id'};
+    await listeners.get('change')({target: select});
+    assert.deepEqual(form.capacity.remaining, {cpu_millis: 2000, memory_mb: 2048});
+    // Browser history can restore a select value without dispatching change.
+    select.value = 'one';
+    await pageShow({persisted: true});
+    assert.deepEqual(form.capacity.remaining, {cpu_millis: 9, memory_mb: 6});
+    form.destroy();
+    assert.equal(listeners.has('change'), false);
+});
+
+test('a reduced suggestion is not silently selected when no advertised size fits', async t => {
+    const form = state();
+    const suggestion = standardPlan();
+    suggestion.development.wordpress = {cpu_millis: 250, memory_mb: 256};
+    const available = capacity();
+    available.remaining = form.reservationTotal(suggestion);
+    t.mock.method(globalThis, 'fetch', async () => response({capacity: available, suggested_plan: suggestion}));
+    form.workerSelect = {value: 'one'};
+    await form.loadCapacity();
+    assert.equal(form.capacitySummary, 'custom limits allowed with a warning');
+    assert.equal(form.canSubmit, false);
+    await form.loadCapacity();
+    assert.equal(form.canSubmit, false);
+});
+
+test('a smaller advertised size can be selected when standard does not fit', async t => {
+    const form = state();
+    form.edited = true;
+    const suggestion = standardPlan();
+    suggestion.development.wordpress.memory_mb = 256;
+    const available = capacity();
+    available.remaining.memory_mb = form.reservationTotal(suggestion).memory_mb;
+    t.mock.method(globalThis, 'fetch', async () => response({capacity: available, suggested_plan: suggestion}));
+    form.workerSelect = {value: 'one'};
+    await form.loadCapacity();
+    assert.equal(form.canApplySuggestion, false);
+    assert.equal(form.canSubmit, false);
+    assert.equal(form.plan.development.wordpress.memory_mb, 512);
+    form.selectEnvironmentProfile(0, 'development');
+    assert.equal(form.canSubmit, true);
+});
+
+test('custom limits cannot be submitted as an advertised size', async t => {
+    const form = state();
+    const available = capacity();
+    available.remaining = {cpu_millis: 2000, memory_mb: 2048};
+    t.mock.method(globalThis, 'fetch', async () => response({
+        capacity: available, errors: {resources: ['Recommended profile does not fit.']},
+    }, 422));
+    form.workerSelect = {value: 'one'};
+    await form.loadCapacity();
+    assert.equal(form.capacitySummary, 'custom limits allowed with a warning');
+    assert.equal(form.canApplySuggestion, false);
+    assert.equal(form.canSubmit, false);
+    for (const allocation of Object.values(form.plan)) {
+        for (const [service, limits] of Object.entries(allocation)) {
+            if (service !== 'disk_mb' && limits.cpu_millis > 0) {
+                limits.cpu_millis = 50;
+                limits.memory_mb = 128;
+            }
+        }
+    }
+    form.edited = true;
+    assert.equal(form.canSubmit, false);
+});
+
+test('smaller worker sizes require an explicit choice, preserve disks and warn', async t => {
+    const form = state();
+    const available = capacity();
+    available.remaining = {cpu_millis: 2000, memory_mb: 2048};
+    available.disk_quota_supported = true;
+    available.disk_remaining_mb = 100;
+    const smaller = standardPlan();
+    for (const [service, limits] of Object.entries(smaller.development)) {
+        if (service !== 'disk_mb') {
+            limits.memory_mb = 128;
+            limits.cpu_millis = 50;
+        }
+    }
+    form.plan.development.disk_mb = 100;
+    t.mock.method(globalThis, 'fetch', async () => response({
+        capacity: available, profiles: {lightweight: smaller, standard: smaller, expanded: smaller},
+        errors: {resources: ['Recommended size does not fit.']},
+    }, 422));
+    form.workerSelect = {value: 'one'};
+    await form.loadCapacity();
+    assert.equal(form.canSubmit, false);
+    assert.equal(form.profileOptionsVisible(), true);
+    form.applyProfile(0);
+    assert.equal(form.canSubmit, true);
+    assert.equal(form.plan.development.disk_mb, 100);
+    assert.equal(form.belowRecommended(), true);
+    form.capacity.sites_remaining = 0;
+    assert.equal(form.canSubmit, false);
+});
+
+test('worker-defined sizes below recommendation are not silently applied', async t => {
+    const form = state();
+    const sizes = profiles();
+    sizes.standard.development.wordpress.memory_mb = 128;
+    const original = structuredClone(form.plan);
+    t.mock.method(globalThis, 'fetch', async () => response({
+        capacity: capacity(), suggested_plan: original, profiles: sizes,
+    }));
+    form.workerSelect = {value: 'one'};
+    await form.loadCapacity();
+    assert.deepEqual(form.plan, original);
+    assert.equal(form.belowRecommended(), false);
+    form.applyProfile(1);
+    assert.equal(form.belowRecommended(), true);
+});
+
+test('fixed size selection preserves disk and cannot bypass capacity or a funded service ceiling', () => {
+    const sizes = profiles();
+    const named = Object.fromEntries(Object.entries(sizes).map(([name, plan]) => [name, plan.staging]));
+    const form = environmentResourceAllocation(named, named.standard, 'staging', '/capacity', copy, false);
+    form.capacity = capacity();
+    form.capacity.disk_quota_supported = true;
+    form.capacity.disk_remaining_mb = 100;
+    form.plan.staging.disk_mb = 100;
+    form.ceiling = structuredClone(named.lightweight);
+    form.ceiling.disk_mb = 100;
+    assert.equal(form.environmentProfileAvailable(1, 'staging'), false);
+    assert.equal(form.environmentProfileAvailable(0, 'staging'), true);
+    form.selectEnvironmentProfile(0, 'staging');
+    assert.equal(form.plan.staging.disk_mb, 100);
+    assert.equal(form.environmentProfileIndex('staging'), 0);
+    form.capacity.remaining.memory_mb = 1087;
+    assert.equal(form.environmentProfileAvailable(0, 'staging'), false);
+    assert.equal(form.allowanceProblem, 'above available capacity');
+});
+
+test('a worker that has not opted into sizes cannot enable creation', async t => {
+    const form = state();
+    t.mock.method(globalThis, 'fetch', async () => response({capacity: capacity(), suggested_plan: standardPlan(), profiles: {}}));
+    form.workerSelect = {value: 'one'};
+    await form.loadCapacity();
+    assert.deepEqual(form.sizeProfiles, {});
+    assert.equal(form.canSubmit, false);
+    assert.equal(form.environmentProfileAvailable(0, 'development'), false);
+});
+
+test('hard worker restrictions cannot be bypassed by applying a suggestion or reducing limits', () => {
+    const form = state();
+    form.capacity = capacity();
+    form.suggestion = standardPlan();
+    form.capacity.sites_remaining = 0;
+    assert.equal(form.capacitySummary, 'no slots');
+    assert.equal(form.canApplySuggestion, false);
+    assert.equal(form.canSubmit, false);
+    form.capacity.sites_remaining = 1;
+    form.capacity.configured = false;
+    assert.equal(form.capacitySummary, 'no budget');
+    assert.equal(form.canApplySuggestion, false);
+    form.capacity.configured = true;
+    for (const remaining of [{cpu_millis: 69, memory_mb: 10000}, {cpu_millis: 10000, memory_mb: 111}]) {
+        form.capacity.remaining = remaining;
+        assert.equal(form.capacitySummary, 'below allowed minimum');
+        assert.equal(form.canApplySuggestion, false);
+        assert.equal(form.canSubmit, false);
+    }
+    form.capacity.remaining = {cpu_millis: 70, memory_mb: 112};
+    for (const allocation of Object.values(form.plan)) {
+        for (const [service, limits] of Object.entries(allocation)) {
+            if (service !== 'disk_mb' && limits.cpu_millis > 0) {
+                limits.cpu_millis = 10;
+                limits.memory_mb = 16;
+            }
+        }
+    }
+    assert.equal(form.canSubmit, false);
+});
+
+test('complete totals and input ceilings account for every future environment', () => {
+    const form = state();
+    form.capacity = capacity();
+    assert.equal(form.canSubmit, true);
+    form.capacity.remaining.memory_mb--;
+    assert.equal(form.problem, 'over capacity');
+    assert.equal(form.maximum('development', 'wordpress', 'memory_mb'), 511);
+    form.plan.development.wordpress.memory_mb--;
+    assert.equal(form.canSubmit, false);
+    form.plan.production.wordpress.cpu_millis = 10.5;
+    assert.equal(form.problem, 'invalid plan');
+    assert.equal(form.canSubmit, false);
+});
+
+test('site ceilings and aggregate quota limits independently block submission', () => {
+    const form = state();
+    form.capacity = capacity();
+    form.capacity.sites_remaining = 0;
+    assert.equal(form.problem, 'no slots');
+    form.capacity.sites_remaining = 1;
+    for (const allocation of Object.values(form.plan)) allocation.disk_mb = 100;
+    assert.equal(form.problem, 'no quotas');
+    form.capacity.disk_quota_supported = true;
+    form.capacity.disk_remaining_mb = 99;
+    assert.equal(form.canSubmit, false);
+    form.capacity.disk_remaining_mb = 100;
+    assert.equal(form.canSubmit, true);
+    form.plan.staging.disk_mb++;
+    assert.equal(form.canSubmit, true);
+    form.reserveAll = true;
+    form.capacity.remaining = {cpu_millis: 6500, memory_mb: 6656};
+    form.capacity.disk_remaining_mb = 300;
+    assert.equal(form.canSubmit, false);
+});
+
+test('late responses cannot replace the selected worker capacity', async t => {
+    const pending = [];
+    t.mock.method(globalThis, 'fetch', () => new Promise(resolve => pending.push(resolve)));
+    const form = state();
+    form.workerSelect = {value: 'one'};
+    const first = form.loadCapacity();
+    assert.equal(form.canSubmit, false);
+    form.workerSelect.value = 'two';
+    const second = form.loadCapacity();
+    const latest = capacity();
+    latest.sites_remaining = 0;
+    pending[1](response({capacity: latest, suggested_plan: standardPlan()}));
+    await second;
+    pending[0](response({capacity: capacity(), suggested_plan: standardPlan()}));
+    await first;
+    assert.equal(form.capacity.sites_remaining, 0);
+    assert.equal(form.canSubmit, false);
+});
+
+test('capacity refresh preserves edits made before the response arrives', async t => {
+    let finish;
+    t.mock.method(globalThis, 'fetch', () => new Promise(resolve => { finish = resolve; }));
+    const form = state();
+    form.workerSelect = {value: 'one'};
+    const request = form.loadCapacity();
+    form.plan.development.wordpress.memory_mb = 400;
+    form.edited = true;
+    finish(response({capacity: capacity(), suggested_plan: standardPlan()}));
+    await request;
+    assert.equal(form.plan.development.wordpress.memory_mb, 400);
+    assert.equal(form.canSubmit, false);
+    form.selectEnvironmentProfile(0, 'development');
+    assert.deepEqual(form.plan.development, profiles().lightweight.development);
+});
+
+test('invalid worker suggestions fail explicitly instead of enabling creation', async t => {
+    t.mock.method(console, 'error', () => {});
+    t.mock.method(globalThis, 'fetch', async () => response({capacity: capacity(), suggested_plan: {}}));
+    const form = state();
+    form.workerSelect = {value: 'one'};
+    await form.loadCapacity();
+    assert.equal(form.error, 'invalid response');
+    assert.equal(form.capacity, null);
+    assert.equal(form.canSubmit, false);
+});
+
+test('destination resource reductions require fresh explicit approval', async t => {
+    window.location = {href: 'http://localhost/site'};
+    t.mock.method(globalThis, 'fetch', async () => response({
+        status: capacity(), reservation_states: {development: 'ready'}, reserve_all_environments: false,
+        profiles: profiles(),
+        resource_plan: standardPlan(), source_plan: standardPlan(), resources_changed: true,
+        resource_fingerprint: 'a'.repeat(64),
+    }));
+    const form = siteMigrationResources('/preview', {}, copy, standardPlan(), profiles());
+    form.destination = 'one';
+    await form.loadResources();
+    assert.equal(form.resourcesReady, false);
+    form.resourcesApproved = true;
+    assert.equal(form.resourcesReady, true);
+    const refresh = form.loadResources();
+    assert.equal(form.resourcesReady, false);
+    assert.equal(form.resourcesApproved, false);
+    await refresh;
+    assert.equal(form.resourcesReady, false);
+});
+
+test('fit-to-worker requests opt in to lower allowances and still require approval', async t => {
+    window.location = {href: 'http://localhost/site'};
+    let requested;
+    t.mock.method(globalThis, 'fetch', async url => {
+        requested = url.searchParams.get('fit');
+        return response({
+            status: capacity(), reservation_states: {development: 'ready'}, reserve_all_environments: false,
+            profiles: profiles(),
+            resource_plan: profiles().lightweight, source_plan: standardPlan(), resources_changed: true,
+            resource_fingerprint: 'b'.repeat(64),
+        });
+    });
+    const form = siteMigrationResources('/preview', {}, copy, standardPlan(), profiles());
+    form.destination = 'two';
+    await form.allocateToFit();
+    assert.equal(requested, '1');
+    assert.equal(form.sizingMode, 'fit');
+    assert.equal(form.resourcesReady, false);
+    form.resourcesApproved = true;
+    assert.equal(form.resourcesReady, true);
+    form.invalidateResources();
+    assert.equal(form.resources, null);
+    assert.equal(form.resourcesApproved, false);
+});
+
+test('late fitted destination previews cannot unlock a different destination', async t => {
+    window.location = {href: 'http://localhost/site'};
+    let finish;
+    t.mock.method(globalThis, 'fetch', () => new Promise(resolve => { finish = resolve; }));
+    const form = siteMigrationResources('/preview', {}, copy, standardPlan(), profiles());
+    form.destination = 'one';
+    const pending = form.allocateToFit();
+    form.destination = 'two';
+    form.invalidateResources();
+    finish(response({
+        status: capacity(), reservation_states: {development: 'ready'}, reserve_all_environments: false,
+        resource_plan: form.editablePlan, source_plan: standardPlan(), resources_changed: true,
+        resource_fingerprint: 'b'.repeat(64),
+    }));
+    await pending;
+    assert.equal(form.resources, null);
+    assert.equal(form.resourcesReady, false);
+});
+
+test('destination profile buttons preserve disk and require a new review and approval', async t => {
+    window.location = {href: 'http://localhost/site'};
+    t.mock.method(globalThis, 'fetch', async url => response({
+        status: capacity(), reservation_states: {development: 'ready'}, reserve_all_environments: false,
+        profiles: profiles(),
+        resource_plan: JSON.parse(url.searchParams.get('resource_plan')), source_plan: standardPlan(),
+        resources_changed: true, resource_fingerprint: 'c'.repeat(64),
+    }));
+    const initial = standardPlan();
+    initial.development.disk_mb = 123;
+    const form = siteMigrationResources('/preview', {}, copy, initial, profiles());
+    form.destination = 'two';
+    const firstReview = form.applyProfile(0);
+    assert.equal(form.profileIndex(), 0);
+    assert.equal(form.sizingMode, 'profile');
+    assert.equal(form.editablePlan.development.disk_mb, 123);
+    assert.equal(form.resourcesReady, false);
+    await firstReview;
+    form.resourcesApproved = true;
+    assert.equal(form.resourcesReady, true);
+    const secondReview = form.applyProfile(1);
+    assert.equal(form.resources, null);
+    assert.equal(form.resourcesApproved, false);
+    assert.equal(form.resourcesReady, false);
+    await secondReview;
+});

@@ -1,0 +1,92 @@
+<?php
+
+namespace MM\Aeris\Portal\Middleware;
+
+use Closure;
+use Illuminate\Database\DeadlockException;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use MM\Aeris\Enums\PortalRole;
+use MM\Aeris\Organizations\Models\Organization;
+use MM\Aeris\Support\Models;
+use Symfony\Component\HttpFoundation\Response;
+
+class AuthorizePortalUser
+{
+    /**
+     * Restrict portal routes and serialize assigned access with role and assignment changes.
+     *
+     * @param  Request  $request
+     * @param  Closure  $next
+     * @return Response
+     */
+    public function handle(Request $request, Closure $next): Response
+    {
+        $id = $request->user('web')?->id;
+        abort_if($id === null, 401);
+
+        $durableSeedCreate = $request->routeIs('organizations.sites.environments.remote-seeds.create');
+        $refreshAttempts = $request->routeIs('sites.environments.refresh', 'organizations.sites.environments.refresh') ? 3 : 1;
+        if ($refreshAttempts > 1) {
+            $downstream = $next;
+            $next = static function (Request $request) use ($downstream): Response {
+                $response = $downstream($request);
+                // Laravel's routing pipeline converts downstream exceptions into responses.
+                if (($response->exception ?? null) instanceof DeadlockException) {
+                    throw $response->exception;
+                }
+
+                return $response;
+            };
+        }
+        $response = DB::connection()->transaction(function () use ($request, $next, $id, $durableSeedCreate): ?Response {
+            $user = Models::user()::query()->lockForUpdate()->findOrFail($id);
+            Auth::guard('web')->setUser($user);
+            if ($user->role === PortalRole::SuperAdmin) {
+                return $durableSeedCreate ? null : $next($request);
+            }
+            if ($request->routeIs('management.security', 'management.security.*')) {
+                return $next($request);
+            }
+            if ($request->routeIs('sites.index')) {
+                return redirect()->route('organizations.index');
+            }
+            if ($request->routeIs('organizations.index')) {
+                return $next($request);
+            }
+            if ($request->routeIs('backups.index')) {
+                return $next($request);
+            }
+            if ($request->routeIs('backups.destroy') && $user->role === PortalRole::OrganizationManager) {
+                return $next($request);
+            }
+            $organization = $request->route('organization');
+            $organizationId = $organization instanceof Organization ? $organization->id : $organization;
+            if (! is_numeric($organizationId)) {
+                abort(403);
+            }
+            if ($user->role === PortalRole::ViewOnly && $request->routeIs('organizations.show', 'organizations.sites.show', 'organizations.alerts', 'organizations.alerts.update')) {
+                return $next($request);
+            }
+            abort_unless($user->role === PortalRole::OrganizationManager, 403);
+            abort_unless($user->organizationAssignments()->where('organization_id', $organizationId)->lockForUpdate()->first() !== null, 404);
+            abort_unless($request->routeIs(
+                'organizations.show', 'organizations.settings', 'organizations.sites.show', 'organizations.details.update', 'organizations.destroy',
+                'organizations.domains.destroy',
+                'organizations.api', 'organizations.api.*',
+                'organizations.alerts', 'organizations.alerts.update',
+                'organizations.domains', 'organizations.domains.store', 'organizations.domains.verify',
+                'organizations.domains.prepare', 'organizations.domains.validation',
+                'organizations.sites.create', 'organizations.sites.workers.check', 'organizations.sites.workers.capacity', 'organizations.sites.store', 'organizations.sites.refresh',
+                'organizations.sites.lifecycle', 'organizations.sites.destroy', 'organizations.sites.backups.destroy', 'organizations.sites.backups.restore',
+                'organizations.sites.clone', 'organizations.sites.migrate', 'organizations.sites.migration-resources', 'organizations.sites.recoveries.routing', 'organizations.sites.recoveries.resume', 'organizations.sites.recoveries.release',
+                'organizations.sites.environments.*',
+            ), 403);
+
+            return $durableSeedCreate ? null : $next($request);
+        }, $refreshAttempts);
+
+        return $response ?? $next($request);
+    }
+}

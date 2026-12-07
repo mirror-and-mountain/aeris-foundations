@@ -1,0 +1,41 @@
+/* Dark palette. Applied when <html> has the "dark" class. Override these variables to re-skin the dark theme. */
+
+.dark {
+    color-scheme: dark;
+
+    --aeris-canvas: #101216;
+    --aeris-surface: #181b21;
+    --aeris-surface-muted: #1f232a;
+    --aeris-surface-hover: #272c34;
+    --aeris-overlay: rgb(0 0 0 / 0.6);
+
+    --aeris-line: #2a2f38;
+    --aeris-line-strong: #3a414d;
+
+    --aeris-fg: #e7e9ee;
+    --aeris-fg-muted: #a0a8b6;
+    --aeris-fg-subtle: #727b8b;
+
+    --aeris-primary: #2f6fe4;
+    --aeris-primary-hover: #4a85ee;
+    --aeris-primary-soft: #16233d;
+    --aeris-primary-fg: #ffffff;
+    --aeris-primary-text: #7fb0fa;
+
+    --aeris-success: #3fcf8e;
+    --aeris-success-soft: #11291f;
+    --aeris-warning: #f0b84a;
+    --aeris-warning-soft: #2c2410;
+    --aeris-danger: #ff6b6f;
+    --aeris-danger-solid: #d4373d;
+    --aeris-danger-solid-hover: #e24e53;
+    --aeris-danger-soft: #331618;
+
+    --aeris-ring: #5b9bf8;
+
+    --aeris-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a0a8b6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+
+    --aeris-shadow-card: 0 1px 2px rgb(0 0 0 / 0.3);
+    --aeris-shadow-popover: 0 10px 28px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.3);
+    --aeris-shadow-drawer: -12px 0 32px rgb(0 0 0 / 0.5);
+}

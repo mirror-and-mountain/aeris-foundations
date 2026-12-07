@@ -1,0 +1,109 @@
+/*
+| Form fields.
+|
+| Plain <label>, <input>, <select> and <textarea> elements are styled, so views
+| need no classes for ordinary fields. Helpers:
+|
+|   .checkbox-label  inline label that wraps a checkbox or radio
+|   .field-heading   label row with a help trigger
+|   .field-error     validation message under a field
+|   .form-grid       responsive multi-column field layout
+*/
+
+@layer components {
+    label {
+        @apply mt-4 block text-sm/5 font-medium text-fg;
+    }
+
+    form > label:first-child,
+    .card > label:first-child {
+        @apply mt-0;
+    }
+
+    input:not([type='radio'], [type='checkbox'], [type='hidden'], [type='range'], [type='file']),
+    select,
+    textarea:not([hidden]) {
+        @apply mt-1.5 block min-h-9 w-full max-w-xl rounded-control border border-line-strong bg-surface px-3 py-1.5 text-sm/5 text-fg shadow-card transition-colors outline-none placeholder:text-fg-subtle focus:border-primary focus:ring-3 focus:ring-primary/25 disabled:cursor-not-allowed disabled:bg-surface-muted disabled:text-fg-subtle;
+    }
+
+    textarea {
+        @apply min-h-24 resize-y;
+    }
+
+    input[type='file'] {
+        @apply mt-1.5 block w-full max-w-xl text-sm text-fg-muted file:mr-3 file:cursor-pointer file:rounded-control file:border file:border-line-strong file:bg-surface file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-fg hover:file:bg-surface-hover;
+    }
+
+    select {
+        @apply appearance-none bg-position-[right_0.75rem_center] bg-size-[1rem] bg-no-repeat pr-10;
+        background-image: var(--aeris-chevron);
+    }
+
+    @media (forced-colors: active) {
+        select {
+            appearance: auto;
+            background-image: none;
+        }
+    }
+
+    input[type='radio'],
+    input[type='checkbox'] {
+        @apply m-0 size-4 shrink-0 cursor-pointer accent-primary;
+    }
+
+    fieldset {
+        @apply m-0 mt-6 min-w-0 border-0 p-0;
+    }
+
+    fieldset:first-child {
+        @apply mt-0;
+    }
+
+    legend {
+        @apply mb-1 p-0 text-sm/5 font-semibold text-fg;
+    }
+
+    .checkbox-label {
+        @apply mt-2 flex items-center gap-2 font-normal;
+    }
+
+    .field-heading {
+        @apply mt-4 flex items-center;
+    }
+
+    .field-heading label {
+        @apply mt-0;
+    }
+
+    .field-error {
+        @apply mt-1.5 mb-0 text-sm text-danger;
+    }
+
+    input + small,
+    select + small,
+    textarea + small {
+        @apply mt-1.5 max-w-xl [overflow-wrap:anywhere];
+    }
+
+    .form-grid {
+        @apply grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] items-end gap-x-4;
+    }
+
+    .form-grid > :where(div, label) input,
+    .form-grid > :where(div, label) select {
+        @apply max-w-none;
+    }
+
+    .filter-bar {
+        @apply flex flex-wrap items-end gap-3;
+    }
+
+    .filter-bar > div {
+        @apply min-w-56 flex-1;
+    }
+
+    .filter-bar label,
+    .filter-bar button {
+        @apply mt-0;
+    }
+}

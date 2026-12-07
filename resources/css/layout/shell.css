@@ -1,0 +1,27 @@
+/* Application frame: the grid that holds the sidebar and the page content. */
+
+@layer components {
+    .app-shell {
+        @apply grid min-h-[calc(100vh-var(--aeris-header-height))] grid-cols-1;
+    }
+
+    .app-shell.with-navigation {
+        @apply md:grid-cols-[var(--aeris-sidebar-width)_minmax(0,1fr)];
+    }
+
+    .app-shell.with-navigation.is-collapsed {
+        @apply md:grid-cols-[var(--aeris-sidebar-width-collapsed)_minmax(0,1fr)];
+    }
+
+    .app-main {
+        @apply mx-auto w-full max-w-[90rem] min-w-0 px-4 py-6 md:px-8 md:py-8;
+    }
+
+    .app-main > nav[aria-label='Breadcrumb'] {
+        @apply mb-4 text-fg-muted [overflow-wrap:anywhere];
+    }
+
+    .page-notices:has(> :not([hidden]):is(.notice)) {
+        @apply mb-6;
+    }
+}

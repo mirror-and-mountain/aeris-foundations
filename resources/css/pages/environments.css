@@ -1,0 +1,74 @@
+/*
+| Environment cards on a site's page. The action row collapses into an overflow
+| menu (see environment-actions.js); .environment-action-label is only shown
+| inside that menu.
+*/
+
+@layer components {
+    .environment-card > .site-record-header {
+        @apply mb-4;
+    }
+
+    .environment-card > details {
+        @apply mt-4;
+    }
+
+    .environment-card > details > form + form,
+    .environment-card > details > form + .button {
+        @apply mt-3;
+    }
+
+    .environment-title {
+        @apply flex max-w-full items-baseline gap-2;
+    }
+
+    .environment-title h3 {
+        @apply m-0 min-w-0 [overflow-wrap:anywhere];
+    }
+
+    .environment-title .status {
+        @apply whitespace-normal;
+    }
+
+    .site-record-actions .environment-actions {
+        @apply relative flex-nowrap gap-1;
+    }
+
+    .environment-actions > * {
+        @apply flex-[0_0_2.5rem];
+    }
+
+    .environment-actions form {
+        @apply flex;
+    }
+
+    .environment-action-label {
+        @apply hidden;
+    }
+
+    .environment-action-overflow {
+        @apply relative;
+    }
+
+    .environment-overflow-menu {
+        @apply absolute top-full right-0 z-30 w-[min(15rem,calc(100vw-4rem))];
+    }
+
+    .environment-actions .environment-overflow-menu .icon-action {
+        @apply w-full justify-start gap-2.5 p-2 text-left;
+    }
+
+    .environment-overflow-menu .icon-action:not(.danger) {
+        @apply text-fg;
+    }
+
+    .environment-overflow-menu .environment-action-label {
+        @apply inline;
+    }
+
+    @media (max-width: 700px) {
+        .environment-card .site-record-actions {
+            @apply flex-[0_0_2.5rem];
+        }
+    }
+}

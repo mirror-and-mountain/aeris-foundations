@@ -1,0 +1,11 @@
+/* Integration pages (Cloudflare today); each integration scopes its rules under its own wrapper class. */
+
+@layer components {
+    .cloudflare-integration .worker-routing-actions {
+        @apply gap-2;
+    }
+
+    .cloudflare-integration .worker-routing-actions .icon-action {
+        @apply min-h-10 p-0;
+    }
+}

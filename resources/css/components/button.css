@@ -1,0 +1,78 @@
+/*
+| Buttons.
+|
+|   .button            primary action (also applied to bare <button> elements)
+|   .button-secondary  neutral action
+|   .button-danger     destructive action
+|   .button-ghost      low-emphasis action, no border
+|   .icon-action       square icon-only button inside an .action-bar
+*/
+
+@layer components {
+    .button,
+    .button-secondary,
+    .button-danger,
+    .button-ghost,
+    button:not([class]) {
+        @apply m-0 inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-control border border-transparent px-3.5 py-1.5 text-sm/5 font-medium no-underline shadow-card transition-colors select-none hover:no-underline disabled:cursor-not-allowed disabled:opacity-55;
+    }
+
+    .button,
+    button:not([class]) {
+        @apply bg-primary text-primary-fg hover:bg-primary-hover disabled:hover:bg-primary;
+    }
+
+    .button-secondary {
+        @apply border-line-strong bg-surface text-fg hover:bg-surface-hover disabled:hover:bg-surface;
+    }
+
+    .button-danger {
+        @apply bg-danger-solid text-white hover:bg-danger-solid-hover disabled:hover:bg-danger-solid;
+    }
+
+    .button-ghost {
+        @apply bg-transparent text-fg-muted shadow-none hover:bg-surface-hover hover:text-fg;
+    }
+
+    a.button,
+    a.button-secondary,
+    a.button-danger {
+        @apply text-inherit;
+    }
+
+    a.button {
+        @apply text-primary-fg;
+    }
+
+    a.button-danger {
+        @apply text-white;
+    }
+
+    a.button-secondary {
+        @apply text-fg;
+    }
+
+    /* Spacing for buttons that end a form */
+    form > :is(button, .button, .button-secondary, .button-danger),
+    form > fieldset > :is(button, .button, .button-secondary, .button-danger) {
+        @apply mt-5;
+    }
+
+    td form > :is(button, .button, .button-secondary, .button-danger) {
+        @apply mt-2;
+    }
+
+    .form-actions {
+        @apply mt-5 flex flex-wrap items-center gap-2.5;
+    }
+
+    .form-actions :is(button, .button, .button-secondary, .button-danger, form),
+    .action-bar form > :is(button, .button, .button-secondary, .button-danger) {
+        @apply m-0;
+    }
+
+    /* Compact buttons inside data tables */
+    .data-table :is(button, .button, .button-secondary, .button-danger):not(:where(.dialog *)) {
+        @apply min-h-8 px-2.5 py-1 text-[0.8125rem];
+    }
+}

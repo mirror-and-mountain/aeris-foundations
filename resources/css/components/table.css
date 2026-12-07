@@ -1,0 +1,105 @@
+/*
+| Tables.
+|
+|   .table-scroll  horizontal-scroll wrapper; put it around every table
+|   .data-table    the portal's standard table
+|   .site-name / .site-meta   primary and secondary text inside a cell
+*/
+
+@layer components {
+    .table-scroll {
+        @apply overflow-x-auto;
+    }
+
+    .filter-bar + .table-scroll {
+        @apply mt-4;
+    }
+
+    /* A table that fills its card edge to edge */
+    .table-scroll.card {
+        @apply p-0;
+    }
+
+    .table-scroll.card :is(th, td):first-child {
+        @apply pl-5;
+    }
+
+    .table-scroll.card :is(th, td):last-child {
+        @apply pr-5;
+    }
+
+    .table-scroll.card thead th {
+        @apply rounded-none;
+    }
+
+    table {
+        @apply w-full border-collapse text-sm;
+    }
+
+    th,
+    td {
+        @apply border-b border-line px-3.5 py-3 text-left align-top;
+    }
+
+    td time {
+        @apply whitespace-nowrap;
+    }
+
+    th {
+        @apply bg-surface-muted text-xs/5 font-semibold text-fg-muted;
+    }
+
+    thead th:first-child {
+        @apply rounded-tl-control;
+    }
+
+    thead th:last-child {
+        @apply rounded-tr-control;
+    }
+
+    tbody tr:last-child > :where(td, th) {
+        @apply border-b-0;
+    }
+
+    tbody tr {
+        @apply transition-colors hover:bg-surface-muted/60;
+    }
+
+    .data-table {
+        @apply min-w-[45rem];
+    }
+
+    .data-table .site-name {
+        @apply font-semibold text-fg;
+    }
+
+    .data-table .site-meta,
+    .site-meta {
+        @apply block text-[0.8125rem] text-fg-muted;
+    }
+
+    .data-table .notice {
+        @apply my-2;
+    }
+
+    .data-table details {
+        @apply mt-2.5;
+    }
+
+    .data-table details form {
+        @apply mt-3;
+    }
+
+    .data-table details p {
+        @apply my-2;
+    }
+
+    td button {
+        @apply mt-2;
+    }
+
+    td .action-bar button,
+    td .action-bar form > button {
+        @apply mt-0;
+    }
+}

@@ -1,0 +1,1 @@
+<p class="muted">@copy('guides.portal.site-list.sites.sites-use-a-registered-worker') @if (config('aeris.access_mode') === 'local')@copy('guides.portal.site-list.sites.local-access-mode-must-remain-on-localhost')@else @copy('guides.portal.site-list.sites.public-site-routing-must-be-configured-separately')@endif</p>

@@ -1,0 +1,62 @@
+/*
+| Contextual-help drawer (the "?" triggers next to headings) and its trigger.
+*/
+
+@layer components {
+    .guide-trigger {
+        @apply m-0 inline-grid size-7 shrink-0 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-1 align-middle text-fg-subtle shadow-none hover:bg-primary-soft hover:text-primary-text;
+    }
+
+    .guide-trigger svg {
+        @apply block size-5 fill-none stroke-current stroke-[1.8] [stroke-linecap:round] [stroke-linejoin:round];
+    }
+
+    :is(h1, h2, h3):has(> .guide-trigger) {
+        @apply flex items-center gap-1.5;
+    }
+
+    .guide-drawer {
+        @apply fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-dvh w-[min(100%,32.5rem)] max-w-full border-0 border-l border-line bg-surface p-0 text-fg shadow-drawer;
+    }
+
+    .guide-drawer[open] {
+        @apply flex animate-drawer-in flex-col;
+    }
+
+    .guide-drawer::backdrop {
+        @apply bg-overlay;
+    }
+
+    .guide-drawer-header {
+        @apply flex items-center justify-between gap-4 border-b border-line p-5;
+    }
+
+    .guide-drawer-header h2 {
+        @apply m-0 text-lg/7 [overflow-wrap:anywhere];
+    }
+
+    .guide-close {
+        @apply m-0 inline-grid size-9 shrink-0 cursor-pointer place-items-center rounded-control border-0 bg-transparent p-0 text-fg-muted shadow-none hover:bg-surface-hover hover:text-fg;
+    }
+
+    .guide-drawer-content {
+        @apply overflow-y-auto overscroll-contain p-5 text-[0.9375rem]/6;
+    }
+
+    .guide-drawer-content :is(p, li, small, .muted, .notice) {
+        font-size: inherit;
+        line-height: inherit;
+    }
+
+    .guide-drawer-content small {
+        @apply my-4;
+    }
+
+    .guide-drawer-content > :first-child {
+        @apply mt-0;
+    }
+
+    .guide-drawer-content li + li {
+        @apply mt-2;
+    }
+}

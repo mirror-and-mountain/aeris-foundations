@@ -1,0 +1,15 @@
+/* Disclosure widgets (<details>). */
+
+@layer components {
+    .section-summary {
+        @apply inline-flex items-center gap-2 align-middle;
+    }
+
+    .operation-review-details > summary {
+        @apply cursor-pointer;
+    }
+
+    .operation-review-details > summary h2 {
+        @apply m-0 inline;
+    }
+}

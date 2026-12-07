@@ -1,0 +1,17 @@
+{
+    "$schema": "https://www.schemastore.org/package.json",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "build": "npm run build:css && npm run build:js",
+        "build:css": "tailwindcss -i resources/css/app.css -o public/css/aeris.css --minify",
+        "build:js": "esbuild resources/js/app.js --bundle --minify --outfile=public/js/aeris.js",
+        "watch:css": "tailwindcss -i resources/css/app.css -o public/css/aeris.css --watch",
+        "test:js": "node --test tests/Frontend/"
+    },
+    "devDependencies": {
+        "@tailwindcss/cli": "^4.3.5",
+        "esbuild": "^0.28.0",
+        "tailwindcss": "^4.3.5"
+    }
+}

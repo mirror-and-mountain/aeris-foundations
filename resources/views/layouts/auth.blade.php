@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+    @include('aeris::layouts.partials.head')
+</head>
+<body x-data="portalShell()">
+    @include('aeris::layouts.partials.icons')
+    <div class="auth-theme">
+        @include('aeris::layouts.partials.theme-toggle')
+    </div>
+    <main class="auth-main">
+        <a class="auth-brand" href="{{ route('sites.index') }}">
+            @if ($branding->logo_path)
+                <img src="{{ route('branding.logo') }}" alt="">
+            @endif
+            <span>{{ $branding->portal_name }}</span>
+        </a>
+        @php($pageNotices = $__env->yieldPushContent('page-notices'))
+        @if ($pageNotices !== '')
+            {!! $pageNotices !!}
+        @else
+            @include('aeris::components.page-notices')
+        @endif
+        @yield('content')
+    </main>
+    @include('aeris::guides.drawer')
+    @livewireScripts
+</body>
+</html>

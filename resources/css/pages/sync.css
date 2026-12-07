@@ -1,0 +1,23 @@
+/* Environment sync, clone and migration dialogs. */
+
+@layer components {
+    .sync-endpoints {
+        @apply grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-4 max-sm:grid-cols-1 max-sm:gap-2;
+    }
+
+    .sync-endpoints label {
+        @apply min-w-0 max-sm:mt-0;
+    }
+
+    .sync-endpoints > span {
+        @apply flex h-11 items-center justify-center text-fg-muted max-sm:size-6 max-sm:justify-self-center max-sm:rotate-90;
+    }
+
+    .sync-choices {
+        @apply flex flex-wrap gap-6;
+    }
+
+    .sync-table-list {
+        @apply max-h-56 overflow-y-auto rounded-control border border-line p-2;
+    }
+}

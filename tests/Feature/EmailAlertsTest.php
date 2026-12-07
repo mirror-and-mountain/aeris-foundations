@@ -1,0 +1,541 @@
+<?php
+
+namespace Tests\Feature;
+
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Mail\Events\MessageSending;
+use Illuminate\Queue\WorkerOptions;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+use MM\Aeris\Alerts\AlertType;
+use MM\Aeris\Alerts\Jobs\SendAlert;
+use MM\Aeris\Alerts\Mail\AlertMessage;
+use MM\Aeris\Alerts\Models\AlertDelivery;
+use MM\Aeris\Alerts\Models\AlertSubscription;
+use MM\Aeris\Alerts\Services\AlertDeliveries;
+use MM\Aeris\Alerts\Services\AlertSubscriptions;
+use MM\Aeris\Backups\Jobs\RunSiteBackup;
+use MM\Aeris\Backups\Models\SiteBackup;
+use MM\Aeris\Integrations\Models\Integration;
+use MM\Aeris\Organizations\Models\Organization;
+use MM\Aeris\Portal\Models\PortalSetting;
+use MM\Aeris\Sites\Jobs\RunSiteEnvironmentSync;
+use MM\Aeris\Sites\Jobs\RunSiteRecovery;
+use MM\Aeris\Sites\Models\Site;
+use MM\Aeris\Sites\Models\SiteRecovery;
+use MM\Aeris\Sites\Models\SiteSyncRun;
+use MM\Aeris\Users\Models\User;
+use MM\Aeris\Workers\Models\WorkerConnection;
+use PHPUnit\Framework\Attributes\TestWith;
+use Symfony\Component\Mailer\Exception\TransportException;
+use Tests\Concerns\UsesPortalAuthentication;
+use Tests\TestCase;
+
+class EmailAlertsTest extends TestCase
+{
+    use RefreshDatabase;
+    use UsesPortalAuthentication;
+
+    /**
+     * Configure isolated accounts, mail capture and the durable outbox dispatcher.
+     *
+     * @return void
+     */
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true,
+            'aeris.alert_queue_connection' => 'database', 'queue.connections.database.retry_after' => 120]);
+    }
+
+    /**
+     * Persist an explicit subscriber selection.
+     *
+     * @param  User  $user  Recipient.
+     * @param  array<string>  $events  Selected events.
+     * @param  Organization|null  $organization  Optional scope.
+     * @return void
+     */
+    private function subscribe(User $user, array $events, ?Organization $organization = null): void
+    {
+        AlertSubscription::updateOrCreate(['user_id' => $user->id, 'scope' => AlertSubscriptions::scope($organization?->id)],
+            ['organization_id' => $organization?->id, 'events' => $events]);
+    }
+
+    /**
+     * Reserve one delivery for a deterministic mail attempt.
+     *
+     * @param  AlertDelivery  $delivery  Outbox message.
+     * @return string
+     */
+    private function lease(AlertDelivery $delivery): string
+    {
+        $lease = (string) Str::uuid();
+        $delivery->update(['lease' => $lease, 'leased_until' => now()->addMinutes(5), 'started_at' => null]);
+
+        return $lease;
+    }
+
+    /**
+     * Verify personal forms, role restrictions, organisation boundaries and full opt-out.
+     *
+     * @return void
+     */
+    public function test_preferences_are_opt_in_and_scoped_to_the_current_account_and_access(): void
+    {
+        $organization = Organization::create(['name' => 'Assigned', 'slug' => 'assigned']);
+        $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
+        $manager = User::create(['name' => 'Operator', 'email' => 'operator@example.test',
+            'password' => 'operator-password', 'role' => 'organization_manager']);
+        $manager->organizationAssignments()->create(['organization_id' => $organization->id]);
+        $this->actingAs($manager);
+        $this->get('/security')->assertOk()->assertSee('Email alerts')->assertDontSee('value="user.created"', false);
+        $this->get("/organizations/{$organization->id}/alerts")->assertOk()->assertSee('Email alerts');
+        $this->get("/organizations/{$other->id}/alerts")->assertNotFound();
+        $this->putJson('/security/alerts', ['events' => ['user.created']])->assertUnprocessable();
+        $this->putJson('/security/alerts', ['events' => ['backup.failed'], 'user_id' => 1])->assertUnprocessable();
+        $this->put('/security/alerts', ['events' => ['backup.failed']])->assertRedirect()->assertSessionHasNoErrors();
+        $this->put("/organizations/{$organization->id}/alerts", ['events' => ['backup.succeeded']])->assertRedirect()->assertSessionHasNoErrors();
+        $this->put("/organizations/{$other->id}/alerts", ['events' => ['backup.failed']])->assertNotFound();
+        $this->put('/users/1/alerts', ['events' => ['user.created']])->assertForbidden();
+        $this->assertSame(2, AlertSubscription::count());
+        $this->put('/security/alerts', [])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame([], AlertSubscription::where('scope', 'portal')->sole()->events);
+        $this->assertSame(['backup.succeeded'], AlertSubscription::where('organization_id', $organization->id)->sole()->events);
+        $this->from('/security')->put('/security/alerts', ['events' => 'invalid'])->assertSessionHasErrors('events');
+        $this->get('/security')->assertOk()->assertSee('The events field must be an array.');
+    }
+
+    /**
+     * Allow read-only accounts to change personal emails, never infrastructure settings.
+     *
+     * @return void
+     */
+    public function test_view_only_users_can_opt_in_without_gaining_management_access(): void
+    {
+        $organization = Organization::create(['name' => 'Visible', 'slug' => 'visible']);
+        $user = User::create(['name' => 'Viewer', 'email' => 'viewer@example.test', 'password' => 'viewer-password', 'role' => 'view_only']);
+        $this->actingAs($user);
+        $this->get("/organizations/{$organization->id}")->assertSee('Email alerts');
+        $this->put("/organizations/{$organization->id}/alerts", ['events' => ['environment.down']])->assertRedirect()->assertSessionHasNoErrors();
+        $this->put("/organizations/{$organization->id}/details", ['name' => 'Changed', 'slug' => 'changed'])->assertForbidden();
+        $this->putJson("/organizations/{$organization->id}/alerts", ['events' => ['user.created']])->assertUnprocessable();
+    }
+
+    /**
+     * Capture account creation and explicit password changes, not routine password rehashes.
+     *
+     * @return void
+     */
+    public function test_account_alerts_require_super_admin_opt_in_and_successful_password_changes(): void
+    {
+        $admin = auth('web')->user();
+        $this->subscribe($admin, ['user.created', 'user.password_changed']);
+        $user = User::create(['name' => 'New account', 'email' => 'new@example.test', 'password' => 'old-password-123', 'role' => 'view_only']);
+        $this->assertSame(['user.created'], AlertDelivery::pluck('type')->all());
+        $user->forceFill(['password' => 'replacement-password-123'])->save();
+        $this->assertSame(1, AlertDelivery::count());
+        $this->actingAs($user)->put('/security/password', [
+            'current_password' => 'incorrect', 'password' => 'new-password-1234', 'password_confirmation' => 'new-password-1234',
+        ])->assertSessionHasErrors('current_password');
+        $this->assertSame(1, AlertDelivery::count());
+        $this->put('/security/password', [
+            'current_password' => 'replacement-password-123', 'password' => 'new-password-1234', 'password_confirmation' => 'new-password-1234',
+        ])->assertSessionHasNoErrors();
+        $this->assertSame(1, AlertDelivery::where('type', 'user.password_changed')->count());
+        $this->assertStringNotContainsString('password-123', AlertDelivery::all()->toJson());
+    }
+
+    /**
+     * Exercise successful and failed lifecycle jobs, deduplication and transaction rollback.
+     *
+     * @return void
+     */
+    public function test_environment_and_job_transitions_create_one_scoped_delivery_without_diagnostics(): void
+    {
+        $admin = auth('web')->user();
+        $organization = Organization::create(['name' => 'Team', 'slug' => 'team']);
+        $types = array_column(AlertType::environments(), 'value');
+        $this->subscribe($admin, $types);
+        $this->subscribe($admin, $types, $organization);
+        $site = $organization->sites()->create(['slug' => 'example', 'title' => 'Example']);
+        $environment = $site->environments()->create(['name' => 'production', 'status' => 'provisioning']);
+        $environment->update(['worker_claim_confirmed' => true, 'status' => 'ready']);
+        $environment->update(['status_checked_at' => now()]);
+        $sync = SiteSyncRun::create(['site_id' => $site->id, 'source' => 'development', 'destination' => 'production']);
+        $sync->update(['state' => 'running']);
+        $sync->update(['state' => 'succeeded']);
+        $sync->update(['phase' => 'complete']);
+        foreach (['clone', 'restore'] as $kind) {
+            $recovery = SiteRecovery::create(['site_id' => $site->id, 'kind' => $kind, 'environments' => [['name' => 'production']], 'routing' => []]);
+            $recovery->update(['state' => 'ready']);
+            $failed = SiteRecovery::create(['site_id' => $site->id, 'kind' => $kind, 'environments' => [['name' => 'production']], 'routing' => []]);
+            $failed->update(['state' => 'failed', 'error' => 'private worker credential']);
+        }
+        $backup = SiteBackup::create(['organization_id' => $organization->id, 'site_id' => $site->id,
+            'site_slug' => 'example', 'worker_site_slug' => 'example', 'environment' => 'production']);
+        $backup->update(['state' => 'ready']);
+        DB::beginTransaction();
+        $backup->update(['state' => 'failed']);
+        DB::rollBack();
+        $this->assertSame(0, AlertDelivery::where('type', 'backup.failed')->count());
+        $environment->delete();
+        $this->assertEqualsCanonicalizing(['environment.created', 'provisioning.succeeded', 'sync.succeeded',
+            'clone.succeeded', 'clone.failed', 'restore.succeeded', 'restore.failed', 'backup.succeeded', 'environment.deleted'],
+            AlertDelivery::pluck('type')->all());
+        $this->assertStringNotContainsString('private worker credential', AlertDelivery::all()->toJson());
+        $this->assertSame([$organization->id], AlertDelivery::distinct()->pluck('organization_id')->all());
+    }
+
+    /**
+     * Ensure exhausted compare-and-set job failure paths also generate error alerts.
+     *
+     * @return void
+     */
+    public function test_exhausted_jobs_notify_once_and_do_not_override_new_operation_generations(): void
+    {
+        $this->subscribe(auth('web')->user(), ['backup.failed', 'sync.failed', 'clone.failed', 'provisioning.failed']);
+        $site = Site::create(['slug' => 'example', 'title' => 'Example']);
+        $backup = SiteBackup::create(['site_id' => $site->id, 'site_slug' => 'example', 'worker_site_slug' => 'example', 'environment' => 'production']);
+        (new RunSiteBackup($backup->id))->failed(null);
+        (new RunSiteBackup($backup->id))->failed(null);
+        $sync = SiteSyncRun::create(['site_id' => $site->id, 'source' => 'development', 'destination' => 'production']);
+        (new RunSiteEnvironmentSync($sync->id))->failed(null);
+        $recovery = SiteRecovery::create(['site_id' => $site->id, 'kind' => 'clone', 'environments' => [], 'routing' => [], 'operation_generation' => 2]);
+        (new RunSiteRecovery($recovery->id, 1))->failed(null);
+        $this->assertSame(0, AlertDelivery::where('type', 'clone.failed')->count());
+        (new RunSiteRecovery($recovery->id, 2))->failed(null);
+        $environment = $site->environments()->create(['name' => 'production', 'status' => 'provisioning']);
+        $environment->update(['status' => 'failed']);
+        $this->assertEqualsCanonicalizing(['backup.failed', 'sync.failed', 'clone.failed', 'provisioning.failed'], AlertDelivery::pluck('type')->all());
+    }
+
+    /**
+     * Alert on confirmed start/stop results and rejected or uncertain requests in both entry points.
+     *
+     * @param  bool  $organizationScoped  Whether to use the organisation environment controller.
+     * @return void
+     */
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_start_stop_alerts_follow_operations_not_polling(bool $organizationScoped): void
+    {
+        $types = ['start.succeeded', 'start.failed', 'stop.succeeded', 'stop.failed'];
+        $this->put('/security/alerts', ['events' => $types])->assertSessionHasNoErrors();
+        $organization = $organizationScoped ? Organization::create(['name' => 'Team', 'slug' => 'team']) : null;
+        if ($organization !== null) {
+            $this->subscribe(auth('web')->user(), $types, $organization);
+        }
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example.test', 'token' => str_repeat('w', 40)]);
+        $organization?->workerAssignments()->create(['worker_connection_id' => $worker->id]);
+        $site = $organization !== null ? $organization->sites()->create(['slug' => 'example', 'title' => 'Example'])
+            : Site::create(['slug' => 'example', 'title' => 'Example']);
+        $environment = $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'example',
+            'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true,
+            'port' => 18082, 'url' => 'http://localhost:18082', 'status' => 'stopped']);
+        $response = ['slug' => 'example', 'title' => 'Example', 'port' => 18082, 'url' => $environment->url, 'environment' => 'production'];
+        Http::preventStrayRequests();
+        Http::fakeSequence()
+            ->push($response + ['status' => 'ready'])
+            ->push($response + ['status' => 'stopped'])
+            ->push(['error' => 'synthetic-private-worker-diagnostic'], 500)
+            ->push(['error' => 'synthetic-private-worker-diagnostic'], 500)
+            ->push($response + ['status' => 'ready'])
+            ->push(['error' => 'insufficient_resources'], 409);
+        $path = $organizationScoped
+            ? "/organizations/{$organization->id}/sites/{$site->id}/environments/{$environment->id}/lifecycle"
+            : "/sites/{$site->id}/lifecycle";
+        $expected = [];
+        foreach ([
+            ['start', true], ['stop', true], ['start', false], ['stop', false],
+            ['stop', false], ['start', false],
+        ] as [$action, $succeeded]) {
+            $environment->refresh()->update(['status' => $action === 'start' ? 'stopped' : 'ready', 'worker_action_pending' => null]);
+            $result = $this->post($path, ['action' => $action])->assertRedirect();
+            $succeeded ? $result->assertSessionHasNoErrors() : $result->assertSessionHasErrors();
+            $expected[] = $action.($succeeded ? '.succeeded' : '.failed');
+            $this->assertEqualsCanonicalizing($expected, AlertDelivery::pluck('type')->all());
+            $environment->refresh()->update(['status_checked_at' => now()]);
+            $this->assertSame(count($expected), AlertDelivery::count());
+            $this->flushSession();
+            $this->withSession(['auth.password_confirmed_at' => time()]);
+        }
+        $this->assertStringNotContainsString('synthetic-private-worker-diagnostic', AlertDelivery::all()->toJson());
+    }
+
+    /**
+     * Cancel queued messages after opt-out, reassignment, demotion or an email change.
+     *
+     * @return void
+     */
+    public function test_delivery_rechecks_preferences_roles_recipient_and_organization_access(): void
+    {
+        $organization = Organization::create(['name' => 'Team', 'slug' => 'team']);
+        $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
+        $user = User::create(['name' => 'Operator', 'email' => 'operator@example.test', 'password' => 'operator-password', 'role' => 'organization_manager']);
+        $assignment = $user->organizationAssignments()->create(['organization_id' => $organization->id]);
+        $this->subscribe($user, ['environment.created']);
+        $other->sites()->create(['slug' => 'other', 'title' => 'Other'])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
+        $this->assertSame(0, AlertDelivery::count());
+        $site = $organization->sites()->create(['slug' => 'example', 'title' => 'Example']);
+        $site->environments()->create(['name' => 'production', 'status' => 'provisioning']);
+        $delivery = AlertDelivery::sole();
+        $lease = $this->lease($delivery);
+        $assignment->delete();
+        app(AlertDeliveries::class)->send($delivery->id, $lease);
+        $this->assertSame('cancelled', $delivery->fresh()->state);
+        $user->organizationAssignments()->create(['organization_id' => $organization->id]);
+        foreach (['staging' => 'opt_out', 'development' => 'email_changed'] as $name => $change) {
+            $this->subscribe($user, ['environment.created']);
+            $site->environments()->create(['name' => $name, 'status' => 'provisioning']);
+            $delivery = AlertDelivery::where('state', 'pending')->sole();
+            $lease = $this->lease($delivery);
+            if ($change === 'opt_out') {
+                $this->subscribe($user, []);
+            } else {
+                $user->update(['email' => 'changed@example.test']);
+            }
+            app(AlertDeliveries::class)->send($delivery->id, $lease);
+            $this->assertSame('cancelled', $delivery->fresh()->state);
+        }
+        $this->assertCount(0, Mail::mailer()->getSymfonyTransport()->messages());
+
+        $admin = auth('web')->user();
+        $this->subscribe($admin, ['user.created']);
+        User::create(['name' => 'Another', 'email' => 'another@example.test', 'password' => 'another-password', 'role' => 'view_only']);
+        $accountDelivery = AlertDelivery::where('type', 'user.created')->sole();
+        $lease = $this->lease($accountDelivery);
+        $admin->update(['role' => 'view_only']);
+        app(AlertDeliveries::class)->send($accountDelivery->id, $lease);
+        $this->assertSame('cancelled', $accountDelivery->fresh()->state);
+    }
+
+    /**
+     * Process an actual database-queued message with Laravel's local array transport.
+     *
+     * @return void
+     */
+    public function test_durable_dispatch_sends_a_rendered_email_and_repeated_delivery_is_ignored(): void
+    {
+        PortalSetting::create(['id' => 1, 'portal_name' => 'Branded portal']);
+        Schema::create('jobs', function (Blueprint $table): void {
+            $table->bigIncrements('id');
+            $table->string('queue')->index();
+            $table->longText('payload');
+            $table->unsignedTinyInteger('attempts');
+            $table->unsignedInteger('reserved_at')->nullable();
+            $table->unsignedInteger('available_at');
+            $table->unsignedInteger('created_at');
+        });
+        config(['queue.connections.database.connection' => 'testing', 'queue.connections.database.table' => 'jobs']);
+        $this->subscribe(auth('web')->user(), ['environment.created']);
+        Site::create(['slug' => 'example', 'title' => 'Example'])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
+        $this->assertSame(1, app(AlertDeliveries::class)->dispatchDue());
+        $this->assertSame(0, app(AlertDeliveries::class)->dispatchDue());
+        $delivery = AlertDelivery::sole();
+        $lease = $delivery->lease;
+        $job = Queue::connection('database')->pop('default');
+        $this->assertNotNull($job);
+        app('queue.worker')->process('database', $job, new WorkerOptions(maxTries: 1, timeout: 60));
+        $this->assertSame('sent', $delivery->fresh()->state);
+        $messages = Mail::mailer()->getSymfonyTransport()->messages();
+        $this->assertCount(1, $messages);
+        $message = $messages->first()->getOriginalMessage();
+        $this->assertSame('Branded portal', $message->getFrom()[0]->getName());
+        $this->assertSame(config('mail.from.address'), $message->getFrom()[0]->getAddress());
+        $this->assertSame('manager@example.test', $message->getTo()[0]->getAddress());
+        $this->assertStringContainsString('New environment created', $message->getSubject());
+        $this->assertStringContainsString('Example', $message->getHtmlBody());
+        $this->assertStringContainsString('production', $message->getTextBody());
+        $this->get('/logs?view=mail&q='.$delivery->id)->assertOk()->assertSee($message->getSubject())
+            ->assertSee('Email queued')->assertSee('Email triggered')->assertSee('Processed by mailer');
+        (new SendAlert($delivery->id, $lease))->handle();
+        $this->assertCount(1, Mail::mailer()->getSymfonyTransport()->messages());
+        $this->assertStringContainsString('Manage email alerts', (new AlertMessage($delivery))->render());
+    }
+
+    /**
+     * Send alerts through Cloudflare while leaving the application's mailer untouched.
+     *
+     * @return void
+     */
+    public function test_cloudflare_alert_transport_uses_configured_sender_and_preserves_mail_events(): void
+    {
+        PortalSetting::create(['id' => 1, 'portal_name' => 'Branded portal']);
+        Http::preventStrayRequests();
+        Http::fake(['api.cloudflare.com/*' => Http::response(['success' => true, 'result' => [
+            'message_id' => '<example@example.test>', 'delivered' => [], 'queued' => ['manager@example.test'],
+            'permanent_bounces' => [], 'suppressed_recipients' => [],
+        ]])]);
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true,
+            'credentials' => ['token' => 'synthetic-token'],
+            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32), 'email_enabled' => true,
+                'email_from' => 'alerts@example.test', 'domains_enabled' => false, 'storage_enabled' => false]]);
+        $this->subscribe(auth('web')->user(), ['environment.created']);
+        Site::create(['slug' => 'example', 'title' => 'Example'])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
+        $delivery = AlertDelivery::sole();
+        app(AlertDeliveries::class)->send($delivery->id, $this->lease($delivery));
+        $this->assertSame('sent', $delivery->fresh()->state);
+        Http::assertSent(function ($request): bool {
+            return $request->url() === 'https://api.cloudflare.com/client/v4/accounts/'.str_repeat('a', 32).'/email/sending/send_raw'
+                && $request->hasHeader('Authorization', 'Bearer synthetic-token')
+                && $request['from'] === 'alerts@example.test'
+                && $request['recipients'] === ['manager@example.test']
+                && preg_match('/^From: "?Branded portal"? <alerts@example\.test>/m', $request['mime_message']) === 1
+                && str_contains($request['mime_message'], 'New environment created');
+        });
+        $this->assertCount(0, Mail::mailer()->getSymfonyTransport()->messages());
+        $this->get('/logs?view=mail&q='.$delivery->id)->assertOk()->assertSee('Email triggered')->assertSee('Processed by mailer');
+    }
+
+    /**
+     * Brand ordinary mail at send time without changing sender addresses or drivers.
+     *
+     * @return void
+     */
+    public function test_mail_sender_name_uses_current_portal_branding(): void
+    {
+        config(['aeris.name' => 'Default portal']);
+        Mail::raw('First message', fn ($message) => $message->to('recipient@example.test')->subject('First'));
+        $settings = PortalSetting::create(['id' => 1, 'portal_name' => 'Saved portal']);
+        Mail::raw('Second message', fn ($message) => $message->to('recipient@example.test')
+            ->from('custom@example.test', 'Old name')->subject('Second'));
+        $settings->update(['portal_name' => 'Renamed portal']);
+        Mail::raw('Third message', fn ($message) => $message->to('recipient@example.test')->subject('Third'));
+        $messages = Mail::mailer()->getSymfonyTransport()->messages();
+        $this->assertCount(3, $messages);
+        foreach (['Default portal', 'Saved portal', 'Renamed portal'] as $index => $name) {
+            $message = $messages[$index]->getOriginalMessage();
+            $this->assertSame($name, $message->getFrom()[0]->getName());
+            $this->assertSame($index === 1 ? 'custom@example.test' : config('mail.from.address'),
+                $message->getFrom()[0]->getAddress());
+            $this->assertSame('recipient@example.test', $message->getTo()[0]->getAddress());
+        }
+    }
+
+    /**
+     * Do not acknowledge rejected, suppressed, malformed or unreachable Cloudflare submissions.
+     *
+     * @return void
+     */
+    public function test_cloudflare_alert_failures_are_retried_without_falling_back(): void
+    {
+        Http::preventStrayRequests();
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true,
+            'credentials' => ['token' => 'synthetic-token'],
+            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32), 'email_enabled' => true,
+                'email_from' => 'alerts@example.test']]);
+        $this->subscribe(auth('web')->user(), ['environment.created']);
+        Site::create(['slug' => 'example', 'title' => 'Example'])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
+        $delivery = AlertDelivery::sole();
+        $responses = [
+            ['success' => false, 'result' => null],
+            ['success' => true, 'result' => ['message_id' => 'id', 'delivered' => [], 'queued' => [],
+                'permanent_bounces' => [], 'suppressed_recipients' => ['manager@example.test']]],
+            ['success' => true, 'result' => ['message_id' => 'id', 'delivered' => [[]], 'queued' => [],
+                'permanent_bounces' => [], 'suppressed_recipients' => []]],
+        ];
+        $requestCount = 0;
+        Http::fake(function () use ($responses, &$requestCount) {
+            $attempt = $requestCount++;
+            if ($attempt === count($responses)) {
+                throw new ConnectionException('synthetic private diagnostic');
+            }
+
+            return Http::response($responses[$attempt]);
+        });
+        for ($attempt = 0; $attempt < 4; $attempt++) {
+            app(AlertDeliveries::class)->send($delivery->id, $this->lease($delivery->fresh()));
+            $this->assertSame('pending', $delivery->fresh()->state);
+        }
+        $this->assertCount(0, Mail::mailer()->getSymfonyTransport()->messages());
+        $this->assertSame(4, $requestCount);
+        $this->assertSame(4, $delivery->fresh()->attempts);
+        $this->assertStringNotContainsString('synthetic private diagnostic', $delivery->fresh()->error);
+    }
+
+    /**
+     * Keep user-controlled names literal instead of interpreting email links or images.
+     *
+     * @return void
+     */
+    public function test_email_names_cannot_inject_markdown_links_images_or_extra_paragraphs(): void
+    {
+        $this->subscribe(auth('web')->user(), ['environment.created']);
+        $title = "Example [external](https://untrusted.example.test) ![pixel](https://untrusted.example.test/pixel) & Co\n\n# Injected";
+        Site::create(['slug' => 'example', 'title' => $title])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
+        $html = (new AlertMessage(AlertDelivery::sole()))->render();
+        $this->assertStringNotContainsString('href="https://untrusted.example.test', $html);
+        $this->assertStringNotContainsString('src="https://untrusted.example.test', $html);
+        $document = new \DOMDocument;
+        $document->loadHTML($html, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+        $this->assertStringContainsString(str_replace("\n", ' ', $title), $document->textContent);
+    }
+
+    /**
+     * Preserve the environment snapshot when its parent is deleted in the same transaction.
+     *
+     * @return void
+     */
+    public function test_environment_alert_survives_parent_deletion_and_rolls_back_with_it(): void
+    {
+        $this->subscribe(auth('web')->user(), ['environment.deleted']);
+        $site = Site::create(['slug' => 'example', 'title' => 'Example']);
+        $site->environments()->create(['name' => 'production', 'status' => 'ready']);
+        $delete = function () use ($site): void {
+            $current = Site::findOrFail($site->id);
+            $current->environments()->sole()->delete();
+            $current->delete();
+        };
+        DB::beginTransaction();
+        $delete();
+        $this->assertSame(1, AlertDelivery::count());
+        DB::rollBack();
+        $this->assertSame(0, AlertDelivery::count());
+        DB::transaction($delete);
+        $delivery = AlertDelivery::sole();
+        $this->assertSame('environment.deleted', $delivery->type);
+        $this->assertSame('Example', $delivery->context['site']);
+        $this->assertSame('production', $delivery->context['environment']);
+    }
+
+    /**
+     * Retry transport failures with backoff and reject stale/duplicate queued leases.
+     *
+     * @return void
+     */
+    public function test_transport_failure_and_expired_dispatch_are_recoverable_without_secret_logging(): void
+    {
+        $this->subscribe(auth('web')->user(), ['environment.created']);
+        Site::create(['slug' => 'example', 'title' => 'Example'])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
+        $delivery = AlertDelivery::sole();
+        $lease = $this->lease($delivery);
+        Event::listen(MessageSending::class, function (): void {
+            throw new TransportException('synthetic-secret-transport-password');
+        });
+        app(AlertDeliveries::class)->send($delivery->id, $lease);
+        $delivery->refresh();
+        $this->assertSame('pending', $delivery->state);
+        $this->assertSame(1, $delivery->attempts);
+        $this->assertTrue($delivery->next_attempt_at->isFuture());
+        $this->assertStringNotContainsString('synthetic-secret', $delivery->toJson());
+        $this->get('/logs?view=mail&q='.$delivery->id)->assertOk()
+            ->assertSee('New environment created')->assertSee('Email failed');
+        $delivery->update(['lease' => (string) Str::uuid(), 'leased_until' => now()->subMinute(), 'next_attempt_at' => now()->subMinute()]);
+        Bus::fake([SendAlert::class]);
+        $this->assertSame(1, app(AlertDeliveries::class)->dispatchDue());
+        Bus::assertDispatched(SendAlert::class);
+        app(AlertDeliveries::class)->send($delivery->id, $lease);
+        $this->assertSame(1, $delivery->fresh()->attempts);
+    }
+}

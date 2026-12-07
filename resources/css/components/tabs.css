@@ -1,0 +1,19 @@
+/*
+| Section navigation: an underlined tab row used for settings areas and
+| multi-step flows. Mark the active link with aria-current="page" (or "step").
+*/
+
+@layer components {
+    .section-nav {
+        @apply -mt-2 mb-6 flex flex-wrap gap-x-1 border-b border-line;
+    }
+
+    .section-nav a {
+        @apply -mb-px inline-flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2.5 text-sm font-medium text-fg-muted no-underline hover:border-line-strong hover:text-fg hover:no-underline;
+    }
+
+    .section-nav a[aria-current='page'],
+    .section-nav a[aria-current='step'] {
+        @apply border-primary text-primary-text;
+    }
+}
