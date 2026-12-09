@@ -16,7 +16,7 @@
             <p>@copy('pages.workers.runtime.not-configured')</p>
         @endif
         <p>@copy('pages.workers.runtime.scope')</p>
-        <p>@copy('pages.workers.runtime.upgrades-unavailable')</p>
+        <p>@copy('pages.workers.runtime.environment-upgrades')</p>
     </article>
     <article class="card">
         <h2>@copy('pages.workers.runtime.review')</h2>

@@ -80,7 +80,7 @@ class AerisWorker
     /**
      * Read running identity, tolerating older workers without update support.
      *
-     * @return array{version: ?string, updates_supported: bool, updates_unavailable_reason: ?string, emergency_stop_supported: bool, emergency_release_supported: bool, resources: ?array}
+     * @return array{version: ?string, updates_supported: bool, updates_unavailable_reason: ?string, emergency_stop_supported: bool, emergency_release_supported: bool, runtime_upgrade_supported: bool, resources: ?array}
      */
     public function identity(): array
     {
@@ -101,6 +101,7 @@ class AerisWorker
             'updates_supported' => $supported, 'updates_unavailable_reason' => $supported ? null : trim($reason),
             'emergency_stop_supported' => $response->json('emergency_stop_supported') === true,
             'emergency_release_supported' => $response->json('emergency_release_supported') === true,
+            'runtime_upgrade_supported' => $response->json('runtime_upgrade_supported') === true,
             'resources' => $this->validResourceStatus($response->json('resources')) ? $response->json('resources') : null];
     }
 
@@ -205,6 +206,98 @@ class AerisWorker
         }
 
         return $candidate;
+    }
+
+    /**
+     * Submit a confirmed upgrade of one environment to an immutable runtime.
+     *
+     * @param  string  $slug  Confirmed worker environment.
+     * @param  string  $id  Durable operation UUID.
+     * @param  string  $version  Reviewed release version.
+     * @param  string  $reference  Reviewed immutable release.
+     * @return array<string, mixed> Validated worker status.
+     */
+    public function startRuntimeUpgrade(string $slug, string $id, string $version, string $reference): array
+    {
+        $this->validateBackupIdentity($slug, $id);
+        if (! WorkerVersion::valid($version) || ! preg_match('#\Aghcr\.io/mirror-and-mountain/aeris-worker-release@sha256:[a-f0-9]{64}\z#', $reference)) {
+            throw new RuntimeException(Copy::text('messages.workers.runtime.invalid-selection'));
+        }
+        $data = $this->request('POST', '/v1/sites/'.$slug.'/runtime-upgrades', [
+            'operation_id' => $id, 'version' => $version, 'reference' => $reference, 'confirmed' => true,
+        ], 185)->json();
+
+        return $this->runtimeUpgradeResult($slug, $id, $version, $reference, $data);
+    }
+
+    /**
+     * Inspect an existing runtime migration without replaying it.
+     *
+     * @param  string  $slug  Confirmed worker environment.
+     * @param  string  $id  Durable operation UUID.
+     * @param  string  $version  Approved release version.
+     * @param  string  $reference  Approved immutable release.
+     * @return array<string, mixed> Validated worker status.
+     */
+    public function runtimeUpgradeStatus(string $slug, string $id, string $version, string $reference): array
+    {
+        $this->validateBackupIdentity($slug, $id);
+        $data = $this->request('GET', '/v1/sites/'.$slug.'/runtime-upgrades/'.$id, timeout: 10)->json();
+
+        return $this->runtimeUpgradeResult($slug, $id, $version, $reference, $data);
+    }
+
+    /**
+     * Confirm restoration of the safety backup into another clean database.
+     *
+     * @param  string  $slug  Confirmed worker environment.
+     * @param  string  $id  Original upgrade UUID.
+     * @param  string  $recoveryId  Durable recovery UUID.
+     * @param  string  $version  Approved release version.
+     * @param  string  $reference  Approved immutable release.
+     * @return array<string, mixed> Validated worker status.
+     */
+    public function recoverRuntimeUpgrade(string $slug, string $id, string $recoveryId, string $version, string $reference): array
+    {
+        $this->validateBackupIdentity($slug, $id);
+        $this->validateBackupIdentity($slug, $recoveryId);
+        $data = $this->request('POST', '/v1/sites/'.$slug.'/runtime-upgrades/'.$id.'/recovery', [
+            'recovery_id' => $recoveryId, 'confirmed' => true,
+        ], 15)->json();
+
+        $status = $this->runtimeUpgradeResult($slug, $id, $version, $reference, $data);
+        if (($status['recovery_id'] ?? null) !== $recoveryId) {
+            throw new RuntimeException('The worker returned a different runtime recovery identity.');
+        }
+
+        return $status;
+    }
+
+    /**
+     * Validate runtime status identity and reject malformed worker responses.
+     *
+     * @param  string  $slug  Expected worker environment.
+     * @param  string  $id  Expected operation UUID.
+     * @param  string  $version  Expected version.
+     * @param  string  $reference  Expected immutable release.
+     * @param  mixed  $data  Untrusted worker response.
+     * @return array<string, mixed> Confirmed operation status.
+     */
+    private function runtimeUpgradeResult(string $slug, string $id, string $version, string $reference, mixed $data): array
+    {
+        if (! is_array($data) || ($data['site_slug'] ?? null) !== $slug || ($data['operation_id'] ?? null) !== $id
+            || ($data['backup_id'] ?? null) !== $id || ($data['version'] ?? null) !== $version || ($data['reference'] ?? null) !== $reference
+            || ! in_array($data['state'] ?? null, ['queued', 'running', 'succeeded', 'failed'], true)
+            || ! is_string($data['phase'] ?? null) || strlen($data['phase']) > 200
+            || ! array_key_exists('error', $data) || ($data['error'] !== null && ! is_string($data['error']))
+            || (isset($data['recovery_id']) && (! is_string($data['recovery_id']) || ! Str::isUuid($data['recovery_id'])
+                || strtolower($data['recovery_id']) !== $data['recovery_id'] || $data['recovery_id'] === $id))
+            || (($data['outcome'] ?? null) === 'recovered' && ! isset($data['recovery_id']))
+            || (($data['state'] ?? null) === 'succeeded' && ! in_array($data['outcome'] ?? null, ['upgraded', 'recovered'], true))) {
+            throw new RuntimeException('The worker returned an invalid runtime upgrade status.');
+        }
+
+        return $data;
     }
 
     /**
@@ -1708,6 +1801,14 @@ class AerisWorker
         if (array_key_exists('uptime', $value)) {
             $value['uptime'] = $this->uptime($value['uptime']);
         }
+        if (array_key_exists('runtime_reference', $value) || array_key_exists('runtime_version', $value) || array_key_exists('mariadb_series', $value)) {
+            if (! is_string($value['runtime_reference'] ?? null)
+                || ! preg_match('#\Aghcr\.io/mirror-and-mountain/aeris-worker-release@sha256:[a-f0-9]{64}\z#', $value['runtime_reference'])
+                || ! is_string($value['runtime_version'] ?? null) || ! WorkerVersion::valid($value['runtime_version'])
+                || ! is_string($value['mariadb_series'] ?? null) || ! preg_match('/\A[1-9][0-9]*\.(0|[1-9][0-9]*)\z/', $value['mariadb_series'])) {
+                throw new RuntimeException(Copy::text('messages.workers.runtime.invalid-metadata'));
+            }
+        }
         if (array_key_exists('is_demo', $value) || array_key_exists('demo_provision_by', $value) || array_key_exists('demo_expires_at', $value)) {
             if (($value['is_demo'] ?? null) !== true || ! isset($value['demo_provision_by'])) {
                 throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-site-data'));
@@ -1739,6 +1840,7 @@ class AerisWorker
             'status' => $value['status'],
             'error' => $value['error'] ?? null,
         ] + array_intersect_key($value, array_flip(['theme_slug', 'source_site_slug', 'environment', 'resources',
-            'reserved_resources', 'uptime', 'is_demo', 'demo_provision_by', 'demo_expires_at']));
+            'reserved_resources', 'uptime', 'is_demo', 'demo_provision_by', 'demo_expires_at',
+            'runtime_reference', 'runtime_version', 'mariadb_series']));
     }
 }

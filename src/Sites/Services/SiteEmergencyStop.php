@@ -5,6 +5,7 @@ namespace MM\Aeris\Sites\Services;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Backups\Models\SiteBackup;
+use MM\Aeris\Sites\Models\RuntimeUpgradeRun;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Models\SiteRecovery;
@@ -35,6 +36,8 @@ class SiteEmergencyStop
             $syncs = SiteSyncRun::where('site_id', $site->id)
                 ->where(fn ($query) => $query->whereIn('state', ['queued', 'running', 'unknown'])->orWhereIn('id', $pendingSyncIds))
                 ->orderBy('id')->lockForUpdate()->get();
+            RuntimeUpgradeRun::where('site_id', $site->id)->where('state', 'reserved')
+                ->update(['state' => 'cancelled', 'phase' => 'cancelled by emergency stop']);
             SiteBackup::where('site_id', $site->id)->whereIn('state', $activeBackupStates)
                 ->orderBy('id')->lockForUpdate()->get();
             $environments = SiteEnvironment::where('site_id', $site->id)->orderBy('id')->lockForUpdate()->get();
@@ -149,6 +152,10 @@ class SiteEmergencyStop
             if (SiteRecovery::where('site_id', $site->id)->whereIn('state', ['queued', 'running', 'unknown'])->exists()
                 || SiteSyncRun::where('site_id', $site->id)->whereIn('state', ['queued', 'running', 'unknown'])->exists()) {
                 return ['released' => false, 'message' => 'A portal move, restore, or sync remains unconfirmed. This version cannot prove that the original queue process exited, so release is unavailable; the block remains. Inspect the process and data manually.'];
+            }
+            if (RuntimeUpgradeRun::where('site_id', $site->id)
+                ->whereIn('state', ['submitted', 'queued', 'running', 'unknown'])->exists()) {
+                return ['released' => false, 'message' => 'The runtime upgrade outcome remains unconfirmed. Inspect the worker and operation before releasing the emergency stop.'];
             }
             $proofs = [];
             foreach ($results as $index => $target) {

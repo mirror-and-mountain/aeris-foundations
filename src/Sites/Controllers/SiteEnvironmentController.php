@@ -1081,7 +1081,8 @@ class SiteEnvironmentController extends Controller
         $data = $request->validate(['confirmation' => ['required', 'string'], 'inspected' => ['accepted']]);
         abort_if(str_starts_with($environment->worker_action_pending ?? '', 'recovery:') || str_starts_with($environment->worker_action_pending ?? '', 'sync:')
             || str_starts_with($environment->worker_action_pending ?? '', 'cleanup:')
-            || str_starts_with($environment->worker_action_pending ?? '', 'demo:'), 409, Copy::text('messages.shared.guards.use-the-site-operation-controls-this-operation'));
+            || str_starts_with($environment->worker_action_pending ?? '', 'demo:')
+            || str_starts_with($environment->worker_action_pending ?? '', 'runtime:'), 409, Copy::text('messages.shared.guards.use-the-site-operation-controls-this-operation'));
         abort_unless($data['confirmation'] === $environment->worker_site_slug, 422);
         abort_unless(! $environment->worker_claim_confirmed || $environment->worker_action_pending || $environment->worker_deletion_pending, 409);
         $root = $environment->site->rootEnvironment;

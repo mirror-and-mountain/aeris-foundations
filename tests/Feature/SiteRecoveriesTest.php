@@ -88,6 +88,29 @@ class SiteRecoveriesTest extends TestCase
     }
 
     /**
+     * Generic inspection cannot release an unresolved runtime migration.
+     *
+     * @return void
+     */
+    public function test_generic_recovery_cannot_clear_a_runtime_upgrade_fence(): void
+    {
+        [$site] = $this->site(true);
+        $environment = $site->developmentEnvironment;
+        $fence = 'runtime:12345678-1234-4234-8234-123456789abc';
+        $environment->update(['worker_action_pending' => $fence]);
+        $base = "/organizations/{$site->organization_id}/sites/{$site->id}";
+
+        $this->post("$base/environments/{$environment->id}/recover", [
+            'confirmation' => 'example', 'inspected' => '1',
+        ])->assertStatus(409);
+        $this->post("$base/release-action", [
+            'confirmation' => 'example', 'inspected' => '1',
+        ])->assertStatus(409);
+        $this->assertSame($fence, $environment->fresh()->worker_action_pending);
+        Http::assertNothingSent();
+    }
+
+    /**
      * Stage a remote theme without placing credentials in the operation journal.
      *
      * @return void

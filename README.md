@@ -48,7 +48,24 @@ On a worker's **WordPress runtime** page, a super administrator can review a
 published release and explicitly select its immutable image digest as the
 default for new environments. Existing environments are not changed. The
 worker must support runtime selection, and the release images must already be
-published. Upgrades of existing environments are not yet available.
+published.
+
+An existing ready environment with a pinned runtime can be upgraded from its
+environment's **WordPress runtime** page. Review the release and confirm the
+environment slug before starting. Aeris fences all environments in the site
+group, takes and verifies a safety backup, and imports the database into a
+fresh instance. MariaDB series downgrades are rejected. The original database
+and safety backup are retained; allow enough disk space for the backup, its
+extraction, and the new database.
+
+Use the operation page to check progress. If a submission or recovery response
+is unconfirmed, check its status or retry the same operation rather than
+starting another. Failures remain fenced. An explicitly approved recovery
+imports the safety backup into another fresh database under the previous
+runtime and restores its files; changes after that backup are not included.
+Interrupted work, incomplete backups, damaged snapshots or orphaned processes
+may require manual worker inspection and cannot always be recovered
+automatically. Do not remove retained data until the outcome has been verified.
 
 ## Demo sites
 
@@ -69,9 +86,10 @@ Demo cloning is experimental. A portal-wide API token with `demos:write` can:
   WordPress administrator username, password and URL. Credentials are erased
   on claim, so a lost claim response cannot be recovered.
 
-The worker stops expired demos independently. The Laravel scheduler and queue
-retry portal-owned route, worker and source-backup cleanup; uncertain operations
-remain fenced for inspection. Run the scheduler and a database or Redis queue
+The worker independently stops expired demos and destroys their site files and
+database, retaining the hostname reservation until portal cleanup. The Laravel
+scheduler and queue retry portal-owned route, worker-record and source-backup
+cleanup; uncertain operations remain fenced for inspection. Run the scheduler and a database or Redis queue
 with `retry_after` greater than 1050 seconds. A revoked token cannot retrieve a
 demo's credentials. WordPress plugins and themes can retain integrations and
 other private data; table resets do not provide complete isolation.

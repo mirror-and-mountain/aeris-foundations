@@ -26,7 +26,12 @@ class AuthorizePortalUser
         $id = $request->user('web')?->id;
         abort_if($id === null, 401);
 
-        $durableSeedCreate = $request->routeIs('organizations.sites.environments.remote-seeds.create', 'settings.demo.source.store');
+        $durableSeedCreate = $request->routeIs('organizations.sites.environments.remote-seeds.create', 'settings.demo.source.store',
+            'sites.environments.runtime.start', 'sites.environments.runtime.submit', 'sites.environments.runtime.check', 'sites.environments.runtime.retry',
+            'sites.environments.runtime.recover', 'sites.environments.runtime.cancel',
+            'organizations.sites.environments.runtime.start', 'organizations.sites.environments.runtime.submit',
+            'organizations.sites.environments.runtime.check', 'organizations.sites.environments.runtime.retry', 'organizations.sites.environments.runtime.recover',
+            'organizations.sites.environments.runtime.cancel');
         $refreshAttempts = $request->routeIs('sites.environments.refresh', 'organizations.sites.environments.refresh') ? 3 : 1;
         if ($refreshAttempts > 1) {
             $downstream = $next;

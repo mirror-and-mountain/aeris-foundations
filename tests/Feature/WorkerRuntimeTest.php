@@ -131,4 +131,136 @@ class WorkerRuntimeTest extends TestCase
         ])->assertSessionHasErrors('runtime');
         Http::assertSentCount(1);
     }
+
+    /**
+     * Verify the approved upgrade identity and explicit recovery confirmation.
+     *
+     * @return void
+     */
+    public function test_runtime_upgrade_transport_uses_the_same_approved_operation(): void
+    {
+        $candidate = $this->candidate();
+        $id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+        $recoveryId = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+        $status = ['operation_id' => $id, 'site_slug' => 'example', 'backup_id' => $id,
+            'reference' => $candidate['reference'], 'version' => 'v1.0.0', 'state' => 'queued',
+            'phase' => 'queued', 'error' => null];
+        Http::fake(function (Request $request) use ($id, $recoveryId, $candidate, $status) {
+            if ($request->method() === 'POST' && str_ends_with($request->url(), '/runtime-upgrades')) {
+                $this->assertSame($id, $request['operation_id']);
+                $this->assertSame($candidate['reference'], $request['reference']);
+                $this->assertTrue($request['confirmed']);
+            } elseif ($request->method() === 'POST' && str_ends_with($request->url(), '/recovery')) {
+                $this->assertSame($recoveryId, $request['recovery_id']);
+                $this->assertTrue($request['confirmed']);
+
+                return Http::response($status + ['recovery_id' => $recoveryId]);
+            } else {
+                $this->assertSame('GET', $request->method());
+                $this->assertStringEndsWith('/runtime-upgrades/'.$id, $request->url());
+            }
+
+            return Http::response($status);
+        });
+        $worker = new AerisWorker('https://worker.example.test', str_repeat('a', 32));
+        $this->assertSame($status, $worker->startRuntimeUpgrade('example', $id, 'v1.0.0', $candidate['reference']));
+        $this->assertSame($status, $worker->runtimeUpgradeStatus('example', $id, 'v1.0.0', $candidate['reference']));
+        $this->assertSame($status + ['recovery_id' => $recoveryId], $worker->recoverRuntimeUpgrade('example', $id, $recoveryId, 'v1.0.0', $candidate['reference']));
+    }
+
+    /**
+     * Do not accept a status for another backup.
+     *
+     * @return void
+     */
+    public function test_runtime_upgrade_transport_rejects_mismatched_status(): void
+    {
+        $candidate = $this->candidate();
+        $id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+        Http::fake(['*/runtime-upgrades/'.$id => Http::response([
+            'operation_id' => $id, 'site_slug' => 'example',
+            'backup_id' => 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff',
+            'reference' => $candidate['reference'], 'version' => 'v1.0.0',
+            'state' => 'succeeded', 'phase' => 'complete', 'outcome' => 'upgraded', 'error' => null,
+        ])]);
+
+        $this->expectException(RuntimeException::class);
+        (new AerisWorker('https://worker.example.test', str_repeat('a', 32)))
+            ->runtimeUpgradeStatus('example', $id, 'v1.0.0', $candidate['reference']);
+    }
+
+    /**
+     * A recovery response must identify the recovery that was submitted.
+     *
+     * @return void
+     */
+    public function test_runtime_recovery_transport_rejects_another_recovery_id(): void
+    {
+        $candidate = $this->candidate();
+        $id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+        Http::fake(['*/recovery' => Http::response([
+            'operation_id' => $id, 'site_slug' => 'example', 'backup_id' => $id,
+            'reference' => $candidate['reference'], 'version' => 'v1.0.0',
+            'state' => 'queued', 'phase' => 'queued recovery', 'error' => null,
+            'recovery_id' => 'cccccccc-dddd-4eee-8fff-aaaaaaaaaaaa',
+        ])]);
+
+        $this->expectException(RuntimeException::class);
+        (new AerisWorker('https://worker.example.test', str_repeat('a', 32)))
+            ->recoverRuntimeUpgrade('example', $id, 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff', 'v1.0.0', $candidate['reference']);
+    }
+
+    /**
+     * Retain validated immutable runtime metadata from worker site observations.
+     *
+     * @return void
+     */
+    public function test_worker_site_includes_validated_runtime_metadata(): void
+    {
+        $candidate = $this->candidate();
+        Http::fake(['*/v1/sites/example' => Http::response([
+            'slug' => 'example', 'title' => 'Example', 'port' => 8080, 'url' => 'http://localhost:8080',
+            'status' => 'ready', 'error' => null, 'runtime_reference' => $candidate['reference'],
+            'runtime_version' => 'v1.0.0', 'mariadb_series' => '10.11',
+        ])]);
+        $site = (new AerisWorker('https://worker.example.test', str_repeat('a', 32)))->getSite('example');
+        $this->assertSame($candidate['reference'], $site['runtime_reference']);
+        $this->assertSame('v1.0.0', $site['runtime_version']);
+        $this->assertSame('10.11', $site['mariadb_series']);
+    }
+
+    /**
+     * Reject mutable runtime references returned for an environment.
+     *
+     * @return void
+     */
+    public function test_worker_site_rejects_mutable_runtime_metadata(): void
+    {
+        Http::fake(['*/v1/sites/example' => Http::response([
+            'slug' => 'example', 'title' => 'Example', 'port' => 8080, 'url' => 'http://localhost:8080',
+            'status' => 'ready', 'error' => null, 'runtime_reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release:latest',
+            'runtime_version' => 'v1.0.0', 'mariadb_series' => '10.11',
+        ])]);
+        $this->expectException(RuntimeException::class);
+        (new AerisWorker('https://worker.example.test', str_repeat('a', 32)))->getSite('example');
+    }
+
+    /**
+     * Require an explicit outcome before treating a worker status as successful.
+     *
+     * @return void
+     */
+    public function test_runtime_upgrade_transport_rejects_success_without_an_outcome(): void
+    {
+        $candidate = $this->candidate();
+        $id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+        Http::fake(['*/runtime-upgrades/'.$id => Http::response([
+            'operation_id' => $id, 'site_slug' => 'example', 'backup_id' => $id,
+            'reference' => $candidate['reference'], 'version' => 'v1.0.0',
+            'state' => 'succeeded', 'phase' => 'complete', 'error' => null,
+        ])]);
+        $this->expectException(RuntimeException::class);
+        (new AerisWorker('https://worker.example.test', str_repeat('a', 32)))
+            ->runtimeUpgradeStatus('example', $id, 'v1.0.0', $candidate['reference']);
+    }
 }

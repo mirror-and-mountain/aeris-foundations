@@ -20,7 +20,9 @@ use MM\Aeris\Demos\Services\DemoProvisioning;
 use MM\Aeris\Demos\Services\DemoRequests;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareApi;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
+use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteEnvironment;
@@ -52,12 +54,13 @@ class DemoProvisioningTest extends TestCase
      * Prepare a backup and simulate worker operations and a confirmed owned route.
      *
      * @param  bool  $ambiguous  Fail the password-bearing worker request.
+     * @param  bool  $realRouting  Exercise Cloudflare routing against a simulated provider.
      * @return array{DemoRequest, ApiToken, object} Request, owner and mutable observations.
      */
-    private function fixture(bool $ambiguous = false): array
+    private function fixture(bool $ambiguous = false, bool $realRouting = false): array
     {
         $worker = WorkerConnection::create(['name' => 'Demo worker', 'url' => 'http://127.0.0.1:8081', 'token' => str_repeat('a', 32)]);
-        $deployment = CloudflareDeployment::create(['worker_key' => 'demo', 'worker_connection_id' => $worker->id,
+        $deployment = CloudflareDeployment::create(['worker_key' => $realRouting ? 'worker:'.$worker->id : 'demo', 'worker_connection_id' => $worker->id,
             'account_id' => str_repeat('a', 32), 'zone_id' => str_repeat('b', 32),
             'tunnel_id' => '12345678-1234-4234-8234-123456789abc', 'name' => 'Demo', 'state' => 'configured']);
         $allocation = ResourceAllocations::defaults('development');
@@ -69,21 +72,62 @@ class DemoProvisioningTest extends TestCase
         $feature = Mockery::mock(DemoFeature::class);
         $feature->shouldReceive('assertCloudflareReady')->zeroOrMoreTimes();
         $this->app->instance(DemoFeature::class, $feature);
-        $routing = Mockery::mock(CloudflareRouting::class);
-        $routing->shouldReceive('siteUrl')->zeroOrMoreTimes()->andReturnUsing(fn (string $slug) => 'https://'.$slug.'.example.test');
+        if ($realRouting) {
+            $worker->forceFill(['cloudflare_enabled' => true])->saveOrFail();
+            Integration::create(['provider' => 'cloudflare', 'enabled' => true,
+                'credentials' => ['token' => str_repeat('r', 32), 'write_token' => str_repeat('w', 32)],
+                'settings' => ['connected' => true, 'domains_enabled' => true, 'account_id' => $deployment->account_id,
+                    'zone_id' => $deployment->zone_id, 'zone_name' => 'example.test', 'instance_id' => 'instance']]);
+        }
+        $routing = $realRouting
+            ? Mockery::mock(CloudflareRouting::class, [app(CloudflareApi::class)])->makePartial()
+            : Mockery::mock(CloudflareRouting::class);
+        if (! $realRouting) {
+            $routing->shouldReceive('siteUrl')->zeroOrMoreTimes()->andReturnUsing(fn (string $slug) => 'https://'.$slug.'.example.test');
+            $routing->shouldReceive('publishSite')->zeroOrMoreTimes()->andReturnUsing(function (SiteEnvironment $environment) use ($deployment): void {
+                CloudflareRoute::firstOrCreate(['site_environment_id' => $environment->id, 'kind' => 'site'], [
+                    'cloudflare_deployment_id' => $deployment->id, 'hostname' => parse_url($environment->url, PHP_URL_HOST),
+                    'origin' => 'http://localhost:'.$environment->port, 'state' => 'configured',
+                ]);
+            });
+        }
         $routing->shouldReceive('ensureWorkerTunnel')->zeroOrMoreTimes();
-        $routing->shouldReceive('publishSite')->zeroOrMoreTimes()->andReturnUsing(function (SiteEnvironment $environment) use ($deployment): void {
-            CloudflareRoute::firstOrCreate(['site_environment_id' => $environment->id, 'kind' => 'site'], [
-                'cloudflare_deployment_id' => $deployment->id, 'hostname' => parse_url($environment->url, PHP_URL_HOST),
-                'origin' => 'http://localhost:'.$environment->port, 'state' => 'configured',
-            ]);
-        });
         $this->app->instance(CloudflareRouting::class, $routing);
         $observations = (object) ['demo' => null, 'starts' => 0, 'ambiguous' => $ambiguous,
-            'site_missing' => false, 'site_stopped' => false, 'site_mismatch' => false,
-            'cancel_active' => false, 'cancels' => 0, 'purges' => 0];
-        Http::fake(function (Request $request) use ($observations, $allocation) {
+            'site_missing' => false, 'site_stopped' => false, 'site_removed' => false, 'site_mismatch' => false,
+            'cancel_active' => false, 'cancels' => 0, 'purges' => 0, 'dns' => null,
+            'ingress' => [['hostname' => 'unrelated.example.test', 'service' => 'http://localhost:9000'], ['service' => 'http_status:404']]];
+        Http::fake(function (Request $request) use ($observations, $allocation, $deployment) {
             $url = $request->url();
+            if (str_starts_with($url, 'https://api.cloudflare.com/')) {
+                if (str_contains($url, '/dns_records')) {
+                    if ($request->method() === 'POST') {
+                        $observations->dns = $request->data() + ['id' => str_repeat('c', 32)];
+                        $result = $observations->dns;
+                    } elseif ($request->method() === 'DELETE' && $observations->dns !== null
+                        && str_ends_with($url, '/dns_records/'.$observations->dns['id'])) {
+                        $result = ['id' => $observations->dns['id']];
+                        $observations->dns = null;
+                    } elseif ($request->method() === 'GET') {
+                        $result = $observations->dns === null ? [] : [$observations->dns];
+                    } else {
+                        throw new RuntimeException('Unexpected simulated DNS request.');
+                    }
+                } elseif (str_contains($url, '/configurations')) {
+                    if ($request->method() === 'PUT') {
+                        $observations->ingress = $request['config']['ingress'];
+                    } elseif ($request->method() !== 'GET') {
+                        throw new RuntimeException('Unexpected simulated tunnel request.');
+                    }
+                    $result = ['config' => ['ingress' => $observations->ingress]];
+                } elseif ($request->method() === 'GET' && str_ends_with($url, '/zones/'.$deployment->zone_id)) {
+                    $result = ['id' => $deployment->zone_id, 'name' => 'example.test', 'account' => ['id' => $deployment->account_id]];
+                } else {
+                    throw new RuntimeException('Unexpected simulated Cloudflare request.');
+                }
+
+                return Http::response(['success' => true, 'result' => $result]);
+            }
             if (str_ends_with($url, '/v1/worker')) {
                 return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'demo_restore_supported' => true,
                     'resources' => $this->workerCapacity()]);
@@ -133,7 +177,7 @@ class DemoProvisioningTest extends TestCase
             }
 
             return Http::response(['slug' => $demo->slug, 'title' => 'Demo', 'port' => 8083, 'url' => $demo->url,
-                'status' => $observations->site_stopped ? 'stopped' : 'ready', 'is_demo' => true,
+                'status' => $observations->site_removed ? 'removed' : ($observations->site_stopped ? 'stopped' : 'ready'), 'is_demo' => true,
                 'theme_slug' => $observations->site_mismatch ? 'other' : 'source', 'environment' => 'development',
                 'resources' => $allocation, 'demo_provision_by' => now()->addHours(2)->toRfc3339String(),
                 'demo_expires_at' => ($observations->site_stopped ? now()->subMinute() : now()->addHour())->toRfc3339String()]);
@@ -149,6 +193,34 @@ class DemoProvisioningTest extends TestCase
         $backup->update(['state' => 'ready', 'size' => strlen($data), 'sha256' => hash('sha256', $data)]);
 
         return [$demo, $token, $observations];
+    }
+
+    /**
+     * Create and remove a demo route through the real routing service and a simulated provider.
+     *
+     * @return void
+     */
+    public function test_demo_publishes_and_cleans_up_its_owned_cloudflare_route(): void
+    {
+        [$demo, $token, $observations] = $this->fixture(realRouting: true);
+        $service = app(DemoProvisioning::class);
+        $service->advance($demo);
+        $service->advance($demo);
+        $this->assertSame('ready', $service->advance($demo)->state);
+        $route = CloudflareRoute::firstOrFail();
+        $this->assertSame(parse_url($demo->url, PHP_URL_HOST), $observations->dns['name']);
+        $this->assertSame('aeris:instance:route:'.$route->id, $observations->dns['comment']);
+        $this->assertContains(['hostname' => $route->hostname, 'service' => $route->origin], $observations->ingress);
+        $this->assertNotEmpty(app(DemoCredentials::class)->claim($demo->id, $token)['password']);
+
+        $observations->site_stopped = true;
+        $observations->site_removed = true;
+        $demo->update(['expires_at' => now()->subMinute()]);
+        $this->assertTrue(app(DemoCleanup::class)->advance($demo));
+        $this->assertNull($observations->dns);
+        $this->assertSame([['hostname' => 'unrelated.example.test', 'service' => 'http://localhost:9000'], ['service' => 'http_status:404']], $observations->ingress);
+        $this->assertDatabaseCount('cloudflare_routes', 0);
+        $this->assertSame(1, $observations->purges);
     }
 
     /**
@@ -390,6 +462,7 @@ class DemoProvisioningTest extends TestCase
         $provisioning->advance($demo);
         $demo->update(['expires_at' => now()->subMinute()]);
         $observations->site_stopped = true;
+        $observations->site_removed = true;
         $routing = Mockery::mock(CloudflareRouting::class);
         $calls = 0;
         $routing->shouldReceive('removeForDeletion')->twice()->andReturnUsing(function (CloudflareRoute $route) use (&$calls): void {

@@ -143,6 +143,11 @@ return [
             'invalid-metadata' => 'The worker returned invalid runtime release metadata.',
             'invalid-images' => 'The worker returned invalid runtime release images.',
             'invalid-database-image' => 'The worker returned an invalid database image.',
+            'upgrade-observation-mismatch' => 'The worker did not confirm the expected environment and runtime. The operation remains fenced.',
+            'upgrade-failed' => 'The runtime upgrade failed. Inspect the worker and safety backup before choosing recovery.',
+            'upgrade-unconfirmed' => 'The worker outcome is unconfirmed. Do not start another upgrade; check this operation again.',
+            'upgrade-preflight-failed' => 'The upgrade was not submitted because the environment could not be verified. Review the worker and retry.',
+            'upgrade-database-series' => 'The selected MariaDB series is older than the current series or could not be verified. Downgrades are not supported.',
         ],
         'updates' => [
             'a-reachable-worker-with-a-valid-running' => 'A reachable worker with a valid running version and update support is required.',

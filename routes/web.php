@@ -30,6 +30,7 @@ use MM\Aeris\Portal\Controllers\PortalSettingsController;
 use MM\Aeris\Portal\Controllers\PortalSetupController;
 use MM\Aeris\Portal\Middleware\AuthorizePortalUser;
 use MM\Aeris\Portal\Middleware\PortalAccess;
+use MM\Aeris\Sites\Controllers\RuntimeUpgradeController;
 use MM\Aeris\Sites\Controllers\SiteController;
 use MM\Aeris\Sites\Controllers\SiteEmergencyStopController;
 use MM\Aeris\Sites\Controllers\SiteEnvironmentController;
@@ -99,6 +100,14 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::post('/sites/{site}/emergency-stop/retry', [SiteEmergencyStopController::class, 'retry'])->name('sites.emergency-stop.retry');
                 Route::post('/sites/{site}/emergency-stop/release', [SiteEmergencyStopController::class, 'release'])->name('sites.emergency-stop.release');
                 Route::prefix('/sites/{site}/environments')->name('sites.environments.')->group(function (): void {
+                    Route::get('/{environment}/runtime', [RuntimeUpgradeController::class, 'show'])->name('runtime.show');
+                    Route::post('/{environment}/runtime/resolve', [RuntimeUpgradeController::class, 'resolve'])->name('runtime.resolve');
+                    Route::post('/{environment}/runtime', [RuntimeUpgradeController::class, 'start'])->name('runtime.start');
+                    Route::post('/{environment}/runtime/{run}/submit', [RuntimeUpgradeController::class, 'submit'])->whereUuid('run')->name('runtime.submit');
+                    Route::post('/{environment}/runtime/{run}/check', [RuntimeUpgradeController::class, 'check'])->whereUuid('run')->name('runtime.check');
+                    Route::post('/{environment}/runtime/{run}/retry', [RuntimeUpgradeController::class, 'retry'])->whereUuid('run')->name('runtime.retry');
+                    Route::post('/{environment}/runtime/{run}/recover', [RuntimeUpgradeController::class, 'recover'])->whereUuid('run')->name('runtime.recover');
+                    Route::post('/{environment}/runtime/{run}/cancel', [RuntimeUpgradeController::class, 'cancel'])->whereUuid('run')->name('runtime.cancel');
                     Route::post('/{environment}/backup', [SiteEnvironmentController::class, 'backup'])->name('backup');
                     Route::get('/sync/tables/{environment}', [SiteEnvironmentController::class, 'syncTables'])->name('sync.tables');
                     Route::post('/sync/{run}/reconcile', [SiteEnvironmentController::class, 'reconcileSync'])->name('sync.reconcile');
@@ -197,6 +206,14 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::post('/organizations/{organization}/sites/{site}/emergency-stop/retry', [SiteEmergencyStopController::class, 'retry'])->name('organizations.sites.emergency-stop.retry');
                     Route::post('/organizations/{organization}/sites/{site}/emergency-stop/release', [SiteEmergencyStopController::class, 'release'])->name('organizations.sites.emergency-stop.release');
                     Route::prefix('/organizations/{organization}/sites/{site}/environments')->name('organizations.sites.environments.')->group(function (): void {
+                        Route::get('/{environment}/runtime', [RuntimeUpgradeController::class, 'show'])->name('runtime.show');
+                        Route::post('/{environment}/runtime/resolve', [RuntimeUpgradeController::class, 'resolve'])->name('runtime.resolve');
+                        Route::post('/{environment}/runtime', [RuntimeUpgradeController::class, 'start'])->name('runtime.start');
+                        Route::post('/{environment}/runtime/{run}/submit', [RuntimeUpgradeController::class, 'submit'])->whereUuid('run')->name('runtime.submit');
+                        Route::post('/{environment}/runtime/{run}/check', [RuntimeUpgradeController::class, 'check'])->whereUuid('run')->name('runtime.check');
+                        Route::post('/{environment}/runtime/{run}/retry', [RuntimeUpgradeController::class, 'retry'])->whereUuid('run')->name('runtime.retry');
+                        Route::post('/{environment}/runtime/{run}/recover', [RuntimeUpgradeController::class, 'recover'])->whereUuid('run')->name('runtime.recover');
+                        Route::post('/{environment}/runtime/{run}/cancel', [RuntimeUpgradeController::class, 'cancel'])->whereUuid('run')->name('runtime.cancel');
                         Route::post('/{environment}/backup', [SiteEnvironmentController::class, 'backup'])->name('backup');
                         Route::get('/sync/tables/{environment}', [SiteEnvironmentController::class, 'syncTables'])->name('sync.tables');
                         Route::post('/sync/{run}/reconcile', [SiteEnvironmentController::class, 'reconcileSync'])->name('sync.reconcile');
