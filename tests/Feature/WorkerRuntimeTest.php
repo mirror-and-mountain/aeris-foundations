@@ -62,6 +62,10 @@ class WorkerRuntimeTest extends TestCase
     {
         $worker = WorkerConnection::create(['name' => 'East', 'url' => 'https://worker.example.test', 'token' => str_repeat('a', 32)]);
         $candidate = $this->candidate();
+        $candidate['manifest']['versions'] = [
+            'amd64' => ['php' => '8.4.12', 'wp_cli' => '2.12.0', 'composer' => '2.8.12', 'node' => '22.19.0', 'npm' => '10.9.3'],
+            'arm64' => ['php' => '8.4.13', 'wp_cli' => '2.12.0', 'composer' => '2.8.12', 'node' => '22.19.0', 'npm' => '10.9.3'],
+        ];
         $default = null;
         Http::fake(function (Request $request) use (&$default, $candidate) {
             if ($request->method() === 'GET' && str_ends_with($request->url(), '/v1/worker/runtime-default')) {
@@ -82,7 +86,9 @@ class WorkerRuntimeTest extends TestCase
         $this->get(route('workers.runtime.show', $worker))->assertOk()->assertSee('Existing environments are not upgraded');
         $this->post(route('workers.runtime.resolve', $worker), ['version' => 'v1.0.0'])
             ->assertRedirect(route('workers.runtime.show', $worker))->assertSessionHas('runtime_candidate');
-        $this->get(route('workers.runtime.show', $worker))->assertOk()->assertSee('Release to approve')->assertSee($candidate['reference']);
+        $this->get(route('workers.runtime.show', $worker))->assertOk()->assertSee('Release to approve')->assertSee($candidate['reference'])
+            ->assertSee('PHP')->assertSee('WP-CLI')->assertSee('Composer')->assertSee('Node.js')->assertSee('npm')
+            ->assertSee('8.4.12')->assertSee('8.4.13')->assertSee('2.12.0')->assertSee('2.8.12')->assertSee('22.19.0')->assertSee('10.9.3');
         $this->post(route('workers.runtime.default', $worker), [
             'version' => 'v1.0.0', 'reference' => $candidate['reference'], 'confirmation' => 'wrong',
         ])->assertSessionHasErrors('confirmation');
@@ -90,7 +96,38 @@ class WorkerRuntimeTest extends TestCase
         $this->post(route('workers.runtime.default', $worker), [
             'version' => 'v1.0.0', 'reference' => $candidate['reference'], 'confirmation' => 'East',
         ])->assertRedirect(route('workers.runtime.show', $worker))->assertSessionHas('status');
-        $this->get(route('workers.runtime.show', $worker))->assertOk()->assertSee('v1.0.0')->assertSee($candidate['reference']);
+        $this->get(route('workers.runtime.show', $worker))->assertOk()->assertSee('v1.0.0')->assertSee($candidate['reference'])
+            ->assertSee('8.4.12')->assertSee('8.4.13');
+    }
+
+    /**
+     * Show unavailable metadata for releases published before component versions.
+     *
+     * @return void
+     */
+    public function test_older_runtime_release_indicates_component_versions_are_unavailable(): void
+    {
+        $worker = WorkerConnection::create(['name' => 'East', 'url' => 'https://worker.example.test', 'token' => str_repeat('a', 32)]);
+        Http::fake(['*/v1/worker/runtime-default' => Http::response(['release' => $this->candidate()])]);
+        $this->get(route('workers.runtime.show', $worker))->assertOk()
+            ->assertSee('Component versions were not recorded for this release.');
+    }
+
+    /**
+     * Reject invalid or incomplete component versions from the worker.
+     *
+     * @return void
+     */
+    public function test_transport_rejects_invalid_component_versions(): void
+    {
+        $candidate = $this->candidate();
+        $candidate['manifest']['versions'] = [
+            'amd64' => ['php' => 'latest', 'wp_cli' => '2.12.0', 'composer' => '2.8.12', 'node' => '22.19.0', 'npm' => '10.9.3'],
+            'arm64' => ['php' => '8.4.13', 'wp_cli' => '2.12.0', 'composer' => '2.8.12', 'node' => '22.19.0', 'npm' => '10.9.3'],
+        ];
+        Http::fake(['*/v1/worker/runtime-releases/resolve' => Http::response($candidate)]);
+        $this->expectException(RuntimeException::class);
+        (new AerisWorker('https://worker.example.test', str_repeat('a', 32)))->resolveRuntimeRelease('v1.0.0');
     }
 
     /**

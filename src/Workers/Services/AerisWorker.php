@@ -329,6 +329,25 @@ class AerisWorker
             || ! preg_match('#\Adocker\.io/library/mariadb@sha256:[a-f0-9]{64}\z#', $manifest['images']['mariadb'])) {
             throw new RuntimeException(Copy::text('messages.workers.runtime.invalid-database-image'));
         }
+        if (array_key_exists('versions', $manifest)) {
+            $versions = $manifest['versions'];
+            if (! is_array($versions) || count($versions) !== 2 || ! isset($versions['amd64'], $versions['arm64'])) {
+                throw new RuntimeException(Copy::text('messages.workers.runtime.invalid-metadata'));
+            }
+            foreach (['amd64', 'arm64'] as $architecture) {
+                $components = $versions[$architecture];
+                if (! is_array($components) || count($components) !== 5) {
+                    throw new RuntimeException(Copy::text('messages.workers.runtime.invalid-metadata'));
+                }
+                foreach (['php', 'wp_cli', 'composer', 'node', 'npm'] as $component) {
+                    $version = $components[$component] ?? null;
+                    if (! is_string($version) || strlen($version) > 64
+                        || ! preg_match('/\A[0-9]+\.[0-9]+\.[0-9]+(?:[.-][0-9A-Za-z.-]+)?\z/', $version)) {
+                        throw new RuntimeException(Copy::text('messages.workers.runtime.invalid-metadata'));
+                    }
+                }
+            }
+        }
 
         return ['reference' => $reference, 'manifest' => $manifest];
     }

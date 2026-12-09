@@ -48,7 +48,9 @@ On a worker's **WordPress runtime** page, a super administrator can review a
 published release and explicitly select its immutable image digest as the
 default for new environments. Existing environments are not changed. The
 worker must support runtime selection, and the release images must already be
-published.
+published. New releases show the built PHP, WP-CLI, Composer, Node.js and npm
+versions for each architecture; older releases show that this information is
+unavailable. Node.js and npm are included in development tools.
 
 An existing ready environment with a pinned runtime can be upgraded from its
 environment's **WordPress runtime** page. Review the release and confirm the
