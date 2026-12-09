@@ -42,18 +42,22 @@ class SiteEmergencyStopController extends Controller
             : 'Worker observations were refreshed. This does not release the site or confirm portal transfers have stopped.');
     }
 
+    /**
+     * Retry stops using current worker inspection rather than historical confirmation.
+     *
+     * @param  Request  $request  Authorized site confirmation.
+     * @param  SiteEmergencyStop  $stop  Emergency coordinator.
+     * @return RedirectResponse Current stop guidance.
+     */
     public function retry(Request $request, SiteEmergencyStop $stop): RedirectResponse
     {
         $site = $this->site($request);
         $request->validate(['confirmation' => ['required', 'string', Rule::in([$site->slug])]]);
-        $attempted = collect($site->emergency_stop_results ?? [])->contains(fn ($result) => $result['state'] !== 'confirmed');
         $results = $stop->retry($site);
 
         return back()->with('status_type', 'warning')->with('status', $results === []
             ? 'No worker placements are recorded. No stop requests were sent.'
-            : ($attempted
-                ? 'Unconfirmed stop requests were retried. Review each placement; data and portal requests still require inspection.'
-                : 'No stop requests were sent because workers already confirmed their containers stopped. Data and portal requests still require inspection.'));
+            : 'Stop status was rechecked and stop requests sent where needed. Review each placement, then use Inspect and release after inspecting data and portal requests.');
     }
 
     public function release(Request $request, SiteEmergencyStop $stop): RedirectResponse

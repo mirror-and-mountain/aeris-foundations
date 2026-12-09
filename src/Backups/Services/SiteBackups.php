@@ -12,6 +12,7 @@ use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Demos\Models\DemoRequest;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
 use MM\Aeris\Portal\Services\OperationTelemetry;
+use MM\Aeris\Sites\Models\RuntimeUpgradeRun;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Models\SiteRecovery;
@@ -25,6 +26,41 @@ use Throwable;
 
 class SiteBackups
 {
+    /**
+     * Inventory an existing or planned runtime snapshot without starting another worker backup.
+     *
+     * @param  RuntimeUpgradeRun  $run  Durable runtime operation owning the worker snapshot UUID.
+     * @return SiteBackup Snapshot queued for verified private archival.
+     */
+    public function reserveForRuntimeUpgrade(RuntimeUpgradeRun $run): SiteBackup
+    {
+        return DB::transaction(function () use ($run): SiteBackup {
+            $site = Site::lockForUpdate()->findOrFail($run->site_id);
+            $run = RuntimeUpgradeRun::lockForUpdate()->findOrFail($run->id);
+            abort_unless($site->organization_id === $run->organization_id, 409);
+            if ($existing = SiteBackup::find($run->id)) {
+                $this->runtimeRun($existing);
+
+                return $existing;
+            }
+            $environment = $site->environments()->findOrFail($run->site_environment_id);
+            abort_unless($environment->worker_connection_id === $run->worker_connection_id
+                && $environment->worker_site_slug === $run->worker_site_slug, 409);
+            $backup = new SiteBackup([
+                'organization_id' => $run->organization_id, 'site_id' => $run->site_id,
+                'site_environment_id' => $run->site_environment_id, 'worker_connection_id' => $run->worker_connection_id,
+                'worker_site_slug' => $run->worker_site_slug, 'site_slug' => $site->slug, 'environment' => $environment->name,
+                'reservation_action' => 'runtime:'.$run->id, 'storage_disk' => $this->configuredDisk(), 'provenance' => 'runtime', 'keep_stopped' => true,
+            ]);
+            $backup->id = $run->id;
+            $backup->created_at = $run->created_at;
+            $backup->saveOrFail();
+            DB::afterCommit(fn () => RunSiteBackup::dispatch($backup->id));
+
+            return $backup->fresh();
+        });
+    }
+
     /**
      * Describe the backup's saved destination rather than the current storage selection.
      *
@@ -254,6 +290,9 @@ class SiteBackups
                 if (! in_array($backup->state, ['queued', 'running', 'transferring'], true)) {
                     return $backup;
                 }
+                if ($backup->provenance === 'runtime') {
+                    return $this->reconcileRuntimeBackup($backup);
+                }
                 $environment = SiteEnvironment::findOrFail($backup->site_environment_id);
                 if ($environment->worker_action_pending !== $backup->reservation_action
                     || $environment->worker_connection_id !== $backup->worker_connection_id
@@ -340,6 +379,7 @@ class SiteBackups
      * Delete a settled backup and its private portal and worker copies.
      *
      * @param  SiteBackup  $backup  Authorized inventory entry.
+     * @param  bool  $retention  Recheck scheduled retention eligibility before deleting.
      * @return void
      */
     public function delete(SiteBackup $backup, bool $retention = false): void
@@ -364,6 +404,10 @@ class SiteBackups
                     }
                     if (DemoRequest::where('backup_id', $backup->id)->exists()) {
                         throw new RuntimeException(Copy::text('messages.sites.backups.service.this-backup-is-needed-by-an-unfinished'));
+                    }
+                    if ($backup->provenance === 'runtime' && RuntimeUpgradeRun::whereKey($backup->id)
+                        ->whereNotIn('state', ['succeeded', 'cancelled'])->exists()) {
+                        throw new RuntimeException(Copy::text('messages.sites.backups.service.runtime-protected'));
                     }
                     if ($backup->worker_cleanup_pending || ($backup->state === 'failed' && $backup->phase !== 'not_started')) {
                         $connection = WorkerConnection::find($backup->worker_connection_id);
@@ -462,6 +506,114 @@ class SiteBackups
     }
 
     /**
+     * Remove a runtime worker copy only after private archival and confirmed runtime settlement.
+     *
+     * @param  RuntimeUpgradeRun  $run  Runtime operation whose worker fence has been released.
+     * @return void
+     */
+    public function cleanupRuntimeWorkerCopy(RuntimeUpgradeRun $run): void
+    {
+        Cache::lock('site-backup:'.$run->id, 1100)->block(5, function () use ($run): void {
+            $backup = SiteBackup::find($run->id);
+            if (! $backup || $backup->provenance !== 'runtime' || $backup->state !== 'ready' || ! $backup->worker_cleanup_pending) {
+                return;
+            }
+            $current = $this->runtimeRun($backup);
+            if ($current->state !== 'succeeded' || Site::whereKey($current->site_id)->whereNotNull('emergency_stop_requested_at')->exists()) {
+                return;
+            }
+            $worker = AerisWorker::forConnection(WorkerConnection::findOrFail($backup->worker_connection_id));
+            $this->cleanupWorker($backup, $worker);
+        });
+    }
+
+    /**
+     * Validate the immutable relationship between a runtime operation and its snapshot.
+     *
+     * @param  SiteBackup  $backup  Recorded runtime safety snapshot.
+     * @return RuntimeUpgradeRun Matching operation.
+     */
+    private function runtimeRun(SiteBackup $backup): RuntimeUpgradeRun
+    {
+        $run = RuntimeUpgradeRun::findOrFail($backup->id);
+        if ($backup->provenance !== 'runtime' || $backup->reservation_action !== 'runtime:'.$run->id
+            || $backup->site_id !== $run->site_id || $backup->site_environment_id !== $run->site_environment_id
+            || $backup->organization_id !== $run->organization_id || $backup->worker_connection_id !== $run->worker_connection_id
+            || $backup->worker_site_slug !== $run->worker_site_slug) {
+            throw new RuntimeException(Copy::text('messages.sites.backups.service.backup-placement-changed-inspect-the-worker-before'));
+        }
+
+        return $run;
+    }
+
+    /**
+     * Archive the worker-owned snapshot without pausing, starting or changing the upgraded environment.
+     *
+     * @param  SiteBackup  $backup  Existing snapshot inventory entry.
+     * @return SiteBackup Current archival state.
+     */
+    private function reconcileRuntimeBackup(SiteBackup $backup): SiteBackup
+    {
+        $run = $this->runtimeRun($backup);
+        if ($run->state === 'reserved') {
+            return $backup;
+        }
+        if ($run->state === 'cancelled') {
+            $backup->update(['state' => 'failed', 'phase' => 'not_started', 'finished_at' => now(),
+                'error' => Copy::text('messages.sites.backups.service.runtime-not-started')]);
+
+            return $backup->fresh();
+        }
+        $this->assertTransferAllowed($backup);
+        $worker = AerisWorker::forConnection(WorkerConnection::findOrFail($backup->worker_connection_id));
+        try {
+            $status = $worker->backupStatus($backup->worker_site_slug, $backup->id);
+        } catch (RuntimeException $exception) {
+            if ($exception->getCode() === 404 && in_array($run->state, ['submitted', 'queued', 'running', 'unknown'], true)) {
+                $backup->update(['phase' => 'waiting_for_runtime_snapshot']);
+
+                return $backup->fresh();
+            }
+            if ($exception->getCode() !== 404 || $run->state !== 'failed') {
+                throw $exception;
+            }
+            report($exception);
+            $backup->update(['state' => 'failed', 'phase' => 'failed', 'finished_at' => now(),
+                'error' => Copy::text('messages.sites.backups.service.runtime-unavailable')]);
+
+            return $backup->fresh();
+        }
+        if (($status['keep_stopped'] ?? null) !== true) {
+            throw new RuntimeException(Copy::text('messages.sites.backups.service.the-worker-did-not-confirm-a-paused'));
+        }
+        if (in_array($status['state'], ['queued', 'running'], true)) {
+            $backup->update(['state' => 'running', 'phase' => $status['phase']]);
+
+            return $backup->fresh();
+        }
+        if ($status['state'] === 'failed') {
+            $backup->update(['state' => 'failed', 'phase' => 'failed', 'finished_at' => now(),
+                'error' => Copy::text('messages.sites.backups.service.runtime-unavailable')]);
+
+            return $backup->fresh();
+        }
+        if ($status['state'] !== 'succeeded') {
+            throw new RuntimeException(Copy::text('messages.sites.backups.service.the-worker-no-longer-has-the-expected'));
+        }
+        DB::transaction(fn () => $this->lockActiveBackup($backup)->update(['state' => 'transferring', 'phase' => 'transferring']));
+        $this->transfer($worker, $backup, $status['size'], $status['sha256']);
+        DB::transaction(function () use ($backup, $status): void {
+            $this->lockActiveBackup($backup)->update(['state' => 'ready', 'phase' => 'complete', 'size' => $status['size'],
+                'sha256' => $status['sha256'], 'worker_cleanup_pending' => true, 'finished_at' => now(), 'error' => null]);
+        });
+        if ($this->runtimeRun($backup)->state === 'succeeded') {
+            $this->cleanupWorker($backup->fresh(), $worker);
+        }
+
+        return $backup->fresh();
+    }
+
+    /**
      * Stream and verify a worker bundle before and after private disk storage.
      *
      * @param  AerisWorker  $worker  Source worker.
@@ -529,6 +681,9 @@ class SiteBackups
 
     private function assertTransferAllowed(SiteBackup $backup): void
     {
+        if ($backup->provenance === 'runtime') {
+            $this->runtimeRun($backup);
+        }
         if (Site::whereKey($backup->site_id)->whereNotNull('emergency_stop_requested_at')->exists()
             || ! SiteBackup::whereKey($backup->id)->whereIn('state', ['queued', 'running', 'transferring'])->exists()
             || ($backup->site_recovery_id !== null && ! SiteRecovery::whereKey($backup->site_recovery_id)

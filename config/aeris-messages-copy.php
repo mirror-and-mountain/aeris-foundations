@@ -431,6 +431,9 @@ return [
                 'the-backup-could-not-continue-we-will' => 'The backup could not continue. We will retry automatically.',
             ],
             'service' => [
+                'runtime-protected' => 'This safety backup is needed by an unfinished runtime change or recovery.',
+                'runtime-not-started' => 'The runtime change was cancelled before a safety backup was started.',
+                'runtime-unavailable' => 'The worker did not produce a completed runtime safety backup. Inspect the runtime operation before recovery.',
                 'a-configured-laravel-disk-conflicts-with-a' => 'A configured Laravel disk conflicts with a reserved Cloudflare R2 backup handle.',
                 'another-site-operation-is-running-please-retry' => 'Another site operation is running. Please retry.',
                 'backup-could-not-be-queued-with-a' => 'The backup could not be queued with a confirmed outcome. Do not retry until its outcome is known.',

@@ -4,7 +4,12 @@
     $activeRecoveries = $siteRecoveries->whereIn('state', ['queued', 'running', 'unknown', 'failed']);
     $activeReservations = $siteRecoveries->whereIn('state', ['queued', 'running'])->toBase()
         ->map(fn ($recovery) => 'recovery:'.$recovery->id)
-        ->concat($syncRuns->whereIn('state', ['queued', 'running'])->map(fn ($run) => 'sync:'.$run->id));
+        ->concat($syncRuns->whereIn('state', ['queued', 'running'])->map(fn ($run) => 'sync:'.$run->id))
+        ->concat($activeRuntimeRuns->map(fn ($run) => 'runtime:'.$run->id));
+    foreach ($activeRuntimeRuns as $operation) {
+        $jobs->push(['title' => \MM\Aeris\Support\Copy::text('pages.shared.jobs.runtime', ['version' => $operation->version]),
+            'phase' => $operation->phase, 'attention' => (bool) $operation->error || in_array($operation->state, ['unknown', 'failed', 'settled', 'cancelled'], true)]);
+    }
     foreach ($activeRecoveries as $operation) {
         $jobs->push([
             'title' => \MM\Aeris\Support\Copy::text('pages.shared.jobs.'.match ($operation->kind) { 'migration' => 'migration', 'clone' => 'clone', 'fresh' => 'fresh', default => 'restore' }),
@@ -20,6 +25,7 @@
     }
     $activeBackups = $siteBackups->filter(fn ($backup) => in_array($backup->state, ['queued', 'running', 'transferring', 'unknown'], true) || $backup->worker_cleanup_pending);
     foreach ($activeBackups as $operation) {
+        if ($operation->provenance === 'runtime' && $activeRuntimeRuns->contains('id', $operation->id)) continue;
         if ($operation->site_recovery_id && $activeRecoveries->contains('id', $operation->site_recovery_id)) continue;
         $jobs->push([
             'title' => \MM\Aeris\Support\Copy::text('pages.shared.jobs.backup', ['environment' => \MM\Aeris\Support\Copy::text('pages.backups.filters.environments.'.$operation->environment)]),
@@ -29,7 +35,8 @@
         ]);
     }
     foreach ($site->environments as $instance) {
-        if (str_starts_with($instance->worker_action_pending ?? '', 'recovery:') || str_starts_with($instance->worker_action_pending ?? '', 'sync:')) continue;
+        if (str_starts_with($instance->worker_action_pending ?? '', 'recovery:') || str_starts_with($instance->worker_action_pending ?? '', 'sync:')
+            || $activeRuntimeRuns->contains(fn ($run) => $instance->worker_action_pending === 'runtime:'.$run->id)) continue;
         if ($instance->worker_action_pending === 'backup' && $activeBackups->contains('site_environment_id', $instance->id)) continue;
         if (! $instance->worker_action_pending && ! $instance->worker_deletion_pending && $instance->worker_claim_confirmed && ! in_array($instance->status, ['provisioning', 'operating', 'purging'], true)) continue;
         $jobs->push([
@@ -42,12 +49,14 @@
         $latest = $siteBackups->filter(fn ($operation) => $operation->state === 'ready' && ! $operation->site_recovery_id)
             ->concat($siteRecoveries->where('state', 'ready'))
             ->concat($syncRuns->whereIn('state', ['ready', 'completed', 'succeeded']))
+            ->concat($runtimeRuns->where('state', 'succeeded'))
             ->sortByDesc(fn ($operation) => $operation->finished_at ?? $operation->updated_at)->first();
         if ($latest) {
             $completedActivity = hash('sha256', get_class($latest).':'.$latest->getKey().':'.($latest->finished_at ?? $latest->updated_at)->format('Y-m-d H:i:s.u'));
             $type = match (true) {
                 $latest instanceof \MM\Aeris\Backups\Models\SiteBackup => 'backup',
                 $latest instanceof \MM\Aeris\Sites\Models\SiteSyncRun => 'sync',
+                $latest instanceof \MM\Aeris\Sites\Models\RuntimeUpgradeRun => 'runtime',
                 default => $latest->kind,
             };
             $jobs->push([

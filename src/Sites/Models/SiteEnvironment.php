@@ -14,7 +14,7 @@ class SiteEnvironment extends Model
 {
     use TransactionalModelEvents;
 
-    protected $fillable = ['name', 'title', 'worker_site_slug', 'port', 'url', 'pending_url', 'status', 'error', 'worker_connection_id', 'worker_claim_confirmed', 'status_revision', 'worker_deletion_pending', 'worker_action_pending', 'status_checked_at', 'status_check_error', 'resource_allocation', 'size_snapshot'];
+    protected $fillable = ['name', 'title', 'worker_site_slug', 'port', 'url', 'pending_url', 'status', 'error', 'worker_connection_id', 'worker_claim_confirmed', 'status_revision', 'worker_deletion_pending', 'worker_action_pending', 'status_checked_at', 'status_check_error', 'resource_allocation', 'size_snapshot', 'runtime_version'];
 
     /**
      * Capture actual state transitions rather than initial API acceptance or polling errors.

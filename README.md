@@ -51,6 +51,10 @@ worker must support runtime selection, and the release images must already be
 published. New releases show the built PHP, WP-CLI, Composer, Node.js and npm
 versions for each architecture; older releases show that this information is
 unavailable. Node.js and npm are included in development tools.
+Environment cards show the installed runtime version recorded by the latest
+successful status check or manual refresh, with "Not recorded" for environments
+that have not yet reported a pinned release. Run portal migrations when updating.
+The environment runtime review uses the same component table as worker defaults.
 
 An existing ready environment with a pinned runtime can be upgraded from its
 environment's **WordPress runtime** page. Review the release and confirm the
@@ -60,7 +64,23 @@ fresh instance. MariaDB series downgrades are rejected. The original database
 and safety backup are retained; allow enough disk space for the backup, its
 extraction, and the new database.
 
-Use the operation page to check progress. If a submission or recovery response
+Close development theme editing before approval. Runtime changes require the
+same durable database/Redis queue and private backup storage as site backups.
+Starting a change returns to the site page, where background monitoring updates
+the shared Site activity display and provides inspection/recovery controls.
+Healthy runtime reservations show progress, not an unconfirmed-operation warning;
+runtime errors, unknown outcomes and unrecognized reservations still need attention.
+**Logs > Simple** explicitly records site runtime requests, starts, confirmed
+outcomes, failures, recovery and cancellation, including source and target versions
+and site/environment/worker references. Intermediate phases remain in Verbose.
+Runtime monitoring failures are recorded without exception details or worker output.
+The worker's existing safety snapshot is archived into the selected private
+backup storage, verified by byte count and SHA-256, and listed as a Runtime
+change safety snapshot. No second worker backup is started. Its worker copy
+remains protected until the runtime operation settles and private archival
+completes; unfinished or failed operations also protect the portal copy.
+
+If a submission or recovery response
 is unconfirmed, check its status or retry the same operation rather than
 starting another. Failures remain fenced. An explicitly approved recovery
 imports the safety backup into another fresh database under the previous
@@ -78,6 +98,34 @@ Use a dedicated source without production secrets or connections to shared
 services: plugins and themes can retain external integrations in a clone.
 If source provisioning has an uncertain outcome, the source reservation is
 retained for inspection rather than creating another source.
+
+The source remains a permanent `dev` environment; only disposable clones receive
+`AERIS_ENVIRONMENT_TYPE=demo`. **Settings > Demo Site** can provision a test clone
+using an existing portal-wide token with `demos:write` (no token secret is entered).
+It calls the same reservation service and queued provisioning/cleanup as the REST
+API. Save the settings first, then refresh the recent-clones table to follow
+provisioning, expiry and confirmed cleanup. Administrator credentials can be
+revealed once in the UI or claimed once through the API, never both.
+
+Demo runtimes expose `AERIS_DEMO_LIFETIME_SECONDS`, `AERIS_DEMO_STARTED_AT` and
+`AERIS_DEMO_EXPIRES_AT` as environment variables and PHP constants. The timestamps
+are Unix seconds (UTC). The lifetime starts after the restored site is first
+verified ready, before publishing it; the final containers are recreated with
+that same persisted clock. The timestamp variables are empty and the corresponding
+PHP constants are `null` while provisioning. Restarts do not extend the deadline.
+Non-demo sources do not define these PHP constants. Themes can use:
+
+```php
+if (defined('AERIS_ENVIRONMENT_TYPE') && AERIS_ENVIRONMENT_TYPE === 'demo'
+    && defined('AERIS_DEMO_EXPIRES_AT') && AERIS_DEMO_EXPIRES_AT !== null) {
+    $remainingSeconds = max(0, AERIS_DEMO_EXPIRES_AT - time());
+}
+```
+
+Countdown metadata requires the updated worker and runtime templates/bootstrap.
+Publish a new runtime release and use it for the source before taking the clone's
+backup: clones intentionally retain the source's pinned runtime, not the worker's
+new default. Reload long-running portal queue workers after code updates.
 
 Demo cloning is experimental. A portal-wide API token with `demos:write` can:
 
@@ -329,13 +377,23 @@ unsupported, unreachable or timed-out workers are unconfirmed. Already-running
 portal requests and daemon-side work may continue, particularly on older
 versions. Inspect processes, worker state and data; manual cleanup may be
 required. The site record can check worker observations and retry unconfirmed
-placements after an unsupported worker is updated and restarted. These checks
+placements after an unsupported worker is updated and restarted. Retry rechecks
+previously confirmed placements as well: a historical stop does not suppress a
+new request if current worker inspection fails. A failed fresh check marks the
+placement unconfirmed again. These checks
 do not prove portal requests or daemon-side work have stopped. The site remains
 blocked until manual cleanup is acknowledged and all recorded worker placements
 pass generation-bound inspection and release. An unconfirmed portal transfer,
 move, restore or sync remains blocked: this version cannot prove that its
 original queue process exited. A worker that did not support the original
-stop also remains unconfirmed after an upgrade. Apply migrations
+stop also remains unconfirmed after an upgrade. For a runtime request that was
+never accepted, an inspected release can ask a supporting worker to durably
+cancel the original UUID before releasing the stop. The worker must confirm
+there is no runtime journal, active runtime reservation or safety backup.
+Delayed submissions of that UUID remain rejected after release or restart.
+The portal clears that runtime reservation and leaves the environment stopped;
+accepted runtime changes still require normal settlement or recovery.
+Apply migrations
 023000, 024000 and 025000 before deploying these controls or their associated
 job changes.
 

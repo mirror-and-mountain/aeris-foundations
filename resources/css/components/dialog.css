@@ -50,7 +50,7 @@
         @apply mt-5 flex-wrap justify-end;
     }
 
-    .dialog-actions :where(button, .button, .button-secondary, .button-danger) {
+    .dialog-actions :is(button, .button, .button-secondary, .button-danger, form) {
         @apply m-0;
     }
 }

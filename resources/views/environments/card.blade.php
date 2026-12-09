@@ -31,7 +31,7 @@
         }
     }
 @endphp
-<section class="card environment-card" id="environment-{{ $environment->id }}" data-environment-status="{{ hash('sha256', json_encode([$environment->displayStatus(), $environment->status_check_error, $environment->error, $environment->worker_claim_confirmed, $environment->worker_action_pending, $environment->worker_deletion_pending, $currentBackup?->state, $currentBackup?->phase, $environment->uptime_enabled, $environment->uptime_status, $environment->uptime_error])) }}" x-data="{ busy: null }" x-on:pageshow.window="if ($event.persisted) busy = null">
+<section class="card environment-card" id="environment-{{ $environment->id }}" data-environment-status="{{ hash('sha256', json_encode([$environment->displayStatus(), $environment->status_check_error, $environment->error, $environment->worker_claim_confirmed, $environment->worker_action_pending, $environment->worker_deletion_pending, $environment->runtime_version, $currentBackup?->state, $currentBackup?->phase, $environment->uptime_enabled, $environment->uptime_status, $environment->uptime_error])) }}" x-data="{ busy: null }" x-on:pageshow.window="if ($event.persisted) busy = null">
     <div class="site-record-header">
         <div class="environment-title"><h3>{{ config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name)) }}</h3><span class="status status-{{ $environment->displayStatus() }}">{{ config('aeris-copy.pages.sites.show.environment-card.statuses.'.$environment->statusLabel(), $environment->statusLabel()) }}</span></div>
         <div class="site-record-actions">
@@ -154,6 +154,7 @@
     <dl class="definition-list">
         <dt>@copy('pages.sites.show.environment-card.wordpress-title')</dt><dd>{{ $environment->title ?? $site->title }}</dd>
         @if ($environment->url)<dt>@copy('pages.sites.show.environment-card.site-address')</dt><dd>{{ $environment->url }}</dd>@endif
+        <dt>@copy('pages.sites.show.environment-card.runtime-version')</dt><dd>{{ $environment->runtime_version ?? \MM\Aeris\Support\Copy::text('pages.sites.show.environment-card.runtime-unavailable') }}</dd>
     </dl>
     @if ($canManageSites && $environment->status === 'failed' && ! $environment->worker_claim_confirmed)
         <p class="notice">@copy('pages.sites.show.environment-card.provisioning-unconfirmed-guidance')</p>

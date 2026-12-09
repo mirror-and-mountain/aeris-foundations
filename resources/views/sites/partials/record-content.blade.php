@@ -7,6 +7,7 @@
     $recoveryActive = $siteRecoveries->contains(fn ($run) => in_array($run->state, ['queued', 'running', 'unknown', 'failed'], true));
     $siteRoutePrefix = str_replace('.environments', '', $routePrefix);
     $canRecover = $canManageSites;
+    $activeRuntimeRuns = $runtimeRuns->filter(fn ($run) => $site->environments->contains('worker_action_pending', 'runtime:'.$run->id));
 @endphp
 <div data-environment-list x-data="{
     timer: null, checking: false, dirty: false, changed: false, unavailable: false,
@@ -14,7 +15,7 @@
         return JSON.stringify(Array.from(root.querySelectorAll('[data-environment-status]'), element => [element.id, element.dataset.environmentStatus]))
     },
     async check() {
-        if (document.hidden || this.checking || (this.changed && !this.$el.querySelector('[data-job-active], [data-recovery-active], [data-sync-active]'))) return
+        if (document.hidden || this.checking || (this.changed && !this.$el.querySelector('[data-job-active], [data-recovery-active], [data-sync-active], [data-runtime-active]'))) return
         this.checking = true
         try {
             const response = await fetch(window.location.href, { headers: { 'Accept': 'text/html' }, cache: 'no-store' })
@@ -46,6 +47,9 @@
             const syncStatus = this.$el.querySelector('[data-sync-status]')
             const updatedSync = latest.querySelector('[data-sync-status]')
             if (syncStatus &amp;&amp; updatedSync &amp;&amp; !syncStatus.querySelector('dialog[open]') &amp;&amp; !syncStatus.contains(document.activeElement)) syncStatus.replaceWith(document.importNode(updatedSync, true))
+            const runtimeStatus = this.$el.querySelector('[data-runtime-status]')
+            const updatedRuntimeStatus = latest.querySelector('[data-runtime-status]')
+            if (runtimeStatus &amp;&amp; updatedRuntimeStatus &amp;&amp; !runtimeStatus.contains(document.activeElement) &amp;&amp; !(this.dirty &amp;&amp; runtimeStatus.querySelector('input'))) runtimeStatus.replaceWith(document.importNode(updatedRuntimeStatus, true))
             if (this.snapshot(this.$el) !== this.snapshot(latest)) {
                 if (this.dirty || this.$el.querySelector('details[open]:not(.operation-review-details), dialog[open]') || this.$el.contains(document.activeElement) && document.activeElement.matches('input, select, textarea, button')) {
                     this.changed = true
@@ -73,6 +77,7 @@
 </div>
 @include('aeris::sites.partials.jobs')
 @include('aeris::sites.partials.operation-review')
+@include('aeris::sites.partials.runtime-status')
 @include('aeris::sites.partials.recovery-status')
 <div class="environments-heading">
     <h2>@copy('pages.sites.show.content.environments') @include('aeris::guides.trigger', ['guide' => 'sites.partials.record-content.environments', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.overview.environments.heading')])</h2>
@@ -100,26 +105,44 @@
 </section>
 @if ($site->environments->isNotEmpty())
     <section class="card">
-        <h2>@copy('pages.sites.show.content.hosting-details') @include('aeris::guides.trigger', ['guide' => 'sites.partials.record-content.hosting', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.overview.hosting.heading')])</h2>
-
-        @foreach ($site->environments as $environment)
-            @php($parameters = $routeParameters + ['environment' => $environment->id])
-            <section>
-                <h3>{{ config('aeris-copy.pages.sites.show.content.environment-names.'.$environment->name, ucfirst($environment->name)) }}</h3>
-                <dl class="definition-list">
-                    <dt>@copy('pages.sites.show.content.worker')</dt><dd>{{ $environment->worker_connection_id ? ($environment->workerConnection?->name ?? \MM\Aeris\Support\Copy::text('pages.sites.show.content.missing-connection')) : \MM\Aeris\Support\Copy::text('pages.sites.show.content.no-worker-assigned') }}</dd>
-                    <dt>@copy('pages.sites.show.content.worker-id')</dt><dd><code>{{ $environment->worker_site_slug }}</code></dd>
-                    @if ($environment->port)<dt>@copy('pages.sites.show.content.worker-port')</dt><dd>{{ $environment->port }}</dd>@endif
-                </dl>
-                @if ($canManageSites)
-
-                    <form method="post" action="{{ route($routePrefix.'.ssh.rotate', $parameters) }}">
-                        @csrf
-                        <button @disabled($syncActive || ! $environment->worker_claim_confirmed || $environment->worker_action_pending || $environment->worker_deletion_pending)>@copy('pages.sites.show.content.rotate-automation-key')</button>
-                    </form>
-                @endif
-            </section>
-        @endforeach
+        <h2 id="hosting-details-heading">@copy('pages.sites.show.content.hosting-details') @include('aeris::guides.trigger', ['guide' => 'sites.partials.record-content.hosting', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.overview.hosting.heading')])</h2>
+        <div class="table-scroll">
+            <table class="data-table" aria-labelledby="hosting-details-heading">
+                <thead>
+                    <tr>
+                        <th scope="col">@copy('pages.sites.show.content.environment-type')</th>
+                        <th scope="col">@copy('pages.sites.show.content.worker')</th>
+                        <th scope="col">@copy('pages.sites.show.content.worker-id')</th>
+                        <th scope="col">@copy('pages.sites.show.content.worker-port')</th>
+                        @if ($canManageSites)<th scope="col">@copy('pages.sites.show.content.actions')</th>@endif
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach ($site->environments as $environment)
+                        @php
+                            $parameters = $routeParameters + ['environment' => $environment->id];
+                            $environmentLabel = config('aeris-copy.pages.sites.show.content.environment-names.'.$environment->name, ucfirst($environment->name));
+                        @endphp
+                        <tr>
+                            <th scope="row">{{ $environmentLabel }}</th>
+                            <td>{{ $environment->worker_connection_id ? ($environment->workerConnection?->name ?? \MM\Aeris\Support\Copy::text('pages.sites.show.content.missing-connection')) : \MM\Aeris\Support\Copy::text('pages.sites.show.content.no-worker-assigned') }}</td>
+                            <td><code>{{ $environment->worker_site_slug ?? '—' }}</code></td>
+                            <td>{{ $environment->port ?? '—' }}</td>
+                            @if ($canManageSites)
+                                <td>
+                                    <div class="action-bar">
+                                        <form method="post" action="{{ route($routePrefix.'.ssh.rotate', $parameters) }}">
+                                            @csrf
+                                            <button type="submit" class="button-secondary" aria-label="@copy('pages.sites.show.content.rotate-automation-key-label', ['environment' => $environmentLabel])" @disabled($syncActive || ! $environment->worker_claim_confirmed || $environment->worker_action_pending || $environment->worker_deletion_pending)>@copy('pages.sites.show.content.rotate-automation-key')</button>
+                                        </form>
+                                    </div>
+                                </td>
+                            @endif
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        </div>
     </section>
 @endif
 </div>

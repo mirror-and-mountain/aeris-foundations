@@ -4,17 +4,29 @@ namespace Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
+use MM\Aeris\Applications\Meros\Exceptions\ThemeEditingOpen;
+use MM\Aeris\Backups\Models\SiteBackup;
+use MM\Aeris\Backups\Services\SiteBackups;
 use MM\Aeris\Organizations\Models\Organization;
+use MM\Aeris\Sites\Jobs\RunRuntimeUpgrade;
+use MM\Aeris\Sites\Models\RuntimeUpgradeRun;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Services\RuntimeUpgrades;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Users\Models\User;
 use MM\Aeris\Workers\Models\WorkerConnection;
+use PHPUnit\Framework\Attributes\TestWith;
+use RuntimeException;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
 
@@ -32,7 +44,11 @@ class RuntimeUpgradesTest extends TestCase
     {
         parent::setUp();
         $this->signInManager();
-        config(['services.aeris_worker.local_portal_enabled' => true]);
+        config(['services.aeris_worker.local_portal_enabled' => true, 'queue.default' => 'database',
+            'queue.connections.database.retry_after' => 1200]);
+        Queue::fake();
+        Storage::fake('local');
+        Http::fake(['*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'runtime_upgrade_supported' => true])]);
         $this->withSession(['auth.password_confirmed_at' => time()]);
         Cache::put('aeris.worker-tags.v1', ['tags' => ['v2.0.0'], 'error' => null, 'checked_at' => now()->toIso8601String()], 600);
         Http::preventStrayRequests();
@@ -46,6 +62,10 @@ class RuntimeUpgradesTest extends TestCase
     public function test_browser_approval_commits_the_reservation_before_worker_submission(): void
     {
         [$site, $environment, $source, $candidate] = $this->fixture();
+        $candidate['manifest']['versions'] = [
+            'amd64' => ['php' => '8.5.0', 'wp_cli' => '2.12.0', 'composer' => '2.8.12', 'node' => '22.19.0', 'npm' => '10.9.3'],
+            'arm64' => ['php' => '8.5.1', 'wp_cli' => '2.12.0', 'composer' => '2.8.12', 'node' => '22.19.0', 'npm' => '10.9.3'],
+        ];
         $baseline = DB::transactionLevel();
         $seen = false;
         Http::fake(function (Request $request) use ($site, $source, $candidate, $baseline, &$seen) {
@@ -74,10 +94,85 @@ class RuntimeUpgradesTest extends TestCase
         $path = "/sites/{$site->id}/environments/{$environment->id}/runtime";
         $this->post($path, ['version' => 'v2.0.0', 'reference' => $candidate['reference'], 'confirmation' => 'example', 'confirmed' => '1'])->assertStatus(409);
         $this->post($path.'/resolve', ['version' => 'v2.0.0'])->assertRedirect($path);
-        $this->get($path)->assertOk()->assertSee($candidate['reference']);
-        $this->post($path, ['version' => 'v2.0.0', 'reference' => $candidate['reference'], 'confirmation' => 'example', 'confirmed' => '1'])->assertRedirect($path);
+        $this->get($path)->assertOk()->assertSee($candidate['reference'])
+            ->assertSeeInOrder(['<table class="data-table">', '<th scope="row">MariaDB series</th>', '<td colspan="2">11.4</td>', '<th scope="row">PHP</th>'], false)
+            ->assertSee('8.5.0')->assertSee('8.5.1')->assertSee('WP-CLI')->assertSee('2.12.0')
+            ->assertSee('Composer')->assertSee('2.8.12')->assertSee('Node.js')->assertSee('22.19.0')
+            ->assertSee('npm')->assertSee('10.9.3');
+        $this->post($path, ['version' => 'v2.0.0', 'reference' => $candidate['reference'], 'confirmation' => 'example', 'confirmed' => '1'])->assertRedirect("/sites/{$site->id}");
+        $this->assertFalse($seen);
+        $run = RuntimeUpgradeRun::firstOrFail();
+        Queue::assertPushed(RunRuntimeUpgrade::class, fn ($job) => $job->runId === $run->id);
+        (new RunRuntimeUpgrade($run->id, auth('web')->id()))->handle(app(RuntimeUpgrades::class));
         $this->assertTrue($seen);
-        $this->get($path)->assertOk()->assertSee('queued')->assertSee('Check operation status');
+        $this->get($path)->assertRedirect("/sites/{$site->id}");
+        Http::fake();
+        $this->get("/sites/{$site->id}")->assertOk()->assertSee('Changing runtime to v2.0.0')
+            ->assertSee('queued')->assertSee('Check operation status')->assertSee('Runtime change safety snapshot');
+    }
+
+    /**
+     * Keep older release reviews usable without inventing component versions.
+     *
+     * @return void
+     */
+    public function test_runtime_review_shows_the_available_components_for_older_releases(): void
+    {
+        [$site, $environment, $source, $candidate] = $this->fixture();
+        $this->withSession(['environment_runtime_candidate' => [
+            'environment_id' => $environment->id, 'worker_id' => $environment->worker_connection_id,
+            'source' => $source, 'release' => $candidate,
+        ]])->get("/sites/{$site->id}/environments/{$environment->id}/runtime")->assertOk()
+            ->assertSeeInOrder(['<table class="data-table">', '<th scope="row">MariaDB series</th>', '<td colspan="2">11.4</td>', '</table>'], false)
+            ->assertSee('Other component versions were not recorded for this release.');
+        Http::assertNotSent(fn (Request $request) => $request->method() !== 'GET');
+    }
+
+    /**
+     * Show runtime progress without red notices unless the tracked operation needs attention.
+     *
+     * @param  string  $state  Recorded runtime operation state.
+     * @param  string|null  $error  Recorded runtime failure or preflight message.
+     * @param  bool  $needsAttention  Whether an attention notice is expected.
+     * @return void
+     */
+    #[TestWith(['reserved', null, false])]
+    #[TestWith(['submitted', null, false])]
+    #[TestWith(['queued', null, false])]
+    #[TestWith(['running', null, false])]
+    #[TestWith(['unknown', null, true])]
+    #[TestWith(['failed', 'The runtime change failed. Inspect the worker.', true])]
+    #[TestWith(['reserved', 'Runtime preflight could not confirm the source environment.', true])]
+    public function test_runtime_activity_only_raises_notices_when_attention_is_needed(string $state, ?string $error, bool $needsAttention): void
+    {
+        [$site, $environment, $source, $candidate] = $this->fixture();
+        $run = app(RuntimeUpgrades::class)->reserve($environment, $candidate, $source, null, fn () => null);
+        $run->update(['state' => $state, 'phase' => $state, 'error' => $error]);
+        $response = $this->get("/sites/{$site->id}")->assertOk()->assertSee('Changing runtime to v2.0.0');
+        $this->assertSame(1, preg_match('/<script type="application\/json" data-notice-source="site">(.*?)<\/script>/s', $response->getContent(), $match));
+        $messages = json_decode($match[1], true, flags: JSON_THROW_ON_ERROR)['messages'];
+        $this->assertSame($needsAttention ? [$error ?? Copy::text('pages.shared.notices.uncertain')] : [], $messages);
+    }
+
+    /**
+     * Preserve warnings for orphaned runtime reservations and unrelated pending deletions.
+     *
+     * @param  bool  $deletionPending  Whether deletion is also awaiting confirmation.
+     * @return void
+     */
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_runtime_tracking_does_not_hide_unconfirmed_reservations(bool $deletionPending): void
+    {
+        [$site, $environment, $source, $candidate] = $this->fixture();
+        $run = app(RuntimeUpgrades::class)->reserve($environment, $candidate, $source, null, fn () => null);
+        if ($deletionPending) {
+            $environment->update(['worker_deletion_pending' => true]);
+        } else {
+            $run->delete();
+        }
+        $this->get("/sites/{$site->id}")->assertOk()
+            ->assertSee(Copy::text('pages.shared.notices.uncertain'));
     }
 
     /**
@@ -124,6 +219,7 @@ class RuntimeUpgradesTest extends TestCase
         $run = $service->reconcile($run, fn () => null);
         $this->assertSame('succeeded', $run->state);
         $this->assertSame('upgraded', $run->outcome);
+        $this->assertSame('v2.0.0', $environment->fresh()->runtime_version);
         $this->assertTrue($site->environments()->get()->every(fn ($member) => $member->worker_action_pending === null));
     }
 
@@ -181,6 +277,7 @@ class RuntimeUpgradesTest extends TestCase
         $this->assertTrue($site->environments()->get()->every(fn ($member) => $member->worker_action_pending === 'runtime:'.$run->id));
         $run = $service->reconcile($run, fn () => null);
         $this->assertSame('recovered', $run->outcome);
+        $this->assertSame('v1.0.0', $environment->fresh()->runtime_version);
         $this->assertTrue($site->environments()->get()->every(fn ($member) => $member->worker_action_pending === null));
     }
 
@@ -235,11 +332,12 @@ class RuntimeUpgradesTest extends TestCase
         $service = app(RuntimeUpgrades::class);
         $run = $service->reserve($environment, $candidate, $source, null, fn () => null);
         $path = "/sites/{$site->id}/environments/{$environment->id}/runtime/{$run->id}/submit";
+        $requestsBeforeRevocation = Http::recorded()->count();
         $this->actingAs(User::factory()->create(['role' => 'view_only']), 'web');
         $this->post($path)->assertForbidden();
         $this->assertSame('reserved', $run->fresh()->state);
         $this->assertTrue($site->environments()->get()->every(fn ($member) => $member->worker_action_pending === 'runtime:'.$run->id));
-        Http::assertNothingSent();
+        Http::assertSentCount($requestsBeforeRevocation);
     }
 
     /**
@@ -312,6 +410,9 @@ class RuntimeUpgradesTest extends TestCase
         $service = app(RuntimeUpgrades::class);
         $run = $service->reserve($environment, $candidate, $source, $organization->id, fn () => null);
         Http::fake(function (Request $request) use ($manager, $source) {
+            if (str_ends_with($request->url(), '/v1/worker')) {
+                return Http::response(['service' => 'aeris-worker', 'api_version' => '1']);
+            }
             if (str_ends_with($request->url(), '/v1/sites/example')) {
                 $manager->organizationAssignments()->delete();
 
@@ -320,10 +421,147 @@ class RuntimeUpgradesTest extends TestCase
             $this->fail('A worker mutation was sent after the manager was unassigned.');
         });
         $path = "/organizations/{$organization->id}/sites/{$site->id}/environments/{$environment->id}/runtime/{$run->id}/submit";
-        $this->post($path)->assertNotFound();
+        $this->post($path)->assertRedirect("/organizations/{$organization->id}/sites/{$site->id}");
+        try {
+            (new RunRuntimeUpgrade($run->id, $manager->id))->handle($service);
+            $this->fail('Queued submission retained revoked organization access.');
+        } catch (HttpException $exception) {
+            $this->assertSame(404, $exception->getStatusCode());
+        }
         $this->assertSame('reserved', $run->fresh()->state);
         $this->assertTrue($site->environments()->get()->every(fn ($member) => $member->worker_action_pending === 'runtime:'.$run->id));
-        Http::assertSentCount(1);
+        Http::assertNotSent(fn (Request $request) => $request->method() !== 'GET');
+    }
+
+    /**
+     * Preserve worker recovery data until private archival is verified and the runtime is settled.
+     *
+     * @param  bool  $corrupt  Whether the streamed archive differs from the worker digest.
+     * @return void
+     */
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_runtime_snapshot_uses_verified_storage_without_starting_another_backup(bool $corrupt): void
+    {
+        [$site, $environment, $source, $candidate] = $this->fixture();
+        $run = app(RuntimeUpgrades::class)->reserve($environment, $candidate, $source, null, fn () => null);
+        $run->update(['state' => 'failed']);
+        $backups = app(SiteBackups::class);
+        $backup = SiteBackup::findOrFail($run->id);
+        $body = 'original runtime safety archive';
+        Http::fake(function (Request $request, array $options) use ($run, $body, $corrupt) {
+            if ($request->method() === 'POST') {
+                $this->fail('Runtime archival must never create a new worker backup.');
+            }
+            if ($request->method() === 'DELETE') {
+                return Http::response('', 204);
+            }
+            if (str_ends_with($request->url(), '/bundle')) {
+                fwrite($options['sink'], $corrupt ? str_repeat('x', strlen($body)) : $body);
+
+                return Http::response('');
+            }
+
+            return Http::response(['operation_id' => $run->id, 'site_slug' => 'example', 'state' => 'succeeded',
+                'phase' => 'complete', 'size' => strlen($body), 'sha256' => hash('sha256', $body), 'keep_stopped' => true, 'error' => null]);
+        });
+        if ($corrupt) {
+            try {
+                $backups->reconcile($backup);
+                $this->fail('A corrupt runtime archive was accepted.');
+            } catch (RuntimeException $exception) {
+                $this->assertStringContainsString('integrity', $exception->getMessage());
+            }
+            $this->assertNotSame('ready', $backup->fresh()->state);
+            Storage::disk('local')->assertMissing('site-backups/'.$backup->id.'.tar.gz');
+        } else {
+            $backup = $backups->reconcile($backup);
+            $this->assertSame('ready', $backup->state);
+            $this->assertSame('runtime', $backup->provenance);
+            $this->assertSame('local', $backup->storage_disk);
+            $this->assertTrue($backup->worker_cleanup_pending);
+            $this->assertSame($body, Storage::disk('local')->get('site-backups/'.$backup->id.'.tar.gz'));
+            try {
+                $backups->delete($backup);
+                $this->fail('Recovery snapshot could be deleted before runtime settlement.');
+            } catch (RuntimeException $exception) {
+                $this->assertStringContainsString('unfinished runtime', $exception->getMessage());
+            }
+        }
+        $this->assertSame('ready', $environment->fresh()->status);
+        $this->assertSame('runtime:'.$run->id, $environment->fresh()->worker_action_pending);
+        Http::assertNotSent(fn (Request $request) => in_array($request->method(), ['POST', 'DELETE'], true));
+        if (! $corrupt) {
+            $run->update(['state' => 'succeeded']);
+            $backups->cleanupRuntimeWorkerCopy($run);
+            $this->assertFalse($backup->fresh()->worker_cleanup_pending);
+            Http::assertSent(fn (Request $request) => $request->method() === 'DELETE');
+        }
+    }
+
+    /**
+     * A pending runtime archive waits read-only for the worker rather than creating a replacement.
+     *
+     * @return void
+     */
+    public function test_runtime_archival_waits_for_the_original_worker_snapshot(): void
+    {
+        [, $environment, $source, $candidate] = $this->fixture();
+        $run = app(RuntimeUpgrades::class)->reserve($environment, $candidate, $source, null, fn () => null);
+        $run->update(['state' => 'queued']);
+        Http::fake(['*/backups/'.$run->id => Http::response([], 404)]);
+        $backup = app(SiteBackups::class)->reconcile(SiteBackup::findOrFail($run->id));
+        $this->assertSame('queued', $backup->state);
+        $this->assertSame('waiting_for_runtime_snapshot', $backup->phase);
+        Http::assertNotSent(fn (Request $request) => $request->method() !== 'GET');
+    }
+
+    /**
+     * Background monitoring must not replay a runtime POST after a lost response.
+     *
+     * @return void
+     */
+    public function test_background_monitoring_keeps_missing_unknown_operations_fenced_without_replaying_them(): void
+    {
+        [, $environment, $source, $candidate] = $this->fixture();
+        $service = app(RuntimeUpgrades::class);
+        $run = $service->reserve($environment, $candidate, $source, null, fn () => null);
+        $run->update(['state' => 'unknown', 'phase' => 'unconfirmed']);
+        Http::fake(['*/runtime-upgrades/'.$run->id => Http::response([], 404)]);
+        $job = new RunRuntimeUpgrade($run->id, auth('web')->id());
+        $job->handle($service);
+        $job->handle($service);
+        $this->assertSame('unknown', $run->fresh()->state);
+        $this->assertSame('runtime:'.$run->id, $environment->fresh()->worker_action_pending);
+        Http::assertNotSent(fn (Request $request) => $request->method() !== 'GET');
+    }
+
+    /**
+     * Reject open editing before creating portal fences or scheduling runtime work.
+     *
+     * @return void
+     */
+    public function test_open_theme_editing_prevents_runtime_reservation(): void
+    {
+        [, $environment, $source, $candidate] = $this->fixture();
+        Http::swap(new Factory);
+        Http::preventStrayRequests();
+        Http::fake([
+            '*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'theme_editor_supported' => true]),
+            '*/theme-editor' => Http::response(['state' => 'ready', 'theme_path' => '/var/www/html/public/wp-content/themes/example',
+                'browser_available' => true, 'desktop_available' => false, 'ssh_host' => 'localhost',
+                'error' => null, 'browser_unavailable_reason' => null, 'desktop_unavailable_reason' => null]),
+        ]);
+        try {
+            app(RuntimeUpgrades::class)->reserve($environment, $candidate, $source, null, fn () => null);
+            $this->fail('Open theme editing was accepted.');
+        } catch (ThemeEditingOpen $exception) {
+            $this->assertStringContainsString('Close theme editing', $exception->getMessage());
+        }
+        $this->assertDatabaseCount('runtime_upgrade_runs', 0);
+        $this->assertDatabaseCount('site_backups', 0);
+        $this->assertNull($environment->fresh()->worker_action_pending);
+        Queue::assertNotPushed(RunRuntimeUpgrade::class);
     }
 
     /**

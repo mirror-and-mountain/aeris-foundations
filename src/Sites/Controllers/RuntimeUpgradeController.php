@@ -7,7 +7,6 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
-use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Sites\Models\RuntimeUpgradeRun;
 use MM\Aeris\Sites\Models\Site;
@@ -15,7 +14,6 @@ use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Services\RuntimeUpgrades;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Support\Copy;
-use MM\Aeris\Support\Models;
 use MM\Aeris\Workers\Services\WorkerReleases;
 use RuntimeException;
 
@@ -26,9 +24,9 @@ class RuntimeUpgradeController extends Controller
      *
      * @param  Request  $request  Authorized scoped request.
      * @param  WorkerReleases  $releases  Published release discovery.
-     * @return View Runtime review and operation status.
+     * @return View|RedirectResponse Runtime review or active site activity.
      */
-    public function show(Request $request, WorkerReleases $releases): View
+    public function show(Request $request, WorkerReleases $releases): View|RedirectResponse
     {
         $environment = $this->environment($request);
         $candidate = $request->session()->get('environment_runtime_candidate');
@@ -42,6 +40,9 @@ class RuntimeUpgradeController extends Controller
         $run = is_string($fence) && str_starts_with($fence, 'runtime:')
             ? (clone $runs)->whereKey(substr($fence, 8))->first()
             : $runs->latest()->first();
+        if ($run && $fence === 'runtime:'.$run->id) {
+            return $this->site($request, $environment);
+        }
 
         return view('aeris::environments.runtime', [
             'environment' => $environment, 'site' => $environment->site,
@@ -106,9 +107,9 @@ class RuntimeUpgradeController extends Controller
         $authorize = $this->authorize($request, $environment->site->organization_id);
         $run = $upgrades->reserve($environment, $candidate['release'], $candidate['source'], $environment->site->organization_id, $authorize);
         $request->session()->forget('environment_runtime_candidate');
-        $upgrades->start($run, $authorize);
+        $upgrades->queue($run, $request->user('web')->id);
 
-        return $this->back($request, $environment);
+        return $this->site($request, $environment);
     }
 
     /**
@@ -121,9 +122,11 @@ class RuntimeUpgradeController extends Controller
     public function submit(Request $request, RuntimeUpgrades $upgrades): RedirectResponse
     {
         $environment = $this->environment($request);
-        $upgrades->start($this->run($request, $environment), $this->authorize($request, $environment->site->organization_id));
+        $run = $this->run($request, $environment);
+        abort_unless($run->state === 'reserved' && $environment->site->emergency_stop_requested_at === null, 409);
+        $upgrades->queue($run, $request->user('web')->id);
 
-        return $this->back($request, $environment);
+        return $this->site($request, $environment);
     }
 
     /**
@@ -138,7 +141,7 @@ class RuntimeUpgradeController extends Controller
         $environment = $this->environment($request);
         $upgrades->reconcile($this->run($request, $environment), $this->authorize($request, $environment->site->organization_id));
 
-        return $this->back($request, $environment);
+        return $this->site($request, $environment);
     }
 
     /**
@@ -151,9 +154,12 @@ class RuntimeUpgradeController extends Controller
     public function retry(Request $request, RuntimeUpgrades $upgrades): RedirectResponse
     {
         $environment = $this->environment($request);
-        $upgrades->retry($this->run($request, $environment), $this->authorize($request, $environment->site->organization_id));
+        $run = $upgrades->retry($this->run($request, $environment), $this->authorize($request, $environment->site->organization_id));
+        if (in_array($run->state, ['submitted', 'queued', 'running', 'unknown'], true)) {
+            $upgrades->queue($run, $request->user('web')->id);
+        }
 
-        return $this->back($request, $environment);
+        return $this->site($request, $environment);
     }
 
     /**
@@ -167,9 +173,12 @@ class RuntimeUpgradeController extends Controller
     {
         $environment = $this->environment($request);
         $request->validate(['confirmation' => ['required', 'string', Rule::in([$environment->worker_site_slug])], 'confirmed' => ['accepted']]);
-        $upgrades->recover($this->run($request, $environment), $this->authorize($request, $environment->site->organization_id));
+        $run = $upgrades->recover($this->run($request, $environment), $this->authorize($request, $environment->site->organization_id));
+        if (in_array($run->state, ['submitted', 'queued', 'running', 'unknown'], true)) {
+            $upgrades->queue($run, $request->user('web')->id);
+        }
 
-        return $this->back($request, $environment);
+        return $this->site($request, $environment);
     }
 
     /**
@@ -184,7 +193,7 @@ class RuntimeUpgradeController extends Controller
         $environment = $this->environment($request);
         $upgrades->cancel($this->run($request, $environment), $this->authorize($request, $environment->site->organization_id));
 
-        return $this->back($request, $environment);
+        return $this->site($request, $environment);
     }
 
     /**
@@ -224,18 +233,7 @@ class RuntimeUpgradeController extends Controller
      */
     private function authorize(Request $request, ?int $organizationId): Closure
     {
-        $userId = $request->user('web')->id;
-
-        return static function () use ($userId, $organizationId): void {
-            $user = Models::user()::query()->lockForUpdate()->findOrFail($userId);
-            if ($user->role !== PortalRole::SuperAdmin) {
-                abort_unless($organizationId !== null && $user->role === PortalRole::OrganizationManager, 403);
-                abort_unless($user->organizationAssignments()->where('organization_id', $organizationId)->lockForUpdate()->first() !== null, 404);
-            }
-            if ($organizationId !== null) {
-                Models::organization()::query()->lockForUpdate()->findOrFail($organizationId);
-            }
-        };
+        return app(RuntimeUpgrades::class)->authorizeActor($request->user('web')->id, $organizationId);
     }
 
     /**
@@ -276,5 +274,18 @@ class RuntimeUpgradeController extends Controller
     private function back(Request $request, SiteEnvironment $environment): RedirectResponse
     {
         return redirect()->route($this->prefix($request).'.runtime.show', $this->parameters($request, $environment));
+    }
+
+    /**
+     * Return runtime activity to the shared site task display.
+     *
+     * @param  Request  $request  Scoped route.
+     * @param  SiteEnvironment  $environment  Authorized environment.
+     * @return RedirectResponse Site activity redirect.
+     */
+    private function site(Request $request, SiteEnvironment $environment): RedirectResponse
+    {
+        return redirect()->route(str_replace('.environments', '', $this->prefix($request)).'.show',
+            collect($this->parameters($request, $environment))->except('environment')->all());
     }
 }

@@ -4,16 +4,22 @@ namespace Tests\Feature;
 
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use MM\Aeris\Backups\Jobs\RunSiteBackup;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Portal\Services\OperationTelemetry;
+use MM\Aeris\Sites\Jobs\RunRuntimeUpgrade;
+use MM\Aeris\Sites\Models\RuntimeUpgradeRun;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Sites\Models\SiteSyncRun;
+use MM\Aeris\Sites\Services\SiteEmergencyStop;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\AerisWorker;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
 
@@ -103,6 +109,131 @@ class OperationTelemetryTest extends TestCase
             ->assertSee('Environment provisioning — Outcome unconfirmed')->assertDontSee('synthetic-');
     }
 
+    /**
+     * Record runtime upgrades and downgrades after commit and show versioned Simple entries.
+     *
+     * @param  string  $previous  Installed version.
+     * @param  string  $target  Approved version.
+     * @return void
+     */
+    #[TestWith(['v1.0.0-beta.3', 'v1.0.0-beta.4'])]
+    #[TestWith(['v1.0.0-beta.4', 'v1.0.0-beta.3'])]
+    public function test_runtime_changes_are_explicit_in_simple_logs(string $previous, string $target): void
+    {
+        $run = DB::transaction(function () use ($previous, $target): RuntimeUpgradeRun {
+            $run = $this->runtimeChange($previous, $target);
+            $this->assertSame([], glob($this->fixture.'/logs/aeris-operations-*.log'));
+
+            return $run;
+        });
+        $run->update(['state' => 'submitted', 'phase' => 'submitting']);
+        $run->update(['state' => 'queued', 'phase' => 'queued']);
+        $run->update(['state' => 'running', 'phase' => 'creating safety backup']);
+        $run->update(['phase' => 'verifying safety backup']);
+        $run->update(['state' => 'succeeded', 'phase' => 'complete', 'outcome' => 'upgraded']);
+        $content = $this->operations();
+        $run->update(['state' => 'succeeded', 'phase' => 'complete', 'outcome' => 'upgraded']);
+        $this->assertSame($content, $this->operations());
+        foreach (['"previous_version":"'.$previous.'"', '"version":"'.$target.'"', '"outcome":"upgraded"',
+            '"state":"reserved"', '"state":"submitted"', '"site_id":'.$run->site_id,
+            '"environment_id":'.$run->site_environment_id, '"worker_id":'.$run->worker_connection_id, $run->id] as $expected) {
+            $this->assertStringContainsString($expected, $content);
+        }
+        $this->assertStringNotContainsString('synthetic-private', $content);
+        $response = $this->get('/logs')->assertOk()
+            ->assertSee('Site runtime change — Requested — '.$previous.' to '.$target)
+            ->assertSee('Site runtime change — Started — '.$previous.' to '.$target)
+            ->assertSee('Site runtime change — Succeeded — '.$previous.' to '.$target)
+            ->assertSee('Site #'.$run->site_id)->assertSee('Environment #'.$run->site_environment_id)
+            ->assertSee('Worker #'.$run->worker_connection_id);
+        $this->assertSame(3, substr_count($response->getContent(), '<td>Site runtime change'));
+        $this->get('/logs?view=verbose')->assertOk()->assertSee('runtime — phase — verifying safety backup');
+    }
+
+    /**
+     * Distinguish runtime preflight failure, uncertainty and recovery without error details.
+     *
+     * @return void
+     */
+    public function test_runtime_failures_and_recovery_are_explicit_without_worker_error_text(): void
+    {
+        $run = $this->runtimeChange('v1.0.0-beta.4', 'v1.0.0-beta.3');
+        $run->update(['error' => 'synthetic-private-preflight-error']);
+        $this->get('/logs')->assertOk()->assertSee('Site runtime change — Failed');
+        $run->update(['state' => 'submitted', 'phase' => 'submitting', 'error' => null]);
+        $run->update(['state' => 'unknown', 'phase' => 'unconfirmed', 'error' => 'synthetic-private-worker-response']);
+        $run->update(['state' => 'failed', 'phase' => 'failed', 'error' => 'synthetic-private-worker-error']);
+        $run->update(['state' => 'submitted', 'phase' => 'submitting recovery', 'recovery_id' => (string) Str::uuid(), 'error' => null]);
+        $run->update(['state' => 'running', 'phase' => 'verifying recovery backup']);
+        $run->update(['state' => 'succeeded', 'phase' => 'complete', 'outcome' => 'recovered']);
+        $this->get('/logs')->assertOk()->assertSee('Site runtime change — Outcome unconfirmed')
+            ->assertSee('Site runtime change — Failed')
+            ->assertSee('Site runtime change — Recovery requested — v1.0.0-beta.3 to v1.0.0-beta.4')
+            ->assertSee('Site runtime change — Recovered — v1.0.0-beta.3 to v1.0.0-beta.4')
+            ->assertDontSee('synthetic-private');
+        $this->assertStringContainsString('"outcome":"recovered"', $this->operations());
+        $this->assertStringNotContainsString('synthetic-private', $this->operations());
+    }
+
+    /**
+     * Log failed monitoring despite guarded bulk writes, without changing completed operations.
+     *
+     * @param  string  $state  State before the queue failure callback.
+     * @return void
+     */
+    #[TestWith(['reserved'])]
+    #[TestWith(['running'])]
+    #[TestWith(['succeeded'])]
+    public function test_runtime_monitoring_failure_is_logged_only_for_unfinished_operations(string $state): void
+    {
+        $run = $this->runtimeChange('v1.0.0-beta.3', 'v1.0.0-beta.4');
+        $run->update(['state' => $state]);
+        $before = $this->operations();
+        (new RunRuntimeUpgrade($run->id, auth('web')->id()))->failed(new \RuntimeException('synthetic-private-queue-error'));
+        if ($state === 'succeeded') {
+            $this->assertSame('succeeded', $run->fresh()->state);
+            $this->assertSame($before, $this->operations());
+        } else {
+            $this->get('/logs')->assertOk()->assertSee('Site runtime change — Monitoring failed');
+            $this->assertSame($state === 'reserved' ? 'reserved' : 'unknown', $run->fresh()->state);
+            $this->assertStringNotContainsString('synthetic-private', $this->operations());
+        }
+    }
+
+    /**
+     * Keep emergency cancellation visible even when the approved runtime was never submitted.
+     *
+     * @return void
+     */
+    public function test_emergency_stop_logs_cancellation_of_a_reserved_runtime_change(): void
+    {
+        $run = $this->runtimeChange('v1.0.0-beta.3', 'v1.0.0-beta.4');
+        Http::fake([
+            '*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'emergency_stop_supported' => true]),
+            '*/abort' => Http::response(['stopped' => true, 'inspection_required' => true]),
+        ]);
+        app(SiteEmergencyStop::class)->stop(Site::findOrFail($run->site_id));
+        $this->assertSame('cancelled', $run->fresh()->state);
+        $this->get('/logs')->assertOk()->assertSee('Site runtime change — Cancelled')
+            ->assertSee('Site #'.$run->site_id);
+    }
+
+    /**
+     * Do not claim a runtime transition that rolled back.
+     *
+     * @return void
+     */
+    public function test_rolled_back_runtime_changes_do_not_write_simple_log_events(): void
+    {
+        $run = $this->runtimeChange('v1.0.0-beta.3', 'v1.0.0-beta.4');
+        $before = $this->operations();
+        DB::beginTransaction();
+        $run->update(['state' => 'failed', 'phase' => 'failed']);
+        DB::rollBack();
+        $this->assertSame('reserved', $run->fresh()->state);
+        $this->assertSame($before, $this->operations());
+    }
+
     public function test_worker_rpc_records_safe_normalized_metadata_without_request_or_response_secrets(): void
     {
         Log::shareContext(['token' => 'synthetic-shared-context']);
@@ -159,6 +290,29 @@ class OperationTelemetryTest extends TestCase
         $this->assertStringNotContainsString('/v1/other', $content);
         $this->assertStringNotContainsString('private', $content);
         $this->assertStringNotContainsString('secret', $content);
+    }
+
+    /**
+     * Create a runtime reservation with safe identifiers and deliberately private payload fields.
+     *
+     * @param  string  $previous  Installed version.
+     * @param  string  $target  Approved version.
+     * @return RuntimeUpgradeRun Persisted operation.
+     */
+    private function runtimeChange(string $previous, string $target): RuntimeUpgradeRun
+    {
+        $site = Site::create(['slug' => 'example', 'title' => 'Example']);
+        $worker = WorkerConnection::create(['name' => 'Test', 'url' => 'https://worker.example.test', 'token' => str_repeat('t', 40)]);
+        $environment = $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'example',
+            'worker_connection_id' => $worker->id, 'status' => 'ready', 'worker_claim_confirmed' => true]);
+
+        return RuntimeUpgradeRun::create([
+            'site_id' => $site->id, 'site_environment_id' => $environment->id, 'worker_connection_id' => $worker->id,
+            'worker_site_slug' => 'example', 'previous_version' => $previous, 'version' => $target,
+            'previous_reference' => 'synthetic-private-old-reference', 'reference' => 'synthetic-private-target-reference',
+            'placement' => [['id' => $environment->id, 'worker_connection_id' => $worker->id, 'private' => 'synthetic-private-placement']],
+            'state' => 'reserved', 'phase' => 'reserved',
+        ]);
     }
 
     private function operations(): string

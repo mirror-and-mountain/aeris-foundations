@@ -12,6 +12,7 @@ use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareApi;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Organizations\Models\OrganizationDomain;
+use MM\Aeris\Sites\Models\RuntimeUpgradeRun;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteAddressClaim;
 use MM\Aeris\Sites\Models\SiteEnvironment;
@@ -95,6 +96,7 @@ class SiteEnvironmentOperations
             ]),
             'availableCustomDomains' => $this->availableCustomDomains($site),
             'syncRuns' => SiteSyncRun::where('site_id', $site->id)->latest()->limit(10)->get(),
+            'runtimeRuns' => RuntimeUpgradeRun::where('site_id', $site->id)->where('organization_id', $site->organization_id)->latest()->get(),
             'siteBackups' => SiteBackup::where('site_id', $site->id)->where('organization_id', $site->organization_id)
                 ->with('organization', 'site')->latest()->orderByDesc('id')->get(),
             'siteRecoveries' => SiteRecovery::where('site_id', $site->id)->latest()->orderByDesc('id')->limit(10)->get(),
@@ -365,6 +367,7 @@ class SiteEnvironmentOperations
             $this->assertSnapshot($current, $environment);
             $current->update([
                 'status' => $result['status'], 'error' => $result['error'],
+                'runtime_version' => $result['runtime_version'] ?? null,
                 'status_checked_at' => now(), 'status_check_error' => null,
                 'status_revision' => $current->status_revision + 1,
             ]);

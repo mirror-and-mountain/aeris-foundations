@@ -8,10 +8,14 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use MM\Aeris\Backups\Services\SiteBackups;
+use MM\Aeris\Enums\PortalRole;
+use MM\Aeris\Sites\Jobs\RunRuntimeUpgrade;
 use MM\Aeris\Sites\Models\RuntimeUpgradeRun;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Support\Models;
 use MM\Aeris\Workers\Services\AerisWorker;
 use RuntimeException;
 
@@ -29,6 +33,8 @@ class RuntimeUpgrades
      */
     public function reserve(SiteEnvironment $environment, array $candidate, array $source, ?int $organizationId, Closure $authorize): RuntimeUpgradeRun
     {
+        $this->assertQueueConfigured();
+
         return DB::transaction(function () use ($environment, $candidate, $source, $organizationId, $authorize): RuntimeUpgradeRun {
             $authorize();
             $site = Site::lockForUpdate()->findOrFail($environment->site_id);
@@ -54,6 +60,7 @@ class RuntimeUpgrades
             if (! $this->databaseSeriesAtLeast($source['mariadb_series'] ?? null, $candidate['manifest']['mariadb_series'] ?? null)) {
                 throw ValidationException::withMessages(['runtime' => Copy::text('messages.workers.runtime.upgrade-database-series')]);
             }
+            $operations->assertThemeEditingClosed($site);
             $run = RuntimeUpgradeRun::create([
                 'site_id' => $site->id, 'organization_id' => $organizationId, 'site_environment_id' => $current->id,
                 'worker_connection_id' => $current->worker_connection_id, 'worker_site_slug' => $current->worker_site_slug,
@@ -64,9 +71,58 @@ class RuntimeUpgrades
             foreach ($members as $member) {
                 $member->update(['worker_action_pending' => 'runtime:'.$run->id, 'status_revision' => $member->status_revision + 1]);
             }
+            app(SiteBackups::class)->reserveForRuntimeUpgrade($run);
 
             return $run;
         });
+    }
+
+    /**
+     * Monitor an approved runtime operation on the durable queue.
+     *
+     * @param  RuntimeUpgradeRun  $run  Approved operation.
+     * @param  int  $userId  Actor whose access must still be valid before worker submission.
+     * @return void
+     */
+    public function queue(RuntimeUpgradeRun $run, int $userId): void
+    {
+        $this->assertQueueConfigured();
+        RunRuntimeUpgrade::dispatch($run->id, $userId)->afterCommit();
+    }
+
+    /**
+     * Require a durable connection whose reservation outlives runtime and archive jobs.
+     *
+     * @return void
+     */
+    private function assertQueueConfigured(): void
+    {
+        $connection = config('queue.default');
+        if (! in_array(config('queue.connections.'.$connection.'.driver'), ['database', 'redis'], true)
+            || (int) config('queue.connections.'.$connection.'.retry_after', 0) <= 1050) {
+            throw new RuntimeException(Copy::text('messages.sites.backups.service.configure-a-database-or-redis-queue-with'));
+        }
+    }
+
+    /**
+     * Recheck an operation's actor rather than serializing browser credentials into a queue job.
+     *
+     * @param  int  $userId  Original actor.
+     * @param  int|null  $organizationId  Expected owner.
+     * @return Closure Authorization check inside operation transactions.
+     */
+    public function authorizeActor(int $userId, ?int $organizationId): Closure
+    {
+        return static function () use ($userId, $organizationId): void {
+            $user = Models::user()::query()->lockForUpdate()->findOrFail($userId);
+            if ($user->role !== PortalRole::SuperAdmin) {
+                abort_unless($organizationId !== null && $user->role === PortalRole::OrganizationManager, 403);
+                abort_unless($user->organizationAssignments()->where('organization_id', $organizationId)->lockForUpdate()->first() !== null, 404);
+            }
+            if ($organizationId !== null) {
+                Models::organization()::query()->lockForUpdate()->findOrFail($organizationId);
+            }
+        };
     }
 
     /**
@@ -83,6 +139,7 @@ class RuntimeUpgrades
             abort_unless($run->state === 'reserved', 409);
             try {
                 $worker = app(SiteEnvironmentOperations::class)->workerForIndividual($environment);
+                app(SiteEnvironmentOperations::class)->assertThemeEditingClosed($environment->site);
                 $observation = $worker->getSite($run->worker_site_slug);
                 $this->assertObservation($run, $environment, $observation, $run->previous_reference, $run->previous_version);
             } catch (RuntimeException $exception) {
@@ -342,12 +399,19 @@ class RuntimeUpgrades
                 foreach ($members as $member) {
                     $changes = ['worker_action_pending' => null, 'status_revision' => $member->status_revision + 1];
                     if ($member->id === $current->site_environment_id) {
-                        $changes += ['status' => $observation['status'], 'error' => null, 'status_checked_at' => now(), 'status_check_error' => null];
+                        $changes += ['status' => $observation['status'], 'error' => null, 'status_checked_at' => now(), 'status_check_error' => null,
+                            'runtime_version' => $observation['runtime_version']];
                     }
                     $member->update($changes);
                 }
             }
         }, $authorize, allowEmergency: true);
+
+        try {
+            app(SiteBackups::class)->cleanupRuntimeWorkerCopy($current);
+        } catch (RuntimeException $exception) {
+            report($exception);
+        }
 
         return $current;
     }

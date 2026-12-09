@@ -6,13 +6,17 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Backups\Services\SiteBackups;
+use MM\Aeris\Demos\Jobs\RunDemoProvision;
 use MM\Aeris\Demos\Models\DemoCredential;
+use MM\Aeris\Demos\Models\DemoRequest;
 use MM\Aeris\Demos\Services\DemoFeature;
 use MM\Aeris\Demos\Services\DemoRequests;
+use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
@@ -20,11 +24,13 @@ use MM\Aeris\Sites\Services\ResourceAllocations;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use Mockery;
+use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
 
 class DemoRequestsTest extends TestCase
 {
     use RefreshDatabase;
+    use UsesPortalAuthentication;
 
     /**
      * Prepare a ready standalone development source and compatible worker.
@@ -36,7 +42,8 @@ class DemoRequestsTest extends TestCase
         parent::setUp();
         Storage::fake('local');
         Queue::fake();
-        config(['queue.default' => 'database', 'queue.connections.database.retry_after' => 1100]);
+        config(['queue.default' => 'database', 'queue.connections.database.retry_after' => 1100,
+            'services.aeris_worker.local_portal_enabled' => true]);
         $worker = WorkerConnection::create(['name' => 'Demo worker', 'url' => 'http://127.0.0.1:8081', 'token' => str_repeat('a', 32)]);
         $allocation = ResourceAllocations::defaults('development');
         $site = Site::create(['slug' => 'source', 'title' => 'Source', 'resource_plan' => ResourcePlans::fromAllocation($allocation, 'development')]);
@@ -80,6 +87,58 @@ class DemoRequestsTest extends TestCase
         $this->assertStringNotContainsString('demo_admin', $credential->ciphertext);
         $this->assertNull($credential->available_at);
         $this->assertArrayNotHasKey('idempotency_hash', $demo->toArray());
+    }
+
+    /**
+     * Browser tests reserve the same token-owned operation and jobs as API clients.
+     *
+     * @return void
+     */
+    public function test_browser_can_request_an_idempotent_expiring_clone_without_a_token_secret(): void
+    {
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $issued = ApiToken::issue('Demo testing', ['demos:write']);
+        $this->get('/settings/demo')->assertOk()->assertSee('persistent development site')
+            ->assertSee('Provision test clone')->assertSee('Demo testing')->assertDontSee($issued['secret']);
+        $input = ['api_token_id' => $issued['token']->id, 'idempotency_key' => (string) Str::uuid()];
+        $this->post('/settings/demo/tests', $input)->assertRedirect('/settings/demo')->assertSessionHasNoErrors();
+        $demo = DemoRequest::firstOrFail();
+        $this->assertSame($issued['token']->id, $demo->api_token_id);
+        $this->assertSame(PortalSetting::current()->demo_lifetime_seconds, $demo->lifetime_seconds);
+        $this->assertSame('demo:'.$demo->id, Site::findOrFail($demo->site_id)->rootEnvironment->worker_action_pending);
+        Queue::assertPushed(RunDemoProvision::class, fn ($job) => $job->demoId === $demo->id);
+        $this->post('/settings/demo/tests', $input)->assertRedirect('/settings/demo')->assertSessionHasNoErrors();
+        $this->assertDatabaseCount('demo_requests', 1);
+        $this->assertDatabaseCount('site_backups', 1);
+        $this->get('/settings/demo')->assertOk()->assertSee($demo->slug)->assertSee('Queued')
+            ->assertDontSee('Reveal credentials once')->assertDontSee($issued['secret']);
+        $this->post("/settings/demo/tests/{$demo->id}/credentials")->assertStatus(409);
+    }
+
+    /**
+     * Restrict browser clone controls to enabled, password-confirmed super administrators.
+     *
+     * @return void
+     */
+    public function test_browser_clone_requests_keep_feature_role_and_token_permission_guards(): void
+    {
+        $user = $this->signInManager();
+        $token = ApiToken::issue('Read only', ['demos:read'])['token'];
+        $input = ['api_token_id' => $token->id, 'idempotency_key' => (string) Str::uuid()];
+        $this->post('/settings/demo/tests', $input)->assertRedirect('/confirm-password');
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->post('/settings/demo/tests', $input)->assertForbidden();
+        foreach ([PortalRole::OrganizationManager, PortalRole::ViewOnly] as $role) {
+            $user->update(['role' => $role]);
+            $this->get('/settings/demo')->assertForbidden();
+            $this->post('/settings/demo/tests', $input)->assertForbidden();
+        }
+        $user->update(['role' => PortalRole::SuperAdmin]);
+        PortalSetting::current()->update(['demo_site_enabled' => false]);
+        $this->post('/settings/demo/tests', $input)->assertNotFound();
+        $this->assertDatabaseCount('demo_requests', 0);
+        $this->assertDatabaseCount('site_backups', 0);
     }
 
     /**

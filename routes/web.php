@@ -303,6 +303,10 @@ Route::middleware(PortalAccess::class)->group(function (): void {
             Route::get('/settings/demo', [DemoSettingsController::class, 'edit'])->name('settings.demo');
             Route::put('/settings/demo', [DemoSettingsController::class, 'update'])->name('settings.demo.update');
             Route::post('/settings/demo/source', [DemoSettingsController::class, 'createSource'])->name('settings.demo.source.store');
+            Route::post('/settings/demo/tests', [DemoSettingsController::class, 'createTest'])
+                ->middleware(['password.confirm', 'throttle:6,1'])->name('settings.demo.tests.store');
+            Route::post('/settings/demo/tests/{demo}/credentials', [DemoSettingsController::class, 'claimTest'])
+                ->whereUuid('demo')->middleware(['password.confirm', 'throttle:6,1'])->name('settings.demo.tests.credentials');
             Route::get('/organizations', [OrganizationDirectoryController::class, 'index'])
                 ->middleware(RequireOrganizationsEnabled::class)->name('organizations.index');
 
@@ -337,9 +341,9 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     ->middleware('throttle:3,1')->name('workers.updates.store');
                 Route::get('/workers/{worker}/runtime', [WorkerConnectionController::class, 'runtime'])->name('workers.runtime.show');
                 Route::post('/workers/{worker}/runtime/resolve', [WorkerConnectionController::class, 'resolveRuntime'])
-                    ->middleware('throttle:3,1')->name('workers.runtime.resolve');
+                    ->middleware('throttle:3,1,worker-runtime-resolve:')->name('workers.runtime.resolve');
                 Route::post('/workers/{worker}/runtime/default', [WorkerConnectionController::class, 'selectRuntime'])
-                    ->middleware('throttle:3,1')->name('workers.runtime.default');
+                    ->middleware('throttle:3,1,worker-runtime-default:')->name('workers.runtime.default');
                 Route::put('/workers/{worker}', [WorkerConnectionController::class, 'update'])->name('workers.update');
                 Route::post('/workers/{worker}/check', [WorkerConnectionController::class, 'check'])
                     ->middleware('throttle:10,1')->name('workers.check');

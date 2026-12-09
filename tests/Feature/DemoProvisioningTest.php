@@ -4,9 +4,11 @@ namespace Tests\Feature;
 
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Demos\Jobs\RunDemoBackupCleanup;
@@ -30,11 +32,15 @@ use MM\Aeris\Sites\Services\ResourceAllocations;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use Mockery;
+use PHPUnit\Framework\Attributes\TestWith;
 use RuntimeException;
+use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
 
 class DemoProvisioningTest extends TestCase
 {
+    use UsesPortalAuthentication;
+
     /**
      * Use a real committed transaction boundary for one-shot credential submission.
      *
@@ -55,9 +61,10 @@ class DemoProvisioningTest extends TestCase
      *
      * @param  bool  $ambiguous  Fail the password-bearing worker request.
      * @param  bool  $realRouting  Exercise Cloudflare routing against a simulated provider.
+     * @param  bool  $browser  Reserve through the authenticated Demo settings action.
      * @return array{DemoRequest, ApiToken, object} Request, owner and mutable observations.
      */
-    private function fixture(bool $ambiguous = false, bool $realRouting = false): array
+    private function fixture(bool $ambiguous = false, bool $realRouting = false, bool $browser = false): array
     {
         $worker = WorkerConnection::create(['name' => 'Demo worker', 'url' => 'http://127.0.0.1:8081', 'token' => str_repeat('a', 32)]);
         $deployment = CloudflareDeployment::create(['worker_key' => $realRouting ? 'worker:'.$worker->id : 'demo', 'worker_connection_id' => $worker->id,
@@ -185,7 +192,15 @@ class DemoProvisioningTest extends TestCase
         $issued = ApiToken::issue('Demo', ['demos:write']);
         $token = $issued['token'];
         $observations->secret = $issued['secret'];
-        $demo = app(DemoRequests::class)->reserve($token, 'request-1');
+        if ($browser) {
+            $this->signInManager();
+            $this->withSession(['auth.password_confirmed_at' => time()])
+                ->post('/settings/demo/tests', ['api_token_id' => $token->id, 'idempotency_key' => (string) Str::uuid()])
+                ->assertRedirect('/settings/demo')->assertSessionHasNoErrors();
+            $demo = DemoRequest::firstOrFail();
+        } else {
+            $demo = app(DemoRequests::class)->reserve($token, 'request-1');
+        }
         $observations->demo = $demo;
         $backup = SiteBackup::findOrFail($demo->backup_id);
         $data = 'verified-backup';
@@ -198,11 +213,14 @@ class DemoProvisioningTest extends TestCase
     /**
      * Create and remove a demo route through the real routing service and a simulated provider.
      *
+     * @param  bool  $browser  Whether the request originates in Demo settings.
      * @return void
      */
-    public function test_demo_publishes_and_cleans_up_its_owned_cloudflare_route(): void
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_demo_publishes_and_cleans_up_its_owned_cloudflare_route(bool $browser): void
     {
-        [$demo, $token, $observations] = $this->fixture(realRouting: true);
+        [$demo, $token, $observations] = $this->fixture(realRouting: true, browser: $browser);
         $service = app(DemoProvisioning::class);
         $service->advance($demo);
         $service->advance($demo);
@@ -211,7 +229,20 @@ class DemoProvisioningTest extends TestCase
         $this->assertSame(parse_url($demo->url, PHP_URL_HOST), $observations->dns['name']);
         $this->assertSame('aeris:instance:route:'.$route->id, $observations->dns['comment']);
         $this->assertContains(['hostname' => $route->hostname, 'service' => $route->origin], $observations->ingress);
-        $this->assertNotEmpty(app(DemoCredentials::class)->claim($demo->id, $token)['password']);
+        if ($browser) {
+            $this->get('/settings/demo')->assertOk()->assertSee('Ready')->assertSee('Reveal credentials once');
+            $private = json_decode(Crypt::decryptString(DemoCredential::findOrFail($demo->id)->ciphertext), true, flags: JSON_THROW_ON_ERROR);
+            $this->post("/settings/demo/tests/{$demo->id}/credentials")->assertOk()
+                ->assertHeader('Cache-Control', 'no-store, private')->assertHeader('Referrer-Policy', 'no-referrer')
+                ->assertSee($private['username'])->assertSee($private['password']);
+            $this->assertNull(DemoCredential::findOrFail($demo->id)->ciphertext);
+            $this->post("/settings/demo/tests/{$demo->id}/credentials")->assertStatus(409);
+            $this->postJson("/api/v1/demos/{$demo->id}/credentials", [], ['Authorization' => 'Bearer '.$observations->secret])->assertStatus(409);
+            $this->get('/settings/demo')->assertOk()->assertDontSee($private['password']);
+            $this->assertStringNotContainsString($private['password'], json_encode(session()->all(), JSON_THROW_ON_ERROR));
+        } else {
+            $this->assertNotEmpty(app(DemoCredentials::class)->claim($demo->id, $token)['password']);
+        }
 
         $observations->site_stopped = true;
         $observations->site_removed = true;
@@ -221,6 +252,10 @@ class DemoProvisioningTest extends TestCase
         $this->assertSame([['hostname' => 'unrelated.example.test', 'service' => 'http://localhost:9000'], ['service' => 'http_status:404']], $observations->ingress);
         $this->assertDatabaseCount('cloudflare_routes', 0);
         $this->assertSame(1, $observations->purges);
+        if ($browser) {
+            $this->get('/settings/demo')->assertOk()->assertSee('Expired')->assertSee('Cleanup complete')
+                ->assertDontSee('Reveal credentials once')->assertDontSee('Open demo');
+        }
     }
 
     /**

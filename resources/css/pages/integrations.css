@@ -1,6 +1,38 @@
 /* Integration pages (Cloudflare today); each integration scopes its rules under its own wrapper class. */
 
 @layer components {
+    .cloudflare-integration > .card-grid {
+        @apply grid-cols-[repeat(auto-fit,minmax(min(100%,20rem),1fr))];
+    }
+
+    .cloudflare-settings-card > fieldset > legend {
+        @apply mb-4;
+    }
+
+    .cloudflare-settings-card > fieldset > legend > h2 {
+        @apply m-0;
+    }
+
+    .cloudflare-configuration-fields > label:first-child {
+        @apply mt-0;
+    }
+
+    .cloudflare-service-settings {
+        @apply mt-4;
+    }
+
+    .cloudflare-settings-card .notice {
+        @apply my-4;
+    }
+
+    .cloudflare-settings-card > fieldset > :last-child {
+        @apply mb-0;
+    }
+
+    .cloudflare-integration .data-table td > small {
+        @apply mt-1;
+    }
+
     .cloudflare-integration .worker-routing-actions {
         @apply gap-2;
     }

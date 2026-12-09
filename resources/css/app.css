@@ -46,6 +46,7 @@
 @import './pages/auth.css';
 @import './pages/sites.css';
 @import './pages/environments.css';
+@import './pages/theme-editor.css';
 @import './pages/resources.css';
 @import './pages/sync.css';
 @import './pages/organizations.css';

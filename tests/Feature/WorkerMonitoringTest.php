@@ -92,6 +92,8 @@ class WorkerMonitoringTest extends TestCase
         Http::fake(['worker.example.test:8443/v1/sites/example' => Http::response([
             'slug' => 'example', 'title' => 'Example', 'port' => 18082,
             'url' => 'http://localhost:18082', 'status' => 'ready', 'error' => null,
+            'runtime_version' => 'v1.0.0-beta.3', 'mariadb_series' => '10.11',
+            'runtime_reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release@sha256:'.str_repeat('a', 64),
         ])]);
         $event = collect(app(Schedule::class)->events())->first(fn ($event) => str_contains($event->command ?? '', 'aeris:environments-monitor'));
         $this->assertNotNull($event);
@@ -102,10 +104,12 @@ class WorkerMonitoringTest extends TestCase
         $this->assertStringNotContainsString($worker->token, DB::table('jobs')->sole()->payload);
         $this->processCheck();
         $this->assertSame('ready', $environment->fresh()->status);
+        $this->assertSame('v1.0.0-beta.3', $environment->fresh()->runtime_version);
         $this->assertNotNull($environment->fresh()->status_checked_at);
         $this->assertNull($environment->fresh()->status_check_lease);
         $this->get("/sites/{$environment->site_id}")->assertOk()
             ->assertSee('status-ready')->assertSee('Refresh environment status')
+            ->assertSee('Runtime version')->assertSee('v1.0.0-beta.3')
             ->assertSee('data-environment-list', false)->assertSee('setInterval(() => this.check(), 10000)', false);
         Http::assertSentCount(1);
     }
@@ -135,7 +139,7 @@ class WorkerMonitoringTest extends TestCase
     public function test_environment_check_failure_preserves_last_status_and_recovery_clears_the_error(): void
     {
         $environment = $this->environment($this->worker());
-        $environment->update(['status' => 'ready']);
+        $environment->update(['status' => 'ready', 'runtime_version' => 'v1.0.0-beta.3']);
         $offline = true;
         Http::fake(function () use (&$offline) {
             if ($offline) {
@@ -148,6 +152,7 @@ class WorkerMonitoringTest extends TestCase
         app(EnvironmentStatusMonitor::class)->dispatchDue();
         $this->processCheck();
         $this->assertSame('ready', $environment->fresh()->status);
+        $this->assertSame('v1.0.0-beta.3', $environment->fresh()->runtime_version);
         $this->assertStringContainsString('Could not check', $environment->fresh()->status_check_error);
         $this->get("/sites/{$environment->site_id}")->assertSee('The status shown is the last recorded state')
             ->assertDontSee('private credentials')->assertSee('class="status status-unknown"', false)->assertDontSee('class="status status-ready"', false);
@@ -158,6 +163,7 @@ class WorkerMonitoringTest extends TestCase
         app(EnvironmentStatusMonitor::class)->dispatchDue();
         $this->processCheck();
         $this->assertNull($environment->fresh()->status_check_error);
+        $this->assertNull($environment->fresh()->runtime_version);
     }
 
     public function test_stale_running_status_is_not_shown_as_confirmed_and_recovers_to_observed_stopped(): void

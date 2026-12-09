@@ -88,6 +88,7 @@ class WorkerRuntimeTest extends TestCase
             ->assertRedirect(route('workers.runtime.show', $worker))->assertSessionHas('runtime_candidate');
         $this->get(route('workers.runtime.show', $worker))->assertOk()->assertSee('Release to approve')->assertSee($candidate['reference'])
             ->assertSee('PHP')->assertSee('WP-CLI')->assertSee('Composer')->assertSee('Node.js')->assertSee('npm')
+            ->assertSeeInOrder(['<table class="data-table">', '<th scope="row">MariaDB series</th>', '<td colspan="2">10.11</td>', '<th scope="row">PHP</th>'], false)
             ->assertSee('8.4.12')->assertSee('8.4.13')->assertSee('2.12.0')->assertSee('2.8.12')->assertSee('22.19.0')->assertSee('10.9.3');
         $this->post(route('workers.runtime.default', $worker), [
             'version' => 'v1.0.0', 'reference' => $candidate['reference'], 'confirmation' => 'wrong',
@@ -97,7 +98,35 @@ class WorkerRuntimeTest extends TestCase
             'version' => 'v1.0.0', 'reference' => $candidate['reference'], 'confirmation' => 'East',
         ])->assertRedirect(route('workers.runtime.show', $worker))->assertSessionHas('status');
         $this->get(route('workers.runtime.show', $worker))->assertOk()->assertSee('v1.0.0')->assertSee($candidate['reference'])
+            ->assertSeeInOrder(['<table class="data-table">', '<th scope="row">MariaDB series</th>', '<td colspan="2">10.11</td>', '<th scope="row">PHP</th>'], false)
             ->assertSee('8.4.12')->assertSee('8.4.13');
+    }
+
+    /**
+     * Keep release review and default selection independently rate limited.
+     *
+     * @return void
+     */
+    public function test_review_requests_do_not_exhaust_default_selection_limit(): void
+    {
+        $worker = WorkerConnection::create(['name' => 'East', 'url' => 'https://worker.example.test', 'token' => str_repeat('a', 32)]);
+        $candidate = $this->candidate();
+        Http::fake([
+            '*/v1/worker/runtime-releases/resolve' => Http::response($candidate),
+            '*/v1/worker/runtime-default' => Http::response(['release' => $candidate]),
+        ]);
+
+        for ($i = 0; $i < 3; $i++) {
+            $this->post(route('workers.runtime.resolve', $worker), ['version' => 'v1.0.0'])->assertRedirect();
+        }
+        $this->post(route('workers.runtime.resolve', $worker), ['version' => 'v1.0.0'])->assertStatus(429);
+
+        $input = ['version' => 'v1.0.0', 'reference' => $candidate['reference'], 'confirmation' => 'East'];
+        $this->post(route('workers.runtime.default', $worker), $input)->assertSessionHas('status');
+        for ($i = 0; $i < 2; $i++) {
+            $this->post(route('workers.runtime.default', $worker), $input)->assertSessionHasErrors('runtime');
+        }
+        $this->post(route('workers.runtime.default', $worker), $input)->assertStatus(429);
     }
 
     /**
@@ -110,7 +139,8 @@ class WorkerRuntimeTest extends TestCase
         $worker = WorkerConnection::create(['name' => 'East', 'url' => 'https://worker.example.test', 'token' => str_repeat('a', 32)]);
         Http::fake(['*/v1/worker/runtime-default' => Http::response(['release' => $this->candidate()])]);
         $this->get(route('workers.runtime.show', $worker))->assertOk()
-            ->assertSee('Component versions were not recorded for this release.');
+            ->assertSeeInOrder(['<table class="data-table">', '<th scope="row">MariaDB series</th>', '<td colspan="2">10.11</td>', '</table>'], false)
+            ->assertSee('Other component versions were not recorded for this release.');
     }
 
     /**

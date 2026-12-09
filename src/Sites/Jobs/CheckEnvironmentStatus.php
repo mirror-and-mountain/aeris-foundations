@@ -103,7 +103,8 @@ class CheckEnvironmentStatus implements ShouldQueue
                     $current->update($result === null
                         ? ['status_checked_at' => now(), 'status_check_error' => Copy::text('messages.shared.runtime.environment-status-unavailable')]
                         : ['status_checked_at' => now(), 'status_check_error' => null, 'status' => $result['status'],
-                            'error' => $result['error'], 'status_revision' => $current->status_revision + 1]);
+                            'error' => $result['error'], 'runtime_version' => $result['runtime_version'] ?? null,
+                            'status_revision' => $current->status_revision + 1]);
                     if ($result !== null) {
                         app(EnvironmentUptime::class)->apply($current, $uptime);
                         $provisioning = $result['status'] === 'provisioning';

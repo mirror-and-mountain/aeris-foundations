@@ -2,16 +2,27 @@
 
 namespace MM\Aeris\Demos\Controllers;
 
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use MM\Aeris\Api\Models\ApiToken;
+use MM\Aeris\Demos\Exceptions\DemoCredentialsUnavailable;
+use MM\Aeris\Demos\Models\DemoCredential;
+use MM\Aeris\Demos\Models\DemoRequest;
+use MM\Aeris\Demos\Services\DemoCredentials;
+use MM\Aeris\Demos\Services\DemoRequests;
+use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Services\CreateLocalSite;
 use MM\Aeris\Sites\Services\LocalSiteRegistry;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Support\Models;
 
 class DemoSettingsController extends Controller
 {
@@ -45,11 +56,64 @@ class DemoSettingsController extends Controller
     {
         $settings = PortalSetting::current();
         abort_unless($settings->demo_site_enabled, 404);
+        $requests = DemoRequest::latest()->orderByDesc('id')->limit(20)->get();
 
         return view('aeris::settings.demo', [
             'settings' => $settings,
             'source' => $settings->demo_source_site_id ? Site::findOrFail($settings->demo_source_site_id) : null,
+            'demoTokens' => ApiToken::whereNull('organization_id')->orderBy('label')->get()->filter(fn ($token) => $token->allows('demos:write')),
+            'demoRequests' => $requests,
+            'claimableDemoIds' => DemoCredential::whereNotNull('available_at')->whereNotNull('ciphertext')
+                ->whereIn('demo_id', $requests->modelKeys())->whereNull('claimed_at')->where('expires_at', '>', now())->pluck('demo_id')->all(),
+            'idempotencyKey' => (string) Str::uuid(),
         ]);
+    }
+
+    /**
+     * Exercise the REST API's reservation and queued provisioning with a selected token owner.
+     *
+     * @param  Request  $request  Super-administrator test request.
+     * @param  DemoRequests  $requests  Shared API reservation gateway.
+     * @return RedirectResponse Demo settings with the durable test in its history.
+     */
+    public function createTest(Request $request, DemoRequests $requests): RedirectResponse
+    {
+        abort_unless(PortalSetting::current()->demo_site_enabled, 404);
+        $data = $request->validate([
+            'api_token_id' => ['required', 'integer', 'min:1'],
+            'idempotency_key' => ['required', 'uuid'],
+        ]);
+        $token = ApiToken::whereNull('organization_id')->findOrFail($data['api_token_id']);
+        abort_unless($token->allows('demos:write'), 403);
+        $userId = $request->user('web')->id;
+        $requests->reserve($token, $data['idempotency_key'], static function () use ($userId): void {
+            $user = Models::user()::query()->lockForUpdate()->findOrFail($userId);
+            abort_unless($user->role === PortalRole::SuperAdmin, 403);
+        });
+
+        return redirect()->route('settings.demo')->with('status', Copy::text('pages.settings.demo.test-started'));
+    }
+
+    /**
+     * Consume the same one-time credentials as the API without storing them in the session.
+     *
+     * @param  DemoRequest  $demo  Requested clone.
+     * @param  DemoCredentials  $credentials  Shared one-time credential gateway.
+     * @return Response Private, non-cacheable one-time credential page.
+     */
+    public function claimTest(DemoRequest $demo, DemoCredentials $credentials): Response
+    {
+        abort_unless(PortalSetting::current()->demo_site_enabled, 404);
+        abort_unless($demo->state === 'ready' && $demo->expires_at?->isFuture(), 409, Copy::text('pages.settings.demo.credentials-unavailable'));
+        $token = ApiToken::whereNull('organization_id')->findOrFail($demo->api_token_id);
+        try {
+            $result = $credentials->claim($demo->id, $token);
+        } catch (DemoCredentialsUnavailable|ModelNotFoundException) {
+            abort(409, Copy::text('pages.settings.demo.credentials-unavailable'));
+        }
+
+        return response()->view('aeris::settings.demo-credentials', ['credentials' => $result])
+            ->header('Cache-Control', 'no-store, private')->header('Referrer-Policy', 'no-referrer');
     }
 
     /**

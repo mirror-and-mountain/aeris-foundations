@@ -7,6 +7,7 @@
         }
     }
     foreach ($site->environments as $instance) {
+        $runtimeRun = $activeRuntimeRuns->first(fn ($run) => $instance->worker_action_pending === 'runtime:'.$run->id);
         foreach (['error', 'status_check_error'] as $field) {
             if ($instance->{$field}) $operationIssues->put('environment-'.$instance->id.'-'.$field.'-'.hash('sha256', $instance->{$field}), $instance->{$field});
         }
@@ -15,6 +16,7 @@
             $operationIssues->put('environment-'.$instance->id.'-reservation', \MM\Aeris\Support\Copy::text('pages.shared.notices.reservation'));
         }
         if (($instance->worker_action_pending || $instance->worker_deletion_pending) && ! $instance->error
+            && (! $runtimeRun || $instance->worker_deletion_pending)
             && ! str_starts_with($instance->worker_action_pending ?? '', 'recovery:') && ! str_starts_with($instance->worker_action_pending ?? '', 'sync:')
             && $instance->worker_action_pending !== 'backup' && ! in_array($instance->status, ['provisioning', 'operating', 'purging'], true)) {
             $operationIssues->put('environment-'.$instance->id.'-pending', \MM\Aeris\Support\Copy::text('pages.shared.notices.uncertain'));
@@ -27,6 +29,12 @@
     }
     foreach ($syncRuns as $run) {
         if ($run->error && (in_array($run->state, ['queued', 'running', 'unknown'], true) || $run->id === $syncRuns->first()?->id)) $operationIssues->put('sync-'.$run->id.'-'.hash('sha256', $run->error), $run->error);
+    }
+    foreach ($activeRuntimeRuns as $run) {
+        if ($run->error || ! in_array($run->state, ['reserved', 'submitted', 'queued', 'running'], true)) {
+            $message = $run->error ?: \MM\Aeris\Support\Copy::text('pages.shared.notices.uncertain');
+            $operationIssues->put('runtime-'.$run->id.'-'.hash('sha256', $message), $message);
+        }
     }
     foreach ($managedRoutes->flatten(1) as $route) {
         if ($route->error) $operationIssues->put('route-'.$route->id.'-'.hash('sha256', $route->error), $route->error);

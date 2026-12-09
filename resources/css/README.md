@@ -35,6 +35,7 @@ through `@apply` and the design tokens.
 | `.section-nav` tabs | `components/tabs.css` |
 | `.spinner`, `.progress-track` | `components/loader.css` |
 | Disclosure headings and operation-review sections | `components/details.css` |
+| Development theme editor connections and actions | `pages/theme-editor.css` |
 | Sign-in pages | `pages/auth.css` |
 | Site, environment, resource, sync, organisation and integration pages | `pages/*.css` |
 

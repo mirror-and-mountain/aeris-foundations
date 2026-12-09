@@ -5,20 +5,32 @@ namespace MM\Aeris\Portal\Services;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use MM\Aeris\Backups\Models\SiteBackup;
+use MM\Aeris\Sites\Models\RuntimeUpgradeRun;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Sites\Models\SiteSyncRun;
+use MM\Aeris\Workers\Services\WorkerVersion;
 use Throwable;
 
 class OperationTelemetry
 {
-    private const STATES = ['queued', 'running', 'transferring', 'ready', 'succeeded', 'failed', 'unknown', 'cancelled'];
+    private const STATES = ['reserved', 'submitted', 'queued', 'running', 'transferring', 'ready', 'succeeded', 'failed', 'unknown', 'cancelled', 'settled'];
 
     private const PHASES = ['queued', 'running', 'safety_backup', 'synchronizing', 'backing_up', 'uploading', 'restoring',
         'routing', 'awaiting_routing', 'complete', 'released', 'transferring', 'failed', 'succeeded', 'cancelled',
         'cancellation_requested', 'packaging', 'stopping', 'starting', 'dumping', 'archiving', 'preparing', 'pausing', 'resuming', 'cleanup',
-        'fencing', 'exporting', 'awaiting_credentials', 'creating'];
+        'fencing', 'exporting', 'awaiting_credentials', 'creating', 'reserved', 'submitting', 'submitting recovery',
+        'queued recovery', 'unconfirmed', 'awaiting emergency inspection', 'cancelled by emergency stop', 'cancelled before acceptance',
+        'confirming', 'creating safety backup', 'verifying safety backup', 'stopping environment', 'preparing fresh database',
+        'starting fresh database', 'importing safety backup', 'starting site', 'verifying recovery backup',
+        'stopping environment for recovery', 'preparing recovery database', 'starting recovery database',
+        'importing recovery database', 'restoring backup files'];
 
+    /**
+     * Observe committed operation transitions without recording worker output.
+     *
+     * @return void
+     */
     public static function observe(): void
     {
         SiteEnvironment::created(function (SiteEnvironment $environment): void {
@@ -38,10 +50,12 @@ class OperationTelemetry
                 self::provisioning($environment, 'started');
             }
         });
-        foreach ([SiteBackup::class, SiteSyncRun::class, SiteRecovery::class] as $class) {
+        foreach ([SiteBackup::class, SiteSyncRun::class, SiteRecovery::class, RuntimeUpgradeRun::class] as $class) {
             $class::created(fn (Model $model) => self::model($model, 'requested'));
             $class::updated(function (Model $model): void {
-                if (! $model->wasChanged(['state', 'phase', 'cancel_requested', 'transfer_cancel_requested_at'])) {
+                $preflightFailed = $model instanceof RuntimeUpgradeRun && $model->state === 'reserved'
+                    && $model->wasChanged('error') && $model->error;
+                if (! $model->wasChanged(['state', 'phase', 'cancel_requested', 'transfer_cancel_requested_at']) && ! $preflightFailed) {
                     return;
                 }
                 $state = $model->getAttribute('state');
@@ -49,8 +63,18 @@ class OperationTelemetry
                     || ($model->wasChanged('transfer_cancel_requested_at') && $model->getAttribute('transfer_cancel_requested_at'));
                 $event = $cancel ? 'cancellation_requested' : match ($state) {
                     'failed' => 'failed', 'cancelled' => 'cancelled', 'ready', 'succeeded' => 'succeeded',
-                    'unknown' => 'unconfirmed', default => $model->wasChanged('state') && $state === 'running' ? 'started' : 'phase',
+                    'unknown', 'settled' => 'unconfirmed', default => $model->wasChanged('state') && $state === 'running' ? 'started' : 'phase',
                 };
+                if ($preflightFailed) {
+                    $event = 'failed';
+                }
+                if ($model instanceof RuntimeUpgradeRun && $model->recovery_id !== null) {
+                    if ($model->wasChanged('recovery_id')) {
+                        $event = 'recovery_requested';
+                    } elseif ($state === 'succeeded' && $model->outcome === 'recovered') {
+                        $event = 'recovered';
+                    }
+                }
                 self::model($model, $event);
             });
         }
@@ -70,12 +94,20 @@ class OperationTelemetry
             'worker_id' => self::id($environment->worker_connection_id)], in_array($event, ['failed', 'unconfirmed'], true));
     }
 
+    /**
+     * Capture allowlisted operation metadata for writing after its transaction commits.
+     *
+     * @param  Model  $model  Operation snapshot.
+     * @param  string  $event  Recorded transition.
+     * @return void
+     */
     public static function model(Model $model, string $event): void
     {
         $type = match (true) {
             $model instanceof SiteBackup => 'backup',
             $model instanceof SiteSyncRun => 'sync',
             $model instanceof SiteRecovery => in_array($model->kind, ['restore', 'clone', 'migration', 'fresh'], true) ? $model->kind : 'recovery',
+            $model instanceof RuntimeUpgradeRun => 'runtime',
             default => null,
         };
         if ($type === null) {
@@ -91,6 +123,14 @@ class OperationTelemetry
             'state' => self::known($model->getAttribute('state') ?? 'queued', self::STATES),
             'phase' => self::known($model->getAttribute('phase') ?? 'queued', self::PHASES),
         ];
+        if ($model instanceof RuntimeUpgradeRun) {
+            foreach (['previous_version', 'version'] as $field) {
+                $value = $model->getAttribute($field);
+                $context[$field] = is_string($value) && WorkerVersion::valid($value) ? $value : null;
+            }
+            $context['outcome'] = self::known($model->outcome, ['upgraded', 'recovered']);
+            $context['recovery'] = $model->recovery_id !== null;
+        }
         if ($model instanceof SiteSyncRun || $model instanceof SiteRecovery) {
             $placements = $model instanceof SiteSyncRun ? $model->placement : $model->environments;
             $context['environment_ids'] = [];

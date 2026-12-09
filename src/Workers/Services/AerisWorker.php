@@ -586,14 +586,29 @@ class AerisWorker
         return $proof;
     }
 
-    public function releaseEmergency(string $slug, array $proof): void
+    /**
+     * Release an inspected stop, durably cancelling any unaccepted runtime requests first.
+     *
+     * @param  string  $slug  Confirmed placement.
+     * @param  array<string, mixed>  $proof  Worker inspection proof.
+     * @param  array<int, string>  $cancelRuntimeUpgrades  Original UUIDs to prevent from starting later.
+     * @return void
+     */
+    public function releaseEmergency(string $slug, array $proof, array $cancelRuntimeUpgrades = []): void
     {
         if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug)) {
             throw new RuntimeException('Invalid worker environment identifier.');
         }
+        foreach ($cancelRuntimeUpgrades as $id) {
+            $this->validateBackupIdentity($slug, $id);
+        }
+        $payload = ['confirmation' => $slug, 'inspected' => true, 'proof' => $proof];
+        if ($cancelRuntimeUpgrades !== []) {
+            $payload['cancel_runtime_upgrades'] = $cancelRuntimeUpgrades;
+        }
         try {
             $response = $this->request('POST', '/v1/sites/'.$slug.'/abort/release',
-                ['confirmation' => $slug, 'inspected' => true, 'proof' => $proof], timeout: 8);
+                $payload, timeout: 8);
         } catch (RuntimeException $exception) {
             throw new RuntimeException('Worker release was not confirmed. Inspect this placement and retry.', previous: $exception);
         }

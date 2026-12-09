@@ -415,6 +415,43 @@ class SiteEnvironmentsTest extends TestCase
     }
 
     /**
+     * Show each environment's own observed runtime without fetching worker data on page reads.
+     *
+     * @return void
+     */
+    public function test_environment_cards_show_the_runtime_reported_by_manual_refresh(): void
+    {
+        $site = $this->site();
+        $stage = $this->stage($site);
+        $development = $site->developmentEnvironment;
+        $stage->update(['runtime_version' => 'v1.0.0-beta.4']);
+        $path = "/sites/{$site->id}";
+        $this->get($path)->assertOk()->assertSee('Not recorded');
+        Http::fake(['*/v1/sites/'.$development->worker_site_slug => Http::response([
+            'slug' => $development->worker_site_slug, 'title' => 'Example', 'port' => $development->port,
+            'url' => $development->url, 'status' => 'ready', 'error' => null,
+            'runtime_version' => 'v1.0.0-beta.3', 'mariadb_series' => '10.11',
+            'runtime_reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release@sha256:'.str_repeat('a', 64),
+        ])]);
+        $this->post("{$path}/environments/{$development->id}/refresh")->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame('v1.0.0-beta.3', $development->fresh()->runtime_version);
+        $response = $this->get($path)->assertOk();
+        $document = new \DOMDocument;
+        $previous = libxml_use_internal_errors(true);
+        try {
+            $this->assertTrue($document->loadHTML($response->getContent()));
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+        $xpath = new \DOMXPath($document);
+        foreach ([$development->id => 'v1.0.0-beta.3', $stage->id => 'v1.0.0-beta.4'] as $id => $version) {
+            $this->assertSame($version, $xpath->evaluate('string(//section[@id="environment-'.$id.'"]//dt[text()="Runtime version"]/following-sibling::dd[1])'));
+        }
+        Http::assertSentCount(1);
+    }
+
+    /**
      * Expose idle warnings without treating portal status polling as activity.
      *
      * @return void
@@ -1881,6 +1918,53 @@ class SiteEnvironmentsTest extends TestCase
             ->assertDontSee('use Delete environment in the environment actions');
         $root->update(['error' => 'An unrelated operation failed']);
         $this->get($path)->assertOk()->assertDontSee('Next steps after provisioning failure');
+    }
+
+    /**
+     * Show each environment's placement and rotation action in the hosting table.
+     *
+     * @param  bool  $organizationSite  Whether to render an organization site.
+     * @return void
+     */
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_hosting_details_table_shows_each_environment_and_its_rotation_action(bool $organizationSite): void
+    {
+        $site = $organizationSite ? $this->organizationSite()[0] : $this->site();
+        $development = $site->developmentEnvironment;
+        $staging = $this->stage($site);
+        $staging->update(['worker_connection_id' => null, 'worker_claim_confirmed' => false, 'port' => null]);
+        $path = $organizationSite ? "/organizations/{$site->organization_id}/sites/{$site->id}" : "/sites/{$site->id}";
+        $developmentAction = url("$path/environments/{$development->id}/ssh/rotate");
+        $stagingAction = url("$path/environments/{$staging->id}/ssh/rotate");
+        $response = $this->get($path)->assertOk();
+
+        $document = new \DOMDocument;
+        $previous = libxml_use_internal_errors(true);
+        try {
+            $this->assertTrue($document->loadHTML('<?xml encoding="UTF-8">'.$response->getContent()));
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+        $xpath = new \DOMXPath($document);
+        $table = "//table[@aria-labelledby='hosting-details-heading']";
+        $this->assertCount(1, $xpath->query($table));
+        $this->assertCount(2, $xpath->query($table.'/tbody/tr'));
+        $this->assertSame('Environment type', trim($xpath->evaluate("string($table/thead/tr/th[1])")));
+        $this->assertSame('Worker name', trim($xpath->evaluate("string($table/thead/tr/th[2])")));
+        $this->assertSame('Worker ID', trim($xpath->evaluate("string($table/thead/tr/th[3])")));
+        $this->assertSame('Worker port', trim($xpath->evaluate("string($table/thead/tr/th[4])")));
+        $developmentRow = "$table/tbody/tr[th='Development']";
+        $stagingRow = "$table/tbody/tr[th='Staging']";
+        $this->assertSame($organizationSite ? 'Worker' : 'Local', trim($xpath->evaluate("string($developmentRow/td[1])")));
+        $this->assertSame('example', trim($xpath->evaluate("string($developmentRow/td[2])")));
+        $this->assertSame('18082', trim($xpath->evaluate("string($developmentRow/td[3])")));
+        $this->assertCount(1, $xpath->query("$developmentRow/td[4]//form[@action='$developmentAction']/button[@aria-label='Rotate automation key: Development' and not(@disabled)]"));
+        $this->assertSame('No worker assigned', trim($xpath->evaluate("string($stagingRow/td[1])")));
+        $this->assertSame('example-stage', trim($xpath->evaluate("string($stagingRow/td[2])")));
+        $this->assertSame('—', trim($xpath->evaluate("string($stagingRow/td[3])")));
+        $this->assertCount(1, $xpath->query("$stagingRow/td[4]//form[@action='$stagingAction']/button[@aria-label='Rotate automation key: Staging' and @disabled]"));
     }
 
     public function test_local_portal_can_rotate_automation_key_without_enabling_ssh(): void

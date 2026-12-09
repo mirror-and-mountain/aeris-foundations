@@ -10,7 +10,7 @@
         @if ($runtimeError)
             <p>{{ $runtimeError }}</p>
         @elseif ($default)
-            <p>{{ $default['manifest']['version'] }} · @copy('pages.workers.runtime.database'): {{ $default['manifest']['mariadb_series'] }}</p>
+            <p>{{ $default['manifest']['version'] }}</p>
             <p>{{ $default['reference'] }}</p>
             @include('aeris::workers.runtime-components', ['manifest' => $default['manifest']])
         @else
@@ -36,7 +36,7 @@
     @if ($candidate)
         <article class="card">
             <h2>@copy('pages.workers.runtime.candidate')</h2>
-            <p>{{ $candidate['manifest']['version'] }} · @copy('pages.workers.runtime.database'): {{ $candidate['manifest']['mariadb_series'] }}</p>
+            <p>{{ $candidate['manifest']['version'] }}</p>
             <p>@copy('pages.workers.runtime.reference'): {{ $candidate['reference'] }}</p>
             @include('aeris::workers.runtime-components', ['manifest' => $candidate['manifest']])
             <form method="post" action="{{ route('workers.runtime.default', $worker) }}" x-data="{busy: false}" x-on:submit="if (busy) $event.preventDefault(); else busy = true">

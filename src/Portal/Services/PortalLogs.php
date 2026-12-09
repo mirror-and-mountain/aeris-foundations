@@ -3,6 +3,8 @@
 namespace MM\Aeris\Portal\Services;
 
 use DirectoryIterator;
+use MM\Aeris\Support\Copy;
+use MM\Aeris\Workers\Services\WorkerVersion;
 use RuntimeException;
 use Throwable;
 
@@ -126,6 +128,15 @@ class PortalLogs
                         $operation = config('aeris-copy.pages.settings.logs.actions.'.$context['action'], $operation);
                     }
                     $summary = $operation.' — '.$event;
+                    if (($context['operation'] ?? null) === 'runtime'
+                        && is_string($context['previous_version'] ?? null) && WorkerVersion::valid($context['previous_version'])
+                        && is_string($context['version'] ?? null) && WorkerVersion::valid($context['version'])) {
+                        $recovery = ($context['recovery'] ?? false) === true;
+                        $summary .= ' — '.Copy::text('pages.settings.logs.runtime-transition', [
+                            'from' => $recovery ? $context['version'] : $context['previous_version'],
+                            'to' => $recovery ? $context['previous_version'] : $context['version'],
+                        ]);
+                    }
                 }
                 if (($filters['severity'] ?? '') !== '' && $filters['severity'] !== $level
                     || ($filters['from'] ?? '') !== '' && $date < $filters['from']

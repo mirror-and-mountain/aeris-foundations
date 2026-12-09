@@ -9,10 +9,12 @@
         || $environment->worker_deletion_pending || ! $environment->worker_claim_confirmed);
     $activeReservations = $siteRecoveries->whereIn('state', ['queued', 'running'])->toBase()
         ->map(fn ($recovery) => 'recovery:'.$recovery->id)
-        ->concat($syncRuns->whereIn('state', ['queued', 'running'])->map(fn ($run) => 'sync:'.$run->id));
+        ->concat($syncRuns->whereIn('state', ['queued', 'running'])->map(fn ($run) => 'sync:'.$run->id))
+        ->concat($activeRuntimeRuns->map(fn ($run) => 'runtime:'.$run->id));
     $needsReview = $site->emergency_stop_requested_at
         || $reviewRecoveries->contains(fn ($recovery) => $recovery->error || in_array($recovery->state, ['unknown', 'failed'], true))
         || $reviewSyncs->contains(fn ($run) => $run->error || in_array($run->state, ['unknown', 'failed'], true))
+        || $activeRuntimeRuns->contains(fn ($run) => $run->error || in_array($run->state, ['unknown', 'failed', 'settled', 'cancelled'], true))
         || $reviewBackups->contains(fn ($backup) => $backup->error || $backup->transfer_cancel_requested_at
             || in_array($backup->state, ['unknown', 'failed'], true)
             || ($backup->worker_cleanup_pending && ! $activeReservations->contains($backup->reservation_action)))

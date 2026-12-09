@@ -2,6 +2,7 @@
 
 namespace MM\Aeris\Demos\Services;
 
+use Closure;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -27,9 +28,10 @@ class DemoRequests
      *
      * @param  ApiToken  $token  Portal-wide demo writer.
      * @param  string  $key  Client-supplied retry identity.
+     * @param  Closure|null  $authorize  Recheck browser access under reservation locks.
      * @return DemoRequest Durable request, including an existing request for the same key.
      */
-    public function reserve(ApiToken $token, string $key): DemoRequest
+    public function reserve(ApiToken $token, string $key, ?Closure $authorize = null): DemoRequest
     {
         if (! preg_match('/\A[A-Za-z0-9._:-]{1,128}\z/', $key)) {
             throw ValidationException::withMessages(['idempotency_key' => 'Provide an idempotency key of up to 128 letters, digits, periods, underscores, colons or hyphens.']);
@@ -65,7 +67,8 @@ class DemoRequests
             throw ValidationException::withMessages(['demo' => 'The demo worker must have Cloudflare routing enabled.']);
         }
 
-        return DB::transaction(function () use ($token, $hash, $source, $environment, $workerId, $plan, $slug, $url, $routing): DemoRequest {
+        return DB::transaction(function () use ($token, $hash, $source, $environment, $workerId, $plan, $slug, $url, $routing, $authorize): DemoRequest {
+            $authorize?->__invoke();
             $owner = ApiToken::query()->lockForUpdate()->findOrFail($token->id);
             abort_unless($owner->organization_id === null && $owner->allows('demos:write'), 403);
             $existing = DemoRequest::where('api_token_id', $owner->id)->where('idempotency_hash', $hash)->first();

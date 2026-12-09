@@ -1,0 +1,38 @@
+/* Development theme editor connection options. */
+
+@layer components {
+    .theme-editor-card > .card-header > .form-actions {
+        @apply mt-0 ml-auto;
+    }
+
+    .theme-editor-key-fields {
+        @apply max-w-xl;
+    }
+
+    .theme-editor-key-fields > label {
+        @apply mt-0;
+    }
+
+    .theme-editor-key-fields > details {
+        @apply mt-3;
+    }
+
+    .theme-editor-launch {
+        @apply justify-end;
+    }
+
+    @media (max-width: 640px) {
+        .theme-editor-card > .card-header {
+            @apply items-start;
+        }
+
+        .theme-editor-card > .card-header > .form-actions {
+            @apply ml-0 w-full;
+        }
+
+        .theme-editor-card .card-footer,
+        .theme-editor-launch {
+            @apply justify-start;
+        }
+    }
+}

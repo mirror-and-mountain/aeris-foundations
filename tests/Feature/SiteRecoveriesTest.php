@@ -25,6 +25,7 @@ use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Sites\Jobs\RunSiteEnvironmentSync;
 use MM\Aeris\Sites\Jobs\RunSiteRecovery;
+use MM\Aeris\Sites\Models\RuntimeUpgradeRun;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Sites\Models\SiteSyncRun;
@@ -1949,6 +1950,149 @@ class SiteRecoveriesTest extends TestCase
         $this->post($path, ['confirmation' => 'example', 'inspected' => '1'])->assertRedirect()->assertSessionHasNoErrors();
         $this->assertNull($site->fresh()->emergency_stop_requested_at);
         $this->assertNull($environment->fresh()->worker_action_pending);
+        Http::assertSentCount(2);
+    }
+
+    /**
+     * Refresh stop confirmation from worker proof without releasing reservations or sending mutations.
+     *
+     * @return void
+     */
+    public function test_stop_status_check_uses_worker_inspection_without_releasing_the_site(): void
+    {
+        [$site] = $this->site();
+        $environment = $site->developmentEnvironment;
+        $environment->update(['worker_action_pending' => 'emergency-stop']);
+        $site->forceFill(['emergency_stop_requested_at' => now(), 'emergency_stop_results' => [[
+            'worker_id' => $environment->worker_connection_id, 'slug' => 'example', 'state' => 'unconfirmed', 'message' => 'Inspect.',
+        ]]])->saveOrFail();
+        Http::fake([
+            '*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1',
+                'emergency_stop_supported' => true, 'emergency_release_supported' => true]),
+            '*/abort' => Http::response(['generation' => str_repeat('a', 32), 'metadata' => str_repeat('b', 64), 'present' => true, 'status' => 'failed']),
+        ]);
+        $results = app(SiteEmergencyStop::class)->check($site);
+        $this->assertSame('confirmed', $results[0]['state']);
+        $this->assertSame('confirmed', $site->fresh()->emergency_stop_results[0]['state']);
+        $this->assertNotNull($site->fresh()->emergency_stop_requested_at);
+        $this->assertSame('emergency-stop', $environment->fresh()->worker_action_pending);
+        Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
+    }
+
+    /**
+     * Only a current inspection may suppress a repeated stop request.
+     *
+     * @param  bool  $stillStopped  Whether current worker inspection confirms termination.
+     * @return void
+     */
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function test_retry_stop_rechecks_historical_confirmation(bool $stillStopped): void
+    {
+        [$site] = $this->site();
+        $environment = $site->developmentEnvironment;
+        $environment->update(['worker_action_pending' => 'emergency-stop']);
+        $site->forceFill(['emergency_stop_requested_at' => now(), 'emergency_stop_results' => [[
+            'worker_id' => $environment->worker_connection_id, 'slug' => 'example', 'state' => 'confirmed',
+            'message' => 'Previously stopped.',
+        ]]])->saveOrFail();
+        $stops = 0;
+        Http::fake(function ($request) use ($stillStopped, &$stops) {
+            if ($request->method() === 'GET') {
+                return $stillStopped
+                    ? Http::response(['generation' => str_repeat('a', 32), 'metadata' => str_repeat('b', 64), 'present' => true, 'status' => 'failed'])
+                    : Http::response([], 409);
+            }
+            $this->assertSame('example', $request['confirmation']);
+            $stops++;
+
+            return Http::response(['stopped' => true, 'inspection_required' => true]);
+        });
+        $this->post("/sites/{$site->id}/emergency-stop/retry", ['confirmation' => 'example'])
+            ->assertRedirect()->assertSessionHasNoErrors()->assertSessionHas('status', fn ($message) => str_contains($message, 'Inspect and release'));
+        $this->assertSame($stillStopped ? 0 : 1, $stops);
+        $this->assertSame('confirmed', $site->fresh()->emergency_stop_results[0]['state']);
+        $this->assertNotNull($site->fresh()->emergency_stop_requested_at);
+        $this->assertSame('emergency-stop', $environment->fresh()->worker_action_pending);
+    }
+
+    /**
+     * A failed fresh inspection must not leave the UI claiming a historical stop is current.
+     *
+     * @return void
+     */
+    public function test_stop_status_check_invalidates_stale_confirmation(): void
+    {
+        [$site] = $this->site();
+        $environment = $site->developmentEnvironment;
+        $environment->update(['worker_action_pending' => 'emergency-stop']);
+        $site->forceFill(['emergency_stop_requested_at' => now(), 'emergency_stop_results' => [[
+            'worker_id' => $environment->worker_connection_id, 'slug' => 'example', 'state' => 'confirmed', 'message' => 'Previously stopped.',
+        ]]])->saveOrFail();
+        Http::fake([
+            '*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1',
+                'emergency_stop_supported' => true, 'emergency_release_supported' => true]),
+            '*/abort' => Http::response([], 409),
+        ]);
+        app(SiteEmergencyStop::class)->check($site);
+        $this->assertSame('unconfirmed', $site->fresh()->emergency_stop_results[0]['state']);
+        $this->assertNotNull($site->fresh()->emergency_stop_requested_at);
+        $this->assertSame('emergency-stop', $environment->fresh()->worker_action_pending);
+        Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
+    }
+
+    /**
+     * An explicit inspected release cancels only a worker-confirmed unaccepted runtime UUID.
+     *
+     * @return void
+     */
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function test_emergency_release_requires_durable_worker_cancellation_of_unknown_runtime(bool $accepted): void
+    {
+        [$site] = $this->site();
+        $environment = $site->developmentEnvironment;
+        $run = RuntimeUpgradeRun::create([
+            'site_id' => $site->id, 'site_environment_id' => $environment->id,
+            'worker_connection_id' => $environment->worker_connection_id, 'worker_site_slug' => 'example',
+            'version' => 'v1.0.0', 'reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release@sha256:'.str_repeat('a', 64),
+            'previous_version' => 'v2.0.0', 'previous_reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release@sha256:'.str_repeat('b', 64),
+            'placement' => [], 'state' => 'unknown', 'phase' => 'unconfirmed',
+        ]);
+        $environment->update(['worker_action_pending' => 'runtime:'.$run->id]);
+        $backup = app(SiteBackups::class)->reserveForRuntimeUpgrade($run);
+        $backup->update(['state' => 'unknown', 'transfer_cancel_requested_at' => now()]);
+        $site->forceFill(['emergency_stop_requested_at' => now(), 'emergency_stop_results' => [[
+            'worker_id' => $environment->worker_connection_id, 'slug' => 'example', 'state' => 'unconfirmed', 'message' => 'Inspect.',
+        ]]])->saveOrFail();
+        $proof = ['generation' => str_repeat('a', 32), 'metadata' => str_repeat('b', 64), 'present' => true, 'status' => 'failed'];
+        Http::fake(function ($request) use ($proof, $run, $accepted) {
+            if ($request->method() === 'GET') {
+                return Http::response($proof);
+            }
+            $this->assertSame([$run->id], $request['cancel_runtime_upgrades']);
+            $this->assertSame($proof, $request['proof']);
+
+            return $accepted ? Http::response(['released' => true]) : Http::response([], 409);
+        });
+        $response = $this->post("/sites/{$site->id}/emergency-stop/release", ['confirmation' => 'example', 'inspected' => '1']);
+        $response->assertRedirect();
+        if ($accepted) {
+            $response->assertSessionHasNoErrors();
+            $this->assertSame('cancelled', $run->fresh()->state);
+            $this->assertNull($environment->fresh()->worker_action_pending);
+            $this->assertSame('stopped', $environment->fresh()->status);
+            $this->assertNull($site->fresh()->emergency_stop_requested_at);
+            $this->assertSame('failed', $backup->fresh()->state);
+            $this->assertSame('not_started', $backup->fresh()->phase);
+            $this->assertNull($backup->fresh()->transfer_cancel_requested_at);
+        } else {
+            $response->assertSessionHasErrors('emergency_stop');
+            $this->assertSame('unknown', $run->fresh()->state);
+            $this->assertSame('runtime:'.$run->id, $environment->fresh()->worker_action_pending);
+            $this->assertNotNull($site->fresh()->emergency_stop_requested_at);
+            $this->assertSame('unknown', $backup->fresh()->state);
+        }
         Http::assertSentCount(2);
     }
 
