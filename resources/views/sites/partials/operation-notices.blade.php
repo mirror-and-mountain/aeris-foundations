@@ -39,7 +39,6 @@
     foreach ($managedRoutes->flatten(1) as $route) {
         if ($route->error) $operationIssues->put('route-'.$route->id.'-'.hash('sha256', $route->error), $route->error);
     }
-    if ($site->sync_error) $operationIssues->put('sync-policy-'.hash('sha256', $site->sync_error), $site->sync_error);
 @endphp
 @include('aeris::components.notice-source', ['modelMessages' => $operationIssues, 'noticeSource' => 'site',
     'reviewAnchor' => $site->environments->contains(fn ($environment) => $environment->worker_action_pending || $environment->worker_deletion_pending || ! $environment->worker_claim_confirmed)

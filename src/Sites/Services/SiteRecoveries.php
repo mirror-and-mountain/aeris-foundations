@@ -21,7 +21,6 @@ use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteAddressClaim;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Models\SiteRecovery;
-use MM\Aeris\Sites\Models\SiteSshCredential;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\AerisWorker;
@@ -915,7 +914,6 @@ class SiteRecoveries
                 if (isset($recovery->routing['resource_plan'])) {
                     $site->resource_plan = $recovery->routing['resource_plan'];
                 }
-                SiteSshCredential::whereIn('site_environment_id', collect($recovery->environments)->pluck('environment_id'))->delete();
                 if (($recovery->routing['address_mode'] ?? null) === 'local') {
                     SiteAddressClaim::whereIn('site_environment_id', collect($recovery->environments)->pluck('environment_id'))->delete();
                     $site->organization_domain_id = null;
@@ -923,7 +921,7 @@ class SiteRecoveries
             }
             $site->environments()->where('worker_action_pending', 'recovery:'.$recovery->id)
                 ->update(['worker_action_pending' => null, 'status_revision' => DB::raw('status_revision + 1')]);
-            $site->forceFill(['sync_applied_at' => null, 'sync_error' => null])->saveOrFail();
+            $site->saveOrFail();
             $current->update(['state' => 'ready', 'phase' => 'complete', 'finished_at' => now(), 'error' => null]);
         });
     }

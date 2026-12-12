@@ -288,6 +288,10 @@ override those defaults. These estimates do not reserve capacity or include
 disk quotas; additional headroom is needed when the host is shared. Resource
 defaults require a worker release that supports bundle resource sizing.
 
+The requesting super-administrator can return to an unclaimed, unexpired bundle
+download from the worker connections list or worker details page. Downloads
+remain private and single-use; an interrupted claimed download cannot be replayed.
+
 Selective synchronization can be requested with
 `POST /api/v1/sites/{site}/synchronizations` using `source`, `destination`,
 `overwrite_confirmation: true` and a `selection` containing `theme`, `plugins`,

@@ -92,10 +92,6 @@ class SiteThemeSeeds
                         $operations->workerForIndividual($member);
                     }
                     $operations->assertThemeEditingClosed($current);
-                    $current->forceFill([
-                        'sync_templates' => $current->sync_templates ?? SiteEnvironmentOperations::defaultTemplates(),
-                        'sync_applied_at' => null,
-                    ])->saveOrFail();
                     $expectedUrl = app(CloudflareRouting::class)->siteUrl($current->slug, $name, $workerId);
                     abort_unless(! $automatic || $expectedUrl === $url, 409);
                     $target = $current->environments()->create([
@@ -220,7 +216,6 @@ class SiteThemeSeeds
                         $this->assertActive($recovery);
                         $site->environments()->where('worker_action_pending', 'recovery:'.$recovery->id)
                             ->update(['worker_action_pending' => null, 'status_revision' => DB::raw('status_revision + 1')]);
-                        $site->forceFill(['sync_applied_at' => null, 'sync_error' => null])->saveOrFail();
                         $recovery->update(['state' => 'ready', 'phase' => 'complete', 'finished_at' => now(), 'error' => null]);
                         ReconcileSiteEnvironment::dispatch($site->id, $entry['environment_id'])->afterCommit();
                     });

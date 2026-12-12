@@ -96,9 +96,6 @@ return new class extends Migration
             $table->string('title');
             $table->foreignId('organization_id')->nullable()->constrained()->restrictOnDelete();
             $table->foreignId('organization_domain_id')->nullable()->unique()->constrained()->restrictOnDelete();
-            $table->json('sync_templates')->nullable();
-            $table->timestamp('sync_applied_at')->nullable();
-            $table->text('sync_error')->nullable();
             $table->timestamps();
         });
         Schema::create('site_environments', function (Blueprint $table): void {
@@ -125,27 +122,13 @@ return new class extends Migration
             $table->string('hostname', 253)->unique();
             $table->foreignId('site_environment_id')->constrained()->cascadeOnDelete();
         });
-        Schema::create('site_ssh_credentials', function (Blueprint $table): void {
-            $table->id();
-            $table->foreignId('site_environment_id')->unique()->constrained()->cascadeOnDelete();
-            $table->text('private_key');
-            $table->text('public_key');
-            $table->string('fingerprint');
-            $table->string('state')->default('pending');
-            $table->text('error')->nullable();
-            $table->timestamp('rotated_at')->nullable();
-            $table->timestamp('rotate_after')->nullable()->index();
-            $table->timestamps();
-        });
         Schema::create('site_sync_runs', function (Blueprint $table): void {
             $table->uuid('id')->primary();
             $table->foreignId('site_id')->constrained()->cascadeOnDelete();
             $table->string('source');
             $table->string('destination');
             $table->string('state')->default('queued');
-            $table->boolean('temporary_ssh')->default(false);
             $table->boolean('cancel_requested')->default(false);
-            $table->boolean('ssh_restored')->default(false);
             $table->text('error')->nullable();
             $table->timestamp('finished_at')->nullable();
             $table->timestamps();
@@ -216,7 +199,7 @@ return new class extends Migration
     {
         foreach ([
             'cloudflare_routes', 'cloudflare_deployments', 'integrations', 'cloudflare_tunnels', 'cloudflare_hostnames',
-            'site_sync_runs', 'site_ssh_credentials', 'site_address_claims', 'site_environments', 'sites',
+            'site_sync_runs', 'site_address_claims', 'site_environments', 'sites',
             'portal_settings',
             'organization_domains', 'organization_worker_assignments', 'worker_connections',
             'portal_organization_assignments', 'organizations', 'sessions',

@@ -48,7 +48,7 @@ return [
                 'p-test-the-account-connection-first-then-test' => 'Test the account connection first, then configure each service. Enabling alert emails checks token authentication without sending a message; the sender domain must also be set up in Cloudflare.',
             ],
             'storage' => [
-                'p-choose-where-new-backups-are-stored-for' => 'Choose where new backups are stored for the whole portal. Existing backups stay in their original location.',
+                'p-choose-where-new-backups-are-stored-for' => 'Choose where Aeris stores new backups. Existing backups stay in their original location.',
                 'li-enable-r2-in-the-connected-cloudflare-account' => 'Enable R2 in the connected Cloudflare account. No domain, Zone ID or tunnel is required. The account token needs Workers R2 Storage Read to inspect bucket privacy and Write to create buckets.',
                 'li-enter-a-private-bucket-name-testing-uses' => 'Enter a private bucket name. Testing uses an existing bucket or creates it only if Cloudflare confirms it is missing. Permission and connection errors never trigger creation. Keep public development URLs and custom-domain access disabled.',
                 'li-for-a-new-bucket-test-with-its' => 'For a new bucket, test with its name first to create it. Then generate bucket-scoped Object Read & Write keys in Cloudflare R2 and test again.',
@@ -83,15 +83,15 @@ return [
     'integrations' => [
         'overview' => [
             'overview' => [
-                'p-optional-services-used-by-this-portal-site' => 'Optional services used by this portal. Site hosting and SSH do not require Cloudflare.',
+                'p-optional-services-used-by-this-portal-site' => 'Optional services used by Aeris. Site hosting and SSH do not require Cloudflare.',
             ],
         ],
     ],
     'workers' => [
         'installer' => [
             'setup' => [
-                'p-build-a-private-installer-from-a-published' => 'Build a private installer from a published aeris-worker version tag. The worker is registered only after a successful build. Installation does not contact this portal: the portal must be able to reach the worker\'s HTTPS API.',
-                'p-the-build-runs-on-the-worker-bundles' => 'The build runs on the worker-bundles queue; the next page polls its status. Ready downloads expire after 15 minutes and can be claimed only once. Server and portal certificates are valid for 825 days; renew them from the worker details page.',
+                'p-build-a-private-installer-from-a-published' => 'Build a private installer from a published aeris-worker version tag. The worker is registered only after a successful build. Installation does not contact Aeris; Aeris must be able to reach the worker\'s HTTPS API.',
+                'p-the-build-runs-on-the-worker-bundles' => 'The build runs on the worker-bundles queue; the next page checks its status. Ready downloads expire after 15 minutes and can be claimed only once. Server and Aeris client certificates are valid for 825 days; renew them from the worker details page.',
                 'p-an-interrupted-download-leaves-an-unverified-connection' => 'An interrupted download leaves an unverified connection: remove that unused connection and rebuild under a new name.',
                 'p-the-certificate-matches-the-worker-url-s' => 'The certificate matches the worker URL\'s hostname or IP. The bundle listens on 0.0.0.0 at this port (443 if omitted). Ports below 1024 may require elevated privileges.',
             ],
@@ -128,11 +128,11 @@ return [
     'settings' => [
         'portal' => [
             'branding' => [
-                'p-personalize-the-name-and-logo-shown' => 'Personalize the name and logo shown in your portal. Each person can switch between light and dark themes from the header.',
+                'p-personalize-the-name-and-logo-shown' => 'Personalize the name and logo shown in Aeris. Each person can switch between light and dark themes from the header.',
                 'p-the-support-email-is-shown-when-users' => 'The support email is shown when users need help with an error. Leave blank to hide the contact link.',
                 'p-the-support-link-is-a-help-desk' => 'The support link is a help desk or support page, starting with https:// or http://. Supply either contact, both, or neither.',
                 'p-logos-can-be-png-jpeg-or-webp' => 'Logos can be PNG, JPEG or WebP, up to 2 MB and 4096 × 4096 pixels. Your logo is also used as the browser favicon.',
-                'a-open-the-portal-setup-guide' => 'Open the portal setup guide',
+                'a-open-the-portal-setup-guide' => 'Open the Aeris setup guide',
             ],
             'features' => [
                 'h3-organization-management' => 'Organization management',
@@ -225,7 +225,7 @@ return [
                 'create-a-new-administrator-for' => 'Create a new administrator for',
                 'they-will-have-full-control-of-this-wordpress-environment' => '. They will have full control of this WordPress environment.',
                 'this-creates-a-new-account-only-in-the-selected-environment-existing-acc' => 'This creates a new account only in the selected environment. Existing accounts cannot be changed here. Share the password securely and ask the person to change it after signing in.',
-                'use-at-least-12-characters-the-portal-does-not-save-this-password-or-ema' => 'Use at least 12 characters. The portal does not save this password or email it to the user.',
+                'use-at-least-12-characters-the-portal-does-not-save-this-password-or-ema' => 'Use at least 12 characters. Aeris does not save this password or email it to the user.',
             ],
         ],
         'overview' => [
@@ -238,7 +238,6 @@ return [
                 'heading' => 'Hosting details',
                 'worker-and-managed-routing-information-for-each-environment' => 'Worker and managed routing information for each environment.',
                 'local-addresses' => 'Local addresses work only on the computer running the site; public routing is not configured for them.',
-                'the-portal-manages-an-automation-key-for-ssh-access-rotation-preserves-t' => 'The portal manages an automation key for SSH access. Rotation preserves the current SSH access state and does not change personal keys. Environment sync does not require SSH.',
             ],
         ],
         'card' => [
@@ -265,14 +264,14 @@ return [
     'portal' => [
         'dashboard' => [
             'local-sites-are-separate-from-organization-owned' => 'Local sites are separate from organization-owned sites.',
-            'an-overview-of-your-portal-and-local' => 'An overview of your portal and local development.',
+            'an-overview-of-your-portal-and-local' => 'An overview of Aeris and local development.',
         ],
         'setup-introduction' => [
             'without-cloudflare-sites-use-worker-local-addresses' => 'Without Cloudflare, sites use worker-local addresses by default. You\'ll still need a connected worker to create sites.',
-            'connect-a-worker-to-run-sites-then' => 'Connect a worker to run sites, then choose whether to use Cloudflare for public addresses. The setup guide walks you through both.',
+            'connect-a-worker-to-run-sites-then' => 'Connect a worker, pin a runtime for new environments, then choose whether to use Cloudflare for public addresses. The setup guide walks you through each step.',
         ],
         'setup' => [
-            'a-worker-runs-your-sites-install-one' => 'A worker runs your sites. Install one on this machine or another host, then add its connection details to the portal.',
+            'a-worker-runs-your-sites-install-one' => 'A worker runs your sites. Install one on this machine or another host, then add its connection details to Aeris and pin a runtime release from the worker page before creating sites.',
             'for-organization-sites-assign-the-worker-to' => 'For organization sites, assign the worker to the organization too.',
             'cloudflare-is-optional-without-it-sites-use' => 'Cloudflare is optional. Without it, sites use a worker-local address by default; those addresses work in a browser on the worker host, not automatically on other devices.',
             'to-give-sites-public-addresses-connect-cloudflare' => 'To give sites public addresses, connect Cloudflare and enable automatic domains. Aeris can create site addresses and tunnels, and guide customers through connecting domains they own. Your workers need cloudflared installed.',
@@ -289,10 +288,10 @@ return [
     ],
     'users' => [
         'access' => [
-            'super-admins-manage-the-whole-portal-organization' => 'Super admins manage the whole portal. Organization managers manage assigned organizations, including their sites and domains. View-only users can inspect organizations and users without making changes.',
+            'super-admins-manage-the-whole-portal-organization' => 'Super admins manage Aeris. Organization managers manage assigned organizations, including their sites and domains. View-only users can inspect organizations and users without making changes.',
         ],
         'form' => [
-            'super-admins-manage-the-whole-portal-organization' => 'Super admins manage the whole portal. Organization managers manage assigned organizations. View-only users cannot make changes.',
+            'super-admins-manage-the-whole-portal-organization' => 'Super admins manage Aeris. Organization managers manage assigned organizations. View-only users cannot make changes.',
         ],
     ],
     'organizations' => [
@@ -319,7 +318,7 @@ return [
             'unavailable' => 'Adding custom domains requires a connected Cloudflare account with Domains & Tunnels enabled.',
         ],
         'management' => [
-            'create-organization-records-for-your-portal' => 'Create organization records for your portal.',
+            'create-organization-records-for-your-portal' => 'Create organization records in Aeris.',
         ],
         'creation-identifier' => [
             'a-unique-identifier-for-this-organization-use' => 'A unique identifier for this organization. Use lowercase letters and numbers, separated by hyphens.',
@@ -329,7 +328,7 @@ return [
         'organization' => [
             'choose-your-first-environment-and-wordpress-administrator' => 'Choose your first environment and WordPress administrator. You can add the other environments later.',
             'provisioning' => 'Choose the first environment, its size and an assigned worker. The worker must have capacity for the selected size.',
-            'these-details-are-for-signing-in-to' => 'These details are for signing in to WordPress, not the portal.',
+            'these-details-are-for-signing-in-to' => 'These details are for signing in to WordPress, not Aeris.',
             'we-ll-set-up-a-site-address' => 'We\'ll set up a site address for you. You can connect a domain you own and change the address later.',
             'the-site-will-use-a-worker-local' => 'The site will use a worker-local address. Public domains require the connected Cloudflare Domains & Tunnels service.',
             'a-unique-name-used-for-the-site' => 'A unique name used for the site and theme. Use lowercase letters, numbers, hyphens or underscores.',
@@ -340,8 +339,8 @@ return [
                 'create-a-fresh-meros-theme-or-clone-a-trusted-existing-theme-existing-si' => 'Create a fresh Meros theme or clone a trusted existing theme. Existing site files and databases are never overwritten.',
                 'public-credential-free-https-repositories-on-the-worker-s-allowed-hosts' => 'Public credential-free HTTPS repositories on the worker\'s allowed hosts only. The repository name becomes the theme slug and worker identifier, and must be unique. Only use trusted code; private repository authentication is not yet supported.',
                 'used-for-the-theme-folder-and-worker-identifier-lowercase-letters-number' => 'Used for the theme folder and worker identifier. Lowercase letters, numbers, hyphens and underscores; must be unique.',
-                'the-worker-selects-an-available-port-and-reports-it-back-to-the-portal' => 'The worker selects an available port and reports it back to the portal.',
-                'at-least-12-characters-the-portal-does-not-save-this-password' => 'At least 12 characters. The portal does not save this password.',
+                'the-worker-selects-an-available-port-and-reports-it-back-to-the-portal' => 'The worker selects an available port and reports it to Aeris.',
+                'at-least-12-characters-the-portal-does-not-save-this-password' => 'At least 12 characters. Aeris does not save this password.',
             ],
         ],
     ],

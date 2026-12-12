@@ -126,12 +126,10 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::post('/sync/run', [SiteEnvironmentController::class, 'syncRun'])->name('sync.run');
                     Route::get('/{environment}/wordpress-administrators/create', [SiteEnvironmentController::class, 'createWordPressAdministrator'])->name('wordpress-administrators.create');
                     Route::post('/{environment}/wordpress-administrators', [SiteEnvironmentController::class, 'storeWordPressAdministrator'])->middleware('throttle:10,1')->name('wordpress-administrators.store');
-                    Route::post('/{environment}/ssh/rotate', [SiteEnvironmentController::class, 'rotateSsh'])->name('ssh.rotate');
                     Route::post('/{environment}/information', [SiteEnvironmentController::class, 'information'])->name('information');
                     Route::post('/{environment}/recover', [SiteEnvironmentController::class, 'recover'])->name('recover');
                     Route::get('/', [SiteEnvironmentController::class, 'index'])->name('index');
                     Route::post('/', [SiteEnvironmentController::class, 'store'])->name('store');
-                    Route::put('/sync', [SiteEnvironmentController::class, 'sync'])->name('sync');
                     Route::post('/{environment}/refresh', [SiteEnvironmentController::class, 'refresh'])->name('refresh');
                     Route::post('/{environment}/lifecycle', [SiteEnvironmentController::class, 'lifecycle'])->name('lifecycle');
                     Route::put('/{environment}/resources', [SiteEnvironmentController::class, 'resources'])->name('resources');
@@ -232,12 +230,10 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                         Route::post('/sync/run', [SiteEnvironmentController::class, 'syncRun'])->name('sync.run');
                         Route::get('/{environment}/wordpress-administrators/create', [SiteEnvironmentController::class, 'createWordPressAdministrator'])->name('wordpress-administrators.create');
                         Route::post('/{environment}/wordpress-administrators', [SiteEnvironmentController::class, 'storeWordPressAdministrator'])->middleware('throttle:10,1')->name('wordpress-administrators.store');
-                        Route::post('/{environment}/ssh/rotate', [SiteEnvironmentController::class, 'rotateSsh'])->name('ssh.rotate');
                         Route::post('/{environment}/information', [SiteEnvironmentController::class, 'information'])->name('information');
                         Route::post('/{environment}/recover', [SiteEnvironmentController::class, 'recover'])->name('recover');
                         Route::get('/', [SiteEnvironmentController::class, 'index'])->name('index');
                         Route::post('/', [SiteEnvironmentController::class, 'store'])->name('store');
-                        Route::put('/sync', [SiteEnvironmentController::class, 'sync'])->name('sync');
                         Route::post('/{environment}/refresh', [SiteEnvironmentController::class, 'refresh'])->name('refresh');
                         Route::post('/{environment}/lifecycle', [SiteEnvironmentController::class, 'lifecycle'])->name('lifecycle');
                         Route::put('/{environment}/resources', [SiteEnvironmentController::class, 'resources'])->name('resources');

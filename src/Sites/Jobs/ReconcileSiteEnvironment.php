@@ -6,6 +6,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Log;
 use MM\Aeris\Sites\Models\Site;
+use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Support\Copy;
 use RuntimeException;
@@ -31,7 +32,7 @@ class ReconcileSiteEnvironment implements ShouldQueue
     public function __construct(public int $siteId, public int $environmentId) {}
 
     /**
-     * Wait for provisioning and then reconcile managed environment configuration.
+     * Wait for provisioning and refresh the environment status.
      *
      * @param  SiteEnvironmentOperations  $operations  The worker operations service.
      * @return void
@@ -64,10 +65,6 @@ class ReconcileSiteEnvironment implements ShouldQueue
         if ($environment->status !== 'ready') {
             throw new RuntimeException(Copy::text('messages.sites.environments.reconciliation.environment-provisioning-did-not-reach-running-inspect'));
         }
-        $result = $operations->apply($site);
-        if ($result !== null && $result['pending'] !== []) {
-            $this->release(5);
-        }
     }
 
     /**
@@ -78,9 +75,8 @@ class ReconcileSiteEnvironment implements ShouldQueue
      */
     public function failed(?Throwable $exception): void
     {
-        Site::whereKey($this->siteId)->update([
-            'sync_error' => Copy::text('messages.sites.environments.reconciliation.managed-environment-configuration-could-not-be-completed'),
-            'sync_applied_at' => null,
+        SiteEnvironment::where('site_id', $this->siteId)->whereKey($this->environmentId)->update([
+            'status_check_error' => Copy::text('messages.sites.environments.reconciliation.environment-provisioning-did-not-reach-running-inspect'),
         ]);
     }
 }

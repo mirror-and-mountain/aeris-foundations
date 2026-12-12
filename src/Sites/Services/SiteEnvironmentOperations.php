@@ -84,7 +84,6 @@ class SiteEnvironmentOperations
 
         return [
             'site' => $site,
-            'templates' => $site->sync_templates ?? self::defaultTemplates(),
             'managedRoutes' => CloudflareRoute::where('kind', 'site')
                 ->whereIn('site_environment_id', $site->environments->modelKeys())->get()->groupBy('site_environment_id'),
             'canChangeAddress' => $this->canChangeAddress($site),
@@ -242,20 +241,7 @@ class SiteEnvironmentOperations
             }
             $current->update(['title' => $result['title'], 'url' => $result['url'],
                 'error' => $result['error'], 'status_revision' => $current->status_revision + 1]);
-            if ($environment->url !== $result['url'] && $environment->site->sync_templates !== null) {
-                $environment->site->forceFill(['sync_applied_at' => null, 'sync_error' => Copy::text('messages.sites.environments.operations.an-environment-address-changed-reapply-the-synchronization')])->saveOrFail();
-            }
         });
-    }
-
-    /**
-     * Return safe explicit forward policies without selecting databases or content.
-     *
-     * @return array<string, array<string, bool>> The theme-only defaults.
-     */
-    public static function defaultTemplates(): array
-    {
-        return ['default' => [], 'development_to_staging' => ['theme' => true], 'staging_to_production' => ['theme' => true]];
     }
 
     /**
@@ -374,59 +360,6 @@ class SiteEnvironmentOperations
 
             return $current;
         });
-    }
-
-    /**
-     * Reconcile legacy same-worker configuration, or use native distributed sync.
-     *
-     * @param  Site  $site  The authorized logical site.
-     * @return array{configured: bool, environments: array<int, string>, pending: array<int, string>}|null The legacy worker result, or null for native distributed sync.
-     */
-    public function apply(Site $site): ?array
-    {
-        $site = $site->fresh();
-        $templates = $site->sync_templates;
-        $root = $site->rootEnvironment()->firstOrFail();
-        foreach ($site->environments as $environment) {
-            $this->assertIdle($environment);
-        }
-        try {
-            if ($site->environments->contains(fn ($environment) => $environment->worker_connection_id !== $root->worker_connection_id)) {
-                return DB::transaction(function () use ($site, $root): ?array {
-                    $current = Site::lockForUpdate()->findOrFail($site->id);
-                    $members = $current->environments()->orderBy('id')->lockForUpdate()->get();
-                    abort_if($current->emergency_stop_requested_at !== null, 409);
-                    abort_unless($members->contains(fn ($environment) => $environment->id === $root->id
-                        && $environment->worker_connection_id === $root->worker_connection_id)
-                        && $members->contains(fn ($environment) => $environment->worker_connection_id !== $root->worker_connection_id), 409);
-                    foreach ($members as $environment) {
-                        $this->assertIdle($environment);
-                    }
-                    $attributes = ['sync_applied_at' => null];
-                    if ($current->sync_error === Copy::text('messages.sites.environments.operations.distributed-policy-unsupported')) {
-                        $attributes['sync_error'] = null;
-                    }
-                    $current->forceFill($attributes)->saveOrFail();
-
-                    return null;
-                });
-            }
-            $result = $this->workerFor($root)->configureEnvironments($root->worker_site_slug, $templates ?? self::defaultTemplates());
-            $complete = $result['configured'] && $result['pending'] === [];
-            DB::transaction(function () use ($site, $templates, $complete): void {
-                $current = Site::lockForUpdate()->findOrFail($site->id);
-                abort_if($current->emergency_stop_requested_at !== null, 409);
-                if ($current->sync_templates !== $templates) {
-                    throw new RuntimeException(Copy::text('messages.sites.environments.operations.the-synchronization-policy-changed-while-it-was'));
-                }
-                $current->forceFill(['sync_applied_at' => $complete ? now() : null, 'sync_error' => null])->saveOrFail();
-            });
-        } catch (RuntimeException $exception) {
-            $site->forceFill(['sync_error' => $exception->getMessage(), 'sync_applied_at' => null])->saveOrFail();
-            throw $exception;
-        }
-
-        return $result;
     }
 
     /**

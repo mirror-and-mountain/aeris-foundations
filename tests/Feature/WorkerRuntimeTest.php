@@ -83,10 +83,14 @@ class WorkerRuntimeTest extends TestCase
             }
             $this->fail('Unexpected worker request.');
         });
-        $this->get(route('workers.runtime.show', $worker))->assertOk()->assertSee('Existing environments are not upgraded');
+        $this->get(route('workers.runtime.show', $worker))->assertOk()
+            ->assertSee('No runtime is pinned to this worker')
+            ->assertSee('Before creating environments on it')
+            ->assertSee('Existing environments keep their current runtime');
         $this->post(route('workers.runtime.resolve', $worker), ['version' => 'v1.0.0'])
             ->assertRedirect(route('workers.runtime.show', $worker))->assertSessionHas('runtime_candidate');
-        $this->get(route('workers.runtime.show', $worker))->assertOk()->assertSee('Release to approve')->assertSee($candidate['reference'])
+        $this->get(route('workers.runtime.show', $worker))->assertOk()
+            ->assertSee('Release to approve')->assertSee('Pin runtime for new environments')->assertSee($candidate['reference'])
             ->assertSee('PHP')->assertSee('WP-CLI')->assertSee('Composer')->assertSee('Node.js')->assertSee('npm')
             ->assertSeeInOrder(['<table class="data-table">', '<th scope="row">MariaDB series</th>', '<td colspan="2">10.11</td>', '<th scope="row">PHP</th>'], false)
             ->assertSee('8.4.12')->assertSee('8.4.13')->assertSee('2.12.0')->assertSee('2.8.12')->assertSee('22.19.0')->assertSee('10.9.3');

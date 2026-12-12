@@ -96,10 +96,10 @@ class PortalLogRetentionTest extends TestCase
     {
         $this->get('/settings/features')->assertOk()->assertDontSee('name="log_retention_days"', false);
         $this->get('/settings/logs')->assertOk()->assertSee('name="log_retention_days" type="number" min="1" max="3650" required value="30"', false)
-            ->assertSee('Local portal log retention')->assertSee('Aeris operation logs (aeris-operations)')
-            ->assertSee('dedicated mail log (aeris-mail)')->assertSee('supported local Laravel application logs')
-            ->assertSee('Existing undated files, remote worker logs, Docker stdout')
-            ->assertSee('custom, tapped or external channels are not automatically pruned');
+            ->assertSee('Local Aeris log retention')->assertSee('Aeris operation logs (aeris-operations)')
+            ->assertSee('dedicated mail log (aeris-mail)')->assertSee('supported local application logs')
+            ->assertSee('Existing undated files, remote worker logs, Docker output')
+            ->assertSee('custom, tapped or external channels are not automatically removed');
         $this->file('portal-2026-10-25.log', '2026-10-01 00:00:00');
         $this->file('portal-2026-11-27.log', '2026-10-01 00:00:00');
         $this->file('portal-2026-11-28.log', '2026-10-01 00:00:00');

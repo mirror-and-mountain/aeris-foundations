@@ -32,7 +32,7 @@ class SiteEnvironmentSync
     {
         $selectiveId = $this->requestSelectiveCancellation($environment);
         try {
-            $runs = Cache::lock('site-sync:'.$environment->site_id, 1100)->block(5, function () use ($environment, $selectiveId) {
+            Cache::lock('site-sync:'.$environment->site_id, 1100)->block(5, function () use ($environment, $selectiveId): void {
                 $operations = app(SiteEnvironmentOperations::class);
                 if ($selectiveId !== null) {
                     $run = SiteSyncRun::findOrFail($selectiveId);
@@ -67,34 +67,18 @@ class SiteEnvironmentSync
                         $operations->workerForIndividual($current)->disableSsh($current->worker_site_slug);
                     });
 
-                    return collect();
+                    return;
                 }
-                $operations->assertIdle($environment->fresh());
-                $runs = SiteSyncRun::where('site_id', $environment->site_id)
-                    ->whereIn('state', ['queued', 'running', 'unknown'])
-                    ->where(fn ($query) => $query->where('source', $environment->name)->orWhere('destination', $environment->name))->get();
-                foreach ($runs as $run) {
-                    $run->update(['cancel_requested' => true]);
-                }
-                try {
-                    $root = $environment->site->rootEnvironment;
-                    abort_unless($root !== null, 409, Copy::text('messages.shared.guards.the-development-environment-is-missing'));
-                    $worker = $operations->workerFor($root);
-                    foreach ($runs as $run) {
-                        $worker->cancelEnvironmentSync($root->worker_site_slug, $run->id, $run->source, $run->destination);
-                    }
-                } finally {
-                    Cache::lock('site-automation:'.$environment->site_id, 240)->block(5,
-                        fn () => $operations->workerForIndividual($environment)->disableSsh($environment->worker_site_slug));
-                }
-
-                return $runs;
+                Cache::lock('site-automation:'.$environment->site_id, 240)->block(5, function () use ($operations, $environment): void {
+                    $current = $environment->fresh();
+                    $operations->assertIdle($current);
+                    abort_unless($current->worker_connection_id === $environment->worker_connection_id
+                        && $current->worker_site_slug === $environment->worker_site_slug, 409);
+                    $operations->workerForIndividual($current)->disableSsh($current->worker_site_slug);
+                });
             });
         } catch (LockTimeoutException $exception) {
             throw new RuntimeException(Copy::text('messages.sites.synchronization.service.another-site-automation-operation-is-running-please'), previous: $exception);
-        }
-        foreach ($runs as $run) {
-            $this->reconcile($run, inspectOnly: true);
         }
     }
 
@@ -147,17 +131,14 @@ class SiteEnvironmentSync
      * Start or inspect the same worker operation without repeating a data mutation.
      *
      * @param  SiteSyncRun  $run  The durable approved operation.
-     * @param  bool  $restore  Explicit permission to retry only SSH restoration.
      * @param  bool  $inspectOnly  Whether a user is reconciling an uncertain result.
      * @return SiteSyncRun The confirmed public operation state.
      */
-    public function reconcile(SiteSyncRun $run, bool $restore = false, bool $inspectOnly = false): SiteSyncRun
+    public function reconcile(SiteSyncRun $run, bool $inspectOnly = false): SiteSyncRun
     {
-        if ($run->selection !== null) {
-            return $this->reconcileSelective($run, $inspectOnly);
-        }
+        abort_if($run->selection === null, 409);
 
-        return $this->reconcileLegacy($run, $restore, $inspectOnly);
+        return $this->reconcileSelective($run, $inspectOnly);
     }
 
     /**
@@ -232,7 +213,7 @@ class SiteEnvironmentSync
                 $root = $this->localGroupRoot($members, $source, $destination);
                 $worker = app(SiteEnvironmentOperations::class)->workerForIndividual($root);
                 $status = $worker->cancelEnvironmentSync($root->worker_site_slug, $run->id, $run->source, $run->destination);
-                abort_unless(in_array($status['state'], ['failed', 'succeeded'], true) && $status['ssh_restored'], 409, Copy::text('messages.shared.guards.the-worker-has-not-confirmed-this-operation'));
+                abort_unless(in_array($status['state'], ['failed', 'succeeded'], true), 409, Copy::text('messages.shared.guards.the-worker-has-not-confirmed-this-operation'));
                 $observations = [];
                 foreach ($members as $member) {
                     $observed = app(SiteEnvironmentOperations::class)->workerForIndividual($member)->getSite($member->worker_site_slug);
@@ -259,49 +240,6 @@ class SiteEnvironmentSync
             });
         } catch (LockTimeoutException $exception) {
             throw new RuntimeException(Copy::text('messages.sites.synchronization.service.this-synchronization-is-still-being-processed'), previous: $exception);
-        }
-    }
-
-    /**
-     * Finish an operation approved before native selective synchronization existed.
-     *
-     * @param  SiteSyncRun  $run  Persisted legacy journal.
-     * @param  bool  $restore  Restore only temporary SSH.
-     * @param  bool  $inspectOnly  Inspect rather than start.
-     * @return SiteSyncRun Confirmed legacy state.
-     */
-    private function reconcileLegacy(SiteSyncRun $run, bool $restore, bool $inspectOnly): SiteSyncRun
-    {
-        try {
-            return Cache::lock('site-sync:'.$run->site_id, 180)->block(5, function () use ($run, $restore, $inspectOnly): SiteSyncRun {
-                $generation = $run->operation_generation ?? 0;
-                $run = $run->fresh();
-                $this->assertSyncGeneration($run, $generation);
-                $site = Site::findOrFail($run->site_id);
-                $operations = app(SiteEnvironmentOperations::class);
-                $root = $site->rootEnvironment;
-                abort_unless($root !== null, 409, Copy::text('messages.shared.guards.the-development-environment-is-missing'));
-                $worker = $operations->workerFor($root);
-                if ($run->state === 'queued' && ! $inspectOnly && ! $restore && ! $run->cancel_requested) {
-                    $source = $site->environments()->where('name', $run->source)->firstOrFail();
-                    $credential = app(SiteSshKeys::class)->ensure($source, runId: $run->id);
-                    $result = $worker->startEnvironmentSync($root->worker_site_slug, $run->id, $run->source, $run->destination, $credential->private_key, $run->temporary_ssh);
-                } else {
-                    $result = $worker->environmentSyncStatus($root->worker_site_slug, $run->id, $restore);
-                }
-                $terminal = in_array($result['state'], ['succeeded', 'failed'], true);
-                $uncertain = $terminal && ! $result['ssh_restored'];
-                $this->advanceSync($run, [
-                    'state' => $uncertain ? 'unknown' : $result['state'],
-                    'ssh_restored' => $result['ssh_restored'],
-                    'error' => $uncertain ? Copy::text('messages.sites.synchronization.service.the-worker-has-not-confirmed-restoration-of') : $result['error'],
-                    'finished_at' => $terminal && ! $uncertain ? now() : null,
-                ]);
-
-                return $run;
-            });
-        } catch (LockTimeoutException $exception) {
-            throw new RuntimeException(Copy::text('messages.sites.synchronization.service.another-site-synchronization-operation-is-running-please'), previous: $exception);
         }
     }
 
@@ -382,7 +320,7 @@ class SiteEnvironmentSync
                     }
                     $run = SiteSyncRun::create([
                         'site_id' => $current->id, 'source' => $source, 'destination' => $destination,
-                        'selection' => $selection, 'phase' => 'safety_backup', 'temporary_ssh' => false, 'operation_generation' => 0,
+                        'selection' => $selection, 'phase' => 'safety_backup', 'operation_generation' => 0,
                         'placement' => $members->map(fn ($member) => $member->only(['id', 'name', 'worker_connection_id', 'worker_site_slug']))->all(),
                     ]);
                     $current->environments()->update(['worker_action_pending' => 'sync:'.$run->id, 'status_revision' => DB::raw('status_revision + 1')]);
@@ -469,9 +407,8 @@ class SiteEnvironmentSync
                     $this->assertLocalSyncPlacement($run);
                 }
                 $terminal = in_array($result['state'], ['succeeded', 'failed'], true);
-                $settled = $result['ssh_restored'];
                 $observations = [];
-                if ($result['state'] === 'succeeded' && $settled) {
+                if ($result['state'] === 'succeeded') {
                     foreach ($members as $member) {
                         $observed = app(SiteEnvironmentOperations::class)->workerForIndividual($member)->getSite($member->worker_site_slug);
                         if ($partiallyDistributed) {
@@ -485,7 +422,7 @@ class SiteEnvironmentSync
                         $observations[$member->id] = $observed;
                     }
                 }
-                DB::transaction(function () use ($run, $result, $terminal, $settled, $observations): void {
+                DB::transaction(function () use ($run, $result, $terminal, $observations): void {
                     $site = Site::lockForUpdate()->findOrFail($run->site_id);
                     $currentRun = SiteSyncRun::lockForUpdate()->findOrFail($run->id);
                     abort_if($site->emergency_stop_requested_at !== null
@@ -503,12 +440,9 @@ class SiteEnvironmentSync
                             'status_checked_at' => now(), 'status_check_error' => null, 'status_revision' => $current->status_revision + 1]);
                     }
                     $currentRun->update([
-                        'state' => $terminal && ! $settled ? 'unknown' : $result['state'],
-                        'ssh_restored' => $settled,
-                        'error' => $terminal && ! $settled
-                            ? ($result['error'] ?? Copy::text('messages.shared.runtime.sync-cleanup-unconfirmed'))
-                            : $result['error'],
-                        'finished_at' => $terminal && $settled ? now() : null,
+                        'state' => $result['state'],
+                        'error' => $result['error'],
+                        'finished_at' => $terminal ? now() : null,
                         'phase' => $terminal ? $result['state'] : 'synchronizing',
                     ]);
                     $run->setRawAttributes($currentRun->getAttributes(), true);
@@ -997,7 +931,7 @@ class SiteEnvironmentSync
                 $current->update(['worker_action_pending' => null, 'status' => $observed['status'], 'error' => $observed['error'],
                     'status_checked_at' => now(), 'status_check_error' => null, 'status_revision' => $current->status_revision + 1]);
             }
-            $currentRun->update(['state' => $state, 'phase' => $state, 'ssh_restored' => true, 'error' => $error, 'finished_at' => now()]);
+            $currentRun->update(['state' => $state, 'phase' => $state, 'error' => $error, 'finished_at' => now()]);
             $run->setRawAttributes($currentRun->getAttributes(), true);
         });
     }

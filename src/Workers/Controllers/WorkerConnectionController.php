@@ -16,6 +16,7 @@ use MM\Aeris\Organizations\Models\OrganizationWorkerAssignment;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
+use MM\Aeris\Workers\Models\WorkerBundleBuild;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\AerisWorker;
 use MM\Aeris\Workers\Services\WorkerReleases;
@@ -29,30 +30,41 @@ class WorkerConnectionController extends Controller
     /**
      * Show saved worker connections.
      *
+     * @param  Request  $request  Authenticated operator.
      * @return View
      */
-    public function index(): View
+    public function index(Request $request): View
     {
+        $workers = WorkerConnection::query()->select(['id', 'name', 'url', 'server_label', 'tags', 'installed_version', 'connection_status', 'checked_at', 'last_seen_at', 'update_state', 'update_version'])
+            ->orderBy('server_label')->orderBy('name')->paginate(50);
+
         return view('aeris::workers.index', [
-            'workers' => WorkerConnection::query()->select(['id', 'name', 'url', 'server_label', 'tags', 'installed_version', 'connection_status', 'checked_at', 'last_seen_at', 'update_state', 'update_version'])
-                ->orderBy('server_label')->orderBy('name')->paginate(50),
+            'workers' => $workers,
+            'readyBundles' => WorkerBundleBuild::where('portal_user_id', $request->user('web')->id)
+                ->whereIn('worker_connection_id', $workers->getCollection()->modelKeys())
+                ->where('state', 'ready')->where('expires_at', '>', now())
+                ->get(['id', 'worker_connection_id', 'expires_at'])->keyBy('worker_connection_id'),
         ]);
     }
 
     /**
      * Show worker actions without contacting its API during page rendering.
      *
+     * @param  Request  $request  Authenticated operator.
      * @param  WorkerConnection  $worker  Registered worker.
      * @param  WorkerReleases  $releases  Cached fixed-source discovery.
      * @return View
      */
-    public function show(WorkerConnection $worker, WorkerReleases $releases): View
+    public function show(Request $request, WorkerConnection $worker, WorkerReleases $releases): View
     {
         $discovery = $worker->updates_supported && $worker->installed_version !== null ? $releases->tags() : $releases->cached();
 
         return view('aeris::workers.show', [
             'worker' => $worker->load('cloudflareTunnel'), 'discovery' => $discovery,
             'upgrades' => $releases->upgrades($discovery['tags'], $worker->installed_version),
+            'readyBundle' => WorkerBundleBuild::where('portal_user_id', $request->user('web')->id)
+                ->where('worker_connection_id', $worker->id)->where('state', 'ready')
+                ->where('expires_at', '>', now())->first(['id', 'expires_at']),
             'environments' => SiteEnvironment::where('worker_connection_id', $worker->id)
                 ->with('site.organization')->orderBy('site_id')->orderBy('name')->paginate(50, ['*'], 'environments_page'),
         ]);

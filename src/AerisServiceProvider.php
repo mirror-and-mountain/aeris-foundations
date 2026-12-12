@@ -34,11 +34,9 @@ use MM\Aeris\Portal\Services\OperationTelemetry;
 use MM\Aeris\Portal\Services\PortalLogRetention;
 use MM\Aeris\Portal\Services\QueueWorkerHealth;
 use MM\Aeris\Providers\AppServiceProvider;
-use MM\Aeris\Sites\Jobs\RotateSiteSshKey;
 use MM\Aeris\Sites\Livewire\CreateLocalSiteForm;
 use MM\Aeris\Sites\Livewire\LocalSiteRecord;
 use MM\Aeris\Sites\Livewire\SiteList;
-use MM\Aeris\Sites\Models\SiteSshCredential;
 use MM\Aeris\Support\Models;
 use MM\Aeris\Users\Models\User;
 use RuntimeException;
@@ -212,14 +210,6 @@ class AerisServiceProvider extends ServiceProvider
                 ->name('aeris-demo-credentials-purge')->everyMinute()->withoutOverlapping(1);
             $schedule->call(fn () => app(DemoCleanup::class)->dispatchDue())
                 ->name('aeris-demo-cleanup')->everyMinute()->withoutOverlapping(1);
-            $schedule->call(function (): void {
-                SiteSshCredential::where(fn ($query) => $query->where('state', 'pending')->orWhereNotNull('error')->orWhere('rotate_after', '<=', now()))
-                    ->chunkById(100, function ($credentials): void {
-                        foreach ($credentials as $credential) {
-                            RotateSiteSshKey::dispatch($credential->site_environment_id);
-                        }
-                    });
-            })->name('rotate-site-ssh-keys')->hourly()->withoutOverlapping();
         });
     }
 }

@@ -206,7 +206,7 @@ class WorkerTransportTest extends TestCase
                     'selective_sync_supported' => true, 'retained_sync_cancellation_supported' => $supported]);
             }
 
-            return Http::response(['operation_id' => $id, 'state' => 'failed', 'error' => 'Inspect the destination.', 'ssh_restored' => true]);
+            return Http::response(['operation_id' => $id, 'state' => 'failed', 'error' => 'Inspect the destination.']);
         });
         try {
             $worker->cancelEnvironmentSync('root', $id, 'development', 'staging', retainFence: true);
@@ -217,9 +217,25 @@ class WorkerTransportTest extends TestCase
         Http::assertSentCount(1);
 
         $supported = true;
-        $this->assertSame('failed', $worker->cancelEnvironmentSync('root', $id, 'development', 'staging', retainFence: true)['state']);
+        $this->assertSame(['operation_id' => $id, 'state' => 'failed', 'error' => 'Inspect the destination.'],
+            $worker->cancelEnvironmentSync('root', $id, 'development', 'staging', retainFence: true));
         Http::assertSent(fn (Request $request) => str_ends_with($request->url(), '/cancel')
             && $request['retain_fence'] === true && $request['source'] === 'development' && $request['destination'] === 'staging');
+    }
+
+    /**
+     * Native sync status must include a valid state and explicit error.
+     *
+     * @return void
+     */
+    public function test_native_sync_status_rejects_missing_error(): void
+    {
+        $id = '12345678-1234-4234-8234-123456789abc';
+        Http::fake(fn () => Http::response(['operation_id' => $id, 'state' => 'succeeded']));
+        $worker = new AerisWorker('https://worker.example.test', str_repeat('a', 32));
+
+        $this->expectException(RuntimeException::class);
+        $worker->environmentSyncStatus('root', $id);
     }
 
     public function test_distributed_sync_transport_validates_worker_identity_and_receipts(): void

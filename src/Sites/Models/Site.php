@@ -14,13 +14,13 @@ class Site extends Model
     protected $fillable = ['slug', 'title', 'resource_plan'];
 
     /**
-     * Cast the managed synchronization policy and reconciliation timestamp.
+     * Cast site resource and lifecycle metadata.
      *
      * @return array<string, string> The native attribute types.
      */
     protected function casts(): array
     {
-        return ['sync_templates' => 'array', 'sync_applied_at' => 'datetime', 'resource_plan' => 'array',
+        return ['resource_plan' => 'array',
             'emergency_stop_requested_at' => 'datetime', 'emergency_stop_results' => 'array'];
     }
 

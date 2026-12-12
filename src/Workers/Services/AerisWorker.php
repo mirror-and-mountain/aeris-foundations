@@ -923,49 +923,6 @@ class AerisWorker
     }
 
     /**
-     * Install a dedicated portal public key without replacing human or group keys.
-     *
-     * @param  string  $slug  The immutable worker identifier.
-     * @param  string  $publicKey  The portal's public Ed25519 key.
-     * @param  bool  $enable  Explicitly enable SSH, or preserve its current state.
-     * @return array<string, mixed> The confirmed public identity and SSH status.
-     */
-    public function configureSshAutomation(string $slug, string $publicKey, bool $enable): array
-    {
-        $this->validSlug($slug);
-        $result = $this->request('PUT', '/v1/sites/'.$slug.'/ssh/automation', ['public_key' => $publicKey, 'enable' => $enable], $enable ? 150 : 45)->json();
-        if (! is_array($result) || ! is_bool($result['enabled'] ?? null)
-            || ! is_string($result['automation_fingerprint'] ?? null)
-            || ! preg_match('/\ASHA256:[A-Za-z0-9+\/]{43}\z/', $result['automation_fingerprint'])) {
-            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-portal-ssh-identity'));
-        }
-
-        return $result;
-    }
-
-    /**
-     * Start an idempotent background sync using an ephemeral first-hop private key.
-     *
-     * @param  string  $slug  The development root identifier.
-     * @param  string  $id  The durable portal operation UUID.
-     * @param  string  $source  The source environment name.
-     * @param  string  $destination  The destination environment name.
-     * @param  string  $privateKey  The decrypted first-hop key, never persisted by the worker.
-     * @param  bool  $temporarySsh  Explicit permission to restore temporarily enabled SSH afterward.
-     * @return array<string, mixed> The public operation status.
-     */
-    public function startEnvironmentSync(string $slug, string $id, string $source, string $destination, #[\SensitiveParameter] string $privateKey, bool $temporarySsh): array
-    {
-        $this->validSlug($slug);
-        $result = $this->request('POST', '/v1/sites/'.$slug.'/environment-sync', [
-            'operation_id' => $id, 'source' => $source, 'destination' => $destination,
-            'private_key' => $privateKey, 'temporary_ssh' => $temporarySsh,
-        ], 45)->json();
-
-        return $this->syncStatus($id, $result);
-    }
-
-    /**
      * Start a worker-owned sync without enabling SSH or loading theme commands.
      *
      * @param  string  $slug  Collection anchor on this worker.
@@ -1228,11 +1185,11 @@ class AerisWorker
     }
 
     /**
-     * Inspect an existing operation, optionally retrying only SSH-state restoration.
+     * Inspect an existing operation or acknowledge an inspected failure.
      *
      * @param  string  $slug  The development root identifier.
      * @param  string  $id  The durable operation UUID.
-     * @param  bool  $restore  Whether explicitly restoring SSH state, never rerunning sync.
+     * @param  bool  $restore  Whether to acknowledge recovery without rerunning sync.
      * @return array<string, mixed> The public operation status.
      */
     public function environmentSyncStatus(string $slug, string $id, bool $restore = false): array
@@ -1254,7 +1211,7 @@ class AerisWorker
      * @param  string  $source  The approved source environment.
      * @param  string  $destination  The approved destination environment.
      * @param  bool  $retainFence  Keep a failed native operation reserved for inspection.
-     * @return array<string, mixed> The cancellation and restoration status.
+     * @return array<string, mixed> The cancellation status.
      */
     public function cancelEnvironmentSync(string $slug, string $id, string $source, string $destination, bool $retainFence = false): array
     {
@@ -1288,36 +1245,13 @@ class AerisWorker
     {
         if (! is_array($result) || ($result['operation_id'] ?? null) !== $id
             || ! in_array($result['state'] ?? null, ['queued', 'running', 'succeeded', 'failed'], true)
-            || ! is_bool($result['ssh_restored'] ?? null) || ! array_key_exists('error', $result)
+            || ! array_key_exists('error', $result)
             || ($result['error'] !== null && (! is_string($result['error']) || strlen($result['error']) > 4096))
             || ($result['state'] === 'failed' && blank($result['error']))) {
             throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-invalid-sync-operation'));
         }
 
-        return array_intersect_key($result, array_flip(['operation_id', 'state', 'ssh_restored', 'error']));
-    }
-
-    /**
-     * Reconcile private same-worker sync identities and the theme configuration file.
-     *
-     * @param  string  $slug  The development environment's worker identifier.
-     * @param  array<string, mixed>  $templates  Explicit synchronization policies.
-     * @return array{configured: bool, environments: array<int, string>, pending: array<int, string>} The reconciliation result.
-     */
-    public function configureEnvironments(string $slug, array $templates): array
-    {
-        $this->validSlug($slug);
-        $result = $this->request('PUT', '/v1/sites/'.$slug.'/environment-config', ['sync_templates' => $templates], 150)->json();
-        if (! is_array($result) || ! is_bool($result['configured'] ?? null)
-            || ! is_array($result['environments'] ?? null) || ! array_is_list($result['environments'])
-            || ! is_array($result['pending'] ?? null) || ! array_is_list($result['pending'])
-            || array_filter([...$result['environments'], ...$result['pending']], fn ($name) => ! is_string($name))
-            || (! $result['configured'] && $result['pending'] === [])
-            || array_diff([...$result['environments'], ...$result['pending']], ['development', 'staging', 'production'])) {
-            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-invalid-managed-environment'));
-        }
-
-        return $result;
+        return array_intersect_key($result, array_flip(['operation_id', 'state', 'error']));
     }
 
     /**

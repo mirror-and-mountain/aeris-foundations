@@ -14,7 +14,11 @@
             <tbody>
             @forelse ($workers as $worker)
                 <tr>
-                    <td><a class="site-name" href="{{ route('workers.show', $worker) }}" wire:navigate>{{ $worker->name }}</a><span class="site-meta">{{ $worker->url }}</span></td>
+                    <td><a class="site-name" href="{{ route('workers.show', $worker) }}" wire:navigate>{{ $worker->name }}</a><span class="site-meta">{{ $worker->url }}</span>
+                        @if ($readyBundle = $readyBundles->get($worker->id))
+                            <span class="site-meta"><a href="{{ route('workers.bundle.show', $readyBundle) }}">@copy('pages.workers.show.bundle-download-link')</a> &middot; @copy('pages.workers.show.bundle-download-expires') @include('aeris::workers.time', ['at' => $readyBundle->expires_at])</span>
+                        @endif
+                    </td>
                     <td><span class="status status-{{ $worker->connectionStatusClass() }}">{{ $worker->connectionStatusLabel() }}</span></td>
                     <td>{{ $worker->installed_version ?? \MM\Aeris\Support\Copy::text('pages.workers.index.text-unknown') }} @if ($worker->update_version)<span class="site-meta">@copy('pages.workers.index.span-update') {{ $worker->update_version }}: <span class="status status-{{ $worker->updateStatusClass() }}">{{ $worker->update_state }}</span></span>@endif</td>
                     <td>@include('aeris::workers.time', ['at' => $worker->checked_at])<span class="site-meta">@copy('pages.workers.index.span-last-reachable') @include('aeris::workers.time', ['at' => $worker->last_seen_at])</span></td>

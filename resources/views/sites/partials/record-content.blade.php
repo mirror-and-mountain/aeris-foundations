@@ -114,30 +114,15 @@
                         <th scope="col">@copy('pages.sites.show.content.worker')</th>
                         <th scope="col">@copy('pages.sites.show.content.worker-id')</th>
                         <th scope="col">@copy('pages.sites.show.content.worker-port')</th>
-                        @if ($canManageSites)<th scope="col">@copy('pages.sites.show.content.actions')</th>@endif
                     </tr>
                 </thead>
                 <tbody>
                     @foreach ($site->environments as $environment)
-                        @php
-                            $parameters = $routeParameters + ['environment' => $environment->id];
-                            $environmentLabel = config('aeris-copy.pages.sites.show.content.environment-names.'.$environment->name, ucfirst($environment->name));
-                        @endphp
                         <tr>
-                            <th scope="row">{{ $environmentLabel }}</th>
+                            <th scope="row">{{ config('aeris-copy.pages.sites.show.content.environment-names.'.$environment->name, ucfirst($environment->name)) }}</th>
                             <td>{{ $environment->worker_connection_id ? ($environment->workerConnection?->name ?? \MM\Aeris\Support\Copy::text('pages.sites.show.content.missing-connection')) : \MM\Aeris\Support\Copy::text('pages.sites.show.content.no-worker-assigned') }}</td>
                             <td><code>{{ $environment->worker_site_slug ?? '—' }}</code></td>
                             <td>{{ $environment->port ?? '—' }}</td>
-                            @if ($canManageSites)
-                                <td>
-                                    <div class="action-bar">
-                                        <form method="post" action="{{ route($routePrefix.'.ssh.rotate', $parameters) }}">
-                                            @csrf
-                                            <button type="submit" class="button-secondary" aria-label="@copy('pages.sites.show.content.rotate-automation-key-label', ['environment' => $environmentLabel])" @disabled($syncActive || ! $environment->worker_claim_confirmed || $environment->worker_action_pending || $environment->worker_deletion_pending)>@copy('pages.sites.show.content.rotate-automation-key')</button>
-                                        </form>
-                                    </div>
-                                </td>
-                            @endif
                         </tr>
                     @endforeach
                 </tbody>

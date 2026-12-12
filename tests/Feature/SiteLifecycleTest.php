@@ -238,7 +238,7 @@ class SiteLifecycleTest extends TestCase
     {
         $this->localSite();
         Http::fakeSequence()->push([])->push([$this->workerSite('ready')]);
-        $this->get('/')->assertOk()->assertSee('portal record has been preserved');
+        $this->get('/')->assertOk()->assertSee('The worker no longer reports this site. Its Aeris record has been kept.');
         $this->assertDatabaseHas('site_environments', ['worker_site_slug' => 'example', 'status' => 'missing']);
         $this->get('/')->assertOk()->assertDontSee('Open site')->assertSee('Example');
         $this->assertDatabaseHas('site_environments', ['worker_site_slug' => 'example', 'status' => 'ready']);

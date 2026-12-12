@@ -44,7 +44,6 @@ use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Sites\Services\SiteEnvironmentSync;
 use MM\Aeris\Sites\Services\SiteRecoveries;
-use MM\Aeris\Sites\Services\SiteSshKeys;
 use MM\Aeris\Sites\Support\SiteUrl;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
@@ -516,11 +515,6 @@ class SiteEnvironmentController extends Controller
                 abort_unless($currentRoot->worker_connection_id === $root->worker_connection_id
                     && $currentRoot->worker_site_slug === $root->worker_site_slug
                     && $currentRoot->worker_claim_confirmed && $currentRoot->status === 'ready', 409);
-                $current->forceFill([
-                    'sync_templates' => $current->sync_templates ?? SiteEnvironmentOperations::defaultTemplates(),
-                    'sync_applied_at' => null,
-                ])->saveOrFail();
-
                 $environment = $current->environments()->create([
                     'name' => $data['name'], 'worker_connection_id' => $root->worker_connection_id,
                     'worker_site_slug' => substr($site->slug, 0, 25).'-'.match ($data['name']) {
@@ -1052,14 +1046,6 @@ class SiteEnvironmentController extends Controller
                 && $current->worker_connection_id === $environment->worker_connection_id, 409);
             $current->deleteOrFail();
         });
-        try {
-            $operations->apply($environment->site);
-        } catch (RuntimeException $exception) {
-            report($exception);
-
-            return $this->mutationError($request, ['sync_templates' => Copy::text('messages.sites.environments.actions.the-environment-was-deleted-reapply-managed-configuration')], $this->pageData($request, $environment->site)['recordUrl']);
-        }
-
         return $this->mutationSuccess($request, Copy::text('messages.sites.environments.actions.environment-deleted'), $this->pageData($request, $environment->site)['recordUrl']);
     }
 
@@ -1141,8 +1127,6 @@ class SiteEnvironmentController extends Controller
                     'pending_url' => null, 'status' => $result['status'], 'error' => $result['error'],
                     'status_revision' => $current->status_revision + 1]);
             }
-            $environment->site->forceFill(['sync_applied_at' => null,
-                'sync_error' => Copy::text('messages.sites.environments.actions.an-inspected-worker-operation-was-reconciled-reapply')])->saveOrFail();
         });
 
         $response = $remove && $environment->id === $root->id
@@ -1199,28 +1183,6 @@ class SiteEnvironmentController extends Controller
         }
 
         return back()->with('status', Copy::text('messages.sites.environments.actions.owned-vanity-dns-and-ingress-removed-wordpress'));
-    }
-
-    /**
-     * Rotate a portal identity without enabling a disabled SSH endpoint.
-     *
-     * @param  Request  $request  The scoped rotation request.
-     * @param  SiteSshKeys  $keys  The encrypted identity manager.
-     * @return RedirectResponse The rotation result.
-     */
-    public function rotateSsh(Request $request, SiteSshKeys $keys): RedirectResponse
-    {
-        abort_unless(in_array($request->user('web')?->role, [PortalRole::SuperAdmin, PortalRole::OrganizationManager], true), 403);
-        $environment = $this->environment($request);
-        try {
-            $keys->ensure($environment, false, true);
-        } catch (RuntimeException $exception) {
-            report($exception);
-
-            return back()->withErrors(['ssh' => $exception->getMessage()]);
-        }
-
-        return back()->with('status', Copy::text('messages.sites.environments.actions.portal-ssh-key-rotated-ssh-enable-disable'));
     }
 
     /**
@@ -1305,9 +1267,9 @@ class SiteEnvironmentController extends Controller
     }
 
     /**
-     * Inspect an existing operation or retry only restoration of temporary SSH.
+     * Inspect an existing synchronization operation.
      *
-     * @param  Request  $request  The scoped operation and optional restoration approval.
+     * @param  Request  $request  The scoped operation.
      * @param  SiteEnvironmentSync  $sync  The native operation gateway.
      * @return RedirectResponse|JsonResponse The confirmed result or retained uncertainty.
      */
@@ -1315,13 +1277,13 @@ class SiteEnvironmentController extends Controller
     {
         $site = $this->site($request);
         $run = SiteSyncRun::where('site_id', $site->id)->findOrFail($request->route('run'));
-        $request->validate(['restore_ssh' => ['sometimes', 'accepted'], 'resume_monitoring' => ['sometimes', 'accepted']]);
+        $request->validate(['resume_monitoring' => ['sometimes', 'accepted']]);
         $resume = $run->selection !== null && $request->boolean('resume_monitoring');
         try {
             if ($resume) {
                 $sync->resume($run);
             } else {
-                $sync->reconcile($run, $request->boolean('restore_ssh'), true);
+                $sync->reconcile($run, inspectOnly: true);
             }
         } catch (RuntimeException $exception) {
             report($exception);
@@ -1356,96 +1318,6 @@ class SiteEnvironmentController extends Controller
         }
 
         return back()->with('status', Copy::text('messages.sites.environments.actions.the-inspected-synchronization-was-released-no-content'));
-    }
-
-    /**
-     * Save validated pair policies and reconcile private worker configuration.
-     *
-     * @param  Request  $request  The pair policy JSON.
-     * @param  SiteEnvironmentOperations  $operations  The worker operations service.
-     * @return RedirectResponse The configuration result.
-     */
-    public function sync(Request $request, SiteEnvironmentOperations $operations): RedirectResponse
-    {
-        $site = $this->site($request);
-
-        try {
-            return Cache::lock('site-automation:'.$site->id, 240)->block(5, function () use ($request, $operations, $site): RedirectResponse {
-                if (SiteSyncRun::where('site_id', $site->id)->whereIn('state', ['queued', 'running', 'unknown'])->exists()) {
-                    throw ValidationException::withMessages(['sync_templates' => Copy::text('messages.sites.environments.actions.resolve-the-active-sync-before-changing-its')]);
-                }
-                $data = $request->validate(['sync_templates' => ['required', 'string', 'json', 'max:32768']]);
-                $templates = json_decode($data['sync_templates'], true, flags: JSON_THROW_ON_ERROR);
-                if (! is_array($templates) || $templates === [] || array_is_list($templates)) {
-                    throw ValidationException::withMessages(['sync_templates' => Copy::text('messages.sites.environments.actions.enter-an-object-of-named-synchronization-policies')]);
-                }
-                foreach ($templates as $pair => $policy) {
-                    $ends = explode('_to_', $pair);
-                    if (! preg_match('/\A(?:default|(?:development|staging|production)_to_(?:development|staging|production))\z/', $pair)
-                        || (count($ends) === 2 && $ends[0] === $ends[1])
-                        || ! is_array($policy) || array_diff(array_keys($policy), ['theme', 'files', 'tables', 'options', 'plugins', 'uploads'])) {
-                        throw ValidationException::withMessages(['sync_templates' => Copy::text('messages.sites.environments.actions.use-valid-environment-pairs-and-theme-files')]);
-                    }
-                    foreach ($policy as $key => $rule) {
-                        if (in_array($key, ['theme', 'files', 'plugins', 'uploads'], true)) {
-                            if (is_bool($rule)) {
-                                continue;
-                            }
-                            if (! is_array($rule) || array_diff(array_keys($rule), ['include', 'exclude'])) {
-                                throw ValidationException::withMessages(['sync_templates' => Copy::text('messages.sites.environments.actions.file-rules-must-be-booleans-or-include')]);
-                            }
-                            foreach ($rule as $patterns) {
-                                if (! is_array($patterns) || ! array_is_list($patterns)
-                                    || array_filter($patterns, fn ($pattern) => ! is_string($pattern) || $pattern === '' || strlen($pattern) > 512
-                                        || str_starts_with($pattern, '/') || str_contains($pattern, '..') || preg_match('/[\x00-\x1f\x7f]/', $pattern))) {
-                                    throw ValidationException::withMessages(['sync_templates' => Copy::text('messages.sites.environments.actions.use-safe-relative-file-patterns-without-parent')]);
-                                }
-                            }
-                        } elseif ($key === 'tables') {
-                            if (! is_array($rule)) {
-                                throw ValidationException::withMessages(['sync_templates' => Copy::text('messages.sites.environments.actions.tables-must-map-unprefixed-table-names-to')]);
-                            }
-                            foreach ($rule as $table => $selected) {
-                                if (! preg_match('/\A[a-zA-Z0-9_]+\z/', (string) $table) || ! is_bool($selected)) {
-                                    throw ValidationException::withMessages(['sync_templates' => Copy::text('messages.sites.environments.actions.use-unprefixed-table-names-and-boolean-selections')]);
-                                }
-                            }
-                        } elseif (! is_array($rule) || ! array_is_list($rule)
-                            || array_filter($rule, fn ($option) => ! is_string($option) || ! preg_match('/\A[a-zA-Z0-9_-]+\z/', $option))) {
-                            throw ValidationException::withMessages(['sync_templates' => Copy::text('messages.sites.environments.actions.options-must-be-a-list-of-option')]);
-                        }
-                    }
-                }
-                $root = $site->rootEnvironment()->firstOrFail();
-                if ($site->environments()->where('worker_connection_id', '!=', $root->worker_connection_id)->exists()) {
-                    throw ValidationException::withMessages(['sync_templates' => Copy::text('messages.sites.environments.actions.distributed-native-sync')]);
-                }
-                $site->forceFill(['sync_templates' => $templates, 'sync_applied_at' => null])->saveOrFail();
-                try {
-                    $result = $operations->apply($site);
-                } catch (RuntimeException $exception) {
-                    report($exception);
-
-                    return back()->withInput($request->only('sync_templates'))
-                        ->with('sync_policy_error', $exception->getMessage())
-                        ->withErrors(['sync_templates' => $exception->getMessage()]);
-                }
-                if ($result === null) {
-                    return back()->withInput($request->only('sync_templates'))
-                        ->withErrors(['sync_templates' => Copy::text('messages.sites.environments.actions.distributed-native-sync')]);
-                }
-
-                return back()->with('status', $result['pending'] === []
-                    ? Copy::text('messages.sites.environments.actions.managed-configuration-applied-no-site-data-was')
-                    : Copy::text('messages.shared.runtime.sync-policy-pending', ['environments' => implode(', ', $result['pending'])]));
-            });
-        } catch (LockTimeoutException $exception) {
-            report($exception);
-
-            return back()->withInput($request->only('sync_templates'))
-                ->with('sync_policy_error', 'Another site automation operation is running. Please retry.')
-                ->withErrors(['sync_templates' => Copy::text('messages.sites.environments.actions.another-site-automation-operation-is-running-please')]);
-        }
     }
 
     /**
@@ -1647,16 +1519,6 @@ class SiteEnvironmentController extends Controller
             ]);
             $operations->releaseUnusedDomainAssociation($current);
         });
-        if ($environment->site->sync_templates !== null) {
-            try {
-                $operations->apply($environment->site);
-            } catch (RuntimeException $exception) {
-                report($exception);
-
-                return $this->mutationError($request, ['sync_templates' => Copy::text('messages.sites.environments.actions.the-address-was-updated-but-managed-synchronization')]);
-            }
-        }
-
         return $this->mutationSuccess($request, Copy::text('messages.sites.environments.actions.wordpress-address-and-stored-content-references-updated'), data: ApiResources::environment($environment->fresh()));
     }
 
@@ -1693,16 +1555,6 @@ class SiteEnvironmentController extends Controller
             ]);
             $operations->releaseUnusedDomainAssociation($current);
         });
-        if ($environment->site->sync_templates !== null) {
-            try {
-                $operations->apply($environment->site);
-            } catch (RuntimeException $exception) {
-                report($exception);
-
-                return back()->withErrors(['sync_templates' => Copy::text('messages.sites.environments.actions.the-address-change-was-confirmed-reapply-managed')]);
-            }
-        }
-
         return back()->with('status', Copy::text('messages.sites.environments.actions.the-worker-confirmed-the-new-address-the'));
     }
 

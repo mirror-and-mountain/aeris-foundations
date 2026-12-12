@@ -167,7 +167,10 @@ class ContextualHelpTest extends TestCase
         $document = new \DOMDocument;
         $this->assertTrue($document->loadHTML($markup, LIBXML_NOERROR | LIBXML_NOWARNING));
         $xpath = new \DOMXPath($document);
-        $this->assertSame(2, $xpath->query('//fieldset[@disabled]/legend//button[@data-aeris-guide]')->length);
+        $this->assertSame(3, $xpath->query('//fieldset[@disabled]/legend//button[@data-aeris-guide]')->length);
+        foreach (['domains', 'storage', 'email'] as $service) {
+            $this->assertSame(1, $xpath->query('//form[input[@name="service" and @value="'.$service.'"]]/fieldset[@disabled]/legend//button[@data-aeris-guide]')->length);
+        }
         $this->assertSame(0, $xpath->query('//button[@data-aeris-guide][not(@type="button")]')->length);
         $this->assertSame(1, $xpath->query('//dialog[@id="aeris-guide-drawer"]')->length);
         $help = Copy::text('guides.cloudflare.integration.account.p-enter-your-account-credentials-test-access-to');

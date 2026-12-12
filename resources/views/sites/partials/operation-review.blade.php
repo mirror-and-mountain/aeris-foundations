@@ -42,7 +42,7 @@
         <summary><h2 id="operation-review-heading">@copy($needsReview ? 'pages.sites.show.operation-review.heading' : 'pages.sites.show.operation-review.active-heading')</h2></summary>
         <p>@copy($needsReview ? 'pages.sites.show.operation-review.warning' : 'pages.sites.show.operation-review.active-description')</p>
         @if ($site->emergency_stop_requested_at)
-            <p><strong>Emergency stop requested.</strong> Portal transfers and interrupted data still require inspection. The site remains blocked.</p>
+            <p><strong>Emergency stop requested.</strong> Aeris transfers and interrupted data still require inspection. The site remains blocked.</p>
             <ul class="emergency-placement-list">
                 @forelse ($site->emergency_stop_results ?? [] as $result)
                     <li>
@@ -84,7 +84,7 @@
                     @if ($backup->transfer_cancel_requested_at)
                         <p>@copy('pages.sites.show.operation-review.cancellation-requested')</p>
                     @elseif (auth('web')->user()?->role === \MM\Aeris\Enums\PortalRole::SuperAdmin && in_array($backup->state, ['queued', 'running', 'transferring', 'unknown'], true) && ! $transferCancellationAvailable)
-                        <p>Transfer cancellation is unavailable until the portal database update has completed.</p>
+                        <p>Transfer cancellation is unavailable until Aeris has finished updating its database.</p>
                     @elseif (auth('web')->user()?->role === \MM\Aeris\Enums\PortalRole::SuperAdmin && in_array($backup->state, ['queued', 'running', 'transferring', 'unknown'], true))
                         <div class="operation-review-item-actions" x-data="{busy:false}">
                             <button type="button" class="button-secondary" x-on:click="$refs.cancelTransfer.showModal()">@copy('pages.sites.show.operation-review.cancel-transfer')</button>
@@ -123,7 +123,7 @@
                     </x-aeris::modal>
                     <x-aeris::modal class="dialog-sm" x-ref="releaseStop" aria-labelledby="release-stop-heading">
                         <div class="dialog-header"><h3 id="release-stop-heading">Inspect and release</h3></div>
-                        <p>Inspect all workers, original portal queue processes and affected data, and complete any manual cleanup first. Release checks that worker operations and owned containers have stopped. It does not repair or undo interrupted work. Unconfirmed portal work or an unsupported worker will keep the block in place. Other operation review blocks remain.</p>
+                        <p>Inspect all workers, original Aeris queue processes and affected data, and complete any manual cleanup first. Release checks that worker operations and owned containers have stopped. It does not repair or undo interrupted work. Work Aeris cannot confirm, or an unsupported worker, will keep the block in place. Other operation review blocks remain.</p>
                         <form method="post" action="{{ route($siteRoutePrefix.'.emergency-stop.release', $routeParameters) }}">
                             @csrf
                             <label><input type="checkbox" name="inspected" value="1" required> I inspected the workers, original requests and data and completed any needed manual cleanup.</label>
@@ -139,8 +139,8 @@
                     <button type="button" class="button-secondary" x-on:click="$refs.hardStop.showModal()">Cancel site operations</button>
                     <x-aeris::modal class="dialog-sm" x-ref="hardStop" aria-labelledby="hard-stop-heading" x-on:keydown.escape.capture.stop.prevent="if (!busy) $refs.hardStop.close()">
                         <div class="dialog-header"><h3 id="hard-stop-heading">Cancel site operations</h3></div>
-                        <p>This is a hard stop. It may take every environment offline and interrupt data writes. Data may be inconsistent and manual cleanup may be required. Older workers and already-running portal requests may not stop; each placement will be reported as confirmed or unconfirmed.</p>
-                        <p>The site remains blocked until you inspect the interrupted work and release it. Unconfirmed portal work or unsupported workers may prevent release.</p>
+                        <p>This is a hard stop. It may take every environment offline and interrupt data writes. Data may be inconsistent and manual cleanup may be required. Older workers and requests already running in Aeris may not stop; each placement will be reported as confirmed or unconfirmed.</p>
+                        <p>The site remains blocked until you inspect the interrupted work and release it. Work Aeris cannot confirm, or unsupported workers, may prevent release.</p>
                         <form method="post" action="{{ route($siteRoutePrefix.'.emergency-stop', $routeParameters) }}" x-on:submit="if (busy) $event.preventDefault(); else busy = true">
                             @csrf
                             <label>Type {{ $site->slug }} to confirm<input name="confirmation" required autocomplete="off"></label>
@@ -149,7 +149,7 @@
                     </x-aeris::modal>
                 </div>
             @else
-                <p>Emergency stop is unavailable until the portal database update has completed.</p>
+                <p>Emergency stop is unavailable until Aeris has finished updating its database.</p>
             @endif
         @endif
         </details>

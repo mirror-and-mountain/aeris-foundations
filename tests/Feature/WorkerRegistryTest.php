@@ -147,6 +147,32 @@ class WorkerRegistryTest extends TestCase
         $this->assertDatabaseHas('site_backups', ['id' => $backup->id, 'worker_connection_id' => null]);
     }
 
+    public function test_bundle_download_links_are_limited_to_the_requester_and_unexpired_ready_builds(): void
+    {
+        $worker = WorkerConnection::create(['name' => 'First', 'url' => 'https://first.example', 'token' => str_repeat('a', 32)]);
+        $owner = auth('web')->user();
+        $build = WorkerBundleBuild::create(['portal_user_id' => $owner->id, 'worker_connection_id' => $worker->id,
+            'parameters' => [], 'state' => 'ready', 'expires_at' => now()->addMinute()]);
+        $url = route('workers.bundle.show', $build);
+
+        foreach (['/workers', "/workers/{$worker->id}"] as $page) {
+            $this->get($page)->assertOk()->assertSee($url)->assertSee('Download expires:');
+        }
+
+        $other = User::create(['name' => 'Other', 'email' => 'other@example.test', 'password' => 'example-password', 'role' => 'super_admin']);
+        $this->actingAs($other, 'web');
+        foreach (['/workers', "/workers/{$worker->id}"] as $page) {
+            $this->get($page)->assertOk()->assertDontSee($url);
+        }
+        $this->get($url)->assertNotFound();
+
+        $this->actingAs($owner, 'web');
+        $build->update(['expires_at' => now()->subSecond()]);
+        foreach (['/workers', "/workers/{$worker->id}"] as $page) {
+            $this->get($page)->assertOk()->assertDontSee($url);
+        }
+    }
+
     public function test_unfinished_recovery_protects_both_original_and_destination_workers(): void
     {
         $source = WorkerConnection::create(['name' => 'Source', 'url' => 'https://source.example', 'token' => str_repeat('a', 32)]);

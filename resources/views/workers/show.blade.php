@@ -15,6 +15,9 @@
             @if ($worker->tls_expires_at)
                 <p>@copy('pages.workers.show.p-bundle') {{ $worker->source_version }} · {{ $worker->bundle_platform }} @copy('pages.workers.show.p-certificates-expire') {{ $worker->tls_expires_at->format('j M Y') }}.</p>
             @endif
+            @if ($readyBundle)
+                <p>@copy('pages.workers.show.bundle-download-ready') @copy('pages.workers.show.bundle-download-expires') @include('aeris::workers.time', ['at' => $readyBundle->expires_at]). <a href="{{ route('workers.bundle.show', $readyBundle) }}">@copy('pages.workers.show.bundle-download-link')</a></p>
+            @endif
             <p>@copy('pages.workers.show.p-server') {{ $worker->server_label ?? \MM\Aeris\Support\Copy::text('pages.workers.show.text-not-specified') }}</p>
             @if ($worker->tags) <p>@copy('pages.workers.show.p-tags') {{ implode(', ', $worker->tags) }}</p> @endif
             <a href="{{ route('workers.edit', $worker) }}" wire:navigate>@copy('pages.workers.show.a-edit')</a>

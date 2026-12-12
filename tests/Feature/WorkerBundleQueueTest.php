@@ -96,6 +96,8 @@ class WorkerBundleQueueTest extends TestCase
         $this->assertDatabaseCount('worker_connections', 1);
         $this->assertSame(WorkerConnection::sole()->id, $build->fresh()->worker_connection_id);
         $this->get(route('workers.bundle.show', $build))->assertOk()->assertSee('Ready');
+        $this->get(route('workers.index'))->assertOk()->assertSee(route('workers.bundle.show', $build));
+        $this->get(route('workers.show', WorkerConnection::sole()))->assertOk()->assertSee(route('workers.bundle.show', $build));
         $path = storage_path('app/private/worker-bundle-downloads/'.$build->id.'.enc');
         $this->assertFileExists($path);
 
@@ -104,6 +106,8 @@ class WorkerBundleQueueTest extends TestCase
         $this->assertStringContainsString('database queue fixture binary', gzdecode($download->streamedContent()));
         $this->assertSame('consumed', $build->fresh()->state);
         $this->assertFileDoesNotExist($path);
+        $this->get(route('workers.index'))->assertOk()->assertDontSee(route('workers.bundle.show', $build));
+        $this->get(route('workers.show', WorkerConnection::sole()))->assertOk()->assertDontSee(route('workers.bundle.show', $build));
         $this->post(route('workers.bundle.download', $build))
             ->assertRedirect(route('workers.bundle.show', $build))->assertSessionHasErrors('bundle');
     }

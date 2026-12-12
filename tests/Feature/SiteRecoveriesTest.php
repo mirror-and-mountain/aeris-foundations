@@ -1485,7 +1485,7 @@ class SiteRecoveriesTest extends TestCase
             $response = $this->get($path)->assertOk()
                 ->assertDontSee('Operations and reservations to review')
                 ->assertDontSee('This notice does not stop work.')
-                ->assertDontSee('The portal transfer has not been confirmed complete.')
+                ->assertDontSee('Aeris has not confirmed that the transfer is complete.')
                 ->assertSee('Active operations and reservations')
                 ->assertSee('Request transfer cancellation')
                 ->assertSee('Cancel site operations');
@@ -1503,7 +1503,9 @@ class SiteRecoveriesTest extends TestCase
                 ->assertSee('Environment synchronization')
                 ->assertSee('Backup')
                 ->assertSee($backup->id)
-                ->assertSee('The portal transfer has not been confirmed complete.')
+                ->assertSee('Aeris has not confirmed that the transfer is complete.')
+                ->assertSee('A completed worker backup does not mean the transfer has stopped.')
+                ->assertSee('Inspect the transfer and worker before releasing this operation.')
                 ->assertSee('href="#operation-review-heading"', false)
                 ->assertSee('Environment reservation or operation');
             $this->assertMatchesRegularExpression('/<details class="operation-review-details" data-needs-review="true"\s+open\s*>/', $response->getContent());
@@ -1785,7 +1787,7 @@ class SiteRecoveriesTest extends TestCase
             if (str_ends_with($request->url(), '/environment-sync')) {
                 app(SiteEmergencyStop::class)->stop($site);
 
-                return Http::response(['operation_id' => $run->id, 'state' => 'succeeded', 'ssh_restored' => true, 'error' => null]);
+                return Http::response(['operation_id' => $run->id, 'state' => 'succeeded', 'error' => null]);
             }
             $member = str_ends_with($request->url(), '/example-stage') ? $stage : $root;
 
@@ -2185,8 +2187,8 @@ class SiteRecoveriesTest extends TestCase
         $backup->update(['state' => 'transferring', 'phase' => 'transferring']);
         Schema::table('site_recoveries', fn ($table) => $table->dropColumn('operation_generation'));
         $this->get("/sites/{$site->id}")->assertOk()
-            ->assertSee('Transfer cancellation is unavailable until the portal database update has completed.')
-            ->assertSee('Emergency stop is unavailable until the portal database update has completed.');
+            ->assertSee('Transfer cancellation is unavailable until Aeris has finished updating its database.')
+            ->assertSee('Emergency stop is unavailable until Aeris has finished updating its database.');
         $this->post("/sites/{$site->id}/backups/{$backup->id}/cancel-transfer", ['confirmation' => $site->slug])
             ->assertSessionHasErrors('cancellation');
         $this->post("/sites/{$site->id}/emergency-stop", ['confirmation' => $site->slug])
@@ -2621,7 +2623,7 @@ class SiteRecoveriesTest extends TestCase
             app(CloudflareRouting::class)->moveSiteRoutes($snapshots, $target->worker_connection_id, $ports);
             $this->fail('Foreign DNS must not be overwritten.');
         } catch (RuntimeException $exception) {
-            $this->assertStringContainsString('no longer owned', $exception->getMessage());
+            $this->assertStringContainsString('Aeris no longer manages this migration DNS record. It was not changed.', $exception->getMessage());
         }
         Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
         $this->assertSame($source->id, $route->fresh()->cloudflare_deployment_id);

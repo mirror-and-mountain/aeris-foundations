@@ -154,12 +154,12 @@ class PortalUserAccessTest extends TestCase
     public function test_setup_guide_is_optional_persistent_and_only_available_to_super_admins(): void
     {
         $super = $this->signInManager();
-        $this->get('/')->assertOk()->assertSee('Welcome to your portal')->assertSee('Start setup');
+        $this->get('/')->assertOk()->assertSee('Welcome to Aeris')->assertSee('Start setup');
         $this->get('/setup')->assertOk()->assertSee('No worker has been added yet');
         $this->get('/setup?step=domains')->assertOk()->assertSee('Cloudflare is optional')->assertSee('Configure Cloudflare');
         $this->post('/setup/finish')->assertRedirect('/');
         $this->assertNotNull(PortalSetting::current()->setup_completed_at);
-        $this->get('/')->assertDontSee('Welcome to your portal');
+        $this->get('/')->assertDontSee('Welcome to Aeris');
         $this->get('/setup')->assertOk();
         $this->assertDatabaseCount('worker_connections', 0);
         $this->assertDatabaseCount('integrations', 0);
@@ -172,7 +172,7 @@ class PortalUserAccessTest extends TestCase
     {
         $this->signInManager();
         WorkerConnection::create(['name' => 'Existing worker', 'url' => 'https://worker.example.test', 'token' => str_repeat('a', 32)]);
-        $this->get('/')->assertOk()->assertDontSee('Welcome to your portal');
+        $this->get('/')->assertOk()->assertDontSee('Welcome to Aeris');
         $this->get('/setup')->assertOk()->assertSee('A worker connection is already saved');
     }
 

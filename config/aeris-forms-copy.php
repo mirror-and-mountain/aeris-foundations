@@ -15,7 +15,7 @@
 
 return [
     'alerts' => [
-        'administration' => 'Portal administration',
+        'administration' => 'Aeris administration',
         'environments' => 'Environment events',
         'save' => 'Save email preferences',
         'enable-uptime' => 'Enable down detection for this environment',

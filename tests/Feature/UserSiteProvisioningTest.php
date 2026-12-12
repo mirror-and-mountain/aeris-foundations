@@ -260,7 +260,7 @@ class UserSiteProvisioningTest extends TestCase
         Http::fake(fn ($request) => str_ends_with($request->url(), '/v1/worker') ? null : throw new ConnectionException('timeout'));
         $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()])
             ->postJson("/organizations/{$org->id}/sites", $this->input())
-            ->assertStatus(409)->assertJsonPath('message', 'The request failed or its outcome is unknown. The reservation was retained; do not retry until the outcome is known.')
+            ->assertStatus(409)->assertJsonPath('message', 'Aeris could not confirm whether the request succeeded. The reservation is still in place. Check the operation status; do not retry until the outcome is confirmed.')
             ->assertDontSee('example-password');
         $this->assertFalse($org->sites()->firstOrFail()->developmentEnvironment->worker_claim_confirmed);
     }
@@ -278,7 +278,7 @@ class UserSiteProvisioningTest extends TestCase
         $record = "/organizations/{$org->id}/sites/{$site->id}";
         $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()])
             ->from($record)->followingRedirects()->post("$record/refresh", ['source' => 'wordpress'])
-            ->assertOk()->assertSee('The site could not be refreshed.');
+            ->assertOk()->assertSee('Aeris could not refresh the site from the worker. Check the worker connection and try again.');
         $this->assertSame('Original', $site->fresh()->title);
     }
 

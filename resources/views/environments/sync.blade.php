@@ -120,7 +120,6 @@
                     <form method="post" action="{{ route($routePrefix.'.sync.reconcile', $routeParameters + ['run' => $run->id]) }}" x-data="{busy:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
                         @csrf
                         <button class="button-secondary" :disabled="busy">@copy('pages.sites.environments.sync.check-sync-status')</button>
-                        @if ($run->selection === null && $run->state === 'unknown')<label><input type="checkbox" name="restore_ssh" value="1"> @copy('pages.sites.environments.sync.restore-original-ssh-state-only-never-repeat-data-sync')</label>@endif
                     </form>
                     @if ($run->selection !== null && $run->state === 'unknown')
                         <form method="post" action="{{ route($routePrefix.'.sync.reconcile', $routeParameters + ['run' => $run->id]) }}" x-data="{busy:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">

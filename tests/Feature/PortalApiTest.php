@@ -367,7 +367,7 @@ class PortalApiTest extends TestCase
             'environments' => [], 'routing' => []]);
         $sync = $this->mock(SiteEnvironmentSync::class);
         $sync->shouldReceive('queue')->once()->andReturn($run);
-        $sync->shouldReceive('reconcile')->once()->withArgs(fn (SiteSyncRun $candidate, bool $restore, bool $inspectOnly) => $candidate->id === $run->id && ! $restore && $inspectOnly)->andReturn($run);
+        $sync->shouldReceive('reconcile')->once()->withArgs(fn (SiteSyncRun $candidate, bool $inspectOnly) => $candidate->id === $run->id && $inspectOnly)->andReturn($run);
         $this->mock(SiteRecoveries::class)->shouldReceive('clone')->once()->andReturn($recovery);
         $this->withToken(ApiToken::issue('Owned', ['sites:write'], $organization->id)['secret']);
         $selection = ['theme' => true, 'plugins' => false, 'uploads' => false, 'database' => false, 'tables' => []];

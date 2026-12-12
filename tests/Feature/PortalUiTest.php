@@ -187,7 +187,7 @@ class PortalUiTest extends TestCase
         $this->assertSame(0, $xpath->query('//*[@data-completed-activity]')->length);
         $this->assertSame(0, $xpath->query('//*[@data-site-jobs]//button')->length);
         $this->assertSame(0, $xpath->query('//*[contains(concat(" ", normalize-space(@class), " "), " environment-card ")]//*[contains(concat(" ", normalize-space(@class), " "), " error ")]')->length);
-        $page->assertSee('Needs attention')->assertSee('Support contact details have not been added');
+        $page->assertSee('Needs attention')->assertSee('Aeris support contact details have not been added');
     }
 
     /**
@@ -249,7 +249,7 @@ class PortalUiTest extends TestCase
             'siteRecoveries' => collect(), 'syncRuns' => collect()];
         $html = view('aeris::sites.partials.queue-health', $data)->render();
         $this->assertStringContainsString('Background jobs need attention', $html);
-        $this->assertStringContainsString('Check the portal queue service and start it if stopped', $html);
+        $this->assertStringContainsString('Check whether the Aeris queue service is running', $html);
         $this->assertStringContainsString('/logs', $html);
         $this->assertStringNotContainsString('Some site containers are unavailable', $html);
         Event::dispatch(new Looping('database', 'default'));

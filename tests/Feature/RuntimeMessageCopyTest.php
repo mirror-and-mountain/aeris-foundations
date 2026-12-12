@@ -35,8 +35,28 @@ class RuntimeMessageCopyTest extends TestCase
         $keys = (new \ReflectionClass(LegacyMessage::class))->getConstant('KEYS');
         foreach ($keys as $old => $key) {
             $this->assertSame(Copy::text($key), LegacyMessage::text($old));
-            $this->assertDoesNotMatchRegularExpression('/contact management|ask management|inspect the worker/i', LegacyMessage::text($old));
+            $this->assertDoesNotMatchRegularExpression('/contact management|ask management/i', LegacyMessage::text($old));
+            if ($key !== 'messages.sites.environments.reconciliation.environment-provisioning-did-not-reach-running-inspect') {
+                $this->assertDoesNotMatchRegularExpression('/inspect the worker/i', LegacyMessage::text($old));
+            }
         }
+        $this->assertSame('The environment did not reach a running state. Inspect the worker before retrying.',
+            LegacyMessage::text('Environment provisioning did not reach running; inspect the worker before applying managed synchronization.'));
+    }
+
+    public function test_uncertain_site_operations_warn_against_retry_until_confirmed(): void
+    {
+        foreach ([
+            'deletion-could-not-be-confirmed-ask-management',
+            'the-worker-operation-could-not-be-confirmed',
+            'the-request-failed-or-its-outcome-is-unknown-do-not-retry-until-the-outcome-is-known',
+            'the-request-failed-or-its-outcome-is-unknown-the-reservation-was-retained-do-not-retry-until-the-outcome-is-known',
+        ] as $key) {
+            $this->assertStringContainsString('do not retry until the outcome is confirmed',
+                Copy::text('messages.users.site-creation.'.$key));
+        }
+        $this->assertStringContainsString('address or port',
+            Copy::text('messages.users.site-creation.the-worker-returned-a-site-with-an'));
     }
 
     public function test_missing_runtime_copy_is_not_silently_substituted(): void

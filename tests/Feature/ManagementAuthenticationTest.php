@@ -37,8 +37,10 @@ class ManagementAuthenticationTest extends TestCase
         $this->get('/settings')->assertRedirect('/login');
         $this->postJson('/livewire/update', [])->assertUnauthorized();
         $this->postJson(route('default-livewire.update'), ['components' => []], ['X-Livewire' => 'true'])->assertNotFound();
-        $this->get('/login')->assertOk()->assertSee('User sign in')
-            ->assertSee('Sign in to Aeris.')->assertDontSee('portal management account');
+        $this->get('/login')->assertOk()->assertSee('<span>Aeris</span>', false)
+            ->assertSee('<form class="card"', false)->assertSee('name="email"', false)->assertSee('name="password"', false)->assertSee('Sign in')
+            ->assertDontSee('<h1', false)
+            ->assertDontSee('User sign in')->assertDontSee('Sign in to Aeris.');
         $this->withServerVariables(['REMOTE_ADDR' => '192.0.2.1'])
             ->get('/login')->assertForbidden();
         Http::assertNothingSent();
@@ -60,13 +62,6 @@ class ManagementAuthenticationTest extends TestCase
         $this->get('/management/login')->assertNotFound();
         $this->post('/management/login')->assertNotFound();
         $this->get('/management/workers')->assertNotFound();
-    }
-
-    public function test_sign_in_copy_can_still_be_customized(): void
-    {
-        config(['aeris-copy.pages.auth.login.sign-in-with-a-portal-management-account' => 'Welcome to our portal.']);
-
-        $this->get('/login')->assertOk()->assertSee('Welcome to our portal.');
     }
 
     public function test_legacy_customer_session_and_remember_cookie_cannot_authenticate_a_colliding_operator(): void
@@ -122,7 +117,7 @@ class ManagementAuthenticationTest extends TestCase
         $this->assertSame('Updated', $manager->fresh()->name);
         $this->assertSame(PortalRole::ViewOnly, $manager->fresh()->role);
         $this->assertSame('other@example.test', $other->fresh()->email);
-        $this->get('/security')->assertOk()->assertSee('Manage portal account')->assertSee('Save account details');
+        $this->get('/security')->assertOk()->assertSee('Manage Aeris account')->assertSee('Save account details');
     }
 
     public function test_interactive_account_creation_validates_and_hashes_the_password(): void
@@ -167,8 +162,8 @@ class ManagementAuthenticationTest extends TestCase
         $this->get('/')->assertRedirect('/security');
         $this->get('/security')->assertOk()
             ->assertSee('Set up two-factor authentication')
-            ->assertSee('Complete setup below to unlock portal navigation.')
-            ->assertDontSee('aria-label="Portal navigation"', false)
+            ->assertSee('Set up two-factor authentication before using Aeris. Complete the steps below to continue.')
+            ->assertDontSee('aria-label="Aeris navigation"', false)
             ->assertDontSee('Save account details');
 
         $this->withSession(['auth.password_confirmed_at' => time() - config('auth.password_timeout') - 1]);
@@ -190,10 +185,10 @@ class ManagementAuthenticationTest extends TestCase
             ->assertRedirect('/workers');
         $this->withSession(['auth.password_confirmed_at' => time()])
             ->get('/security')->assertOk()
-            ->assertSee('Manage portal account')
-            ->assertSee('aria-label="Portal navigation"', false)
+            ->assertSee('Manage Aeris account')
+            ->assertSee('aria-label="Aeris navigation"', false)
             ->assertSee('Save account details')
-            ->assertDontSee('Complete setup below to unlock portal navigation.');
+            ->assertDontSee('Set up two-factor authentication before using Aeris. Complete the steps below to continue.');
     }
 
     public function test_enrollment_requires_a_valid_code_and_blocks_disabling_required_mfa(): void
@@ -208,7 +203,7 @@ class ManagementAuthenticationTest extends TestCase
         $this->get('/security')->assertOk()->assertSee('Setup key')
             ->assertDontSee('two-factor-authentication-enabled')
             ->assertDontSee('Two-factor authentication is enabled.')
-            ->assertDontSee('aria-label="Portal navigation"', false);
+            ->assertDontSee('aria-label="Aeris navigation"', false);
         $this->post('/security/two-factor/confirm', ['code' => 'not-a-code'])->assertSessionHasErrors('code');
         $this->assertFalse($manager->fresh()->hasEnabledTwoFactorAuthentication());
         $secret = Fortify::currentEncrypter()->decrypt($manager->two_factor_secret);
@@ -219,8 +214,8 @@ class ManagementAuthenticationTest extends TestCase
         $this->assertSame($manager->mfaSessionProof(), session('management_mfa_proof'));
         $this->get('/settings')->assertOk();
         $this->get('/security')->assertOk()->assertSee('Show recovery codes')
-            ->assertSee('Manage portal account')
-            ->assertSee('aria-label="Portal navigation"', false)
+            ->assertSee('Manage Aeris account')
+            ->assertSee('aria-label="Aeris navigation"', false)
             ->assertSee('Save account details');
         $this->delete('/security/two-factor')->assertForbidden();
         $this->assertTrue($manager->fresh()->hasEnabledTwoFactorAuthentication());

@@ -1,10 +1,6 @@
 @extends('aeris::layouts.auth')
 
-@section('title', \MM\Aeris\Support\Copy::text('pages.auth.login.portal-user-sign-in'))
-
 @section('content')
-    <h1>@copy('pages.auth.login.portal-user-sign-in')</h1>
-    <p class="muted">@copy('pages.auth.login.sign-in-with-a-portal-management-account')</p>
     <form class="card" method="post" action="{{ route('management.login') }}">
         @csrf
         <label for="email">@copy('pages.auth.login.email')</label>

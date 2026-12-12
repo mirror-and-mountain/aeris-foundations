@@ -16,7 +16,8 @@ class V1SchemaTest extends TestCase
         $this->assertTrue(Schema::hasColumns('users', ['role', 'two_factor_secret']));
         $this->assertTrue(Schema::hasColumns('users', ['two_factor_secret', 'email_verified_at']));
         $this->assertTrue(Schema::hasColumns('site_environments', ['pending_url', 'worker_action_pending', 'title']));
-        $this->assertTrue(Schema::hasColumns('site_sync_runs', ['temporary_ssh', 'cancel_requested']));
+        $this->assertTrue(Schema::hasColumn('site_sync_runs', 'cancel_requested'));
+        $this->assertFalse(Schema::hasColumn('site_sync_runs', 'temporary_ssh'));
         $this->assertTrue(Schema::hasColumns('cloudflare_hostnames', ['site_environment_id', 'target_hostname']));
         $this->assertFalse(Schema::hasTable('management_users'));
         $this->assertFalse(Schema::hasTable('customer_social_accounts'));

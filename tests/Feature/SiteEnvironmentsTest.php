@@ -25,14 +25,12 @@ use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Organizations\Services\DomainDns;
 use MM\Aeris\Sites\Jobs\ReconcileSiteEnvironment;
-use MM\Aeris\Sites\Jobs\RotateSiteSshKey;
 use MM\Aeris\Sites\Jobs\RunSiteEnvironmentSync;
 use MM\Aeris\Sites\Livewire\SiteList;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteAddressClaim;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Models\SiteRecovery;
-use MM\Aeris\Sites\Models\SiteSshCredential;
 use MM\Aeris\Sites\Models\SiteSyncRun;
 use MM\Aeris\Sites\Services\EnvironmentDeletionCleanup;
 use MM\Aeris\Sites\Services\ResourceAllocations;
@@ -40,7 +38,6 @@ use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Sites\Services\SiteEnvironmentSync;
 use MM\Aeris\Sites\Services\SiteRecoveries;
-use MM\Aeris\Sites\Services\SiteSshKeys;
 use MM\Aeris\Support\LegacyMessage;
 use MM\Aeris\Users\Models\User;
 use MM\Aeris\Workers\Models\WorkerConnection;
@@ -769,11 +766,11 @@ class SiteEnvironmentsTest extends TestCase
     }
 
     /**
-     * Route remote development editing, SSH credentials, and administrator creation correctly.
+     * Route remote development editing, SSH access, and administrator creation correctly.
      *
      * @return void
      */
-    public function test_remote_development_workspace_and_credentials_use_its_worker(): void
+    public function test_remote_development_workspace_and_access_use_its_worker(): void
     {
         $site = $this->site();
         $site->developmentEnvironment->update(['name' => 'production']);
@@ -793,9 +790,6 @@ class SiteEnvironmentsTest extends TestCase
             if (str_ends_with($url, '/theme-editor')) {
                 return Http::response($this->themeEditorStatus($editorState));
             }
-            if (str_ends_with($url, '/ssh/automation')) {
-                return Http::response($this->sshStatus() + ['automation_fingerprint' => SiteSshCredential::firstOrFail()->fingerprint]);
-            }
             if ($request->method() === 'DELETE' && str_ends_with($url, '/ssh')) {
                 return Http::response(['enabled' => false]);
             }
@@ -805,13 +799,11 @@ class SiteEnvironmentsTest extends TestCase
             $this->fail('Unexpected worker request.');
         });
         app(SiteEnvironmentOperations::class)->assertThemeEditingClosed($site->fresh());
-        $this->assertSame('ready', app(SiteSshKeys::class)->ensure($development->fresh())->state);
         app(SiteEnvironmentSync::class)->disableSsh($development->fresh());
         $path = "/organizations/{$organization->id}/sites/{$site->id}/environments/{$development->id}";
         $this->get($path.'/theme')->assertOk();
         $this->post($path.'/wordpress-administrators', ['username' => 'admin', 'email' => 'admin@example.test',
             'password' => 'administrator-password', 'password_confirmation' => 'administrator-password'])->assertSessionHasNoErrors();
-        Http::assertSent(fn ($request) => $request->url() === 'https://remote.example/v1/sites/example-dev/ssh/automation');
         Http::assertSent(fn ($request) => $request->method() === 'DELETE'
             && $request->url() === 'https://remote.example/v1/sites/example-dev/ssh');
         Http::assertSent(fn ($request) => $request->url() === 'https://remote.example/v1/sites/example-dev/wordpress-administrators');
@@ -1921,22 +1913,19 @@ class SiteEnvironmentsTest extends TestCase
     }
 
     /**
-     * Show each environment's placement and rotation action in the hosting table.
+     * Show each environment's placement in the hosting table.
      *
      * @param  bool  $organizationSite  Whether to render an organization site.
      * @return void
      */
     #[TestWith([false])]
     #[TestWith([true])]
-    public function test_hosting_details_table_shows_each_environment_and_its_rotation_action(bool $organizationSite): void
+    public function test_hosting_details_table_shows_each_environment(bool $organizationSite): void
     {
         $site = $organizationSite ? $this->organizationSite()[0] : $this->site();
-        $development = $site->developmentEnvironment;
         $staging = $this->stage($site);
         $staging->update(['worker_connection_id' => null, 'worker_claim_confirmed' => false, 'port' => null]);
         $path = $organizationSite ? "/organizations/{$site->organization_id}/sites/{$site->id}" : "/sites/{$site->id}";
-        $developmentAction = url("$path/environments/{$development->id}/ssh/rotate");
-        $stagingAction = url("$path/environments/{$staging->id}/ssh/rotate");
         $response = $this->get($path)->assertOk();
 
         $document = new \DOMDocument;
@@ -1960,35 +1949,25 @@ class SiteEnvironmentsTest extends TestCase
         $this->assertSame($organizationSite ? 'Worker' : 'Local', trim($xpath->evaluate("string($developmentRow/td[1])")));
         $this->assertSame('example', trim($xpath->evaluate("string($developmentRow/td[2])")));
         $this->assertSame('18082', trim($xpath->evaluate("string($developmentRow/td[3])")));
-        $this->assertCount(1, $xpath->query("$developmentRow/td[4]//form[@action='$developmentAction']/button[@aria-label='Rotate automation key: Development' and not(@disabled)]"));
         $this->assertSame('No worker assigned', trim($xpath->evaluate("string($stagingRow/td[1])")));
         $this->assertSame('example-stage', trim($xpath->evaluate("string($stagingRow/td[2])")));
         $this->assertSame('—', trim($xpath->evaluate("string($stagingRow/td[3])")));
-        $this->assertCount(1, $xpath->query("$stagingRow/td[4]//form[@action='$stagingAction']/button[@aria-label='Rotate automation key: Staging' and @disabled]"));
+        $response->assertDontSee('Rotate automation key');
     }
 
-    public function test_local_portal_can_rotate_automation_key_without_enabling_ssh(): void
+    public function test_local_portal_does_not_offer_legacy_ssh_rotation(): void
     {
         $site = $this->site();
         $environment = $site->developmentEnvironment;
-        Http::fake(['127.0.0.1:8081/v1/sites/example/ssh/automation' => function ($request) {
-            $this->assertFalse($request['enable']);
-
-            return Http::response($this->sshStatus() + ['automation_fingerprint' => SiteSshCredential::firstOrFail()->fingerprint]);
-        }]);
+        Http::fake();
         $path = "/sites/{$site->id}/environments/{$environment->id}/ssh";
         $this->get("/sites/{$site->id}")->assertOk()
-            ->assertSee('Rotate automation key')->assertDontSee('SSH settings')->assertDontSee('name="public_keys"', false);
+            ->assertDontSee('Rotate automation key')->assertDontSee('SSH settings')->assertDontSee('name="public_keys"', false);
         $this->get($path)->assertNotFound();
         $this->put($path, ['public_keys' => 'ssh-ed25519 example'])->assertNotFound();
         $this->delete($path)->assertNotFound();
-        $this->post($path.'/rotate')->assertRedirect()->assertSessionHasNoErrors();
-        Http::assertSentCount(1);
-        $this->assertSame('ready', SiteSshCredential::firstOrFail()->state);
-        SiteSyncRun::create(['site_id' => $site->id, 'source' => 'development', 'destination' => 'staging', 'state' => 'queued']);
-        $this->get("/sites/{$site->id}")->assertSee('disabled>Rotate automation key', false);
-        $this->post($path.'/rotate')->assertRedirect()->assertSessionHasErrors('ssh');
-        Http::assertSentCount(1);
+        $this->post($path.'/rotate')->assertNotFound();
+        Http::assertNothingSent();
     }
 
     public function test_organization_owner_can_create_an_administrator_only_in_the_selected_environment(): void
@@ -2415,7 +2394,7 @@ class SiteEnvironmentsTest extends TestCase
         Http::assertNothingSent();
     }
 
-    public function test_child_deletion_redirects_to_the_site_when_remaining_configuration_cannot_be_updated(): void
+    public function test_child_deletion_does_not_apply_legacy_configuration(): void
     {
         $site = $this->site();
         $child = $this->stage($site);
@@ -2426,8 +2405,9 @@ class SiteEnvironmentsTest extends TestCase
         $path = "/sites/{$site->id}";
         $this->from("$path/environments/{$child->id}")
             ->delete("$path/environments/{$child->id}", ['confirmation' => $child->worker_site_slug])
-            ->assertRedirect($path)->assertSessionHasErrors('sync_templates');
+            ->assertRedirect($path)->assertSessionHas('status');
         $this->assertModelMissing($child);
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/environment-config'));
         $this->get($path)->assertOk();
     }
 
@@ -2519,10 +2499,9 @@ class SiteEnvironmentsTest extends TestCase
         Http::assertNotSent(fn ($request) => $request->method() === 'POST' && str_ends_with($request->url(), '/address'));
     }
 
-    public function test_safe_forward_policy_is_applied_after_provisioning_without_synchronizing_data(): void
+    public function test_provisioning_does_not_apply_legacy_sync_configuration(): void
     {
         $site = $this->site();
-        $site->forceFill(['sync_templates' => SiteEnvironmentOperations::defaultTemplates()])->saveOrFail();
         Http::fake([
             '127.0.0.1:8081/v1/sites/example' => Http::response($this->workerSite()),
             '127.0.0.1:8081/v1/sites/example/environment-config' => Http::response([
@@ -2530,11 +2509,21 @@ class SiteEnvironmentsTest extends TestCase
             ]),
         ]);
         (new ReconcileSiteEnvironment($site->id, $site->developmentEnvironment->id))->handle(app(SiteEnvironmentOperations::class));
-        $this->assertNotNull($site->fresh()->sync_applied_at);
-        Http::assertSent(fn ($request) => $request->method() === 'PUT'
-            && $request['sync_templates']['development_to_staging'] === ['theme' => true]
-            && $request['sync_templates']['staging_to_production'] === ['theme' => true]);
-        Http::assertSentCount(2);
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/environment-config'));
+        Http::assertSentCount(1);
+    }
+
+    /**
+     * Surface exhausted provisioning checks on the affected environment.
+     *
+     * @return void
+     */
+    public function test_failed_provisioning_reconciliation_is_visible_on_the_environment(): void
+    {
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        (new ReconcileSiteEnvironment($site->id, $environment->id))->failed(new RuntimeException('worker unavailable'));
+        $this->assertNotEmpty($environment->fresh()->status_check_error);
     }
 
     /**
@@ -2549,53 +2538,13 @@ class SiteEnvironmentsTest extends TestCase
         $environment = $site->environments()->create(['name' => 'staging', 'worker_site_slug' => 'example-stage',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'ready',
             'port' => 18083, 'url' => 'https://stage.example']);
-        $site->forceFill(['sync_applied_at' => now(),
-            'sync_error' => 'Managed synchronization configuration cannot yet be applied across workers. The site policy has not been applied.'])->saveOrFail();
         Http::fake(['https://remote.example/v1/sites/example-stage' => Http::response([
             'slug' => 'example-stage', 'title' => 'Example', 'port' => 18083,
             'url' => 'https://stage.example', 'status' => 'ready', 'error' => null,
         ])]);
         (new ReconcileSiteEnvironment($site->id, $environment->id))->handle(app(SiteEnvironmentOperations::class));
-        $this->assertNull($site->fresh()->sync_applied_at);
-        $this->assertNull($site->fresh()->sync_error);
         Http::assertSentCount(1);
         Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/environment-config'));
-    }
-
-    /**
-     * Native reconciliation must not erase a different unresolved error.
-     *
-     * @return void
-     */
-    public function test_distributed_reconciliation_preserves_other_errors(): void
-    {
-        $site = $this->site();
-        $worker = WorkerConnection::create(['name' => 'Remote', 'url' => 'https://remote.example', 'token' => str_repeat('r', 32)]);
-        $site->environments()->create(['name' => 'staging', 'worker_site_slug' => 'example-stage',
-            'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'ready']);
-        $site->forceFill(['sync_error' => 'Another unresolved error'])->saveOrFail();
-        $this->assertNull(app(SiteEnvironmentOperations::class)->apply($site));
-        $this->assertSame('Another unresolved error', $site->fresh()->sync_error);
-        Http::assertNothingSent();
-    }
-
-    /**
-     * Clear only the retired distributed-configuration diagnostic during upgrade.
-     *
-     * @return void
-     */
-    public function test_upgrade_clears_only_the_obsolete_distributed_sync_error(): void
-    {
-        $site = $this->site();
-        $site->forceFill(['sync_applied_at' => now(),
-            'sync_error' => 'Managed synchronization configuration cannot yet be applied across workers. The site policy has not been applied.'])->saveOrFail();
-        $other = Site::create(['title' => 'Other', 'slug' => 'other']);
-        $other->forceFill(['sync_error' => 'Another unresolved error'])->saveOrFail();
-        $migration = require __DIR__.'/../../database/migrations/2026_12_05_032000_clear_obsolete_distributed_sync_errors.php';
-        $migration->up();
-        $this->assertNull($site->fresh()->sync_error);
-        $this->assertNull($site->fresh()->sync_applied_at);
-        $this->assertSame('Another unresolved error', $other->fresh()->sync_error);
     }
 
     /**
@@ -2610,9 +2559,8 @@ class SiteEnvironmentsTest extends TestCase
         $site->environments()->create(['name' => 'staging', 'worker_site_slug' => 'example-stage',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'ready']);
         $this->put("/sites/{$site->id}/environments/sync", [
-            'sync_templates' => json_encode(SiteEnvironmentOperations::defaultTemplates()),
-        ])->assertSessionHasErrors('sync_templates');
-        $this->assertNull($site->fresh()->sync_templates);
+            'sync_templates' => '{"development_to_staging":{"theme":true}}',
+        ])->assertStatus(405);
         Http::assertNothingSent();
     }
 
@@ -2830,22 +2778,9 @@ class SiteEnvironmentsTest extends TestCase
         $site = $this->site();
         $path = "/sites/{$site->id}";
         $invalid = '{"staging_to_production":{"theme":"invalid"}}';
-        $this->from($path)->put("{$path}/environments/sync", ['sync_templates' => $invalid])
-            ->assertRedirect($path)->assertSessionHasErrors('sync_templates')->assertSessionHasInput('sync_templates', $invalid);
+        $this->from($path)->put("{$path}/environments/sync", ['sync_templates' => $invalid])->assertStatus(405);
         $this->get($path)->assertOk()->assertSee('Environment sync')->assertDontSee('syncPolicyEditor')->assertDontSee(e($invalid), false);
         Http::assertNothingSent();
-    }
-
-    public function test_legacy_worker_policy_failure_remains_visible_without_a_json_editor(): void
-    {
-        $site = $this->site();
-        $path = "/sites/{$site->id}";
-        $policy = '{"development_to_staging":{"theme":true}}';
-        Http::fake(['127.0.0.1:8081/v1/sites/example/environment-config' => Http::response([], 500)]);
-        $this->from($path)->put("{$path}/environments/sync", ['sync_templates' => $policy])
-            ->assertRedirect($path)->assertSessionHasErrors('sync_templates')->assertSessionHasInput('sync_templates', $policy);
-        $this->get($path)->assertOk()->assertDontSee('syncPolicyEditor')
-            ->assertSee('The operation failed. Do not retry until the site state is confirmed.')->assertDontSee(e($policy), false);
     }
 
     public function test_information_updates_the_selected_environment_without_renaming_its_collection(): void
@@ -2895,58 +2830,6 @@ class SiteEnvironmentsTest extends TestCase
         Http::assertSentCount(1);
     }
 
-    public function test_automation_keys_are_encrypted_hidden_and_rotated_without_enabling_ssh(): void
-    {
-        $this->freezeTime();
-        $site = $this->site();
-        $environment = $site->developmentEnvironment;
-        Http::fake(['127.0.0.1:8081/v1/sites/example/ssh/automation' => function ($request) {
-            $this->assertFalse($request['enable']);
-            $this->assertStringStartsWith('ssh-ed25519 ', $request['public_key']);
-            $this->assertArrayNotHasKey('private_key', $request->data());
-
-            return Http::response($this->sshStatus() + ['automation_fingerprint' => SiteSshCredential::firstOrFail()->fingerprint]);
-        }]);
-        $credential = app(SiteSshKeys::class)->ensure($environment);
-        $raw = $credential->getRawOriginal('private_key');
-        $this->assertFalse(hash_equals($raw, $credential->private_key));
-        $this->assertFalse(str_contains($raw, 'OPENSSH'));
-        $this->assertTrue(str_contains($credential->private_key, 'OPENSSH PRIVATE KEY'));
-        $this->assertArrayNotHasKey('private_key', $credential->toArray());
-        $this->assertSame(now()->addDays(30)->toDateTimeString(), $credential->rotate_after->toDateTimeString());
-        $fingerprint = $credential->fingerprint;
-        $credential->update(['rotate_after' => now()->subSecond()]);
-        (new RotateSiteSshKey($environment->id))->handle(app(SiteSshKeys::class));
-        $this->assertNotSame($fingerprint, $credential->fresh()->fingerprint);
-        $this->assertSame(now()->addDays(30)->toDateTimeString(), $credential->fresh()->rotate_after->toDateTimeString());
-        Http::assertSentCount(2);
-    }
-
-    public function test_unknown_key_installation_reuses_the_encrypted_pending_identity(): void
-    {
-        $site = $this->site();
-        $fail = true;
-        Http::fake(function () use (&$fail) {
-            if ($fail) {
-                $fail = false;
-                throw new ConnectionException('Unknown key installation outcome');
-            }
-
-            return Http::response($this->sshStatus() + ['automation_fingerprint' => SiteSshCredential::firstOrFail()->fingerprint]);
-        });
-        try {
-            app(SiteSshKeys::class)->ensure($site->developmentEnvironment);
-            $this->fail('Expected unconfirmed installation.');
-        } catch (RuntimeException) {
-            $credential = SiteSshCredential::firstOrFail();
-            $this->assertSame('pending', $credential->state);
-        }
-        $fingerprint = $credential->fingerprint;
-        app(SiteSshKeys::class)->ensure($site->developmentEnvironment, rotate: true);
-        $this->assertSame($fingerprint, $credential->fresh()->fingerprint);
-        $this->assertSame('ready', $credential->fresh()->state);
-    }
-
     public function test_selective_sync_saves_verified_destination_backup_before_native_copy_without_ssh(): void
     {
         Storage::fake('local');
@@ -2980,7 +2863,7 @@ class SiteEnvironmentsTest extends TestCase
                 $this->assertFalse(isset($request['private_key']));
                 $this->assertSame($body, Storage::disk('local')->get('site-backups/'.SiteBackup::firstOrFail()->id.'.tar.gz'));
 
-                return Http::response(['operation_id' => $request['operation_id'], 'state' => $starts === 1 ? 'running' : 'succeeded', 'error' => null, 'ssh_restored' => true], 202);
+                return Http::response(['operation_id' => $request['operation_id'], 'state' => $starts === 1 ? 'running' : 'succeeded', 'error' => null], 202);
             }
 
             return Http::response(str_ends_with($request->url(), '/example-stage')
@@ -2994,7 +2877,6 @@ class SiteEnvironmentsTest extends TestCase
             'selection' => ['theme' => '1', 'plugins' => '0', 'uploads' => '0', 'database' => '0']])
             ->assertRedirect()->assertSessionHasNoErrors();
         $run = SiteSyncRun::firstOrFail();
-        $this->assertFalse($run->temporary_ssh);
         $this->assertSame('sync:'.$run->id, $child->fresh()->worker_action_pending);
         Queue::assertPushed(RunSiteEnvironmentSync::class, fn ($job) => $job->runId === $run->id);
         $sync = app(SiteEnvironmentSync::class);
@@ -3011,7 +2893,6 @@ class SiteEnvironmentsTest extends TestCase
         $this->assertSame('succeeded', $run->fresh()->state);
         $this->assertNull($child->fresh()->worker_action_pending);
         $this->assertSame(2, $starts);
-        $this->assertDatabaseCount('site_ssh_credentials', 0);
         $this->assertDatabaseCount('site_backups', 1);
         Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/environment-sync') && $request['operation_id'] !== $run->id);
         Http::assertNotSent(fn ($request) => str_contains($request->url(), '/ssh') || str_contains($request->url(), 'environment-config'));
@@ -3062,7 +2943,7 @@ class SiteEnvironmentsTest extends TestCase
                 return Http::response('', 204);
             }
             if (str_ends_with($url, '/environment-sync')) {
-                return Http::response(['operation_id' => $request['operation_id'], 'state' => 'succeeded', 'error' => null, 'ssh_restored' => true]);
+                return Http::response(['operation_id' => $request['operation_id'], 'state' => 'succeeded', 'error' => null]);
             }
             if (str_starts_with($url, 'https://remote.example')) {
                 return Http::response(['slug' => $production->worker_site_slug, 'title' => 'Example', 'port' => $production->port,
@@ -3150,7 +3031,7 @@ class SiteEnvironmentsTest extends TestCase
                 return Http::response('', 204);
             }
             if (str_ends_with($url, '/environment-sync')) {
-                return Http::response(['operation_id' => $request['operation_id'], 'state' => 'succeeded', 'error' => null, 'ssh_restored' => true]);
+                return Http::response(['operation_id' => $request['operation_id'], 'state' => 'succeeded', 'error' => null]);
             }
             foreach ([$stage, $production] as $member) {
                 if (str_ends_with($url, '/v1/sites/'.$member->worker_site_slug)) {
@@ -3207,28 +3088,9 @@ class SiteEnvironmentsTest extends TestCase
         (new RunSiteEnvironmentSync($run->id))->failed(new RuntimeException('Lost monitoring'));
         $this->assertSame('unknown', $run->fresh()->state);
         $this->put("/sites/{$site->id}/environments/sync", [
-            'sync_templates' => json_encode(SiteEnvironmentOperations::defaultTemplates()),
-        ])->assertSessionHasErrors('sync_templates');
+            'sync_templates' => '{"development_to_staging":{"theme":true}}',
+        ])->assertStatus(405);
         Http::assertNothingSent();
-    }
-
-    public function test_disabling_ssh_cancels_queued_sync_without_ever_enabling_ssh(): void
-    {
-        $site = $this->site();
-        $this->stage($site);
-        $run = SiteSyncRun::create(['site_id' => $site->id, 'source' => 'development', 'destination' => 'staging', 'temporary_ssh' => true]);
-        Http::fake([
-            '127.0.0.1:8081/v1/sites/example/ssh' => Http::response(['enabled' => false]),
-            "127.0.0.1:8081/v1/sites/example/environment-sync/{$run->id}/cancel" => Http::response(['operation_id' => $run->id, 'state' => 'failed', 'error' => 'Cancelled.', 'ssh_restored' => true]),
-            "127.0.0.1:8081/v1/sites/example/environment-sync/{$run->id}" => Http::response(['operation_id' => $run->id, 'state' => 'failed', 'error' => 'Cancelled.', 'ssh_restored' => true]),
-        ]);
-        app(SiteEnvironmentSync::class)->disableSsh($site->developmentEnvironment);
-        $this->assertSame('failed', $run->fresh()->state);
-        $this->assertTrue($run->fresh()->cancel_requested);
-        $this->assertTrue($run->fresh()->ssh_restored);
-        (new RunSiteEnvironmentSync($run->id))->handle(app(SiteEnvironmentSync::class));
-        Http::assertSentCount(3);
-        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/environment-sync') || $request->method() === 'PUT');
     }
 
     /**
@@ -3247,7 +3109,7 @@ class SiteEnvironmentsTest extends TestCase
                 return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'retained_sync_cancellation_supported' => true]);
             }
             if (str_ends_with($url, '/cancel')) {
-                return Http::response(['operation_id' => $run->id, 'state' => 'failed', 'error' => 'Cancelled.', 'ssh_restored' => true]);
+                return Http::response(['operation_id' => $run->id, 'state' => 'failed', 'error' => 'Cancelled.']);
             }
             if ($request->method() === 'DELETE' && str_ends_with($url, '/ssh')) {
                 return Http::response(['enabled' => false]);
@@ -3353,7 +3215,7 @@ class SiteEnvironmentsTest extends TestCase
                 return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'retained_sync_cancellation_supported' => true]);
             }
             if (str_ends_with($url, '/cancel')) {
-                return Http::response(['operation_id' => $run->id, 'state' => 'failed', 'error' => 'Cancelled.', 'ssh_restored' => true]);
+                return Http::response(['operation_id' => $run->id, 'state' => 'failed', 'error' => 'Cancelled.']);
             }
             if (str_ends_with($url, '/backups')) {
                 return Http::response(['operation_id' => $request['operation_id'], 'site_slug' => $stage->worker_site_slug,
@@ -3401,10 +3263,10 @@ class SiteEnvironmentsTest extends TestCase
             if (str_ends_with($request->url(), '/environment-sync')) {
                 $run->update(['cancel_requested' => true]);
 
-                return Http::response(['operation_id' => $run->id, 'state' => 'succeeded', 'error' => null, 'ssh_restored' => true]);
+                return Http::response(['operation_id' => $run->id, 'state' => 'succeeded', 'error' => null]);
             }
             if (str_ends_with($request->url(), '/cancel')) {
-                return Http::response(['operation_id' => $run->id, 'state' => 'succeeded', 'error' => null, 'ssh_restored' => true]);
+                return Http::response(['operation_id' => $run->id, 'state' => 'succeeded', 'error' => null]);
             }
 
             return Http::response(str_ends_with($request->url(), '/example-stage')
@@ -3416,27 +3278,6 @@ class SiteEnvironmentsTest extends TestCase
         app(SiteEnvironmentSync::class)->release($run->fresh());
         $this->assertSame('succeeded', $run->fresh()->state);
         $this->assertNull($run->fresh()->error);
-    }
-
-    public function test_unrestored_sync_requires_restore_only_reconciliation_and_blocks_other_mutations(): void
-    {
-        $site = $this->site();
-        $child = $this->stage($site);
-        $run = SiteSyncRun::create(['site_id' => $site->id, 'source' => 'development', 'destination' => 'staging', 'state' => 'running']);
-        Http::fake(function ($request) use ($run) {
-            return Http::response(['operation_id' => $run->id, 'state' => 'failed', 'error' => 'Sync interrupted.',
-                'ssh_restored' => str_ends_with($request->url(), '/restore')]);
-        });
-        $sync = app(SiteEnvironmentSync::class);
-        $this->assertSame('unknown', $sync->reconcile($run)->state);
-        $this->postJson("/sites/{$site->id}/environments/{$child->id}/lifecycle", ['action' => 'stop'])
-            ->assertStatus(409)->assertJsonPath('message', 'Resolve the current synchronization before changing environments. Check its status on the site page.');
-        $this->post("/sites/{$site->id}/environments/sync/{$run->id}/reconcile", ['restore_ssh' => '1'])
-            ->assertRedirect()->assertSessionHasNoErrors();
-        $this->assertSame('failed', $run->fresh()->state);
-        $this->assertTrue($run->fresh()->ssh_restored);
-        Http::assertSentCount(2);
-        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/environment-sync'));
     }
 
     /**
@@ -3526,7 +3367,7 @@ class SiteEnvironmentsTest extends TestCase
                     'state' => 'failed', 'phase' => 'failed', 'error' => 'Snapshot failed.', 'size' => 0, 'sha256' => null]);
             }
             if (str_ends_with($request->url(), '/cancel')) {
-                return Http::response(['operation_id' => SiteSyncRun::firstOrFail()->id, 'state' => 'failed', 'error' => 'Cancelled.', 'ssh_restored' => true]);
+                return Http::response(['operation_id' => SiteSyncRun::firstOrFail()->id, 'state' => 'failed', 'error' => 'Cancelled.']);
             }
 
             return Http::response(str_ends_with($request->url(), '/example-stage')
