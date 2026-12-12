@@ -26,6 +26,26 @@ use RuntimeException;
 class SiteEnvironmentOperations
 {
     /**
+     * Verify a worker lifecycle result against the requested action.
+     *
+     * @param  string  $previous  The last observed environment status.
+     * @param  string  $action  The requested lifecycle action.
+     * @param  string  $actual  The worker's confirmed status.
+     * @return bool Whether the result confirms the requested action.
+     */
+    public static function lifecycleResultMatches(string $previous, string $action, string $actual): bool
+    {
+        $expected = match ($action) {
+            'start' => 'ready',
+            'stop' => 'stopped',
+            'remove' => 'removed',
+            default => throw new \InvalidArgumentException('Unknown lifecycle action.'),
+        };
+
+        return $actual === $expected || ($previous === 'failed' && $action !== 'start' && $actual === 'failed');
+    }
+
+    /**
      * Resolve automatic addresses and unused verified domains for new environments.
      *
      * @param  Site  $site  The authorized logical site.

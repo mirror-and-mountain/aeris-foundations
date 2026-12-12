@@ -795,9 +795,8 @@ class SiteEnvironmentController extends Controller
         OperationTelemetry::lifecycle('requested', $data['action'], $environment->site_id, $environment->id, $environment->worker_connection_id);
         try {
             $result = $worker->operateSite($environment->worker_site_slug, $data['action']);
-            $expected = $environment->status === 'failed' && $data['action'] !== 'start'
-                ? 'failed' : ['start' => 'ready', 'stop' => 'stopped', 'remove' => 'removed'][$data['action']];
-            if ($result['port'] !== $environment->port || $result['url'] !== $environment->url || $result['status'] !== $expected) {
+            if ($result['port'] !== $environment->port || $result['url'] !== $environment->url
+                || ! SiteEnvironmentOperations::lifecycleResultMatches($environment->status, $data['action'], $result['status'])) {
                 throw new RuntimeException(Copy::text('messages.sites.environments.actions.the-worker-returned-an-unexpected-environment-state'));
             }
         } catch (WorkerCapacityRejected $exception) {
@@ -1046,6 +1045,7 @@ class SiteEnvironmentController extends Controller
                 && $current->worker_connection_id === $environment->worker_connection_id, 409);
             $current->deleteOrFail();
         });
+
         return $this->mutationSuccess($request, Copy::text('messages.sites.environments.actions.environment-deleted'), $this->pageData($request, $environment->site)['recordUrl']);
     }
 
@@ -1519,6 +1519,7 @@ class SiteEnvironmentController extends Controller
             ]);
             $operations->releaseUnusedDomainAssociation($current);
         });
+
         return $this->mutationSuccess($request, Copy::text('messages.sites.environments.actions.wordpress-address-and-stored-content-references-updated'), data: ApiResources::environment($environment->fresh()));
     }
 
@@ -1555,6 +1556,7 @@ class SiteEnvironmentController extends Controller
             ]);
             $operations->releaseUnusedDomainAssociation($current);
         });
+
         return back()->with('status', Copy::text('messages.sites.environments.actions.the-worker-confirmed-the-new-address-the'));
     }
 

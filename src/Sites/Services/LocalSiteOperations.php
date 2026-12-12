@@ -37,10 +37,9 @@ class LocalSiteOperations
         OperationTelemetry::lifecycle('requested', $action, $site->id, $environment->id, $environment->worker_connection_id);
         try {
             $result = $this->workerFor($site)->operateSite($site->slug, $action);
-            $expected = $environment->status === 'failed' && $action !== 'start'
-                ? 'failed' : ['start' => 'ready', 'stop' => 'stopped', 'remove' => 'removed'][$action];
             if (($environment->port !== null && $result['port'] !== $environment->port)
-                || ($environment->url !== null && $result['url'] !== $environment->url) || $result['status'] !== $expected) {
+                || ($environment->url !== null && $result['url'] !== $environment->url)
+                || ! SiteEnvironmentOperations::lifecycleResultMatches($environment->status, $action, $result['status'])) {
                 throw new RuntimeException(Copy::text('messages.sites.environments.actions.the-worker-returned-an-unexpected-environment-state'));
             }
             DB::transaction(function () use ($result, $environment, $action, $operation): void {

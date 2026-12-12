@@ -109,6 +109,37 @@ class SiteEnvironmentsTest extends TestCase
     }
 
     /**
+     * Accept confirmed recovery actions without clearing uncertain-operation fences.
+     *
+     * @return void
+     */
+    public function test_failed_observation_allows_confirmed_lifecycle_results(): void
+    {
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $url = "/sites/{$site->id}/environments/{$environment->id}/lifecycle";
+        $workerStatus = 'ready';
+        Http::fake(function () use (&$workerStatus) {
+            return Http::response(array_replace($this->workerSite(), ['status' => $workerStatus]));
+        });
+        foreach (['stop' => 'stopped', 'remove' => 'removed'] as $action => $status) {
+            $environment->fresh()->update(['status' => 'failed']);
+            $workerStatus = $status;
+            $this->post($url, ['action' => $action])->assertRedirect()->assertSessionHasNoErrors();
+            $this->assertSame($status, $environment->fresh()->status);
+            $this->assertNull($environment->fresh()->worker_action_pending);
+        }
+        $environment->fresh()->update(['status' => 'failed']);
+        $workerStatus = 'failed';
+        $this->post($url, ['action' => 'stop'])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame('failed', $environment->fresh()->status);
+        $workerStatus = 'ready';
+        $this->post($url, ['action' => 'remove'])->assertSessionHasErrors('worker');
+        $this->assertSame('failed', $environment->fresh()->status);
+        $this->assertSame('remove', $environment->fresh()->worker_action_pending);
+    }
+
+    /**
      * Do not operate an unassigned placement.
      *
      * @return void

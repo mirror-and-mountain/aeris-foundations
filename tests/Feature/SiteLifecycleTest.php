@@ -47,6 +47,30 @@ class SiteLifecycleTest extends TestCase
         $this->assertDatabaseHas('sites', ['slug' => 'example']);
     }
 
+    /**
+     * Reconcile a failed observation with confirmed worker lifecycle results.
+     *
+     * @return void
+     */
+    public function test_failed_observation_allows_confirmed_local_lifecycle_results(): void
+    {
+        $site = $this->localSite();
+        $workerStatus = 'ready';
+        Http::fake(function () use (&$workerStatus) {
+            return Http::response($this->workerSite($workerStatus));
+        });
+        foreach ([['stop', 'stopped'], ['remove', 'removed'], ['stop', 'failed']] as [$action, $status]) {
+            $site->developmentEnvironment()->update(['status' => 'failed']);
+            $workerStatus = $status;
+            $this->post("/sites/{$site->id}/lifecycle", ['action' => $action])->assertRedirect('/')->assertSessionHasNoErrors();
+            $this->assertSame($status, $site->developmentEnvironment->fresh()->status);
+        }
+        $site->developmentEnvironment()->update(['status' => 'failed']);
+        $workerStatus = 'ready';
+        $this->post("/sites/{$site->id}/lifecycle", ['action' => 'remove'])->assertSessionHasErrors('worker');
+        $this->assertSame('failed', $site->developmentEnvironment->fresh()->status);
+    }
+
     public function test_livewire_operation_updates_status_and_reports_worker_failure(): void
     {
         $site = $this->localSite();
