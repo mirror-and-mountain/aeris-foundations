@@ -42,6 +42,22 @@
 
         <button class="button" type="submit">@copy('pages.organizations.show.save-limit')</button>
     </form>
+    @if (\MM\Aeris\Portal\Models\PortalSetting::current()->customer_portals_enabled)
+    <form class="card" method="post" action="{{ route('organizations.customer-ssh.update', $organization) }}">
+        @csrf @method('PUT')
+        <h2>@copy('pages.customer-portals.customer-ssh-policy') @include('aeris::guides.trigger', ['guide' => 'customer.ssh', 'title' => \MM\Aeris\Support\Copy::text('pages.customer-portals.customer-ssh-policy')])</h2>
+        <p>@copy('pages.customer-portals.customer-ssh-policy-help')</p>
+        <label for="allow_customer_ssh">@copy('pages.customer-portals.customer-ssh-allow')</label>
+        <select id="allow_customer_ssh" name="allow_customer_ssh"><option value="0" @selected(! $organization->allow_customer_ssh)>Off</option><option value="1" @selected($organization->allow_customer_ssh)>On</option></select>
+        <button type="submit">@copy('pages.customer-portals.customer-ssh-save-policy')</button>
+    </form>
+    @endif
+    @if ($sshPending->isNotEmpty())
+        <section class="card"><h2>SSH reconciliation pending</h2>
+            <p>Access may still be active until the worker confirms the change. Reconciliation is retried automatically.</p>
+            <ul>@foreach ($sshPending as $environment)<li><a href="{{ route('organizations.sites.show', [$organization->id, $environment->site_id]) }}">{{ $environment->site->title }}</a>: {{ $environment->ssh_reconcile_error }}</li>@endforeach</ul>
+        </section>
+    @endif
     @endif
     <form class="card" method="post" action="{{ route('organizations.destroy', $organization) }}">
         @csrf @method('DELETE')

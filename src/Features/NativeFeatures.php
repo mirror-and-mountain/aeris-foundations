@@ -62,6 +62,11 @@ class NativeFeatures
                     help: Copy::text('pages.customer-portals.plan-mode-help'),
                     options: ['request' => Copy::text('pages.customer-portals.request-mode'), 'purchase' => Copy::text('pages.customer-portals.purchase-mode')]),
             ],
+            integrations: [
+                new Integration('stripe', 'Stripe', 'aeris::customer.stripe-card',
+                    fn (IntegrationRecord $record): bool => $record->enabled && filled($record->credentials['secret_key'] ?? null)
+                        && filled($record->credentials['webhook_secret'] ?? null)),
+            ],
             enabled: fn (): bool => (bool) PortalSetting::current()->customer_portals_enabled));
     }
 }

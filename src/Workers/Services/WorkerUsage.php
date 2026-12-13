@@ -3,6 +3,7 @@
 namespace MM\Aeris\Workers\Services;
 
 use MM\Aeris\Backups\Models\SiteBackup;
+use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Models\SiteRecovery;
@@ -17,6 +18,14 @@ class WorkerUsage
      */
     public function hasSites(int $workerId, ?int $organizationId = null): bool
     {
+        $purchases = PortalPurchase::where('worker_connection_id', $workerId)
+            ->where(fn ($query) => $query->whereNotNull('reserved_slug')->orWhere('hold_release_pending', true));
+        if ($organizationId !== null) {
+            $purchases->where('organization_id', $organizationId);
+        }
+        if ($purchases->exists()) {
+            return true;
+        }
         $environments = SiteEnvironment::where('worker_connection_id', $workerId);
         $recoveries = SiteRecovery::whereIn('state', ['queued', 'running', 'unknown', 'failed']);
         if ($organizationId !== null) {

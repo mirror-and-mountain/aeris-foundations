@@ -55,6 +55,7 @@
             @endif>
             <div class="card-header"><h2>@copy('pages.sites.environments.theme-editor.ssh-title') @include('aeris::guides.trigger', ['guide' => 'applications.meros.theme-editor.connection', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.theme-editor.connection.heading')])</h2></div>
             <p>@copy('pages.sites.environments.theme-editor.ssh-description')</p>
+            @if ($environment->ssh_reconcile_pending)<p class="notice">{{ $environment->ssh_reconcile_error }}</p>@endif
             @if ($ssh)
                 <p @if ($sshInitial) x-text="status.state === 'ready' ? @js(\MM\Aeris\Support\Copy::text('pages.sites.environments.theme-editor.ssh-enabled')) : @js(\MM\Aeris\Support\Copy::text('pages.sites.environments.theme-editor.ssh-disabled'))" @endif>
                     @copy('pages.sites.environments.theme-editor.'.($sshOpen ? 'ssh-enabled' : 'ssh-disabled'))

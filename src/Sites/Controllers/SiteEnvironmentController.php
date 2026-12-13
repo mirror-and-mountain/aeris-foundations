@@ -21,6 +21,7 @@ use MM\Aeris\Applications\Meros\Exceptions\ThemeEditingOpen;
 use MM\Aeris\Applications\Meros\Services\SiteThemeSeeds;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Backups\Services\SiteBackups;
+use MM\Aeris\CustomerPortal\Services\CustomerSsh;
 use MM\Aeris\Demos\Models\DemoRequest;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
@@ -199,49 +200,15 @@ class SiteEnvironmentController extends Controller
     public function updateDevelopmentSSH(Request $request): RedirectResponse
     {
         $environment = $this->themeEnvironment($request);
-        $input = ['public_keys' => $request->input('public_keys'), 'public_key_files' => $request->file('public_key_files')];
-        // Never flash a mistakenly pasted private key into the session.
-        unset($request['public_keys']);
-        validator($input, [
-            'public_keys' => ['nullable', 'string', 'max:262144', 'required_without:public_key_files'],
-            'public_key_files' => ['nullable', 'array', 'max:32', 'required_without:public_keys'],
-            'public_key_files.*' => ['required', 'file', 'max:8'],
-        ])->validate();
-        $keys = array_values(array_filter(preg_split('/\r?\n/', trim($input['public_keys'] ?? '')), fn ($line) => $line !== ''));
-        foreach ($input['public_key_files'] ?? [] as $file) {
-            $keys[] = trim($file->get());
+        $ssh = app(CustomerSsh::class);
+        $keys = $ssh->keys($request);
+        if (! app(CloudflareEditorAccess::class)->enabled($environment)) {
+            return back()->withErrors(['ssh' => Copy::text('pages.sites.environments.theme-editor.cloudflare-required')]);
         }
-        if (count($keys) < 1 || count($keys) > 32) {
-            throw ValidationException::withMessages(['public_keys' => 'Provide between 1 and 32 SSH public keys.']);
+        $ssh->save($environment, $keys);
+        if (! $ssh->reconcile($environment->id, true)) {
+            return back()->withErrors(['ssh' => 'SSH access could not be confirmed. Reconciliation is pending.']);
         }
-        foreach ($keys as &$key) {
-            $key = trim($key);
-            if (strlen($key) > 8192 || ! preg_match('/\A(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) [A-Za-z0-9+\/]+={0,2}(?: [^\r\n]*)?\z/', $key)) {
-                throw ValidationException::withMessages(['public_keys' => Copy::text('messages.sites.environments.actions.choose-an-ssh-public-key-ending-in')]);
-            }
-        }
-        unset($key);
-        try {
-            $access = app(CloudflareEditorAccess::class);
-            if (! $access->enabled($environment)) {
-                throw new RuntimeException(Copy::text('pages.sites.environments.theme-editor.cloudflare-required'));
-            }
-            $worker = app(SiteEnvironmentOperations::class)->workerForIndividual($environment);
-            $current = $worker->developmentSSH($environment->worker_site_slug);
-            if (! $current['available']) {
-                throw new RuntimeException($current['unavailable_reason'] ?? 'Native SSH is not configured on this worker.');
-            }
-            $access->ssh($environment, $current['hostname']);
-            $status = $worker->developmentSSH($environment->worker_site_slug, 'enable', $keys);
-            if (! $status['enabled']) {
-                throw new RuntimeException('Development SSH access was not confirmed. Check its status before retrying.');
-            }
-        } catch (RuntimeException $exception) {
-            report($exception);
-
-            return back()->withErrors(['ssh' => $exception->getMessage()]);
-        }
-        $environment->forceFill(['ssh_public_keys' => $keys])->saveOrFail();
 
         return back()->with('status', Copy::text('pages.sites.environments.theme-editor.ssh-saved'));
     }
@@ -277,15 +244,8 @@ class SiteEnvironmentController extends Controller
     public function disableDevelopmentSSH(Request $request): RedirectResponse
     {
         $environment = $this->themeEnvironment($request, false);
-        try {
-            $status = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->developmentSSH($environment->worker_site_slug, 'disable');
-            if ($status['enabled']) {
-                throw new RuntimeException('Development SSH shutdown was not confirmed.');
-            }
-        } catch (RuntimeException $exception) {
-            report($exception);
-
-            return back()->withErrors(['ssh' => $exception->getMessage()]);
+        if (! app(CustomerSsh::class)->disable($environment)) {
+            return back()->withErrors(['ssh' => 'SSH shutdown could not be confirmed. Access may still be active; retry is pending.']);
         }
 
         return back()->with('status', Copy::text('pages.sites.environments.theme-editor.ssh-closed'));

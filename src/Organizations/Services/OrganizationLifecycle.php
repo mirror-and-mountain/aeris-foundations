@@ -8,6 +8,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Backups\Models\SiteBackup;
+use MM\Aeris\CustomerPortal\Models\PortalBillingAccount;
+use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Support\Copy;
@@ -82,6 +84,9 @@ class OrganizationLifecycle
                 }
                 if (SiteBackup::where('organization_id', $organization->id)->exists()) {
                     throw ValidationException::withMessages(['organization' => Copy::text('messages.organizations.lifecycle.delete-retained-site-backups-before-deleting-this')]);
+                }
+                if (PortalBillingAccount::where('organization_id', $id)->exists() || PortalPurchase::where('organization_id', $id)->exists()) {
+                    throw ValidationException::withMessages(['organization' => 'This organization has retained billing records and cannot be deleted.']);
                 }
                 PortalOrganizationAssignment::query()->where('organization_id', $id)->delete();
                 $organization->deleteOrFail();

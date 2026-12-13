@@ -5,14 +5,17 @@ namespace MM\Aeris\Portal\Controllers;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use MM\Aeris\CustomerPortal\Services\CustomerSsh;
 use MM\Aeris\Demos\Services\DemoFeature;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Portal\Models\PortalSetting;
+use MM\Aeris\Support\Models;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -142,6 +145,23 @@ class PortalSettingsController extends Controller
             $settings->customer_portals_enabled = $data['customer_portals_enabled'] === 'enabled';
         }
         $settings->saveOrFail();
+        if (array_key_exists('customer_portals_enabled', $data) && ! $settings->customer_portals_enabled) {
+            $ssh = app(CustomerSsh::class);
+            $failed = false;
+            foreach (Models::organization()::where('allow_customer_ssh', true)->pluck('id') as $id) {
+                $ids = DB::transaction(function () use ($id, $ssh): array {
+                    Models::organization()::whereKey($id)->lockForUpdate()->firstOrFail();
+
+                    return $ssh->markOrganization($id);
+                });
+                foreach ($ids as $environmentId) {
+                    $failed = ! $ssh->reconcile($environmentId) || $failed;
+                }
+            }
+            if ($failed) {
+                return redirect()->route('settings.features')->withErrors(['ssh' => 'Customer portals were disabled, but SSH revocation is still pending on one or more workers.']);
+            }
+        }
 
         return redirect()->route('settings.features')->with('status', 'Feature settings saved.');
     }

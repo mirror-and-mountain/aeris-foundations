@@ -9,10 +9,16 @@ use Illuminate\Support\Str;
 use Illuminate\View\View;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
+use MM\Aeris\CustomerPortal\Models\PortalPurchase;
+use MM\Aeris\CustomerPortal\Models\PortalSshKey;
 use MM\Aeris\CustomerPortal\Services\CustomerAccess;
 use MM\Aeris\CustomerPortal\Services\CustomerSettings;
+use MM\Aeris\CustomerPortal\Services\CustomerSsh;
 use MM\Aeris\Http\Controllers\Controller;
+use MM\Aeris\Integrations\Cloudflare\Models\CloudflareSSHHostname;
+use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Support\Models;
+use RuntimeException;
 
 class CustomerOrganizationController extends Controller
 {
@@ -66,6 +72,7 @@ class CustomerOrganizationController extends Controller
             'members' => $membership->role === 'owner' ? PortalMembership::where('organization_id', $organization)->with(['user', 'sites'])->get() : collect(),
             'plans' => $membership->role === 'owner' ? PortalPlan::where('enabled', true)->whereNull('archived_at')->orderBy('name')->get() : collect(),
             'requests' => $membership->role === 'owner' ? $org->customerRequests()->latest()->get() : collect(),
+            'purchases' => $membership->role === 'owner' ? PortalPurchase::where('organization_id', $organization)->latest()->get() : collect(),
             'mode' => app(CustomerSettings::class)->values()['plan_mode'],
         ]);
     }
@@ -84,7 +91,22 @@ class CustomerOrganizationController extends Controller
         $membership = $access->membership($request, $organization);
         $record = $access->sites($membership)->with('environments')->findOrFail($site);
 
-        return view('aeris::customer.site', ['site' => $record, 'organization' => $membership->organization]);
+        $development = $record->environments->firstWhere('name', 'development');
+        $sshStatus = null;
+        $sshHost = null;
+        if ($development && $membership->organization->allow_customer_ssh && in_array($membership->role, ['owner', 'site_admin'], true)) {
+            try {
+                $sshStatus = app(SiteEnvironmentOperations::class)->workerForIndividual($development)->developmentSSH($development->worker_site_slug);
+                $sshHost = CloudflareSSHHostname::where('site_environment_id', $development->id)->where('state', 'configured')->value('hostname');
+            } catch (RuntimeException) {
+                $sshStatus = null;
+            }
+        }
+
+        return view('aeris::customer.site', ['site' => $record, 'organization' => $membership->organization,
+            'membership' => $membership, 'development' => $development, 'sshStatus' => $sshStatus, 'sshHost' => $sshHost,
+            'sshKeys' => $development ? PortalSshKey::where('site_environment_id', $development->id)
+                ->where('portal_user_id', $request->user('customer')->id)->first()?->public_keys ?? [] : []]);
     }
 
     /**
@@ -100,14 +122,26 @@ class CustomerOrganizationController extends Controller
     {
         $data = $request->validate(['role' => ['required', 'in:owner,reader,site_admin'], 'site_ids' => ['sometimes', 'array'],
             'site_ids.*' => ['required', 'integer', 'distinct']]);
-        DB::transaction(function () use ($request, $organization, $membership, $access, $data): void {
+        $ssh = app(CustomerSsh::class);
+        $ids = DB::transaction(function () use ($request, $organization, $membership, $access, $data, $ssh): array {
             $org = $access->lockOwner($request, $organization);
             $member = PortalMembership::where('organization_id', $organization)->lockForUpdate()->findOrFail($membership);
             $ids = $access->validateSites($org, $data['role'], $data['site_ids'] ?? []);
             $access->assertOwnerRemains($member, $data['role']);
+            $environments = $ssh->markOrganization($organization);
+            $ssh->pruneMember($member, $data['role'], $ids);
             $member->update(['role' => $data['role']]);
             $member->sites()->sync($ids);
+
+            return $environments;
         });
+        $failed = false;
+        foreach ($ids as $id) {
+            $failed = ! $ssh->reconcile($id) || $failed;
+        }
+        if ($failed) {
+            return back()->withErrors(['ssh' => 'Membership changed, but SSH access could not be revoked on every worker. Retry is pending.']);
+        }
 
         return back()->with('status', 'Membership updated.');
     }
@@ -123,12 +157,24 @@ class CustomerOrganizationController extends Controller
      */
     public function removeMember(Request $request, int $organization, int $membership, CustomerAccess $access): RedirectResponse
     {
-        DB::transaction(function () use ($request, $organization, $membership, $access): void {
+        $ssh = app(CustomerSsh::class);
+        $ids = DB::transaction(function () use ($request, $organization, $membership, $access, $ssh): array {
             $access->lockOwner($request, $organization);
             $member = PortalMembership::where('organization_id', $organization)->lockForUpdate()->findOrFail($membership);
             $access->assertOwnerRemains($member, null);
+            $environments = $ssh->markOrganization($organization);
+            $ssh->pruneMember($member, null);
             $member->delete();
+
+            return $environments;
         });
+        $failed = false;
+        foreach ($ids as $id) {
+            $failed = ! $ssh->reconcile($id) || $failed;
+        }
+        if ($failed) {
+            return back()->withErrors(['ssh' => 'Membership removed, but SSH access could not be revoked on every worker. Retry is pending.']);
+        }
 
         return redirect()->route('customer.organizations.index')->with('status', 'Membership removed.');
     }

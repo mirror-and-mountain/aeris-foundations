@@ -8,12 +8,14 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 use MM\Aeris\Api\Models\ApiToken;
+use MM\Aeris\CustomerPortal\Services\CustomerSsh;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Organizations\Services\OrganizationAccess;
 use MM\Aeris\Organizations\Services\OrganizationLifecycle;
 use MM\Aeris\Organizations\Services\RemoveOrganizationDomain;
+use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Models\WorkerConnection;
@@ -39,6 +41,8 @@ class OrganizationManagementController extends Controller
                 ? $organization->workerAssignments()->pluck('worker_connection_id')->filter(fn ($id) => $workerUsage->hasSites((int) $id, $organization->id))->all()
                 : [],
             'workers' => WorkerConnection::query()->select(['id', 'name', 'server_label'])->orderBy('name')->get(),
+            'sshPending' => SiteEnvironment::where('ssh_reconcile_pending', true)
+                ->whereHas('site', fn ($query) => $query->where('organization_id', $organization->id))->with('site')->get(),
         ]);
     }
 
@@ -99,6 +103,36 @@ class OrganizationManagementController extends Controller
         });
 
         return $this->mutationSuccess($request, Copy::text('messages.organizations.management.organization-limits-updated-existing-domains-were-retained'));
+    }
+
+    /**
+     * Set the operator-controlled customer SSH policy and reconcile revocations.
+     *
+     * @param  Request  $request  Policy choice.
+     * @param  Organization  $organization  Managed organization.
+     * @param  OrganizationAccess  $access  Operator authorization boundary.
+     * @param  CustomerSsh  $ssh  Reconciliation service.
+     * @return RedirectResponse Confirmation or an explicit pending-revocation warning.
+     */
+    public function updateCustomerSsh(Request $request, Organization $organization, OrganizationAccess $access, CustomerSsh $ssh): RedirectResponse
+    {
+        $data = $request->validate(['allow_customer_ssh' => ['required', 'boolean']]);
+        $ids = DB::transaction(function () use ($organization, $access, $ssh, $data): array {
+            $org = $access->lockForManagement($organization->id, null);
+            $ids = $ssh->markOrganization($organization->id);
+            $org->forceFill(['allow_customer_ssh' => (bool) $data['allow_customer_ssh']])->saveOrFail();
+
+            return $ids;
+        });
+        $failed = false;
+        foreach ($ids as $id) {
+            $failed = ! $ssh->reconcile($id) || $failed;
+        }
+        if ($failed) {
+            return back()->withErrors(['ssh' => 'The policy was saved, but SSH access could not be reconciled on every worker. Access may still be active; retry is pending.']);
+        }
+
+        return back()->with('status', 'Customer SSH policy updated.');
     }
 
     /**

@@ -62,8 +62,37 @@ for manual provisioning. Requested prices, sizes and environment allocations
 are snapshotted. A retained request and site require inspection if a worker
 outcome is uncertain; notification failures are shown explicitly.
 
-Purchase checkout and customer SSH access are not yet available. Selecting
-purchase mode does not enable checkout or accept site requests.
+In purchase mode configure Stripe under Settings → Integrations and register the
+displayed webhook URL for `checkout.session.completed`,
+`checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`
+and `checkout.session.expired`. Prices are minor currency units. Checkout uses
+a fresh authoritative worker capacity hold and encrypted, temporary site
+administrator credentials. Each purchase currently reserves all selected
+environments together on one worker; it does not combine spare capacity across
+workers. Pending checkouts also reserve organization site slots; a retained
+site and its purchase count as one slot. Fulfillment requires a verified paid webhook;
+worker failures retain the site and record a recovery/refund requirement.
+Refunds and subscription cancellation are manual actions in the Stripe
+dashboard. Operators must address the subscription as well as any refund to
+prevent continued recurring charges; Aeris does neither automatically.
+The scheduler retries hold releases and alerts operators. Stripe subscription,
+payment-method and invoice access belongs to organization owners. Billing
+records prevent organization deletion. Webhooks and pending fulfillment keep
+working when customer-facing features are disabled.
+
+Stripe requires a Checkout Session expiration at least 30 minutes after its
+creation. Aeris requests expiration with a one-minute network buffer and asks
+Stripe to expire open sessions after 30 minutes through the scheduler. If the
+scheduler is down, Stripe's own expiration is the fallback; worker holds last
+at most one hour, and payments arriving after release require recovery/refund.
+Run the Laravel scheduler continuously and monitor pending recovery notices.
+
+Customer SSH is off by default for each organization and can only be enabled
+by an operator. Owners and assigned site administrators manage only their own
+Development public keys. Operator and authorized customer keys are aggregated
+server-side. Changes and revocations are retried when workers cannot confirm
+them; a pending warning means access may still be active. Native SSH still
+requires the existing worker and Cloudflare setup.
 
 ## Feature extension API
 
@@ -119,7 +148,7 @@ authorization. Use `route` only to link an existing, independently guarded route
 
 Operator pages require a super administrator. Organization pages require a
 super administrator or an organization manager explicitly assigned to that
-organization. These are the existing operator roles, not the future customer
+organization. These are the existing operator roles, not the separate customer
 roles. An extension cannot widen that boundary with a visibility callback.
 
 Register `Card` contributions for `dashboard`, `organization`, or
@@ -239,9 +268,6 @@ with its keyboard, focus and navigation behaviour unchanged. Guide views can
 use optional copy configuration or hard-coded content. Disabled features'
 guides do not render. Existing native guide includes remain compatible; there
 is no new public guide endpoint.
-
-This first API increment does not yet add customer accounts, commercial plans,
-Stripe purchasing, infrastructure planning helpers or automatic firewall rules.
 
 ## Resizing environments
 

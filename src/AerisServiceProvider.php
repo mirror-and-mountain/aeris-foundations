@@ -23,7 +23,10 @@ use Livewire\Livewire;
 use MM\Aeris\Alerts\Services\AlertEvents;
 use MM\Aeris\Api\Middleware\AuthenticatePortalApi;
 use MM\Aeris\Auth\OperatorSessionGuard;
+use MM\Aeris\CustomerPortal\Controllers\StripeWebhookController;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
+use MM\Aeris\CustomerPortal\Services\CustomerFulfillment;
+use MM\Aeris\CustomerPortal\Services\CustomerSsh;
 use MM\Aeris\Demos\Services\DemoCleanup;
 use MM\Aeris\Demos\Services\DemoCredentials;
 use MM\Aeris\Features\Features;
@@ -191,6 +194,8 @@ class AerisServiceProvider extends ServiceProvider
         Blade::directive('copy', fn (string $expression): string => '<?php echo e(\\MM\\Aeris\\Support\\Copy::text('.$expression.')); ?>');
         if (! $this->app->routesAreCached()) {
             Route::middleware(['web', TrustPortalProxies::class])->group(__DIR__.'/../routes/web.php');
+            Route::middleware([TrustPortalProxies::class, 'throttle:120,1'])
+                ->post('/stripe/webhook', StripeWebhookController::class)->name('stripe.webhook');
             Route::middleware([TrustPortalProxies::class, 'throttle:120,1', AuthenticatePortalApi::class, PortalAccess::class])
                 ->group(__DIR__.'/../routes/api.php');
         }
@@ -221,6 +226,10 @@ class AerisServiceProvider extends ServiceProvider
             $schedule->command('aeris:sync-backup-cleanup')->everyFiveMinutes()->withoutOverlapping(20);
             $schedule->command('aeris:logs-prune')->daily()->withoutOverlapping(30);
             $schedule->command('aeris:worker-bundles-clean')->everyMinute()->withoutOverlapping();
+            $schedule->call(fn () => app(CustomerSsh::class)->retryPending())
+                ->name('aeris-customer-ssh-reconcile')->everyMinute()->withoutOverlapping(1);
+            $schedule->call(fn () => app(CustomerFulfillment::class)->runPending())
+                ->name('aeris-customer-purchases')->everyMinute()->withoutOverlapping(1);
             $schedule->call(fn () => app(DemoCredentials::class)->purgeExpired())
                 ->name('aeris-demo-credentials-purge')->everyMinute()->withoutOverlapping(1);
             $schedule->call(fn () => app(DemoCleanup::class)->dispatchDue())

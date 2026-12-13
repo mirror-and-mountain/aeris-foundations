@@ -1,0 +1,402 @@
+<?php
+
+namespace MM\Aeris\CustomerPortal\Services;
+
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Str;
+use MM\Aeris\CustomerPortal\Models\PortalPurchase;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
+use MM\Aeris\Sites\Models\Site;
+use MM\Aeris\Sites\Models\SiteEnvironment;
+use MM\Aeris\Sites\Services\OrganizationSiteProvisioner;
+use MM\Aeris\Sites\Services\ResourcePlans;
+use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
+use MM\Aeris\Support\Models;
+use MM\Aeris\Workers\Models\WorkerConnection;
+use MM\Aeris\Workers\Services\AerisWorker;
+use RuntimeException;
+use Throwable;
+
+class CustomerFulfillment
+{
+    /**
+     * Advance one paid order under a durable, expiring execution lease.
+     *
+     * @param  int  $id  Purchase identifier.
+     * @param  bool  $cancel  Request expiration before the normal checkout deadline.
+     * @return void
+     */
+    public function advance(int $id, bool $cancel = false): void
+    {
+        $token = (string) Str::uuid();
+        $purchase = DB::transaction(function () use ($id, $token): ?PortalPurchase {
+            $current = PortalPurchase::whereKey($id)->lockForUpdate()->first();
+            if (! $current || ($current->lease_expires_at && $current->lease_expires_at->isFuture())) {
+                return null;
+            }
+            $current->update(['lease_token' => $token, 'lease_expires_at' => now()->addMinutes(10)]);
+
+            return $current;
+        });
+        if (! $purchase) {
+            return;
+        }
+        try {
+            if (in_array($purchase->state, ['selecting', 'holding', 'checkout', 'checkout_uncertain'], true)
+                && ($cancel || $purchase->checkout_expires_at?->isPast())) {
+                $this->expireCheckout($purchase);
+                $purchase->refresh();
+            }
+            if (in_array($purchase->state, ['release_pending', 'hold_release_pending'], true) || $purchase->hold_release_pending) {
+                $this->release($purchase);
+                $purchase->refresh();
+            }
+            if ($purchase->state === 'paid') {
+                $this->root($purchase);
+                $purchase->refresh();
+            } elseif ($purchase->state === 'provisioning') {
+                $this->recover($purchase, 'Provisioning was interrupted; inspect the retained worker site and refund if it cannot be recovered.');
+            }
+            if ($purchase->state === 'waiting_root') {
+                $this->children($purchase);
+                $purchase->refresh();
+            }
+            if ($purchase->state === 'submitted') {
+                $this->observe($purchase);
+            }
+            $purchase->refresh();
+            if ($purchase->state === 'refund_required' && $purchase->notification_status !== 'sent') {
+                $this->notifyRecovery($purchase);
+            }
+        } catch (Throwable $exception) {
+            CustomerFailureLog::record('fulfillment.advance', $exception, $purchase->id);
+            $purchase->refresh();
+            if (in_array($purchase->state, ['paid', 'provisioning', 'waiting_root', 'submitted'], true)) {
+                $this->recover($purchase, 'Paid provisioning could not be confirmed. Inspect the worker and arrange recovery or a refund.');
+            } else {
+                $purchase->update(['recovery_note' => 'Checkout or capacity release could not be confirmed. Reconciliation is pending.']);
+            }
+        } finally {
+            PortalPurchase::whereKey($id)->where('lease_token', $token)->update(['lease_token' => null, 'lease_expires_at' => null]);
+        }
+    }
+
+    /**
+     * Expire open checkout before releasing its capacity; never trust a success redirect.
+     *
+     * @param  PortalPurchase  $purchase  Leased checkout.
+     * @return void
+     */
+    private function expireCheckout(PortalPurchase $purchase): void
+    {
+        if ($purchase->checkout_session_id !== null) {
+            try {
+                $stripe = app(Stripe::class);
+                $path = '/checkout/sessions/'.$purchase->checkout_session_id;
+                $session = $stripe->request('GET', $path, requireEnabled: false);
+                if (($session['customer'] ?? null) !== $purchase->stripe_customer_id
+                    || ($session['client_reference_id'] ?? null) !== $purchase->reference) {
+                    throw new RuntimeException('Checkout ownership mismatch.');
+                }
+                if (($session['payment_status'] ?? null) === 'paid') {
+                    if ($purchase->hold_expires_at?->isPast()) {
+                        $updated = PortalPurchase::whereKey($purchase->id)->whereIn('state', ['selecting', 'holding', 'checkout', 'checkout_uncertain'])
+                            ->update(['state' => 'refund_required', 'admin_password' => null, 'checkout_url' => null,
+                                'recovery_note' => 'Payment is reported but its signed fulfillment event was not received before the hold expired. Inspect and refund or recover.',
+                                'hold_release_pending' => true]);
+                        if ($updated) {
+                            $purchase->siteRequest->update(['status' => 'recovery_required']);
+                        }
+                    }
+
+                    return;
+                }
+                if (($session['status'] ?? null) === 'open') {
+                    $session = $stripe->request('POST', $path.'/expire', idempotencyKey: 'aeris-expire-'.$purchase->reference, requireEnabled: false);
+                }
+                if (($session['status'] ?? null) !== 'expired' && ! $purchase->hold_expires_at?->isPast()) {
+                    return;
+                }
+            } catch (Throwable $exception) {
+                CustomerFailureLog::record('fulfillment.expire_checkout', $exception, $purchase->id);
+                if (! $purchase->hold_expires_at?->isPast()) {
+                    return;
+                }
+            }
+        }
+        $updated = PortalPurchase::whereKey($purchase->id)->whereIn('state', ['selecting', 'holding', 'checkout', 'checkout_uncertain'])
+            ->update(['state' => 'release_pending', 'admin_password' => null, 'checkout_url' => null]);
+        if ($updated) {
+            $purchase->siteRequest->update(['status' => 'expired']);
+        }
+    }
+
+    /**
+     * Submit the root environment against the exact worker hold.
+     *
+     * @param  PortalPurchase  $purchase  Paid leased order.
+     * @return void
+     */
+    private function root(PortalPurchase $purchase): void
+    {
+        $request = $purchase->siteRequest;
+        $terms = $request->plan_snapshot;
+        $environments = $terms['environments'];
+        $root = collect(['development', 'production', 'staging'])->first(fn ($name) => isset($environments[$name]));
+        $plan = array_map(fn ($size) => $size['allocation'], $environments);
+        if (! ResourcePlans::valid($plan) || ! is_string($purchase->admin_password) || $purchase->admin_password === '') {
+            throw new RuntimeException('Invalid paid provisioning terms.');
+        }
+        $purchase->update(['state' => 'provisioning']);
+        $site = app(OrganizationSiteProvisioner::class)->create($purchase->organization, [
+            'slug' => $request->slug, 'title' => $request->title, 'environment' => $root,
+            'worker_connection_id' => $purchase->worker_connection_id, 'admin_user' => $request->admin_user,
+            'admin_email' => $request->admin_email, 'password' => $purchase->admin_password,
+        ], $plan, $environments[$root], reserved: function (Site $site) use ($purchase): void {
+            $request = $purchase->siteRequest()->lockForUpdate()->firstOrFail();
+            if ($request->site_id !== null) {
+                throw new RuntimeException('Purchase already has a site.');
+            }
+            $request->update(['site_id' => $site->id, 'status' => 'provisioning']);
+        }, resourceHoldId: $purchase->hold_id);
+        $purchase->update(['state' => 'waiting_root']);
+        $site->refresh();
+    }
+
+    /**
+     * Observe the root and submit each remaining held environment once it is ready.
+     *
+     * @param  PortalPurchase  $purchase  Leased paid order.
+     * @return void
+     */
+    private function children(PortalPurchase $purchase): void
+    {
+        $request = $purchase->siteRequest()->firstOrFail();
+        $site = Site::with('rootEnvironment')->findOrFail($request->site_id);
+        $root = $site->rootEnvironment;
+        $worker = AerisWorker::forConnection(WorkerConnection::findOrFail($purchase->worker_connection_id));
+        $status = $worker->getSite($root->worker_site_slug);
+        $this->confirmEnvironment($root, $status, $purchase->hold_environments[$root->name]);
+        if ($status['status'] === 'failed') {
+            throw new RuntimeException('Root environment failed.');
+        }
+        if ($status['status'] !== 'ready') {
+            return;
+        }
+        foreach ($purchase->hold_environments as $name => $held) {
+            if ($name === $root->name) {
+                continue;
+            }
+            $environment = $site->environments()->where('name', $name)->first();
+            if ($environment?->worker_claim_confirmed) {
+                if ($environment->pending_url) {
+                    app(CloudflareRouting::class)->publishSite($environment);
+                    $environment->forceFill(['pending_url' => null])->saveOrFail();
+                }
+
+                continue;
+            }
+            if ($environment) {
+                try {
+                    $existing = $worker->getSite($held['slug']);
+                    $pendingUrl = $environment->pending_url;
+                    $this->confirmEnvironment($environment, $existing, $held, $root->worker_site_slug, true);
+                    if ($pendingUrl) {
+                        app(CloudflareRouting::class)->publishSite($environment->fresh());
+                        $environment->forceFill(['pending_url' => null])->saveOrFail();
+                    }
+
+                    continue;
+                } catch (RuntimeException $exception) {
+                    if ($exception->getCode() !== 404) {
+                        throw $exception;
+                    }
+                }
+            } else {
+                $environment = $this->reserveChild($purchase, $site, $name, $held);
+            }
+            $payload = ['slug' => $held['slug'], 'theme_slug' => $site->slug, 'environment' => $name,
+                'source_site_slug' => $root->worker_site_slug, 'theme_source' => 'site', 'title' => $site->title,
+                'auto_port' => true, 'port' => 0, 'admin_user' => $request->admin_user, 'admin_email' => $request->admin_email,
+                'admin_password' => $purchase->admin_password, 'resources' => $held['resources'], 'resource_hold_id' => $purchase->hold_id];
+            if ($environment->pending_url) {
+                $payload += ['public_url' => $environment->pending_url, 'managed_ingress' => true];
+            }
+            $pendingUrl = $environment->pending_url;
+            $result = $worker->createSite($payload);
+            $this->confirmEnvironment($environment, $result, $held, $root->worker_site_slug, true);
+            if ($pendingUrl) {
+                app(CloudflareRouting::class)->publishSite($environment->fresh());
+                $environment->forceFill(['pending_url' => null])->saveOrFail();
+            }
+        }
+        $purchase->update(['state' => 'submitted', 'admin_password' => null, 'hold_release_pending' => true]);
+        $request->update(['status' => 'submitted']);
+        $this->release($purchase);
+    }
+
+    /**
+     * Reserve a child environment and its managed address before contacting the worker.
+     *
+     * @param  PortalPurchase  $purchase  Paid order.
+     * @param  Site  $site  Retained site.
+     * @param  string  $name  Environment type.
+     * @param  array<string, mixed>  $held  Exact held allocation.
+     * @return SiteEnvironment
+     */
+    private function reserveChild(PortalPurchase $purchase, Site $site, string $name, array $held): SiteEnvironment
+    {
+        $routing = app(CloudflareRouting::class);
+        $url = $routing->siteUrl($site->slug, $name, $purchase->worker_connection_id);
+        if ($url !== null) {
+            $routing->ensureWorkerTunnel($purchase->worker_connection_id);
+        }
+
+        return DB::transaction(function () use ($purchase, $site, $name, $held, $routing, $url): SiteEnvironment {
+            Models::organization()::whereKey($purchase->organization_id)->lockForUpdate()->firstOrFail();
+            $site = Site::whereKey($site->id)->lockForUpdate()->firstOrFail();
+            if ($routing->siteUrl($site->slug, $name, $purchase->worker_connection_id) !== $url) {
+                throw new RuntimeException('Routing policy changed.');
+            }
+            $environment = $site->environments()->create(['name' => $name, 'worker_site_slug' => $held['slug'],
+                'worker_connection_id' => $purchase->worker_connection_id, 'worker_claim_confirmed' => false,
+                'status' => 'provisioning', 'pending_url' => $url, 'resource_allocation' => $held['resources'],
+                'size_snapshot' => ['name' => $purchase->siteRequest->plan_snapshot['environments'][$name]['name'], 'allocation' => $held['resources']]]);
+            if ($url !== null) {
+                app(SiteEnvironmentOperations::class)->reserveAddress($environment, $url);
+            }
+
+            return $environment;
+        });
+    }
+
+    /**
+     * Confirm a worker response against the exact held identity and allocation.
+     *
+     * @param  SiteEnvironment  $environment  Local reservation.
+     * @param  array<string, mixed>  $status  Verified worker status.
+     * @param  array<string, mixed>  $held  Expected reservation.
+     * @param  string|null  $source  Expected parent slug.
+     * @param  bool  $preservePending  Retain the routing fence until publication succeeds.
+     * @return void
+     */
+    private function confirmEnvironment(SiteEnvironment $environment, array $status, array $held, ?string $source = null, bool $preservePending = false): void
+    {
+        if (($status['slug'] ?? null) !== $held['slug'] || ($status['environment'] ?? null) !== $environment->name
+            || ($status['resources'] ?? null) != $held['resources']
+            || ($source !== null && ($status['source_site_slug'] ?? null) !== $source)) {
+            throw new RuntimeException('Worker environment does not match the held reservation.');
+        }
+        $environment->forceFill(['worker_claim_confirmed' => true, 'port' => $status['port'], 'url' => $status['url'],
+            'status' => $status['status'], 'error' => $status['error'],
+            'pending_url' => $preservePending ? $environment->pending_url : null])->saveOrFail();
+    }
+
+    /**
+     * Observe accepted environments without treating acceptance as readiness.
+     *
+     * @param  PortalPurchase  $purchase  Submitted order.
+     * @return void
+     */
+    private function observe(PortalPurchase $purchase): void
+    {
+        $site = Site::with('environments')->findOrFail($purchase->siteRequest->site_id);
+        $worker = AerisWorker::forConnection(WorkerConnection::findOrFail($purchase->worker_connection_id));
+        $ready = true;
+        foreach ($site->environments as $environment) {
+            $status = $worker->getSite($environment->worker_site_slug);
+            $this->confirmEnvironment($environment, $status, $purchase->hold_environments[$environment->name],
+                $environment->id === $site->rootEnvironment?->id ? null : $site->rootEnvironment?->worker_site_slug);
+            if ($status['status'] === 'failed') {
+                throw new RuntimeException('An environment failed.');
+            }
+            $ready = $ready && $status['status'] === 'ready';
+        }
+        if ($ready && $site->environments->count() === count($purchase->hold_environments)) {
+            $purchase->update(['state' => 'ready', 'reserved_slug' => null]);
+            $purchase->siteRequest->update(['status' => 'ready']);
+        }
+    }
+
+    /**
+     * Record a paid failure and release remaining unused capacity where possible.
+     *
+     * @param  PortalPurchase  $purchase  Failed paid order.
+     * @param  string  $note  Non-sensitive recovery guidance.
+     * @return void
+     */
+    private function recover(PortalPurchase $purchase, string $note): void
+    {
+        $purchase->update(['state' => 'refund_required', 'admin_password' => null, 'checkout_url' => null,
+            'recovery_note' => $note, 'hold_release_pending' => true]);
+        $purchase->siteRequest->update(['status' => 'recovery_required', 'review_note' => $note]);
+        $this->release($purchase);
+    }
+
+    /**
+     * Release unused worker capacity, retaining visible retry state on failure.
+     *
+     * @param  PortalPurchase  $purchase  Order holding capacity.
+     * @return void
+     */
+    private function release(PortalPurchase $purchase): void
+    {
+        try {
+            if ($purchase->worker_connection_id !== null) {
+                AerisWorker::forConnection(WorkerConnection::findOrFail($purchase->worker_connection_id))->releaseResourceHold($purchase->hold_id);
+            }
+            PortalPurchase::whereKey($purchase->id)->update(['hold_release_pending' => false]);
+            $released = PortalPurchase::whereKey($purchase->id)->whereIn('state', ['release_pending', 'hold_release_pending'])
+                ->update(['state' => 'released', 'reserved_slug' => null, 'admin_password' => null]);
+            if ($released) {
+                $purchase->siteRequest()->whereIn('status', ['checkout', 'expired'])->update(['status' => 'expired']);
+            }
+        } catch (Throwable $exception) {
+            CustomerFailureLog::record('fulfillment.release_hold', $exception, $purchase->id);
+            $note = $purchase->recovery_note;
+            $releaseNote = 'The worker did not confirm capacity release. Retry is pending.';
+            $purchase->update(['hold_release_pending' => true,
+                'recovery_note' => $note && str_contains($note, $releaseNote) ? $note : ($note ? $note.' ' : '').$releaseNote]);
+        }
+    }
+
+    /**
+     * Alert operators to paid failures without including provisioning credentials.
+     *
+     * @param  PortalPurchase  $purchase  Order requiring recovery.
+     * @return void
+     */
+    private function notifyRecovery(PortalPurchase $purchase): void
+    {
+        try {
+            $recipients = Models::user()::where('role', 'super_admin')->pluck('email')->all();
+            if ($recipients === []) {
+                throw new RuntimeException('No operator recipients.');
+            }
+            $url = route('billing-recovery.show', $purchase->id);
+            Mail::raw("A paid customer order requires recovery or refund:\n\n".$url,
+                fn ($message) => $message->to($recipients)->subject('Customer payment recovery required'));
+            $purchase->update(['notification_status' => 'sent']);
+        } catch (Throwable $exception) {
+            CustomerFailureLog::record('fulfillment.notify_recovery', $exception, $purchase->id);
+            $purchase->update(['notification_status' => 'failed']);
+        }
+    }
+
+    /**
+     * Retry durable work without depending on the customer UI feature flag.
+     *
+     * @return void
+     */
+    public function runPending(): void
+    {
+        foreach (PortalPurchase::whereIn('state', ['paid', 'provisioning', 'waiting_root', 'submitted', 'release_pending', 'hold_release_pending'])
+            ->orWhere(fn ($query) => $query->whereIn('state', ['selecting', 'holding', 'checkout', 'checkout_uncertain'])
+                ->where('checkout_expires_at', '<=', now()))
+            ->orWhere(fn ($query) => $query->where('state', 'refund_required')->where('notification_status', '!=', 'sent'))
+            ->orWhere('hold_release_pending', true)->orderBy('updated_at')->limit(100)->pluck('id') as $id) {
+            $this->advance($id);
+        }
+    }
+}

@@ -12,7 +12,9 @@ use MM\Aeris\Auth\Middleware\RequireOperatorChallenge;
 use MM\Aeris\Backups\Controllers\BackupController;
 use MM\Aeris\Backups\Controllers\BackupSettingsController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerPlanController;
+use MM\Aeris\CustomerPortal\Controllers\OperatorBillingController;
 use MM\Aeris\CustomerPortal\Controllers\OperatorRequestController;
+use MM\Aeris\CustomerPortal\Controllers\StripeIntegrationController;
 use MM\Aeris\CustomerPortal\Middleware\CustomerPortalEnabled;
 use MM\Aeris\Demos\Controllers\DemoSettingsController;
 use MM\Aeris\Features\Controllers\FeatureController;
@@ -86,7 +88,10 @@ Route::middleware(PortalAccess::class)->group(function (): void {
             });
             Route::post('/sites/{site}/lifecycle', [SiteController::class, 'lifecycle'])->name('sites.lifecycle');
             Route::middleware('password.confirm')->group(function (): void {
+                Route::get('/billing-recovery/{purchase}', [OperatorBillingController::class, 'show'])->name('billing-recovery.show');
                 Route::middleware(CustomerPortalEnabled::class)->group(function (): void {
+                    Route::get('/settings/integrations/stripe', [StripeIntegrationController::class, 'show'])->name('settings.integrations.stripe');
+                    Route::put('/settings/integrations/stripe', [StripeIntegrationController::class, 'update'])->name('settings.integrations.stripe.update');
                     Route::get('/customer-plans', [CustomerPlanController::class, 'index'])->name('customer-plans.index');
                     Route::get('/customer-plans/create', [CustomerPlanController::class, 'create'])->name('customer-plans.create');
                     Route::post('/customer-plans', [CustomerPlanController::class, 'store'])->name('customer-plans.store');
@@ -298,6 +303,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::get('/organizations/{organization}/sites/{site}', [OrganizationManagementController::class, 'showSite'])->name('organizations.sites.show');
                     Route::put('/organizations/{organization}/details', [OrganizationManagementController::class, 'updateDetails'])->name('organizations.details.update');
                     Route::put('/organizations/{organization}/limits', [OrganizationManagementController::class, 'updateLimits'])->name('organizations.limits.update');
+                    Route::put('/organizations/{organization}/customer-ssh', [OrganizationManagementController::class, 'updateCustomerSsh'])->name('organizations.customer-ssh.update');
                     Route::delete('/organizations/{organization}/domains/{domain}', [OrganizationManagementController::class, 'removeDomain'])->name('organizations.domains.destroy');
                     Route::post('/organizations/{organization}/sites/{site}/release-reservation', [OrganizationSiteReservationController::class, 'destroy'])
                         ->name('organizations.sites.release-reservation');

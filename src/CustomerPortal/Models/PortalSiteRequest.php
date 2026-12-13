@@ -4,6 +4,7 @@ namespace MM\Aeris\CustomerPortal\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use MM\Aeris\Support\Models;
 
 class PortalSiteRequest extends Model
@@ -29,5 +30,15 @@ class PortalSiteRequest extends Model
     public function organization(): BelongsTo
     {
         return $this->belongsTo(Models::organization());
+    }
+
+    /**
+     * Find the paid order associated with this request, if any.
+     *
+     * @return HasOne
+     */
+    public function purchase(): HasOne
+    {
+        return $this->hasOne(PortalPurchase::class);
     }
 }

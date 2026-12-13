@@ -10,6 +10,7 @@
         <p>Requested environments:</p><ul>@foreach ($siteRequest->plan_snapshot['environments'] as $name => $size)<li>{{ ucfirst($name) }}: {{ $size['name'] }}</li>@endforeach</ul>
         <p>Status: {{ $siteRequest->status }}. Operator notification: {{ $siteRequest->notification_status }}.</p>
         @if ($siteRequest->review_note)<p>{{ $siteRequest->review_note }}</p>@endif
+        @if ($siteRequest->purchase)<p><a href="{{ route('billing-recovery.show', $siteRequest->purchase->id) }}">Inspect payment and recovery status</a></p>@endif
         @if ($siteRequest->site_id)<p><a href="{{ route('organizations.sites.show', [$siteRequest->organization_id, $siteRequest->site_id]) }}">Inspect retained site</a></p>@endif
     </div>
     @if ($siteRequest->status === 'pending')

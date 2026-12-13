@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\Demos\Services\DemoFeature;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Forms\FormFields;
@@ -107,7 +108,7 @@ class CreateLocalSite
         }
         $allocation = $plan['development'];
         $routing = app(CloudflareRouting::class);
-        if (Site::where('slug', $data['slug'])->exists()) {
+        if (Site::where('slug', $data['slug'])->exists() || PortalPurchase::where('reserved_slug', $data['slug'])->exists()) {
             throw ValidationException::withMessages([$gitTheme ? 'theme_repository' : 'slug' => Copy::text('messages.sites.creation.local.that-theme-slug-is-already-assigned-to')]);
         }
         $status = ResourcePlans::status(AerisWorker::forConnection(WorkerConnection::findOrFail($workerId)));

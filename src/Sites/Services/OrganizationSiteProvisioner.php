@@ -6,6 +6,7 @@ use Closure;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareHostnameConflict;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
@@ -28,9 +29,10 @@ class OrganizationSiteProvisioner
      * @param  array<string, mixed>  $size  Approved initial size snapshot.
      * @param  array<string, mixed>  $extensions  Validated form extensions.
      * @param  Closure|null  $reserved  Optional transaction callback receiving the reserved site.
+     * @param  string|null  $resourceHoldId  Authoritative worker reservation for a paid order.
      * @return Site Confirmed site.
      */
-    public function create(Organization $organization, #[\SensitiveParameter] array $data, array $plan, array $size, array $extensions = [], ?Closure $reserved = null): Site
+    public function create(Organization $organization, #[\SensitiveParameter] array $data, array $plan, array $size, array $extensions = [], ?Closure $reserved = null, ?string $resourceHoldId = null): Site
     {
         $workerId = (int) $data['worker_connection_id'];
         $environmentName = $data['environment'];
@@ -38,15 +40,27 @@ class OrganizationSiteProvisioner
             throw ValidationException::withMessages(['resources' => Copy::text('messages.sites.environments.plan.initial-not-included')]);
         }
         abort_unless($organization->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
-        if ($organization->site_limit !== null && $organization->sites()->count() >= $organization->site_limit) {
+        if ($organization->site_limit !== null && $organization->sites()->count()
+            + PortalPurchase::reservedSiteSlots($organization->id, $resourceHoldId)->count() >= $organization->site_limit) {
             throw ValidationException::withMessages(['site' => Copy::text('messages.users.site-creation.this-organization-has-reached-its-site-limit')]);
         }
-        if (Site::where('slug', $data['slug'])->exists()) {
+        if (Site::where('slug', $data['slug'])->exists() || PortalPurchase::where('reserved_slug', $data['slug'])
+            ->when($resourceHoldId !== null, fn ($query) => $query->where('hold_id', '!=', $resourceHoldId))->exists()) {
             throw ValidationException::withMessages(['site' => Copy::text('messages.users.site-creation.the-site-slug-or-domain-is-already')]);
         }
         $allocation = $plan[$environmentName];
-        $status = ResourcePlans::status(AerisWorker::forConnection(WorkerConnection::findOrFail($workerId)));
-        ResourcePlans::assertCapacity($status, $plan, states: [$environmentName => 'provisioning']);
+        $worker = AerisWorker::forConnection(WorkerConnection::findOrFail($workerId));
+        if ($resourceHoldId === null) {
+            $status = ResourcePlans::status($worker);
+            ResourcePlans::assertCapacity($status, $plan, states: [$environmentName => 'provisioning']);
+        } else {
+            $hold = $worker->resourceHold($resourceHoldId);
+            if ($hold['root_slug'] !== $data['slug']
+                || ($hold['environments'][$environmentName]['slug'] ?? null) !== $data['slug']
+                || ($hold['environments'][$environmentName]['resources'] ?? null) != $allocation) {
+                throw ValidationException::withMessages(['resources' => 'The held worker reservation does not match this site.']);
+            }
+        }
         $routing = app(CloudflareRouting::class);
         try {
             $publicUrl = $routing->siteUrl($data['slug'], $environmentName, $workerId);
@@ -58,14 +72,15 @@ class OrganizationSiteProvisioner
             throw ValidationException::withMessages(['domain_id' => $exception->getMessage()]);
         }
         try {
-            [$connection, $site] = DB::transaction(function () use ($organization, $data, $workerId, $environmentName, $routing, $publicUrl, $plan, $allocation, $size, $extensions, $reserved): array {
+            [$connection, $site] = DB::transaction(function () use ($organization, $data, $workerId, $environmentName, $routing, $publicUrl, $plan, $allocation, $size, $extensions, $reserved, $resourceHoldId): array {
                 $connection = WorkerConnection::query()->lockForUpdate()->findOrFail($workerId);
                 if ($routing->siteUrl($data['slug'], $environmentName, $workerId) !== $publicUrl) {
                     throw ValidationException::withMessages(['worker_connection_id' => Copy::text('pages.workers.routing.errors.policy-changed')]);
                 }
                 $org = Models::organization()::query()->lockForUpdate()->findOrFail($organization->id);
                 abort_unless($org->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
-                if ($org->site_limit !== null && $org->sites()->count() >= $org->site_limit) {
+                if ($org->site_limit !== null && $org->sites()->count()
+                    + PortalPurchase::reservedSiteSlots($org->id, $resourceHoldId)->count() >= $org->site_limit) {
                     throw ValidationException::withMessages(['site' => Copy::text('messages.users.site-creation.this-organization-has-reached-its-site-limit')]);
                 }
                 $site = new Site(['slug' => $data['slug'], 'title' => $data['title'], 'resource_plan' => $plan]);
@@ -98,6 +113,9 @@ class OrganizationSiteProvisioner
             $payload = ['slug' => $data['slug'], 'title' => $data['title'], 'port' => 0, 'auto_port' => true,
                 'environment' => $environmentName, 'admin_user' => $data['admin_user'], 'admin_email' => $data['admin_email'],
                 'admin_password' => $data['password'], 'resources' => $allocation];
+            if ($resourceHoldId !== null) {
+                $payload['resource_hold_id'] = $resourceHoldId;
+            }
             if ($publicUrl !== null) {
                 $payload += ['public_url' => $publicUrl, 'managed_ingress' => true];
             }
