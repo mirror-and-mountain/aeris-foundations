@@ -6,6 +6,7 @@ use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Filesystem\AwsS3V3Adapter;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
@@ -13,6 +14,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
 use MM\Aeris\Api\Models\ApiToken;
+use MM\Aeris\Applications\Meros\Exceptions\ThemeEditingOpen;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Backups\Services\SiteBackups;
 use MM\Aeris\Demos\Models\DemoRequest;
@@ -20,6 +22,8 @@ use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
+use MM\Aeris\Integrations\Cloudflare\Models\CloudflareSSHHostname;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareEditorAccess;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
@@ -213,11 +217,101 @@ class SiteEnvironmentsTest extends TestCase
         $this->putJson($path, $input)->assertRedirect()->assertSessionHasNoErrors();
         $this->assertSame($allocation, $environment->fresh()->resource_allocation);
         $this->assertSame($allocation, $site->fresh()->resource_plan['development']);
-        $input['resource_wordpress_memory_mb'] = 1024;
+        $input['resource_ssh_memory_mb'] = 1024;
         $this->putJson($path, $input)->assertRedirect()->assertSessionHasNoErrors();
-        $this->assertSame(1024, $environment->fresh()->resource_allocation['wordpress']['memory_mb']);
-        $this->assertSame(1024, $site->fresh()->resource_plan['development']['wordpress']['memory_mb']);
+        $this->assertSame(1024, $environment->fresh()->resource_allocation['ssh']['memory_mb']);
+        $this->assertSame(1024, $site->fresh()->resource_plan['development']['ssh']['memory_mb']);
         Http::assertSentCount(6);
+    }
+
+    /**
+     * Managed DNS is charged in resize previews and saves, including retained production credit.
+     *
+     * @return void
+     */
+    public function test_resize_accounts_for_worker_service_overhead(): void
+    {
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $allocation = ResourceAllocations::defaults('development');
+        $environment->update(['status' => 'stopped', 'resource_allocation' => $allocation]);
+        $overhead = ['cpu_millis' => 100, 'memory_mb' => 64];
+        $remaining = ['cpu_millis' => 3000, 'memory_mb' => 6144];
+        $name = 'development';
+        $credit = ['cpu_millis' => 0, 'memory_mb' => 0, 'disk_mb' => 0];
+        Http::fake(function ($request) use (&$allocation, &$remaining, &$name, &$credit, $overhead) {
+            if (str_ends_with($request->url(), '/v1/worker')) {
+                $capacity = $this->workerCapacity();
+                $capacity['remaining'] = $remaining;
+
+                return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $capacity]);
+            }
+            if ($request->method() === 'PUT') {
+                $allocation = $request->data();
+            }
+
+            return Http::response(array_replace($this->workerSite(), [
+                'status' => 'stopped', 'environment' => $name, 'resources' => $allocation,
+                'resource_overhead' => $overhead,
+                'reserved_resources' => $credit,
+            ]));
+        });
+        $path = "/sites/{$site->id}/environments/{$environment->id}/resources";
+        $this->getJson($path.'/capacity')->assertOk()->assertJsonPath('overhead', $overhead)
+            ->assertJsonPath('capacity.remaining.cpu_millis', 3000);
+        $input = ['resource_disk_mb' => 0, 'resource_ssh_memory_mb' => 1024];
+        $this->put($path, $input)->assertSessionHasErrors('resources');
+        Http::assertNotSent(fn ($request) => $request->method() === 'PUT');
+        $remaining['cpu_millis'] = 3100;
+        $remaining['memory_mb'] = 4159;
+        $this->put($path, $input)->assertSessionHasErrors('resources');
+        Http::assertNotSent(fn ($request) => $request->method() === 'PUT');
+        $remaining['memory_mb'] = 4160;
+        $this->put($path, $input)->assertSessionHasNoErrors();
+        $this->assertSame(1024, $environment->fresh()->resource_allocation['ssh']['memory_mb']);
+        $this->assertSame(500, $environment->fresh()->resource_allocation['wordpress']['cpu_millis']);
+        $environment->update(['name' => 'production', 'resource_allocation' => ResourceAllocations::defaults('production')]);
+        $name = 'production';
+        $allocation = $environment->resource_allocation;
+        $credit = ResourcePlans::total([$allocation]);
+        $credit['cpu_millis'] += 100;
+        $credit['memory_mb'] += 64;
+        $this->getJson($path.'/capacity')->assertOk()->assertJsonPath('overhead', $overhead);
+    }
+
+    /**
+     * Older or invalid overhead reports block resize before a worker mutation.
+     *
+     * @return void
+     */
+    public function test_resize_rejects_missing_or_invalid_worker_service_overhead(): void
+    {
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $allocation = ResourceAllocations::defaults('development');
+        $environment->update(['status' => 'stopped', 'resource_allocation' => $allocation]);
+        $observed = [];
+        Http::fake([
+            '*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $this->workerCapacity()]),
+            '*/v1/sites/example' => function () use (&$observed) {
+                return Http::response($observed);
+            },
+        ]);
+        foreach ([null, ['cpu_millis' => -1, 'memory_mb' => 64], ['cpu_millis' => 100]] as $overhead) {
+            $observed = array_replace($this->workerSite(), [
+                'status' => 'stopped', 'resources' => $allocation,
+                'reserved_resources' => ['cpu_millis' => 0, 'memory_mb' => 0, 'disk_mb' => 0],
+            ]);
+            if ($overhead === null) {
+                unset($observed['resource_overhead']);
+            } else {
+                $observed['resource_overhead'] = $overhead;
+            }
+            $path = "/sites/{$site->id}/environments/{$environment->id}/resources";
+            $this->getJson($path.'/capacity')->assertStatus($overhead === null ? 422 : 409);
+            $this->assertNull($environment->fresh()->worker_action_pending);
+        }
+        Http::assertNotSent(fn ($request) => $request->method() === 'PUT');
     }
 
     /**
@@ -241,6 +335,7 @@ class SiteEnvironmentsTest extends TestCase
             return ['slug' => $stage->worker_site_slug, 'title' => 'Example', 'environment' => 'staging', 'status' => 'stopped',
                 'port' => $stage->port, 'url' => $stage->url, 'error' => null, 'resources' => $limits,
                 'resource_plan' => $plan, 'reserve_all_environments' => false,
+                'resource_overhead' => ['cpu_millis' => 0, 'memory_mb' => 0],
                 'reserved_resources' => ['cpu_millis' => 0, 'memory_mb' => 0, 'disk_mb' => 0]];
         };
         Http::fake(function ($request) use (&$limits, &$plan, $siteResult) {
@@ -429,16 +524,19 @@ class SiteEnvironmentsTest extends TestCase
      */
     public function test_theme_editor_page_is_development_only_and_does_not_start_editing_on_get(): void
     {
+        $this->editorCloudflare();
         $site = $this->site();
         $stage = $this->stage($site);
         $environment = $site->developmentEnvironment;
-        Http::fake(['*/theme-editor' => Http::response($this->themeEditorStatus())]);
+        Http::fake(['*/theme-editor' => Http::response($this->themeEditorStatus()),
+            '*/development-ssh' => Http::response($this->nativeSSHStatus())]);
         $this->get("/sites/{$site->id}")->assertOk()
             ->assertSee('aria-label="Edit theme: Development"', false)
             ->assertDontSee('aria-label="Edit theme: Staging"', false);
         $this->get("/sites/{$site->id}/environments/{$stage->id}/theme")->assertNotFound();
         $this->get("/sites/{$site->id}/environments/{$environment->id}/theme")->assertOk()
-            ->assertSee('Edit your development theme')->assertSee('Open browser editor')->assertSee('Connect this computer');
+            ->assertSee('Edit your development theme')->assertSee('Open browser editor')->assertSee('Enable SSH access')
+            ->assertDontSee('Open theme in VS Code')->assertDontSee('vscode://', false);
         Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
     }
 
@@ -486,15 +584,17 @@ class SiteEnvironmentsTest extends TestCase
      */
     public function test_theme_editor_displays_and_polls_the_worker_idle_deadline_without_opening_a_session(): void
     {
+        $this->editorCloudflare();
         $site = $this->site();
         $environment = $site->developmentEnvironment;
         $path = "/sites/{$site->id}/environments/{$environment->id}/theme";
         $idle = ['idle_timeout_seconds' => 1800, 'idle_warning_seconds' => 300, 'idle_expires_at' => '2026-12-03T12:30:00Z'];
         $status = $this->themeEditorStatus('ready') + $idle + ['private_value' => 'not-for-browser'];
-        Http::fake(['*/theme-editor' => Http::sequence()->push($status)->push($status)
-            ->push(array_replace($status, ['idle_expires_at' => 'next Friday']))]);
+        Http::fake(['*/development-ssh' => Http::response($this->nativeSSHStatus()),
+            '*/theme-editor' => Http::sequence()->push($status)->push($status)
+                ->push(array_replace($status, ['idle_expires_at' => 'next Friday']))]);
         $this->get($path)->assertOk()->assertSee('Automatic closing')
-            ->assertSee('30 minutes without activity in either editor')->assertSee('themeEditorIdle(');
+            ->assertSee('30 minutes without activity')->assertSee('themeEditorIdle(');
         $this->getJson($path.'/status')->assertOk()->assertJson($idle + ['state' => 'ready', 'error' => null])
             ->assertJsonMissingPath('private_value')->assertJsonMissingPath('ssh')
             ->assertHeader('Cache-Control', 'no-store, private');
@@ -510,13 +610,14 @@ class SiteEnvironmentsTest extends TestCase
      */
     public function test_browser_theme_editor_prepares_then_hands_off_without_worker_credentials(): void
     {
+        $this->editorCloudflare();
         $site = $this->site();
         $environment = $site->developmentEnvironment;
         $path = "/sites/{$site->id}/environments/{$environment->id}/theme";
         $state = 'stopped';
         Http::fake(function ($request) use (&$state) {
             if (str_ends_with($request->url(), '/browser')) {
-                return Http::response(['url' => 'http://localhost:18083/session', 'ticket' => str_repeat('t', 48)]);
+                return Http::response(['url' => 'https://editor.example.com/session', 'ticket' => str_repeat('t', 48)]);
             }
             if ($request->method() === 'POST' && $state === 'stopped') {
                 $state = 'starting';
@@ -530,7 +631,7 @@ class SiteEnvironmentsTest extends TestCase
         Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/browser'));
         $state = 'ready';
         $this->post($path.'/browser')->assertOk()->assertSee('name="ticket"', false)->assertSee(str_repeat('t', 48))
-            ->assertSee('action="http://localhost:18083/session"', false)->assertDontSee(str_repeat('w', 32))
+            ->assertSee('action="https://editor.example.com/session"', false)->assertDontSee(str_repeat('w', 32))
             ->assertHeader('Referrer-Policy', 'no-referrer')->assertHeader('Cache-Control', 'no-store, private');
     }
 
@@ -541,6 +642,7 @@ class SiteEnvironmentsTest extends TestCase
      */
     public function test_browser_editing_prepares_an_existing_desktop_workspace(): void
     {
+        $this->editorCloudflare();
         $site = $this->site();
         $environment = $site->developmentEnvironment;
         $path = "/sites/{$site->id}/environments/{$environment->id}/theme";
@@ -600,27 +702,107 @@ class SiteEnvironmentsTest extends TestCase
      *
      * @return void
      */
-    public function test_desktop_theme_editing_accepts_only_public_keys_and_downloads_pinned_settings(): void
+    public function test_development_ssh_accepts_only_public_keys_and_downloads_native_settings(): void
+    {
+        $this->editorCloudflare();
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $base = "/sites/{$site->id}/environments/{$environment->id}";
+        $path = $base.'/theme';
+        $public = 'ssh-ed25519 '.base64_encode(str_repeat('a', 51));
+        $enabled = false;
+        Http::fake([
+            '*/theme-editor*' => Http::response($this->themeEditorStatus('ready')),
+            '*/development-ssh' => function ($request) use (&$enabled) {
+                if ($request->method() === 'PUT') {
+                    $enabled = true;
+                }
+                if ($request->method() === 'DELETE') {
+                    $enabled = false;
+                }
+
+                return Http::response($this->nativeSSHStatus($enabled));
+            },
+        ]);
+        CloudflareSSHHostname::create(['site_environment_id' => $environment->id, 'zone_id' => str_repeat('a', 32),
+            'hostname' => 'ssh.example.com', 'record_type' => 'A', 'target' => '203.0.113.5',
+            'dns_id' => str_repeat('b', 32), 'state' => 'configured']);
+        $this->put($base.'/ssh', ['public_keys' => "-----BEGIN OPENSSH PRIVATE KEY-----\nprivate"])
+            ->assertSessionHasErrors('public_keys')->assertSessionMissing('_old_input.public_keys');
+        Http::assertNothingSent();
+        $this->from($path)->put($base.'/ssh', ['public_keys' => $public])->assertRedirect($path)->assertSessionHasNoErrors();
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/development-ssh') && $request->method() === 'PUT' && $request['public_keys'] === [$public]);
+        $this->assertSame([$public], $environment->fresh()->ssh_public_keys);
+        $this->get($base.'/ssh/connection/config')->assertOk()
+            ->assertSee('StrictHostKeyChecking yes')->assertSee('ForwardAgent no')->assertSee('UserKnownHostsFile ~/.ssh/aeris-')
+            ->assertSee('HostName ssh.example.com')->assertDontSee('ProxyCommand')
+            ->assertDontSee('StrictHostKeyChecking no')->assertHeader('Content-Type', 'text/plain; charset=UTF-8');
+        $this->get($base.'/ssh/connection/known-hosts')->assertOk()
+            ->assertSee('[ssh.example.com]:18090 ssh-ed25519')->assertHeader('X-Content-Type-Options', 'nosniff');
+        $this->get($path)->assertOk()->assertDontSee('vscode://', false)
+            ->assertSee('Disable SSH access')->assertSee('ssh -p 18090 www-data@ssh.example.com')
+            ->assertSee('/var/www/html/public', false);
+        $this->delete($base.'/ssh')->assertSessionHasNoErrors();
+        $this->assertSame([$public], $environment->fresh()->ssh_public_keys);
+        Http::assertNotSent(fn ($request) => $request->method() === 'DELETE' && str_ends_with($request->url(), '/theme-editor'));
+    }
+
+    /**
+     * Enroll uploaded public keys without retaining or sending private key files.
+     *
+     * @return void
+     */
+    public function test_native_ssh_accepts_multiple_public_key_uploads_and_rejects_private_files(): void
+    {
+        $this->editorCloudflare();
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $path = "/sites/{$site->id}/environments/{$environment->id}/ssh";
+        $first = 'ssh-ed25519 '.base64_encode(str_repeat('a', 51));
+        $second = 'ssh-ed25519 '.base64_encode(str_repeat('b', 51));
+        Http::fake(['*/development-ssh' => fn ($request) => Http::response($this->nativeSSHStatus($request->method() === 'PUT'))]);
+        $this->put($path, ['public_key_files' => [UploadedFile::fake()->createWithContent('private.key', "-----BEGIN OPENSSH PRIVATE KEY-----\nprivate")]])
+            ->assertSessionHasErrors('public_keys');
+        Http::assertNothingSent();
+        $this->put($path, ['public_key_files' => [UploadedFile::fake()->createWithContent('first.pub', $first."\n"),
+            UploadedFile::fake()->createWithContent('second.pub', $second)]])->assertSessionHasNoErrors();
+        $this->assertSame([$first, $second], $environment->fresh()->ssh_public_keys);
+        Http::assertSent(fn ($request) => $request->method() === 'PUT' && $request['public_keys'] === [$first, $second]);
+    }
+
+    /**
+     * Block new access without Cloudflare but keep native shutdown available.
+     *
+     * @return void
+     */
+    public function test_native_ssh_enable_is_gated_but_disable_remains_available_without_cloudflare(): void
     {
         $site = $this->site();
         $environment = $site->developmentEnvironment;
-        $path = "/sites/{$site->id}/environments/{$environment->id}/theme";
+        $path = "/sites/{$site->id}/environments/{$environment->id}/ssh";
         $public = 'ssh-ed25519 '.base64_encode(str_repeat('a', 51));
-        Http::fake(['*/theme-editor*' => Http::response($this->themeEditorStatus('ready', true))]);
-        $this->post($path.'/desktop', ['public_key' => "-----BEGIN OPENSSH PRIVATE KEY-----\nprivate"])
-            ->assertSessionHasErrors('public_key')->assertSessionMissing('_old_input.public_key');
+        Http::fake(['*/development-ssh' => Http::response($this->nativeSSHStatus())]);
+        $this->put($path, ['public_keys' => $public])->assertSessionHasErrors('ssh');
         Http::assertNothingSent();
-        $this->from($path)->post($path.'/desktop', ['public_key' => $public])->assertRedirect($path)->assertSessionHasNoErrors();
-        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/desktop') && $request['public_key'] === $public);
-        $this->get($path.'/connection/config')->assertOk()
-            ->assertSee('StrictHostKeyChecking yes')->assertSee('ForwardAgent no')->assertSee('UserKnownHostsFile ~/.ssh/aeris-')
-            ->assertDontSee('StrictHostKeyChecking no')->assertHeader('Content-Type', 'text/plain; charset=UTF-8');
-        $this->get($path.'/connection/known-hosts')->assertOk()
-            ->assertSee('[localhost]:18090 ssh-ed25519')->assertHeader('X-Content-Type-Options', 'nosniff');
-        $this->get($path)->assertOk()->assertSee('vscode://vscode-remote/ssh-remote+aeris-', false)
-            ->assertSee('<template x-if="connectionInstalled">', false)
-            ->assertSee('I have installed the connection settings and trusted server key on this computer.')
-            ->assertSee('/var/www/html/public/wp-content/themes/example', false);
+        $this->delete($path)->assertSessionHasNoErrors();
+        Http::assertSent(fn ($request) => $request->method() === 'DELETE' && str_ends_with($request->url(), '/development-ssh'));
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/theme-editor'));
+    }
+
+    /**
+     * Fence data replacement when native SSH remains open despite closed browser editing.
+     *
+     * @return void
+     */
+    public function test_native_ssh_is_independently_checked_before_site_data_operations(): void
+    {
+        Http::fake(['*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1',
+            'theme_editor_supported' => true, 'development_ssh_supported' => true]),
+            '*/theme-editor' => Http::response($this->themeEditorStatus()),
+            '*/development-ssh' => Http::response($this->nativeSSHStatus(true))]);
+        $this->expectException(ThemeEditingOpen::class);
+        $this->expectExceptionMessage('Disable Development SSH access');
+        AerisWorker::forConnection(WorkerConnection::firstOrFail())->assertThemeEditingClosed('example');
     }
 
     /**
@@ -636,6 +818,7 @@ class SiteEnvironmentsTest extends TestCase
      */
     public function test_theme_editor_rejects_untrusted_paths_and_insecure_remote_handoffs(): void
     {
+        $this->editorCloudflare();
         $site = $this->site();
         $environment = $site->developmentEnvironment;
         $path = "/sites/{$site->id}/environments/{$environment->id}/theme";
@@ -663,6 +846,36 @@ class SiteEnvironmentsTest extends TestCase
             'ssh_host' => 'localhost', 'error' => null,
             'ssh' => ['enabled' => $sshEnabled, 'port' => 18090, 'username' => 'www-data',
                 'host_key' => 'ssh-ed25519 '.base64_encode(str_repeat('b', 51)), 'path' => '/var/www/html/public', 'fingerprints' => []]];
+    }
+
+    /**
+     * Stub provider operations independently of the worker editor state.
+     *
+     * @return void
+     */
+    private function editorCloudflare(): void
+    {
+        $access = Mockery::mock(CloudflareEditorAccess::class);
+        $access->shouldReceive('enabled')->andReturn(true);
+        $access->shouldReceive('browser')->andReturn('https://editor.example.com');
+        $access->shouldReceive('ssh')->andReturn('ssh.example.com');
+        $access->shouldReceive('closeBrowser')->andReturnNull();
+        $this->app->instance(CloudflareEditorAccess::class, $access);
+    }
+
+    /**
+     * Build public native SSH status without any worker credentials.
+     *
+     * @param  bool  $enabled  Native SSH access state.
+     * @return array<string, mixed> Native connection and idle metadata.
+     */
+    private function nativeSSHStatus(bool $enabled = false): array
+    {
+        return ['enabled' => $enabled, 'available' => true, 'unavailable_reason' => null, 'hostname' => '203.0.113.5',
+            'port' => $enabled ? 18090 : 0, 'username' => 'www-data', 'path' => '/var/www/html/public',
+            'host_key' => 'ssh-ed25519 '.base64_encode(str_repeat('b', 51)), 'fingerprints' => [],
+            'idle_timeout_seconds' => 1800, 'idle_warning_seconds' => 300,
+            'idle_expires_at' => $enabled ? now()->addMinutes(30)->toIso8601String() : null, 'idle_warning' => false];
     }
 
     public function test_backup_requires_downtime_confirmation_and_transfers_verified_worker_bundle(): void
@@ -1994,9 +2207,7 @@ class SiteEnvironmentsTest extends TestCase
         $path = "/sites/{$site->id}/environments/{$environment->id}/ssh";
         $this->get("/sites/{$site->id}")->assertOk()
             ->assertDontSee('Rotate automation key')->assertDontSee('SSH settings')->assertDontSee('name="public_keys"', false);
-        $this->get($path)->assertNotFound();
-        $this->put($path, ['public_keys' => 'ssh-ed25519 example'])->assertNotFound();
-        $this->delete($path)->assertNotFound();
+        $this->get($path)->assertStatus(405);
         $this->post($path.'/rotate')->assertNotFound();
         Http::assertNothingSent();
     }
@@ -3674,6 +3885,7 @@ class SiteEnvironmentsTest extends TestCase
         return [
             'slug' => 'example', 'title' => 'Example', 'port' => 18082,
             'url' => 'https://dev.example.vanity.example', 'status' => 'ready', 'error' => null,
+            'resource_overhead' => ['cpu_millis' => 0, 'memory_mb' => 0],
         ];
     }
 

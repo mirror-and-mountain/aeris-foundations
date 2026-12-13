@@ -5,6 +5,7 @@ namespace MM\Aeris\Integrations\Cloudflare\Services;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
+use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareHostnameConflict;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Sites\Services\EnvironmentHostnames;
@@ -130,6 +131,11 @@ class CloudflareApi
             return $body;
         }
         if (! $response->successful() || $response->json('success') !== true || ! is_array($response->json('result'))) {
+            if ($method === 'POST' && preg_match('#\A/zones/[a-f0-9]{32}/dns_records\z#i', $path)
+                && is_array($body['errors'] ?? null)
+                && collect($body['errors'])->contains(fn ($error): bool => is_array($error) && in_array($error['code'] ?? null, [81053, 81057], true))) {
+                throw new CloudflareHostnameConflict(Copy::text('messages.cloudflare.routing.service.existing-dns-records-are-not-owned-by'));
+            }
             $diagnostic = $this->failureDiagnostic($response);
             throw new CloudflareOperationException(($write
                 ? Copy::text('messages.shared.runtime.cloudflare-write-unconfirmed')

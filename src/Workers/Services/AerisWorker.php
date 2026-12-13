@@ -80,7 +80,7 @@ class AerisWorker
     /**
      * Read running identity, tolerating older workers without update support.
      *
-     * @return array{version: ?string, updates_supported: bool, updates_unavailable_reason: ?string, emergency_stop_supported: bool, emergency_release_supported: bool, runtime_upgrade_supported: bool, resources: ?array}
+     * @return array{version: ?string, updates_supported: bool, updates_unavailable_reason: ?string, emergency_stop_supported: bool, emergency_release_supported: bool, runtime_upgrade_supported: bool, development_ssh_supported: bool, resources: ?array}
      */
     public function identity(): array
     {
@@ -102,6 +102,7 @@ class AerisWorker
             'emergency_stop_supported' => $response->json('emergency_stop_supported') === true,
             'emergency_release_supported' => $response->json('emergency_release_supported') === true,
             'runtime_upgrade_supported' => $response->json('runtime_upgrade_supported') === true,
+            'development_ssh_supported' => $response->json('development_ssh_supported') === true,
             'resources' => $this->validResourceStatus($response->json('resources')) ? $response->json('resources') : null];
     }
 
@@ -809,6 +810,69 @@ class AerisWorker
     }
 
     /**
+     * Manage native Development SSH independently of the browser editor.
+     *
+     * @param  string  $slug  Authorized worker environment identifier.
+     * @param  string  $action  Status, enable or disable.
+     * @param  array<int, string>  $publicKeys  Human public keys for enabling access.
+     * @return array<string, mixed> Verified native SSH connection and idle status.
+     */
+    public function developmentSSH(string $slug, string $action = 'status', array $publicKeys = []): array
+    {
+        $this->validSlug($slug);
+        $method = match ($action) {
+            'status' => 'GET', 'enable' => 'PUT', 'disable' => 'DELETE',
+            default => throw new RuntimeException('Invalid Development SSH operation.'),
+        };
+        $status = $this->request($method, '/v1/sites/'.$slug.'/development-ssh',
+            $action === 'enable' ? ['public_keys' => $publicKeys] : [], $action === 'status' ? 10 : 150)->json();
+        if (! is_array($status) || ! is_bool($status['enabled'] ?? null) || ! is_bool($status['available'] ?? null)
+            || ! is_int($status['port'] ?? null) || $status['port'] < 0 || $status['port'] > 65535
+            || ($status['enabled'] && $status['port'] < 1024) || ($status['username'] ?? null) !== 'www-data'
+            || ($status['path'] ?? null) !== '/var/www/html/public' || ! is_string($status['host_key'] ?? null)
+            || ($status['enabled'] && ! preg_match('/\Assh-ed25519 [A-Za-z0-9+\/]+={0,2}(?: [^\r\n]*)?\z/', $status['host_key']))
+            || ! is_string($status['hostname'] ?? null)
+            || (($status['available'] || $status['hostname'] !== '') && ! filter_var($status['hostname'], FILTER_VALIDATE_IP)
+                && ! preg_match('/\A[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?\z/', $status['hostname']))
+            || ! array_key_exists('unavailable_reason', $status)
+            || ($status['unavailable_reason'] !== null && ! is_string($status['unavailable_reason']))
+            || ! is_array($status['fingerprints'] ?? null) || ! array_is_list($status['fingerprints'])
+            || array_filter($status['fingerprints'], fn ($value) => ! is_string($value))
+            || ! is_int($status['idle_timeout_seconds'] ?? null) || $status['idle_timeout_seconds'] <= 0
+            || ! is_int($status['idle_warning_seconds'] ?? null) || $status['idle_warning_seconds'] <= 0
+            || $status['idle_warning_seconds'] >= $status['idle_timeout_seconds']
+            || ! is_bool($status['idle_warning'] ?? null)
+            || ! array_key_exists('idle_expires_at', $status)
+            || ($status['idle_expires_at'] !== null && (! is_string($status['idle_expires_at'])
+                || ! preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\z/', $status['idle_expires_at'])
+                || strtotime($status['idle_expires_at']) === false))) {
+            throw new RuntimeException('The worker returned invalid Development SSH connection details.');
+        }
+
+        return array_intersect_key($status, array_flip(['enabled', 'available', 'unavailable_reason', 'hostname', 'port',
+            'username', 'path', 'host_key', 'fingerprints', 'idle_timeout_seconds', 'idle_warning_seconds', 'idle_expires_at', 'idle_warning']));
+    }
+
+    /**
+     * Configure the environment's HTTPS browser origin without exposing its gateway.
+     *
+     * @param  string  $slug  Authorized worker environment identifier.
+     * @param  string  $origin  Exact managed browser HTTPS origin.
+     * @return array{origin: string, port: int} Confirmed origin and worker-loopback gateway port.
+     */
+    public function themeEditorOrigin(string $slug, string $origin): array
+    {
+        $this->validSlug($slug);
+        $status = $this->request('PUT', '/v1/sites/'.$slug.'/theme-editor/origin', ['origin' => $origin])->json();
+        if (! is_array($status) || ($status['origin'] ?? null) !== $origin
+            || ! is_int($status['port'] ?? null) || $status['port'] < 1024 || $status['port'] > 65535) {
+            throw new RuntimeException('The worker did not confirm the browser editor origin.');
+        }
+
+        return ['origin' => $status['origin'], 'port' => $status['port']];
+    }
+
+    /**
      * Read or manage an isolated development theme workspace.
      *
      * @param  string  $slug  Confirmed worker environment identifier.
@@ -877,6 +941,9 @@ class AerisWorker
         }
         if (($data['theme_editor_supported'] ?? false) === true && $this->themeEditor($slug)['state'] !== 'stopped') {
             throw new ThemeEditingOpen(Copy::text('messages.workers.transport.close-theme-editing-in-the-development-environment'));
+        }
+        if (($data['development_ssh_supported'] ?? false) === true && $this->developmentSSH($slug)['enabled']) {
+            throw new ThemeEditingOpen('Disable Development SSH access before starting this operation.');
         }
     }
 
@@ -1765,6 +1832,17 @@ class AerisWorker
                     throw new RuntimeException('The worker returned an invalid environment reservation.');
                 }
             }
+            if (array_key_exists('resource_overhead', $value)) {
+                if (! is_array($value['resource_overhead']) || count($value['resource_overhead']) !== 2) {
+                    throw new RuntimeException('The worker returned invalid environment resource overhead.');
+                }
+                foreach (['cpu_millis' => 1000000, 'memory_mb' => 1048576] as $unit => $maximum) {
+                    if (! is_int($value['resource_overhead'][$unit] ?? null)
+                        || $value['resource_overhead'][$unit] < 0 || $value['resource_overhead'][$unit] > $maximum) {
+                        throw new RuntimeException('The worker returned invalid environment resource overhead.');
+                    }
+                }
+            }
         }
         if (array_key_exists('uptime', $value)) {
             $value['uptime'] = $this->uptime($value['uptime']);
@@ -1808,7 +1886,7 @@ class AerisWorker
             'status' => $value['status'],
             'error' => $value['error'] ?? null,
         ] + array_intersect_key($value, array_flip(['theme_slug', 'source_site_slug', 'environment', 'resources',
-            'reserved_resources', 'uptime', 'is_demo', 'demo_provision_by', 'demo_expires_at',
+            'reserved_resources', 'resource_overhead', 'uptime', 'is_demo', 'demo_provision_by', 'demo_expires_at',
             'runtime_reference', 'runtime_version', 'mariadb_series']));
     }
 }

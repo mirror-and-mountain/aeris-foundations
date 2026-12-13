@@ -9,4 +9,14 @@
         <a href="{{ route('organizations.api', $organization) }}" @if (request()->routeIs('organizations.api')) aria-current="page" @endif>@copy('pages.settings.api.title')</a>
     @endif
     <a href="{{ route('organizations.alerts', $organization) }}" @if (request()->routeIs('organizations.alerts')) aria-current="page" @endif>@copy('pages.alerts.title')</a>
+    @foreach (app(\MM\Aeris\Features\Features::class)->navigation('organization', request(), $organization) as $item)
+        <a href="{{ $item['href'] }}" @if ($item['current']) aria-current="page" @endif>{{ $item['label'] }}</a>
+    @endforeach
+    @if (app(\MM\Aeris\Features\Features::class)->allowed(\MM\Aeris\Features\Scope::Organization, request(), $organization))
+        @foreach (app(\MM\Aeris\Features\Features::class)->all() as $feature)
+            @if (app(\MM\Aeris\Features\FeatureSettings::class)->definitions($feature, $organization) !== [])
+                <a href="{{ route('organizations.extensions.settings', ['organization' => $organization, 'feature' => $feature->id]) }}" @if (request()->routeIs('organizations.extensions.settings') && request()->route('feature') === $feature->id) aria-current="page" @endif>{{ $feature->title }}</a>
+            @endif
+        @endforeach
+    @endif
 </nav>

@@ -6,10 +6,16 @@
         foreach ($resourceInitial as $service => &$limits) {
             if ($service === 'disk_mb') {
                 $limits = old('resource_disk_mb', $limits);
+                if (is_string($limits) && filter_var($limits, FILTER_VALIDATE_INT) !== false) {
+                    $limits = (int) $limits;
+                }
             } else {
                 foreach ($limits as $unit => &$value) {
                     if ($resourceProfileName === 'development' || ! in_array($service, ['dev_tools', 'editor', 'test_db'], true)) {
                         $value = old("resource_{$service}_{$unit}", $value);
+                        if (is_string($value) && filter_var($value, FILTER_VALIDATE_INT) !== false) {
+                            $value = (int) $value;
+                        }
                     }
                 }
                 unset($value);
@@ -34,7 +40,31 @@
         <p><strong>@copy('forms.sites.resource-plan.total'):</strong>
             <span x-text="total({ allocation: plan.{{ $resourceProfileName }} }).cpu_millis"></span> millicores /
             <span x-text="total({ allocation: plan.{{ $resourceProfileName }} }).memory_mb"></span> MiB.</p>
+        <p class="muted" x-cloak x-show="serviceOverhead && (serviceOverhead.cpu_millis || serviceOverhead.memory_mb)">
+            @copy('forms.sites.resource-plan.service-overhead'):
+            <span x-text="serviceOverhead?.cpu_millis"></span> millicores /
+            <span x-text="serviceOverhead?.memory_mb"></span> MiB.
+        </p>
     @endif
+    @if (isset($resourceProfileName) && ($resourceExisting ?? true))
+        <details>
+            <summary>@copy('forms.sites.resource-plan.advanced')</summary>
+            <p class="muted">@copy('forms.sites.resource-plan.minimum-note')</p>
+            @foreach (config('aeris-copy.forms.sites.resource-plan.services') as $service => $label)
+                @if ($resourceProfileName === 'development' || ! in_array($service, ['dev_tools', 'editor', 'test_db'], true))
+                    <fieldset>
+                        <legend>{{ $label }}</legend>
+                        @foreach (['cpu_millis' => [10, 1000000, 'cpu'], 'memory_mb' => [16, 1048576, 'memory']] as $unit => [$minimum, $maximum, $copyKey])
+                            <label>{{ $label }} - @copy('forms.sites.resource-plan.'.$copyKey)
+                                <input name="resource_{{ $service }}_{{ $unit }}" type="number" min="{{ $minimum }}" max="{{ $maximum }}" step="1"
+                                    x-model.number="plan.{{ $resourceProfileName }}.{{ $service }}.{{ $unit }}" required>
+                            </label>
+                        @endforeach
+                    </fieldset>
+                @endif
+            @endforeach
+        </details>
+    @else
     @foreach (config('aeris-copy.forms.sites.resource-plan.services') as $service => $label)
         @php($developmentOnly = in_array($service, ['dev_tools', 'editor', 'test_db'], true))
         @foreach (['cpu_millis', 'memory_mb'] as $unit)
@@ -44,6 +74,7 @@
                 @if ($developmentOnly) :disabled="{{ $resourceEnvironment }} !== 'development'" @endif>
         @endforeach
     @endforeach
+    @endif
     @if ($resourceDiskEditable ?? true)
     <details @if (old('resource_disk_mb') !== null) open @endif>
         <summary>@copy('forms.sites.resource-plan.storage-options')</summary>

@@ -4,7 +4,7 @@
         <p class="muted">@copy('pages.settings.demo.source-warning')</p>
     @else
         <p><a href="{{ route(\MM\Aeris\Portal\Models\PortalSetting::current()->organizationsEnabled() ? 'sites.local' : 'sites.index') }}" wire:navigate>@copy('forms.sites.local-creation.all-sites')</a></p>
-        <h1>@copy('forms.sites.local-creation.create-a-development-site') @include('aeris::guides.trigger', ['guide' => 'livewire.create-local-site-form.creation', 'title' => \MM\Aeris\Support\Copy::text('guides.site-creation.local.creation.heading')])</h1>
+        <h1>{{ $creationForm->title }} @include('aeris::guides.trigger', ['guide' => 'livewire.create-local-site-form.creation', 'title' => \MM\Aeris\Support\Copy::text('guides.site-creation.local.creation.heading')])</h1>
     @endif
 
     @include('aeris::components.notice-source', ['modelMessages' => $errors->all(), 'noticeSource' => 'create-site'])
@@ -84,6 +84,7 @@
         </div>
         </div>
 
+        @include('aeris::forms.fields', ['form' => 'site', 'operation' => 'create', 'record' => null])
         <button class="button" type="submit" :disabled="busy || uncertain || !resourceReady" wire:loading.attr="disabled" wire:target="createSite">
             @if ($demoSource)
             <span x-show="!busy">@copy('forms.sites.local-creation.create-site')</span>

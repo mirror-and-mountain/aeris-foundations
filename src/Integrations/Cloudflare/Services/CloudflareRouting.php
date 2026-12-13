@@ -5,6 +5,7 @@ namespace MM\Aeris\Integrations\Cloudflare\Services;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareHostnameConflict;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareHostname;
@@ -464,6 +465,7 @@ class CloudflareRouting
         $deployment = $this->deployment($environment->worker_connection_id);
         $route = $this->reserve($deployment, parse_url($expected, PHP_URL_HOST), 'http://localhost:'.$environment->port, 'site', $environment->id);
         $this->reconcile($route);
+        app(CloudflareEditorAccess::class)->provisionSSH($environment, AerisWorker::forConnection(WorkerConnection::findOrFail($environment->worker_connection_id)));
     }
 
     /**
@@ -573,7 +575,7 @@ class CloudflareRouting
             if ($existing !== null) {
                 if ($existing->cloudflare_deployment_id !== $deployment->id || $existing->site_environment_id !== $environmentId
                     || $existing->kind !== $kind || $existing->origin !== $origin) {
-                    throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.this-hostname-is-already-reserved-for-a'));
+                    throw new CloudflareHostnameConflict(Copy::text('messages.cloudflare.routing.service.this-hostname-is-already-reserved-for-a'));
                 }
 
                 return $existing;
@@ -618,7 +620,7 @@ class CloudflareRouting
                     if (! is_array($record) || ($record['name'] ?? null) !== $route->hostname
                         || ($record['comment'] ?? null) !== $marker || ($record['type'] ?? null) !== 'CNAME'
                         || ($record['content'] ?? null) !== $deployment->tunnel_id.'.cfargotunnel.com') {
-                        throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.existing-dns-records-are-not-owned-by'));
+                        throw new CloudflareHostnameConflict(Copy::text('messages.cloudflare.routing.service.existing-dns-records-are-not-owned-by'));
                     }
                     if ($owned !== null) {
                         throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.multiple-dns-records-require-operator-inspection'));

@@ -9,6 +9,7 @@ use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareHostname;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
+use MM\Aeris\Integrations\Cloudflare\Models\CloudflareSSHHostname;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareTunnel;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Sites\Models\SiteEnvironment;
@@ -121,7 +122,8 @@ class CloudflareCleanup
 
             return false;
         });
-        if ($inUse || $routes->contains(fn ($route): bool => $route->kind === 'portal' && $route->hostname === parse_url(config('app.url'), PHP_URL_HOST))
+        if ($inUse || CloudflareSSHHostname::exists()
+            || $routes->contains(fn ($route): bool => $route->kind === 'portal' && $route->hostname === parse_url(config('app.url'), PHP_URL_HOST))
             || SiteRecovery::whereIn('state', ['queued', 'running', 'unknown', 'failed'])->exists()) {
             throw ValidationException::withMessages(['connection' => Copy::text('pages.integrations.cloudflare.cleanup-in-use')]);
         }

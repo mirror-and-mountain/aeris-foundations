@@ -25,6 +25,8 @@ use MM\Aeris\Api\Middleware\AuthenticatePortalApi;
 use MM\Aeris\Auth\OperatorSessionGuard;
 use MM\Aeris\Demos\Services\DemoCleanup;
 use MM\Aeris\Demos\Services\DemoCredentials;
+use MM\Aeris\Features\Features;
+use MM\Aeris\Features\NativeFeatures;
 use MM\Aeris\Organizations\Livewire\OrganizationManager;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Middleware\PortalAccess;
@@ -65,7 +67,10 @@ class AerisServiceProvider extends ServiceProvider
         if ($this->app->configurationIsCached()) {
             return;
         }
-        $copy = [];
+        $copy = config('aeris-copy', []);
+        if (! is_array($copy)) {
+            throw new \InvalidArgumentException('Aeris copy configuration must be a hierarchical array.');
+        }
         foreach (self::COPY_FILES as $group => $file) {
             $overrides = config($file, []);
             if (! is_array($overrides)) {
@@ -98,12 +103,18 @@ class AerisServiceProvider extends ServiceProvider
         $this->mergeConfigFrom(__DIR__.'/../config/fortify.php', 'fortify');
         $this->mergeConfigFrom(__DIR__.'/../config/services.php', 'services');
         $this->mergeCopyConfig();
+        $this->app->singleton(Features::class, function (): Features {
+            $features = new Features;
+            NativeFeatures::register($features);
+
+            return $features;
+        });
         config(['fortify' => array_replace(config('fortify', []), require __DIR__.'/../config/fortify.php')]);
         $this->app->register(AppServiceProvider::class);
         $this->app->singleton(TrustPortalProxies::class);
         $this->app->resolving(ExceptionHandler::class, function ($handler): void {
             if ($handler instanceof Handler) {
-                (new Exceptions($handler))->dontFlash(['token', 'write_token', 'private_key', 'connector_token', 'r2_access_key_id', 'r2_secret_access_key']);
+                (new Exceptions($handler))->dontFlash(['token', 'write_token', 'private_key', 'connector_token', 'r2_access_key_id', 'r2_secret_access_key', 'feature_settings']);
             }
         });
     }

@@ -81,6 +81,7 @@ class AuthorizePortalUser
                 'organizations.domains.destroy',
                 'organizations.api', 'organizations.api.*',
                 'organizations.alerts', 'organizations.alerts.update',
+                'organizations.extensions.settings', 'organizations.extensions.update', 'organizations.extensions.show',
                 'organizations.domains', 'organizations.domains.store', 'organizations.domains.verify',
                 'organizations.domains.prepare', 'organizations.domains.validation',
                 'organizations.sites.create', 'organizations.sites.workers.check', 'organizations.sites.workers.capacity', 'organizations.sites.store', 'organizations.sites.refresh',

@@ -823,7 +823,7 @@ class IntegrationTest extends TestCase
             app(CloudflareRouting::class)->reconcile($route);
             $this->fail('An unrelated DNS record was adopted.');
         } catch (CloudflareOperationException $exception) {
-            $this->assertStringContainsString('not owned', $exception->getMessage());
+            $this->assertStringContainsString('already in use', $exception->getMessage());
         }
         Http::assertSentCount(1);
         $this->assertSame('error', $route->fresh()->state);

@@ -12,7 +12,10 @@ use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Api\Support\ApiResources;
+use MM\Aeris\Features\Features;
+use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Http\Controllers\Controller;
+use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareHostnameConflict;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareApi;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerCompatibility;
@@ -253,6 +256,7 @@ class OrganizationSiteController extends Controller
             'workers' => WorkerConnection::query()->whereIn('id', $workerIds)->orderBy('name')->get(),
             'defaultWorkerId' => null,
             'automaticDomains' => app(CloudflareApi::class)->automaticDomains(),
+            'creationForm' => app(Features::class)->form('site', $request),
         ]);
     }
 
@@ -299,6 +303,7 @@ class OrganizationSiteController extends Controller
             'password' => ['required', 'string', 'min:12', 'max:256', 'confirmed', 'not_regex:/[\r\n]/'],
         ], ['domain_id.prohibited' => 'Create the site first, then connect a custom domain through the enabled Cloudflare Domains & Tunnels service.']);
         $data['environment'] ??= 'development';
+        $extensions = app(FormFields::class)->validate('site', 'create', $request);
         foreach (['title' => 160, 'admin_user' => 60, 'admin_email' => 254, 'password' => 256] as $field => $limit) {
             if (strlen($data[$field]) > $limit) {
                 throw ValidationException::withMessages([$field => "This field must be at most $limit bytes."]);
@@ -328,12 +333,12 @@ class OrganizationSiteController extends Controller
             throw ValidationException::withMessages(['domain_id' => $exception->getMessage()]);
         }
         try {
-            [$connection, $site] = DB::connection()->transaction(function () use ($request, $data, $organization, $workerId, $access, $publicUrl, $allocation, $plan, $size): array {
+            [$connection, $site] = DB::connection()->transaction(function () use ($request, $data, $organization, $workerId, $access, $publicUrl, $allocation, $plan, $size, $extensions): array {
                 $connection = WorkerConnection::query()->lockForUpdate()->findOrFail($workerId);
                 if (app(CloudflareRouting::class)->siteUrl($data['slug'], $data['environment'], $workerId) !== $publicUrl) {
                     throw ValidationException::withMessages(['worker_connection_id' => Copy::text('pages.workers.routing.errors.policy-changed')]);
                 }
-                $site = DB::transaction(function () use ($request, $data, $organization, $workerId, $access, $publicUrl, $allocation, $plan, $size): Site {
+                $site = DB::transaction(function () use ($request, $data, $organization, $workerId, $access, $publicUrl, $allocation, $plan, $size, $extensions): Site {
                     $org = $access->lockForManagement($organization, $access->actor($request));
                     abort_unless($org->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
                     if ($org->site_limit !== null && $org->sites()->count() >= $org->site_limit) {
@@ -341,6 +346,9 @@ class OrganizationSiteController extends Controller
                     }
                     $site = new Site(['slug' => $data['slug'], 'title' => $data['title'], 'resource_plan' => $plan]);
                     $org->sites()->save($site);
+                    if ($extensions !== []) {
+                        app(FormFields::class)->save($site, $extensions);
+                    }
                     $environment = $site->environments()->create([
                         'name' => $data['environment'], 'worker_site_slug' => $data['slug'], 'worker_connection_id' => $workerId,
                         'status' => 'provisioning', 'worker_claim_confirmed' => false,
@@ -416,7 +424,8 @@ class OrganizationSiteController extends Controller
                 app(CloudflareRouting::class)->publishSite($site->rootEnvironment()->firstOrFail());
             } catch (RuntimeException $exception) {
                 report($exception);
-                $message = Copy::text('messages.shared.runtime.site-route-unconfirmed');
+                $message = ($exception instanceof CloudflareHostnameConflict ? $exception->getMessage().' ' : '')
+                    .Copy::text('messages.shared.runtime.site-route-unconfirmed');
 
                 return $request->expectsJson() ? response()->json(['message' => $message], 409) : back()->withErrors(['routing' => $message]);
             }

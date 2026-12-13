@@ -84,6 +84,14 @@
         @apply flow-root mt-8;
     }
 
+    .form-field + .form-field {
+        @apply mt-5;
+    }
+
+    .form-field > label {
+        @apply mt-0;
+    }
+
     input + small,
     select + small,
     textarea + small {

@@ -18,6 +18,7 @@
         $workspace[] = $link('sites.index', 'sites.*', 'sites', $text('pages.layout.text-sites'));
     }
     $workspace[] = $link('backups.index', 'backups.*', 'backup', $text('pages.layout.text-backups'));
+    $workspace = [...$workspace, ...app(\MM\Aeris\Features\Features::class)->navigation('workspace', request())];
 
     $administration = $superAdmin ? [
         $link('management.users.index', 'management.users.*', 'portal-users', $text('pages.layout.text-users'), false),

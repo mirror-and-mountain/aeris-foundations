@@ -62,24 +62,27 @@
                 @endforelse
             </ul>
         @endif
-        <ul class="operation-review-list">
+        <x-aeris::table aria-labelledby="operation-review-heading">
+            <x-slot:head>
+                <tr><th scope="col">@copy('pages.sites.show.operation-review.operation')</th><th scope="col">@copy('pages.sites.show.operation-review.details')</th></tr>
+            </x-slot:head>
             @foreach ($reviewRecoveries as $recovery)
-                <li><a href="#site-recovery-status">@copy('pages.sites.show.operation-review.recovery')</a>:
+                <tr><td><a href="#site-recovery-status">@copy('pages.sites.show.operation-review.recovery')</a></td><td>
                     {{ ucfirst($recovery->state) }} — {{ str_replace('_', ' ', $recovery->phase ?? '') }}
                     <code>{{ $recovery->id }}</code>
                     @if ($recovery->updated_at)<time datetime="{{ $recovery->updated_at->toIso8601String() }}">{{ $recovery->updated_at->format('Y-m-d H:i T') }}</time>@endif
-                </li>
+                </td></tr>
             @endforeach
             @foreach ($reviewSyncs as $run)
-                <li><a href="#environment-sync">@copy('pages.sites.show.operation-review.sync')</a>:
-                    {{ ucfirst($run->state) }} — {{ str_replace('_', ' ', $run->phase ?? '') }}</li>
+                <tr><td><a href="#environment-sync">@copy('pages.sites.show.operation-review.sync')</a></td><td>
+                    {{ ucfirst($run->state) }} — {{ str_replace('_', ' ', $run->phase ?? '') }}</td></tr>
             @endforeach
             @foreach ($reviewBackups as $backup)
-                <li><a href="#backups">@copy('pages.sites.show.operation-review.backup')</a>:
+                <tr><td><a href="#backups">@copy('pages.sites.show.operation-review.backup')</a></td><td>
                     {{ ucfirst($backup->environment) }} — {{ ucfirst($backup->state) }} — {{ str_replace('_', ' ', $backup->phase ?? '') }}
-                    <code>{{ $backup->id }}</code>
-                    @copy('pages.sites.show.operation-review.backup-source', ['worker' => $backup->worker_connection_id, 'slug' => $backup->worker_site_slug])
-                    @if ($backup->updated_at)<time datetime="{{ $backup->updated_at->toIso8601String() }}">{{ $backup->updated_at->format('Y-m-d H:i T') }}</time>@endif
+                    <span class="site-meta"><code>{{ $backup->id }}</code></span>
+                    <span class="site-meta">@copy('pages.sites.show.operation-review.backup-source', ['worker' => $backup->worker_connection_id, 'slug' => $backup->worker_site_slug])</span>
+                    @if ($backup->updated_at)<span class="site-meta"><time datetime="{{ $backup->updated_at->toIso8601String() }}">{{ $backup->updated_at->format('Y-m-d H:i T') }}</time></span>@endif
                     @if ($needsReview && $backup->state === 'transferring')<p>@copy('pages.sites.show.operation-review.transfer-detail')</p>@endif
                     @if ($backup->transfer_cancel_requested_at)
                         <p>@copy('pages.sites.show.operation-review.cancellation-requested')</p>
@@ -99,13 +102,13 @@
                             </x-aeris::modal>
                         </div>
                     @endif
-                </li>
+                </td></tr>
             @endforeach
             @foreach ($reviewEnvironments as $environment)
-                <li><a href="#environment-{{ $environment->id }}">@copy('pages.sites.show.operation-review.environment')</a>:
-                    {{ ucfirst($environment->name) }}</li>
+                <tr><td><a href="#environment-{{ $environment->id }}">@copy('pages.sites.show.operation-review.environment')</a></td><td>
+                    {{ ucfirst($environment->name) }}</td></tr>
             @endforeach
-        </ul>
+        </x-aeris::table>
         @if ($site->emergency_stop_requested_at)
             @if (auth('web')->user()?->role === \MM\Aeris\Enums\PortalRole::SuperAdmin)
                 <div class="dialog-actions" x-data="{busy:false}">

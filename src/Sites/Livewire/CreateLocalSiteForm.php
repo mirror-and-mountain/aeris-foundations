@@ -6,6 +6,7 @@ use Illuminate\View\View;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
 use MM\Aeris\Enums\PortalRole;
+use MM\Aeris\Features\Features;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Services\CreateLocalSite;
 use MM\Aeris\Sites\Services\LocalSiteRegistry;
@@ -66,6 +67,7 @@ class CreateLocalSiteForm extends Component
         return view('aeris::livewire.create-local-site-form', [
             'workers' => $workers,
             'defaultWorkerId' => $defaultWorker?->id,
+            'creationForm' => app(Features::class)->form('site', request()),
         ]);
     }
 }

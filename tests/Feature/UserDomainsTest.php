@@ -4,11 +4,13 @@ namespace Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Organizations\Models\OrganizationDomain;
 use MM\Aeris\Organizations\Services\DomainDns;
+use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Users\Models\User;
 use Mockery;
 use RuntimeException;
@@ -124,6 +126,59 @@ class UserDomainsTest extends TestCase
         $this->actingAs($secondUser, 'web')->withSession(['auth.password_confirmed_at' => time()])
             ->post("/organizations/{$second->id}/domains/{$secondClaim->id}/verify")->assertSessionHasErrors('domain');
         $this->assertNull($secondClaim->fresh()->verified_at);
+    }
+
+    /**
+     * Reject exact verified domain reuse before starting another ownership challenge.
+     *
+     * @return void
+     */
+    public function test_adding_a_domain_already_verified_elsewhere_returns_a_clear_error(): void
+    {
+        [$firstUser, $first] = $this->organization('owner');
+        [$secondUser, $second] = $this->organization('owner');
+        $claim = $first->domains()->create(['hostname' => 'example.com', 'verification_token' => str_repeat('a', 64)]);
+        $claim->forceFill(['verified_hostname' => 'example.com', 'verified_at' => now()])->saveOrFail();
+        $this->actingAs($secondUser, 'web')->withSession(['auth.password_confirmed_at' => time()])
+            ->post("/organizations/{$second->id}/domains", ['hostname' => ' Example.COM '])
+            ->assertSessionHasErrors(['hostname' => 'This domain is already in use. Choose another domain.']);
+        $this->assertSame(0, $second->domains()->count());
+        Http::assertNothingSent();
+    }
+
+    /**
+     * Block reuse of an exact active address even for legacy environments without claims.
+     *
+     * @return void
+     */
+    public function test_adding_a_domain_already_used_by_an_environment_is_rejected(): void
+    {
+        [$user, $organization] = $this->organization('owner');
+        $site = Site::create(['slug' => 'existing', 'title' => 'Existing']);
+        $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'existing',
+            'status' => 'ready', 'url' => 'https://example.com']);
+        $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()])
+            ->post("/organizations/{$organization->id}/domains", ['hostname' => 'Example.COM'])
+            ->assertSessionHasErrors(['hostname' => 'This domain is already in use. Choose another domain.']);
+        $this->assertSame(0, $organization->domains()->count());
+        Http::assertNothingSent();
+    }
+
+    /**
+     * Explain duplicate pending claims even when the organization's quota is full.
+     *
+     * @return void
+     */
+    public function test_duplicate_pending_domain_is_reported_before_the_domain_limit(): void
+    {
+        [$user, $organization] = $this->organization('owner');
+        $organization->update(['domain_limit' => 1]);
+        $organization->domains()->create(['hostname' => 'example.com', 'verification_token' => str_repeat('a', 64)]);
+        $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()])
+            ->post("/organizations/{$organization->id}/domains", ['hostname' => 'Example.COM'])
+            ->assertSessionHasErrors('hostname');
+        $this->assertSame(1, $organization->domains()->count());
+        Http::assertNothingSent();
     }
 
     public function test_invalid_names_and_cross_organization_deletions_are_rejected(): void

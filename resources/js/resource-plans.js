@@ -477,6 +477,7 @@ export const environmentResourceAllocation = (profiles, allocation, environment,
         {[environment]: allocation}, copy.profiles),
     edited: false,
     capacity: null,
+    serviceOverhead: existing ? null : {cpu_millis: 0, memory_mb: 0},
     loading: false,
     error: '',
     request: 0,
@@ -496,10 +497,15 @@ export const environmentResourceAllocation = (profiles, allocation, environment,
         return this.allocationFits(this.plan[environment]) ? '' : copy['resize-capacity'];
     },
     allocationFits(limits) {
-        if (!this.capacity?.configured || this.loading || this.error || this.profileError) return false;
-        const total = resourceTotals({[environment]: limits});
+        if (!this.capacity?.configured || !this.serviceOverhead || this.loading || this.error || this.profileError) return false;
+        const total = this.total({[environment]: limits});
         return total.cpu_millis <= this.capacity.remaining.cpu_millis && total.memory_mb <= this.capacity.remaining.memory_mb
             && (total.disk_mb === 0 || this.capacity.disk_quota_supported) && total.disk_mb <= this.capacity.disk_remaining_mb;
+    },
+    total(plan) {
+        const total = resourceTotals(plan);
+        for (const unit of ['cpu_millis', 'memory_mb']) total[unit] += this.serviceOverhead?.[unit] ?? 0;
+        return total;
     },
     environmentProfileAvailable(index, name) {
         if (name !== environment) return false;
@@ -527,7 +533,13 @@ export const environmentResourceAllocation = (profiles, allocation, environment,
             if (request !== this.request) return;
             if (!response.ok) throw new Error(Object.values(body.errors || {}).flat().join(' ') || body.message || copy.failed);
             if (!validResourceCapacity(body.capacity)) throw new Error(copy['invalid-response']);
+            if (existing && (!body.overhead || Object.keys(body.overhead).length !== 2
+                || !Object.entries({cpu_millis: 1000000, memory_mb: 1048576}).every(([unit, maximum]) =>
+                    Number.isInteger(body.overhead[unit]) && body.overhead[unit] >= 0 && body.overhead[unit] <= maximum))) {
+                throw new Error(copy['resize-overhead-unavailable']);
+            }
             this.setSizeProfiles(Object.fromEntries(Object.entries(body.profiles).map(([name, limits]) => [name, {[environment]: limits}])));
+            if (existing) this.serviceOverhead = body.overhead;
             this.capacity = body.capacity;
         } catch (error) {
             console.error('Loading environment resize capacity failed.', error);

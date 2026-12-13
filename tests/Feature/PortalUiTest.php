@@ -17,6 +17,7 @@ use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Sites\Services\ResourceAllocations;
 use MM\Aeris\Sites\Services\ResourcePlans;
+use MM\Aeris\Users\Models\User;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
@@ -38,6 +39,26 @@ class PortalUiTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
         config(['services.aeris_worker.local_portal_enabled' => true]);
         Http::preventStrayRequests();
+    }
+
+    /**
+     * Present assignment rows with labelled actions and only unassigned choices.
+     *
+     * @return void
+     */
+    public function test_user_organization_assignments_use_a_table_and_exclude_assigned_options(): void
+    {
+        $user = User::create(['name' => 'Assigned manager', 'email' => 'assigned@example.test', 'password' => 'example-password', 'role' => 'organization_manager']);
+        $assigned = Organization::create(['name' => 'Assigned organization', 'slug' => 'assigned']);
+        $available = Organization::create(['name' => 'Available organization', 'slug' => 'available']);
+        $assignment = $user->organizationAssignments()->create(['organization_id' => $assigned->id]);
+        $page = $this->get('/users/'.$user->id.'/edit')->assertOk();
+        $xpath = $this->document($page->getContent());
+        $this->assertSame(1, $xpath->query('//table[@aria-label="Assigned organizations"]/tbody/tr')->length);
+        $this->assertSame(1, $xpath->query('//button[@aria-label="Remove assignment to Assigned organization"]')->length);
+        $this->assertSame(0, $xpath->query('//select[@id="assign-organization"]/option[@value="'.$assigned->id.'"]')->length);
+        $this->assertSame(1, $xpath->query('//select[@id="assign-organization"]/option[@value="'.$available->id.'"]')->length);
+        $page->assertSee(route('management.users.unassign', [$user->id, $assignment->id]), false);
     }
 
     /**
@@ -92,7 +113,7 @@ class PortalUiTest extends TestCase
         $this->assertMatchesRegularExpression('/\\?v=[a-f0-9]{64}$/', $script->getAttribute('src'));
         $this->assertSame(0, $xpath->query('//input[@type="range"]')->length);
         $this->assertSame(3, $xpath->query('//div[@class="resource-profile"]//tbody/tr/td/button')->length);
-        $this->assertSame(1, $xpath->query('//input[@name="resource_wordpress_memory_mb" and @type="hidden"]')->length);
+        $this->assertSame(1, $xpath->query('//input[@name="resource_wordpress_memory_mb" and @type="number"]')->length);
         Http::assertNothingSent();
     }
 

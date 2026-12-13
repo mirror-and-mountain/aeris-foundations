@@ -14,6 +14,9 @@
 */
 
 return [
+    'features' => [
+        'settings-saved' => 'Feature settings saved.',
+    ],
     'environment-runtime' => [
         'title' => 'Environment runtime',
         'back' => 'Back to site',
@@ -909,6 +912,26 @@ return [
     'sites' => [
         'environments' => [
             'theme-editor' => [
+                'cloudflare-required' => 'Enable the Cloudflare integration and assign this worker before using development SSH or browser editing.',
+                'routing-required' => 'Development editing requires a configured Cloudflare site hostname and worker tunnel.',
+                'invalid-hostname' => 'The development access hostname or worker SSH address is invalid.',
+                'route-conflict' => 'The development access route changed or is reserved elsewhere. Inspect its configuration before retrying.',
+                'dns-conflict' => 'The SSH DNS record could not be confirmed as this portal’s unproxied record. Inspect Cloudflare before retrying.',
+                'ssh-hostnames-in-use' => 'The generated SSH hostnames are already in use. Existing DNS records were not changed. Resolve the conflicts before retrying.',
+                'ssh-title' => 'Development SSH access',
+                'ssh-description' => 'Connect with any SSH client using your private key. Access is limited to this environment’s WordPress files and closes after inactivity.',
+                'ssh-keys' => 'Public keys (one per line)',
+                'ssh-upload' => 'Upload public key files',
+                'ssh-enable' => 'Enable SSH access',
+                'ssh-update' => 'Update public keys',
+                'ssh-disable' => 'Disable SSH access',
+                'ssh-enabled' => 'SSH access is enabled.',
+                'ssh-disabled' => 'SSH access is disabled.',
+                'ssh-saved' => 'Development SSH access enabled. Use the connection details below.',
+                'ssh-closed' => 'Development SSH access disabled. Saved public keys have been retained.',
+                'ssh-error' => 'SSH access could not be checked. Refresh its status or disable it before continuing.',
+                'ssh-idle' => 'SSH closes after 30 minutes without terminal or editor activity. Network keepalives do not extend access.',
+                'ssh-public-dns' => 'The SSH hostname is DNS-only and connects directly to the worker; it does not use a Cloudflare tunnel.',
                 'breadcrumb' => 'Breadcrumb',
                 'edit-theme-2' => 'Edit theme',
                 'edit-your-development-theme' => 'Edit your development theme',
@@ -929,10 +952,10 @@ return [
                 'i-have-installed-the-connection-settings-and-trusted-server-key-on-this' => 'I have installed the connection settings and trusted server key on this computer.',
                 'open-theme-in-vs-code' => 'Open theme in VS Code',
                 'desktop-editing-is-not-configured-on-this-worker' => 'Desktop editing is not configured on this worker.',
-                'save-your-changes-before-closing-open-editors-will-be-disconnected' => 'Save your changes before closing. Open editors will be disconnected.',
+                'save-your-changes-before-closing-open-editors-will-be-disconnected' => 'Save browser changes before closing. Browser sessions will disconnect; SSH access is controlled separately.',
                 'finished-editing' => 'Finished editing?',
                 'closing' => 'Closing...',
-                'close-theme-editing' => 'Close theme editing',
+                'close-theme-editing' => 'Close browser editing',
                 'back-to-value' => 'Back to :value',
                 'title' => ':site: edit theme',
                 'runtime' => [
@@ -942,6 +965,14 @@ return [
                     'minute' => 'Theme editing will close in :minutes minute unless activity resumes. Save your changes and use your editor to keep editing.',
                     'minutes' => 'Theme editing will close in :minutes minutes unless activity resumes. Save your changes and use your editor to keep editing.',
                     'unavailable' => 'We could not check the automatic closing time. Save your work and refresh this page if this continues.',
+                ],
+                'ssh-runtime' => [
+                    'closed' => 'SSH access has closed. Saved files and public keys are kept; enable SSH again to reconnect.',
+                    'failed' => 'SSH access needs attention. Refresh its status or disable it before retrying.',
+                    'expired' => 'The SSH idle limit has been reached. Checking whether access has closed...',
+                    'minute' => 'SSH access will close in :minutes minute unless activity resumes. Save your work.',
+                    'minutes' => 'SSH access will close in :minutes minutes unless activity resumes. Save your work.',
+                    'unavailable' => 'SSH status could not be checked. Save your work and refresh this page.',
                 ],
             ],
             'create' => [
@@ -1258,6 +1289,8 @@ return [
                 'logs' => 'Open Aeris logs',
             ],
             'operation-review' => [
+                'operation' => 'Operation',
+                'details' => 'Details',
                 'heading' => 'Operations and reservations to review',
                 'warning' => 'Work may still be running, including on source or destination workers. Inspect the site data and routing before resuming or releasing any reservation. This notice does not stop work.',
                 'active-heading' => 'Active operations and reservations',

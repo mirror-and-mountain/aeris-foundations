@@ -7,10 +7,13 @@
         @endphp
         <section class="card" id="runtime-{{ $runtimeRun->id }}" @if (in_array($runtimeRun->state, ['reserved', 'submitted', 'queued', 'running', 'unknown'], true)) data-runtime-active @endif>
             <h2>@copy('pages.environment-runtime.operation') &mdash; {{ $runtimeEnvironment?->title }} ({{ $runtimeEnvironment?->name }})</h2>
-            <p>@copy('pages.environment-runtime.version'): {{ $runtimeRun->previous_version }} &rarr; {{ $runtimeRun->version }}</p>
-            <p>@copy('pages.environment-runtime.state'): {{ $runtimeRun->state }} · @copy('pages.environment-runtime.phase'): {{ $runtimeRun->phase }}</p>
-            @if ($runtimeRun->outcome)<p>@copy('pages.environment-runtime.outcome'): {{ $runtimeRun->outcome }}</p>@endif
-            @if ($runtimeRun->error)<p role="alert">{{ $runtimeRun->error }}</p>@endif
+            <dl class="definition-list">
+                <dt>@copy('pages.environment-runtime.version')</dt><dd>{{ $runtimeRun->previous_version }} &rarr; {{ $runtimeRun->version }}</dd>
+                <dt>@copy('pages.environment-runtime.state')</dt><dd>{{ $runtimeRun->state }}</dd>
+                <dt>@copy('pages.environment-runtime.phase')</dt><dd>{{ $runtimeRun->phase }}</dd>
+                @if ($runtimeRun->outcome)<dt>@copy('pages.environment-runtime.outcome')</dt><dd>{{ $runtimeRun->outcome }}</dd>@endif
+            </dl>
+            @if ($runtimeRun->error)<p class="notice" role="alert">{{ $runtimeRun->error }}</p>@endif
             <p>@copy('pages.environment-runtime.fenced')</p>
             <div class="dialog-actions">
                 @if ($runtimeRun->state === 'reserved' && ! $runtimeBlocked)

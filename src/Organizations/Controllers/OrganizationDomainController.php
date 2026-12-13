@@ -13,12 +13,16 @@ use Illuminate\View\View;
 use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Api\Support\ApiResources;
 use MM\Aeris\Http\Controllers\Controller;
+use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
+use MM\Aeris\Integrations\Cloudflare\Models\CloudflareSSHHostname;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareApi;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareHostnameManager;
 use MM\Aeris\Organizations\Models\OrganizationDomain;
 use MM\Aeris\Organizations\Services\DomainDns;
 use MM\Aeris\Organizations\Services\OrganizationAccess;
 use MM\Aeris\Organizations\Services\RemoveOrganizationDomain;
+use MM\Aeris\Sites\Models\SiteAddressClaim;
+use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Services\EnvironmentHostnames;
 use MM\Aeris\Support\Copy;
 use RuntimeException;
@@ -132,6 +136,18 @@ class OrganizationDomainController extends Controller
                 $organization = $access->lockForManagement($organization, $access->actor($request));
                 if (! app(CloudflareApi::class)->automaticDomains()) {
                     throw ValidationException::withMessages(['hostname' => Copy::text('messages.domains.management.custom-domains-require-a-connected-cloudflare-account')]);
+                }
+                if ($organization->domains()->where('hostname', $hostname)->exists()) {
+                    throw ValidationException::withMessages(['hostname' => Copy::text('messages.domains.management.this-organization-already-has-a-claim-for')]);
+                }
+                if (OrganizationDomain::where('verified_hostname', $hostname)->exists()
+                    || SiteAddressClaim::where('hostname', $hostname)->exists()
+                    || CloudflareRoute::where('hostname', $hostname)->exists()
+                    || CloudflareSSHHostname::where('hostname', $hostname)->exists()
+                    || SiteEnvironment::where('status', '!=', 'removed')->get(['url', 'pending_url'])
+                        ->contains(fn (SiteEnvironment $environment): bool => collect([$environment->url, $environment->pending_url])
+                            ->contains(fn ($url): bool => is_string($url) && strtolower(parse_url($url, PHP_URL_HOST) ?? '') === $hostname))) {
+                    throw ValidationException::withMessages(['hostname' => Copy::text('messages.domains.management.domain-already-in-use')]);
                 }
                 if ($organization->domain_limit !== null && $organization->domains()->count() >= $organization->domain_limit) {
                     throw ValidationException::withMessages(['hostname' => Copy::text('messages.domains.management.this-organization-has-reached-its-domain-limit')]);

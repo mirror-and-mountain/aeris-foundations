@@ -100,7 +100,7 @@ class SiteEnvironment extends Model
         return ['port' => 'integer', 'worker_connection_id' => 'integer', 'worker_claim_confirmed' => 'boolean', 'status_revision' => 'integer', 'worker_deletion_pending' => 'boolean',
             'status_checked_at' => 'datetime', 'status_check_expires_at' => 'datetime', 'status_check_due_at' => 'datetime', 'status_check_started_at' => 'datetime',
             'scheduled_backup_attempted_at' => 'datetime', 'resource_allocation' => 'array', 'size_snapshot' => 'array',
-            'uptime_enabled' => 'boolean', 'uptime_sequence' => 'integer', 'uptime_status' => 'array'];
+            'uptime_enabled' => 'boolean', 'uptime_sequence' => 'integer', 'uptime_status' => 'array', 'ssh_public_keys' => 'array'];
     }
 
     /**

@@ -42,6 +42,236 @@ namespace/view overrides and drain queues before deploying the namespace move.
 Restart long-lived consumers, rebuild caches and republish assets afterward.
 The structure supports future extension; provisioning still targets Meros/WordPress.
 
+## Feature extension API
+
+Composer packages register immutable definitions with `MM\Aeris\Features\Features`
+from their Laravel service provider. Native settings navigation and Cloudflare
+use this same registry; no edits to the Aeris provider or navigation views are
+required to contribute another extension.
+
+```php
+use Illuminate\Support\ServiceProvider;
+use MM\Aeris\Features\Feature;
+use MM\Aeris\Features\Features;
+use MM\Aeris\Features\Page;
+use MM\Aeris\Features\Scope;
+use MM\Aeris\Features\Setting;
+
+class SupportServiceProvider extends ServiceProvider
+{
+    /**
+     * Register the package's views, pages and configuration.
+     *
+     * @param  Features  $features  Aeris extension registry.
+     * @return void
+     */
+    public function boot(Features $features): void
+    {
+        $this->loadViewsFrom(__DIR__.'/../resources/views', 'support');
+        $features->register(new Feature('acme.support', 'Support', pages: [
+            new Page('overview', 'Support', 'support::overview', section: 'workspace'),
+            new Page('organization', 'Support', 'support::organization',
+                scope: Scope::Organization, section: 'organization'),
+        ], settings: [
+            new Setting('email', 'Support email', ['required', 'email']),
+            new Setting('reference', 'Support reference', ['nullable', 'string', 'max:80'],
+                scope: Scope::Organization),
+        ]));
+    }
+}
+```
+
+Register the provider through the package's usual `extra.laravel.providers`.
+Definitions have stable identifiers; duplicate feature, form and integration
+identifiers are errors. Feature dependencies and boolean `enabled` callbacks
+control page, card, form and integration contributions. Dependency cycles and
+invalid callback results are explicit errors, not silent defaults.
+
+### Pages, cards and forms
+
+`Page` declares a namespaced **content view**, not another application layout.
+The generated page keeps the Aeris shell. `data` and `visible` callbacks receive
+the current request and optional organization; data is resolved only after
+authorization. Use `route` only to link an existing, independently guarded route.
+
+Operator pages require a super administrator. Organization pages require a
+super administrator or an organization manager explicitly assigned to that
+organization. These are the existing operator roles, not the future customer
+roles. An extension cannot widen that boundary with a visibility callback.
+
+Register `Card` contributions for `dashboard`, `organization`, or
+`feature.<feature-id>.<page-id>` slots. They use the same scope and visibility
+checks as pages. Compose content with:
+
+- `<x-aeris::card>` with optional `header` and `footer` slots.
+- `<x-aeris::table>` with a `head` slot and body rows.
+- `<x-aeris::icon-action icon="delete" label="Remove assignment" type="submit" />`
+  inside an existing action bar; labels supply accessible names and tooltips.
+- `<x-aeris::form name="acme.feedback" action="..." method="post">` for a registered
+  `Form`. Fields use the existing named Aeris field arrays: `label`, `type`,
+  `rules`, `options`, `default`, `help`, and optional custom `view`.
+
+`FormFields::validate()` validates a custom form in a package's own authorized
+controller. Packages own their submission routes and domain persistence; form
+rendering never grants permission or automatically provisions a site. Forms add
+CSRF and method spoofing for write methods, but not for GET forms.
+
+Use the existing semantic classes and CSS component/page structure.
+Namespaced views can push their own published asset files to the `styles` and
+`scripts` layout stacks. Keep JavaScript in modules, initialize navigation-aware
+behaviour using the existing frontend patterns, and avoid inline styles.
+
+### Ordered native form filters
+
+Filters receive a value followed by explicit context. Lower priorities execute
+first; equal priorities retain registration order. `removeFilter()` removes
+the same callback at its priority. Assigning an owning feature skips the callback
+when that feature is disabled.
+
+```php
+$features->addFilter('forms.site.fields',
+    fn (array $fields, string $operation): array => $fields + [
+        'billing_reference' => [
+            'label' => 'Billing reference',
+            'rules' => ['nullable', 'string', 'max:80'],
+        ],
+    ], feature: 'acme.support');
+```
+
+Native forms are `user`, `organization` and `site`. `forms.<id>` filters a `Form`
+definition, including its title; `forms.<id>.fields` filters fields for rendering
+**and validation**, receiving the operation and request. Existing `aeris.forms`
+configuration remains supported. Native contextual titles run at priority zero.
+
+Native core fields, credentials, ownership, worker selection and resource
+constraints cannot be replaced through extension fields. Packages adding
+persisted attributes must supply the corresponding migrations. Validated site
+attributes save inside the site reservation transaction and are never forwarded
+to workers. User and organization model extensions remain supported.
+
+### Scoped settings and integrations
+
+Declared settings appear in operator settings or the selected organization's
+navigation. Storage is isolated by feature and scope, encrypted and excluded
+from model serialization. Organization settings do **not** inherit operator
+settings or permissions. Configuration pages remain accessible to authorized
+users when the feature is disabled, allowing it to be configured again.
+
+`FeatureSettings::values()` resolves declared defaults and saved values;
+`save()` validates an authorized request. A setting marked `secret: true` uses
+a masked text input, never redisplays its value and preserves an existing value
+when left blank. Required secrets must be supplied initially. Feature settings
+payloads are excluded from flashed validation input; re-enter non-secret fields
+after an error.
+
+An `Integration` definition supplies its provider identifier, directory view
+and boolean connection predicate for the existing encrypted integration model.
+Packages retain their own provider-specific connection, health-check, webhook
+and safe-disconnection services and guarded routes. Disabling a feature does not
+delete retained integrations or domain data.
+
+### Optional package copy and help guides
+
+Literal labels and custom views remain valid. Packages that want publishable
+copy can follow the native structure without sharing or overwriting native keys:
+
+```php
+use MM\Aeris\Support\Copy;
+
+Copy::registerNamespace('acme-support', [
+    'pages' => __DIR__.'/../config/acme-support-page-copy.php',
+    'guides' => __DIR__.'/../config/acme-support-guides-copy.php',
+]);
+$this->publishes([
+    __DIR__.'/../config/acme-support-page-copy.php' => config_path('acme-support-page-copy.php'),
+    __DIR__.'/../config/acme-support-guides-copy.php' => config_path('acme-support-guides-copy.php'),
+], ['acme-support-copy', 'aeris-copy']);
+```
+
+Call this from the package provider's `register()` method. Files return
+hierarchical arrays. Published host overrides use the file's basename as their
+config key and merge recursively over defaults. Supported groups are `pages`,
+`forms`, `guides` and `messages`. Package namespaces use letters, numbers, dashes
+and underscores, without dots.
+
+Read values with `Copy::text('extensions.acme-support.pages.overview.title')`
+or `@copy('extensions.acme-support.guides.overview.body')`; placeholders work
+exactly as they do for native copy. Namespace data survives native copy merging
+regardless of provider order. Rebuild Laravel's configuration cache after
+installing a package or changing published configuration.
+
+Register `Guide` definitions in a feature's `guides` array:
+
+```php
+new \MM\Aeris\Features\Guide(
+    'acme.support.overview',
+    Copy::text('extensions.acme-support.guides.overview.title'),
+    'support::guides.overview',
+)
+```
+
+Use `<x-aeris::guide name="acme.support.overview" />` in an authorized page, card
+or form. It renders the existing help trigger and opens the existing drawer,
+with its keyboard, focus and navigation behaviour unchanged. Guide views can
+use optional copy configuration or hard-coded content. Disabled features'
+guides do not render. Existing native guide includes remain compatible; there
+is no new public guide endpoint.
+
+This first API increment does not yet add customer accounts, commercial plans,
+Stripe purchasing, infrastructure planning helpers or automatic firewall rules.
+
+## Resizing environments
+
+Stop an environment before changing its resource limits. Choose an available
+size or expand **Adjust per-service limits** to change individual CPU and memory
+ceilings, including SSH memory for VS Code Server. Custom limits remain subject
+to worker capacity checks on save and start; sufficient capacity does not
+guarantee that a workload will fit its individual limits.
+
+Resize totals and profile availability include worker-reported additional
+service limits, such as managed DNS. Update workers before using these controls:
+workers without `resource_overhead` metadata cannot be resized through the new
+portal. Stopped production environments retain credit for these services;
+confirmed stopped development and staging environments release CPU and memory.
+
+## Development access
+
+The Development editing page provides independent **browser editing** and
+**native SSH** controls. Both require the Cloudflare Domains & Tunnels integration
+and a configured managed site hostname. Browser editing uses the existing worker
+tunnel and a separate HTTPS origin with one-use portal handoffs; developers do
+not install a Cloudflare client or authenticate through Cloudflare Access.
+
+For native SSH, operators configure the worker with
+`aeris configure --ssh-bind-address <reachable-bind> --ssh-public-host <host-or-IP>`
+and permit its published SSH ports through their firewall. No firewall changes
+are automatic. Public keys can be pasted or uploaded; private keys stay on the
+developer's computer. Use any SSH client or its usual VS Code Remote - SSH setup;
+the portal no longer launches desktop VS Code.
+
+Available, configured supporting workers provision a DNS-only `ssh.<site-hostname>` record
+when publishing each Development site, or on the first SSH enable after worker
+configuration. Occupied generated SSH names receive a stable suffix; unrelated
+records are never adopted or overwritten. The DNS-only name exposes the worker
+address and connects directly, not through the Cloudflare tunnel. Strict host-key
+verification is available through downloadable connection and known-host files.
+
+Native SSH mounts only the WordPress document root at `/var/www/html/public`,
+including `wp-content`, and its private SSH home; it does not expose the Composer
+project root. This is not a full chroot. SSH and browser editing each expire after
+30 idle minutes with a five-minute warning. Terminal or VS Code activity extends
+SSH access; keepalives and SFTP traffic alone do not. Close browser editing and
+disable SSH separately before backups, synchronization or other data operations.
+Disabling SSH retains public keys and does not close the browser editor. Legacy
+desktop editor sessions must be closed before enabling native SSH.
+
+User-chosen short names and custom domains are not automatically renamed.
+Duplicate short names and exact verified or actively reserved domains return
+field errors. Unverified domain challenges in different organizations remain
+permitted to prevent a pending claim from blocking its real owner; only one
+organization can verify the exact hostname. Late Cloudflare hostname collisions
+retain accepted site records and explicitly warn not to create the site again.
+
 ## WordPress runtime releases
 
 On a worker's **WordPress runtime** page, a super administrator can review a

@@ -6,19 +6,15 @@
     }
 
     .theme-editor-key-fields {
-        @apply max-w-xl;
+        @apply grid gap-5;
     }
 
-    .theme-editor-key-fields > label {
+    .theme-editor-key-fields > .form-field {
         @apply mt-0;
     }
 
-    .theme-editor-key-fields > details {
-        @apply mt-3;
-    }
-
-    .theme-editor-launch {
-        @apply justify-end;
+    .theme-editor-key-fields textarea {
+        @apply max-w-none font-mono text-xs;
     }
 
     @media (max-width: 640px) {
@@ -30,9 +26,5 @@
             @apply ml-0 w-full;
         }
 
-        .theme-editor-card .card-footer,
-        .theme-editor-launch {
-            @apply justify-start;
-        }
     }
 }

@@ -38,24 +38,38 @@
     @if ($portalUser?->role === \MM\Aeris\Enums\PortalRole::OrganizationManager)
         <section class="card">
             <h2>@copy('forms.users.portal-account.assigned-organizations')</h2>
-            @forelse ($portalUser->organizationAssignments as $assignment)
-                @php($assignedOrganization = $organizations->firstWhere('id', $assignment->organization_id))
-                <form method="post" action="{{ route('management.users.unassign', [$portalUser->id, $assignment->id]) }}">
-                    @csrf @method('DELETE')
-                    {{ $assignedOrganization?->name ?? \MM\Aeris\Support\Copy::text('forms.users.portal-account.missing-organization').$assignment->organization_id }}
-                    <button type="submit">@copy('forms.users.portal-account.remove-assignment')</button>
-                </form>
-            @empty
-                <p>@copy('forms.users.portal-account.no-organizations-assigned-yet')</p>
-            @endforelse
-            <form method="post" action="{{ route('management.users.assign', $portalUser->id) }}">
+            <x-aeris::table aria-label="{{ \MM\Aeris\Support\Copy::text('forms.users.portal-account.assigned-organizations') }}">
+                <x-slot:head>
+                    <tr><th scope="col">@copy('forms.users.portal-account.organization')</th><th scope="col">@copy('forms.users.portal-account.actions')</th></tr>
+                </x-slot:head>
+                @forelse ($portalUser->organizationAssignments as $assignment)
+                    @php($assignedName = $organizations->firstWhere('id', $assignment->organization_id)?->name ?? \MM\Aeris\Support\Copy::text('forms.users.portal-account.missing-organization').$assignment->organization_id)
+                    <tr>
+                        <td><span class="site-name">{{ $assignedName }}</span></td>
+                        <td>
+                            <div class="action-bar">
+                                <form method="post" action="{{ route('management.users.unassign', [$portalUser->id, $assignment->id]) }}">
+                                    @csrf @method('DELETE')
+                                    <x-aeris::icon-action type="submit" icon="delete" :danger="true" :label="\MM\Aeris\Support\Copy::text('forms.users.portal-account.remove-assignment-for', ['organization' => $assignedName])" />
+                                </form>
+                            </div>
+                        </td>
+                    </tr>
+                @empty
+                    <tr><td colspan="2">@copy('forms.users.portal-account.no-organizations-assigned-yet')</td></tr>
+                @endforelse
+            </x-aeris::table>
+            @php($availableOrganizations = $organizations->whereNotIn('id', $portalUser->organizationAssignments->pluck('organization_id')->all()))
+            <form class="filter-bar form-section" method="post" action="{{ route('management.users.assign', $portalUser->id) }}">
                 @csrf
-                <label for="assign-organization">@copy('forms.users.portal-account.assign-an-organization')</label>
-                <select id="assign-organization" name="organization_id" required>
-                    <option value="">@copy('forms.users.portal-account.select-an-organization')</option>
-                    @foreach ($organizations as $organization)<option value="{{ $organization->id }}">{{ $organization->name }}</option>@endforeach
-                </select>
-                <button type="submit">@copy('forms.users.portal-account.assign-organization')</button>
+                <div>
+                    <label for="assign-organization">@copy('forms.users.portal-account.assign-an-organization')</label>
+                    <select id="assign-organization" name="organization_id" required @disabled($availableOrganizations->isEmpty())>
+                        <option value="">@copy('forms.users.portal-account.select-an-organization')</option>
+                        @foreach ($availableOrganizations as $organization)<option value="{{ $organization->id }}">{{ $organization->name }}</option>@endforeach
+                    </select>
+                </div>
+                <button type="submit" @disabled($availableOrganizations->isEmpty())>@copy('forms.users.portal-account.assign-organization')</button>
             </form>
         </section>
     @endif

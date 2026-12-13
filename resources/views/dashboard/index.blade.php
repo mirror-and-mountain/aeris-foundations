@@ -22,4 +22,5 @@
     </section>
     @endif
     </div>
+    <x-aeris::cards name="dashboard" />
 @endsection

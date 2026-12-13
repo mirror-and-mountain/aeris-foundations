@@ -3,12 +3,15 @@
 namespace MM\Aeris\Sites\Services;
 
 use Closure;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Demos\Services\DemoFeature;
 use MM\Aeris\Enums\PortalRole;
+use MM\Aeris\Forms\FormFields;
+use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareHostnameConflict;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
@@ -84,6 +87,7 @@ class CreateLocalSite
                 },
             ],
         ])->validate();
+        $extensions = app(FormFields::class)->validateInput('site', 'create', $input, request());
         if ($gitTheme) {
             $path = parse_url($data['theme_repository'], PHP_URL_PATH);
             $repositoryName = strtolower(basename(rtrim($path, '/')));
@@ -118,42 +122,53 @@ class CreateLocalSite
             report($exception);
             throw ValidationException::withMessages(['worker' => $exception->getMessage()]);
         }
-        [$connection, $reserved] = DB::connection()->transaction(function () use ($data, $workerId, $publicUrl, $routing, $allocation, $plan, $size, $demoSource): array {
-            if ($demoSource) {
-                $userId = auth('web')->id();
-                abort_if($userId === null, 403);
-                $user = Models::user()::query()->lockForUpdate()->findOrFail($userId);
-                abort_unless($user->role === PortalRole::SuperAdmin, 403);
-                $settings = PortalSetting::query()->lockForUpdate()->findOrFail(1);
-                abort_unless($settings->demo_site_enabled, 404);
-                if ($settings->demo_source_site_id !== null) {
-                    throw ValidationException::withMessages(['site' => Copy::text('pages.settings.demo.source-exists')]);
+        try {
+            [$connection, $reserved] = DB::connection()->transaction(function () use ($data, $workerId, $publicUrl, $routing, $allocation, $plan, $size, $demoSource, $extensions): array {
+                if ($demoSource) {
+                    $userId = auth('web')->id();
+                    abort_if($userId === null, 403);
+                    $user = Models::user()::query()->lockForUpdate()->findOrFail($userId);
+                    abort_unless($user->role === PortalRole::SuperAdmin, 403);
+                    $settings = PortalSetting::query()->lockForUpdate()->findOrFail(1);
+                    abort_unless($settings->demo_site_enabled, 404);
+                    if ($settings->demo_source_site_id !== null) {
+                        throw ValidationException::withMessages(['site' => Copy::text('pages.settings.demo.source-exists')]);
+                    }
                 }
-            }
-            $connection = WorkerConnection::query()->lockForUpdate()->findOrFail($workerId);
-            if ($routing->siteUrl($data['slug'], 'development', $workerId) !== $publicUrl) {
-                throw ValidationException::withMessages(['worker_connection_id' => Copy::text('pages.workers.routing.errors.policy-changed')]);
-            }
-            $site = Site::create(['slug' => $data['slug'], 'title' => $data['title'], 'resource_plan' => $plan]);
-            if ($demoSource) {
-                $settings->demo_source_site_id = $site->id;
-                $settings->saveOrFail();
-            }
-            $environment = $site->environments()->create([
-                'name' => 'development', 'worker_site_slug' => $data['slug'],
-                'worker_connection_id' => $workerId, 'status' => 'provisioning',
-                'worker_claim_confirmed' => false,
-                'pending_url' => $publicUrl,
-                'resource_allocation' => $allocation,
-                'size_snapshot' => ['name' => $size['name'], 'allocation' => $allocation],
-            ]);
-            app(EnvironmentUptime::class)->setEnabled($environment, (bool) ($data['uptime_enabled'] ?? false));
-            if ($publicUrl !== null) {
-                app(SiteEnvironmentOperations::class)->reserveAddress($environment, $publicUrl);
-            }
+                $connection = WorkerConnection::query()->lockForUpdate()->findOrFail($workerId);
+                if ($routing->siteUrl($data['slug'], 'development', $workerId) !== $publicUrl) {
+                    throw ValidationException::withMessages(['worker_connection_id' => Copy::text('pages.workers.routing.errors.policy-changed')]);
+                }
+                $site = Site::create(['slug' => $data['slug'], 'title' => $data['title'], 'resource_plan' => $plan]);
+                if ($extensions !== []) {
+                    app(FormFields::class)->save($site, $extensions);
+                }
+                if ($demoSource) {
+                    $settings->demo_source_site_id = $site->id;
+                    $settings->saveOrFail();
+                }
+                $environment = $site->environments()->create([
+                    'name' => 'development', 'worker_site_slug' => $data['slug'],
+                    'worker_connection_id' => $workerId, 'status' => 'provisioning',
+                    'worker_claim_confirmed' => false,
+                    'pending_url' => $publicUrl,
+                    'resource_allocation' => $allocation,
+                    'size_snapshot' => ['name' => $size['name'], 'allocation' => $allocation],
+                ]);
+                app(EnvironmentUptime::class)->setEnabled($environment, (bool) ($data['uptime_enabled'] ?? false));
+                if ($publicUrl !== null) {
+                    app(SiteEnvironmentOperations::class)->reserveAddress($environment, $publicUrl);
+                }
 
-            return [$connection, $site];
-        });
+                return [$connection, $site];
+            });
+        } catch (UniqueConstraintViolationException $exception) {
+            if (! Site::where('slug', $data['slug'])->exists()) {
+                throw $exception;
+            }
+            report($exception);
+            throw ValidationException::withMessages([$gitTheme ? 'theme_repository' : 'slug' => Copy::text('messages.sites.creation.local.that-theme-slug-is-already-assigned-to')]);
+        }
         $worker = AerisWorker::forConnection($connection);
         try {
             if ($demoSource && $publicUrl !== null) {
@@ -196,7 +211,8 @@ class CreateLocalSite
                 $routing->publishSite($environment);
             } catch (RuntimeException $exception) {
                 report($exception);
-                throw ValidationException::withMessages(['worker' => Copy::text('messages.sites.creation.local.site-creation-was-accepted-but-cloudflare-routing')]);
+                throw ValidationException::withMessages(['worker' => ($exception instanceof CloudflareHostnameConflict ? $exception->getMessage().' ' : '')
+                    .Copy::text('messages.sites.creation.local.site-creation-was-accepted-but-cloudflare-routing')]);
             }
         }
 

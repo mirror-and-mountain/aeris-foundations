@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Js;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Sites\Services\ResourceAllocations;
 use MM\Aeris\Sites\Services\ResourcePlans;
@@ -134,5 +135,59 @@ class ResourceAllocationsTest extends TestCase
     {
         $this->expectException(ValidationException::class);
         ResourceAllocations::fromInput([], 'development');
+    }
+
+    /**
+     * Existing environment forms expose editable limits without duplicate hidden values.
+     *
+     * @return void
+     */
+    public function test_resize_form_renders_per_service_controls_for_used_services(): void
+    {
+        foreach (['development', 'staging'] as $environment) {
+            $html = view('aeris::environments.resource-fields', [
+                'resourceDefaults' => ResourceAllocations::defaults($environment),
+                'resourceProfileName' => $environment,
+                'resourceCapacityEndpoint' => '/capacity',
+            ])->render();
+            $this->assertStringContainsString('type="number"', $html);
+            $this->assertSame(1, substr_count($html, 'name="resource_ssh_memory_mb"'));
+            $this->assertStringContainsString('x-model.number="plan.'.$environment.'.ssh.memory_mb"', $html);
+            $this->assertSame($environment === 'development' ? 1 : 0, substr_count($html, 'name="resource_editor_memory_mb"'));
+        }
+        $html = view('aeris::environments.resource-fields', [
+            'resourceDefaults' => ResourceAllocations::defaults('development'),
+            'resourceProfileName' => 'development',
+            'resourceCapacityEndpoint' => '/capacity',
+            'resourceExisting' => false,
+        ])->render();
+        $this->assertStringNotContainsString('x-model.number="plan.development.ssh.memory_mb"', $html);
+        $this->assertSame(1, substr_count($html, 'name="resource_ssh_memory_mb"'));
+    }
+
+    /**
+     * Rejected resize submissions retain numeric model values for the next capacity check.
+     *
+     * @return void
+     */
+    public function test_resize_form_normalizes_old_numeric_input_without_replacing_invalid_values(): void
+    {
+        request()->setLaravelSession(session()->driver());
+        session()->flashInput(['resource_ssh_memory_mb' => '1024', 'resource_disk_mb' => '0']);
+        $html = view('aeris::environments.resource-fields', [
+            'resourceDefaults' => ResourceAllocations::defaults('development'),
+            'resourceProfileName' => 'development',
+            'resourceCapacityEndpoint' => '/capacity',
+        ])->render();
+        $expected = ResourceAllocations::defaults('development');
+        $expected['ssh']['memory_mb'] = 1024;
+        $this->assertStringContainsString(Js::from($expected)->toHtml(), $html);
+        session()->flashInput(['resource_ssh_memory_mb' => 'not-a-number', 'resource_disk_mb' => '0']);
+        $html = view('aeris::environments.resource-fields', [
+            'resourceDefaults' => ResourceAllocations::defaults('development'),
+            'resourceProfileName' => 'development',
+            'resourceCapacityEndpoint' => '/capacity',
+        ])->render();
+        $this->assertStringContainsString('not-a-number', $html);
     }
 }

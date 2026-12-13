@@ -27,6 +27,7 @@ const copy = {
     'capacity-smaller': 'smaller than recommended',
     'minimum-capacity': 'below allowed minimum',
     'resize-checking': 'checking resize', 'resize-capacity': 'above available capacity', 'disk-change': 'storage migration required',
+    'resize-overhead-unavailable': 'update worker for overhead',
     profiles: {
         custom: 'Custom limits', invalid: 'invalid profiles', fits: 'fits CPU/RAM', 'too-large': 'too large',
         'funded-limit': 'above reserved limits', 'within-allowance': 'within allowance', 'above-allowance': 'above allowance',
@@ -199,6 +200,7 @@ test('environment profiles preserve disk and can exceed old service ceilings whe
     const form = environmentResourceAllocation(named, allocation, 'staging', '/resize', copy);
     assert.equal(form.allowanceProblem, 'checking resize');
     form.capacity = capacity();
+    form.serviceOverhead = {cpu_millis: 0, memory_mb: 0};
     form.capacity.remaining = {cpu_millis: 1750, memory_mb: 1792};
     form.capacity.disk_quota_supported = true;
     form.capacity.disk_remaining_mb = 100;
@@ -259,6 +261,7 @@ test('only fitting profiles are offered and zero or one choices require no selec
     const named = Object.fromEntries(Object.entries(profiles()).map(([name, plan]) => [name, plan.development]));
     const environment = environmentResourceAllocation(named, named.lightweight, 'development', '/resize', copy);
     environment.capacity = capacity();
+    environment.serviceOverhead = {cpu_millis: 0, memory_mb: 0};
     environment.capacity.remaining = {cpu_millis: 575, memory_mb: 2368};
     assert.deepEqual(environment.availableProfileIndexes(), [0]);
     const move = siteMigrationResources('/preview', {}, copy, standardPlan(), profiles());
@@ -267,6 +270,44 @@ test('only fitting profiles are offered and zero or one choices require no selec
     assert.deepEqual(move.availableProfileIndexes(), [0, 1]);
     move.destinationStatus.sites_remaining = 0;
     assert.deepEqual(move.availableProfileIndexes(), [0, 1]);
+});
+
+test('resize totals and profile availability include DNS overhead and custom SSH memory', async t => {
+    const named = Object.fromEntries(Object.entries(profiles()).map(([name, plan]) => [name, plan.development]));
+    named.standard.wordpress.memory_mb = 768;
+    const form = environmentResourceAllocation(named, named.standard, 'development', '/resize', copy);
+    const available = {...capacity(), remaining: {cpu_millis: 3000, memory_mb: 6144}};
+    t.mock.method(globalThis, 'fetch', async () => response({
+        capacity: available, profiles: named, overhead: {cpu_millis: 100, memory_mb: 64},
+    }));
+    await form.loadCapacity();
+    assert.equal(form.environmentProfileAvailable(1, 'development'), false);
+    assert.equal(form.allowanceProblem, copy['resize-capacity']);
+    assert.deepEqual(form.total(form.plan), {cpu_millis: 3100, memory_mb: 3392, disk_mb: 0});
+    form.capacity.remaining.cpu_millis = 3100;
+    assert.equal(form.environmentProfileAvailable(1, 'development'), true);
+    form.plan.development.ssh.memory_mb = 1024;
+    assert.equal(form.allowanceProblem, '');
+    assert.equal(form.environmentProfileIndex('development'), -1);
+    assert.deepEqual(form.total(form.plan), {cpu_millis: 3100, memory_mb: 4160, disk_mb: 0});
+    form.capacity.remaining.memory_mb = 4159;
+    assert.equal(form.allowanceProblem, copy['resize-capacity']);
+    form.capacity.remaining.memory_mb = 4160;
+    assert.equal(form.allowanceProblem, '');
+    form.plan.development.ssh.memory_mb = '';
+    assert.equal(form.allowanceProblem, copy['invalid-plan']);
+});
+
+test('resize fails closed when worker overhead is missing or invalid', async t => {
+    t.mock.method(console, 'error', () => {});
+    const named = Object.fromEntries(Object.entries(profiles()).map(([name, plan]) => [name, plan.development]));
+    for (const overhead of [undefined, {cpu_millis: -1, memory_mb: 64}, {cpu_millis: 100}, {cpu_millis: '100', memory_mb: 64}]) {
+        const form = environmentResourceAllocation(named, named.standard, 'development', '/resize', copy);
+        t.mock.method(globalThis, 'fetch', async () => response({capacity: capacity(), profiles: named, overhead}));
+        await form.loadCapacity();
+        assert.equal(form.allowanceProblem, copy['resize-overhead-unavailable']);
+        assert.equal(form.environmentProfileAvailable(1, 'development'), false);
+    }
 });
 test('capacity verdict distinguishes enough capacity, insufficient capacity and an unverifiable worker', () => {
     const form = state();

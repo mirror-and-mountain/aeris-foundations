@@ -15,6 +15,7 @@
     </div>
     <h2>@copy('pages.organizations.show.sites-and-environments')</h2>
     @include('aeris::sites.partials.organization-table', ['siteTableMode' => 'management'])
+    <x-aeris::cards name="organization" :organization="$organization" />
     @endif
 
     @if (request()->routeIs('organizations.settings'))

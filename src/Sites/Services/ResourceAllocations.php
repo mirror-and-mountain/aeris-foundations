@@ -222,7 +222,7 @@ class ResourceAllocations
      * @param  AerisWorker  $worker  Authorized worker client.
      * @param  array<string, mixed>  $old  Previously verified allocation.
      * @param  string  $slug  Worker environment identifier.
-     * @return array{capacity: array<string, mixed>, credit: array<string, int>} Authoritative edit capacity and credit.
+     * @return array{capacity: array<string, mixed>, credit: array<string, int>, overhead: array<string, int>} Authoritative edit capacity, credit and service overhead.
      */
     public static function editCapacity(AerisWorker $worker, array $old, string $slug): array
     {
@@ -231,8 +231,15 @@ class ResourceAllocations
         if ($observed['status'] !== 'stopped' || ($observed['resources'] ?? null) != $old) {
             throw ValidationException::withMessages(['resources' => 'The worker must confirm that this environment is stopped and its limits are unchanged. Refresh the environment before resizing.']);
         }
+        $overhead = $observed['resource_overhead'] ?? null;
+        if (! is_array($overhead)) {
+            throw ValidationException::withMessages(['resources' => Copy::text('forms.sites.resource-plan.resize-overhead-unavailable')]);
+        }
         $credit = $observed['reserved_resources'] ?? null;
         $maximum = ResourcePlans::total([$old]);
+        foreach ($overhead as $unit => $limit) {
+            $maximum[$unit] += $limit;
+        }
         if (! is_array($credit)) {
             throw new RuntimeException('The worker did not report this environment\'s retained resource reservation.');
         }
@@ -243,7 +250,7 @@ class ResourceAllocations
             }
         }
 
-        return ['capacity' => $status, 'credit' => $credit];
+        return ['capacity' => $status, 'credit' => $credit, 'overhead' => $overhead];
     }
 
     /**
@@ -254,16 +261,17 @@ class ResourceAllocations
      * @param  array<string, mixed>  $next
      * @param  array<string, int>  $credit  Authoritative retained reservation, never guessed from old limits.
      * @param  array<string, mixed>|null  $status  Already verified worker capacity.
+     * @param  array<string, int>  $overhead  Worker-reported limits for services outside the allocation.
      * @return void
      */
-    public static function checkEdit(AerisWorker $worker, array $old, array $next, array $credit = [], ?array $status = null): void
+    public static function checkEdit(AerisWorker $worker, array $old, array $next, array $credit = [], ?array $status = null, array $overhead = []): void
     {
         self::assertAvailable($worker);
         $status ??= ResourcePlans::status($worker);
         if ($next['disk_mb'] !== $old['disk_mb'] && ($next['disk_mb'] === 0 || $old['disk_mb'] === 0)) {
             throw ValidationException::withMessages(['resource_disk_mb' => 'Switching between quota-backed and unlimited storage requires migration.']);
         }
-        ResourcePlans::assertCapacity($status, [$next], $credit);
+        ResourcePlans::assertCapacity($status, [$next], $credit, overhead: $overhead);
     }
 
     private static function assertAvailable(AerisWorker $worker): void

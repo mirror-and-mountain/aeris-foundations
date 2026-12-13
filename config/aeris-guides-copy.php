@@ -163,7 +163,7 @@ return [
                 'to-copy-the-theme-to-another-environment-close-editing-before-backups-or' => 'to copy the theme to another environment. Close editing before backups or other site operations too.',
             ],
             'automatic-closing' => [
-                'editing-closes-after-value-minutes-without-activity-in-either-editor-we' => 'Editing closes after :value minutes without activity in either editor. We warn you before disconnecting. Closing a window alone does not immediately close editing.',
+                'editing-closes-after-value-minutes-without-activity-in-either-editor-we' => 'Browser editing and SSH each close after :value minutes without activity, independently. We warn you before disconnecting. Closing a window alone does not immediately close access.',
             ],
             'browser' => [
                 'heading' => 'Browser editor',
@@ -171,7 +171,12 @@ return [
                 'opens-in-a-new-tab-the-first-launch-may-take-a-few-minutes' => 'Opens in a new tab. The first launch may take a few minutes.',
             ],
             'connection' => [
-                'heading' => 'Connect VS Code',
+                'heading' => 'Development SSH',
+                'native-description' => 'Use any ordinary SSH client. Cloudflare integration and an operator-configured reachable SSH address are required; no Cloudflare client or login is needed.',
+                'native-keys' => 'Paste public keys or upload .pub files and enable SSH access. Keep private keys on your own computer.',
+                'native-connect' => 'Use the displayed SSH hostname, port and username. Add -i with your private key path if it is not a default SSH identity. The workspace contains only this environment’s WordPress document root, including wp-content.',
+                'native-config' => 'You can download connection settings and the trusted server key into ~/.ssh, then add Include <downloaded-name>.conf to ~/.ssh/config. Keep strict host-key verification enabled. VS Code Remote - SSH can also use these ordinary SSH settings.',
+                'native-idle' => 'SSH closes after 30 idle minutes, independently of browser editing. Terminal and VS Code activity extend access; network keepalives and SFTP traffic alone do not. Disable SSH before backups, sync or other data operations.',
                 'use-the-vs-code-app-on-your-computer-to-edit-the-same-theme-with-its-ter' => 'Use the VS Code app on your computer to edit the same theme, with its terminal and Git tools.',
                 'install' => 'Install',
                 'vs-code' => 'VS Code',
@@ -208,7 +213,7 @@ return [
             ],
             'closing' => [
                 'heading' => 'Close theme editing',
-                'save-your-changes-first-closing-editing-disconnects-open-editors-but-kee' => 'Save your changes first. Closing editing disconnects open editors, but keeps your theme files and saved work.',
+                'save-your-changes-first-closing-editing-disconnects-open-editors-but-kee' => 'Save changes first. Close browser editing and disable SSH separately before site data operations. Each control disconnects its own sessions without closing the other; saved files and public keys are kept.',
             ],
         ],
         'creation' => [

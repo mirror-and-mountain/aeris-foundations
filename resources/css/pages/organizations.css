@@ -37,10 +37,6 @@
         @apply m-0;
     }
 
-    .operation-review-list > li + li {
-        @apply mt-2.5;
-    }
-
     .operation-review-item-actions {
         @apply mt-2;
     }

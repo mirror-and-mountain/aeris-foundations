@@ -3,7 +3,7 @@
 @section('content')
     @php($siteRoutePrefix = 'organizations')
     <nav aria-label="@copy('forms.sites.organization-creation.breadcrumb')"><a href="{{ route($siteRoutePrefix.'.show', $organization->id) }}">{{ $organization->name }}</a> / <span aria-current="page">@copy('forms.sites.organization-creation.create-a-site')</span></nav>
-    <h1>@copy('forms.sites.organization-creation.create-a-site') @include('aeris::guides.trigger', ['guide' => 'organizations.site-create.create-a-site', 'title' => \MM\Aeris\Support\Copy::text('forms.sites.organization-creation.create-a-site')])</h1>
+    <h1>{{ $creationForm->title }} @include('aeris::guides.trigger', ['guide' => 'organizations.site-create.create-a-site', 'title' => \MM\Aeris\Support\Copy::text('forms.sites.organization-creation.create-a-site')])</h1>
 
     @if ($workers->isEmpty())
         <p class="notice">@copy('forms.sites.organization-creation.a-worker-must-be-assigned-to-this')</p>
@@ -91,6 +91,7 @@
         </section>
         </div>
         </div>
+        @include('aeris::forms.fields', ['form' => 'site', 'operation' => 'create', 'record' => null])
         <button type="submit" :disabled="busy || uncertain || !resourceReady">
             <span x-show="!busy">@copy('forms.sites.organization-creation.create-site')</span>
             <span class="spinner" x-cloak x-show="busy">@copy('forms.sites.organization-creation.creating-site')</span>

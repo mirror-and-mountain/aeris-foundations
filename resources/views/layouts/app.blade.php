@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
     @include('aeris::layouts.partials.head')
+    @stack('styles')
 </head>
 <body x-data="portalShell()" x-on:keydown.escape.window="closeMobileNavigation()">
     @php
@@ -27,5 +28,6 @@
     </div>
     @include('aeris::guides.drawer')
     @livewireScripts
+    @stack('scripts')
 </body>
 </html>

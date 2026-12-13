@@ -25,7 +25,7 @@ through `@apply` and the design tokens.
 | Sticky sidebar and navigation links | `layout/sidebar.css` |
 | `.button`, `.button-secondary`, `.button-danger`, `.button-ghost` | `components/button.css` |
 | `.card`, `.card-header`, `.card-footer`, `.stat-card`, `.card-grid`, `.definition-list` | `components/card.css` |
-| Inputs, selects, checkboxes, `.form-section`, `.form-grid`, `.filter-bar`, `.field-error` | `components/form.css` |
+| Inputs, selects, checkboxes, `.form-field`, `.form-section`, `.form-grid`, `.filter-bar`, `.field-error` | `components/form.css` |
 | `.table-scroll`, `.data-table` | `components/table.css` |
 | `.status` badges | `components/badge.css` |
 | `.notice` (`.success`, `.warning`, `.error`), `.page-notice` | `components/notice.css` |
@@ -66,6 +66,13 @@ first paint.
 Tailwind only generates utilities that it finds in `resources/views` and
 `resources/js`. When a host application ships its own views, add the path to
 its own stylesheet with `@source`.
+
+Composer extensions can reuse `<x-aeris::card>`, `<x-aeris::table>`,
+`<x-aeris::icon-action>` and `<x-aeris::form>` without introducing their own
+component styles. Lists use tables and labelled icon actions; primary form
+submissions retain clear text labels. Keep extra CSS in component/page files
+and JavaScript in imported modules. Namespaced views can use the layout's
+`styles` and `scripts` stacks for their own published assets.
 
 ## Using a custom stylesheet in a host application
 

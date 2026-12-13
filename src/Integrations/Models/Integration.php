@@ -3,6 +3,8 @@
 namespace MM\Aeris\Integrations\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use InvalidArgumentException;
+use MM\Aeris\Features\Features;
 
 class Integration extends Model
 {
@@ -17,14 +19,12 @@ class Integration extends Model
      */
     public function connected(): bool
     {
-        $settings = $this->settings ?? [];
-        if (array_key_exists('connected', $settings)) {
-            return $settings['connected'] === true;
+        $connected = (app(Features::class)->integration($this->provider)->connected)($this);
+        if (! is_bool($connected)) {
+            throw new InvalidArgumentException('Aeris integration connection predicates must return a boolean.');
         }
 
-        return is_string($settings['account_id'] ?? null)
-            && preg_match('/\A[a-f0-9]{32}\z/i', $settings['account_id']) === 1
-            && filled($this->credentials['token'] ?? null);
+        return $connected;
     }
 
     /**

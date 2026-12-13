@@ -12,6 +12,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use MM\Aeris\Features\Features;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
@@ -42,7 +43,8 @@ class IntegrationController extends Controller
      */
     public function index(): View
     {
-        return view('aeris::integrations.index', ['cloudflare' => Integration::where('provider', 'cloudflare')->first()]);
+        return view('aeris::integrations.index', ['providers' => app(Features::class)->integrations(),
+            'connections' => Integration::all()->keyBy('provider')]);
     }
 
     /**

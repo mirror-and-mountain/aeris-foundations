@@ -12,6 +12,7 @@ use MM\Aeris\Auth\Middleware\RequireOperatorChallenge;
 use MM\Aeris\Backups\Controllers\BackupController;
 use MM\Aeris\Backups\Controllers\BackupSettingsController;
 use MM\Aeris\Demos\Controllers\DemoSettingsController;
+use MM\Aeris\Features\Controllers\FeatureController;
 use MM\Aeris\Integrations\Cloudflare\Controllers\CloudflareHostnameController;
 use MM\Aeris\Integrations\Cloudflare\Controllers\CloudflareRoutingController;
 use MM\Aeris\Integrations\Cloudflare\Controllers\CloudflareStatusController;
@@ -73,8 +74,16 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 ->middleware('throttle:30,1')->name('workers.capacity');
             Route::get('/sites/{site}', [SiteController::class, 'show'])->name('sites.show');
             Route::post('/sites', [SiteController::class, 'store'])->name('sites.store');
+            Route::get('/extensions/{feature}/{page}', [FeatureController::class, 'show'])->name('extensions.show');
+            Route::middleware([RequireOrganizationsEnabled::class, 'password.confirm'])->group(function (): void {
+                Route::get('/organizations/{organization}/extensions/{feature}/settings', [FeatureController::class, 'editOrganization'])->name('organizations.extensions.settings');
+                Route::put('/organizations/{organization}/extensions/{feature}/settings', [FeatureController::class, 'updateOrganization'])->name('organizations.extensions.update');
+                Route::get('/organizations/{organization}/extensions/{feature}/pages/{page}', [FeatureController::class, 'showOrganization'])->name('organizations.extensions.show');
+            });
             Route::post('/sites/{site}/lifecycle', [SiteController::class, 'lifecycle'])->name('sites.lifecycle');
             Route::middleware('password.confirm')->group(function (): void {
+                Route::get('/settings/extensions/{feature}', [FeatureController::class, 'edit'])->name('settings.extensions.edit');
+                Route::put('/settings/extensions/{feature}', [FeatureController::class, 'update'])->name('settings.extensions.update');
                 Route::get('/logs', [PortalLogsController::class, 'index'])->name('logs.index');
                 Route::get('/settings/logs', [PortalSettingsController::class, 'logs'])->name('settings.logs');
                 Route::put('/settings/logs', [PortalSettingsController::class, 'updateLogs'])->name('settings.logs.update');
@@ -116,8 +125,10 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::get('/{environment}/theme', [SiteEnvironmentController::class, 'editTheme'])->name('theme.edit');
                     Route::get('/{environment}/theme/status', [SiteEnvironmentController::class, 'themeEditorStatus'])->name('theme.status');
                     Route::post('/{environment}/theme/browser', [SiteEnvironmentController::class, 'openThemeBrowser'])->name('theme.browser');
-                    Route::post('/{environment}/theme/desktop', [SiteEnvironmentController::class, 'connectThemeDesktop'])->name('theme.desktop');
-                    Route::get('/{environment}/theme/connection/{kind}', [SiteEnvironmentController::class, 'themeConnectionFile'])->name('theme.connection');
+                    Route::get('/{environment}/ssh/status', [SiteEnvironmentController::class, 'developmentSSHStatus'])->name('ssh.status');
+                    Route::put('/{environment}/ssh', [SiteEnvironmentController::class, 'updateDevelopmentSSH'])->name('ssh.update');
+                    Route::delete('/{environment}/ssh', [SiteEnvironmentController::class, 'disableDevelopmentSSH'])->name('ssh.disable');
+                    Route::get('/{environment}/ssh/connection/{kind}', [SiteEnvironmentController::class, 'sshConnectionFile'])->name('ssh.connection');
                     Route::delete('/{environment}/theme', [SiteEnvironmentController::class, 'stopThemeEditor'])->name('theme.stop');
                     Route::get('/create', [SiteEnvironmentController::class, 'create'])->name('create');
                     Route::get('/create/capacity', [SiteEnvironmentController::class, 'creationCapacity'])->middleware('throttle:30,1')->name('create.capacity');
@@ -220,8 +231,10 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                         Route::get('/{environment}/theme', [SiteEnvironmentController::class, 'editTheme'])->name('theme.edit');
                         Route::get('/{environment}/theme/status', [SiteEnvironmentController::class, 'themeEditorStatus'])->name('theme.status');
                         Route::post('/{environment}/theme/browser', [SiteEnvironmentController::class, 'openThemeBrowser'])->name('theme.browser');
-                        Route::post('/{environment}/theme/desktop', [SiteEnvironmentController::class, 'connectThemeDesktop'])->name('theme.desktop');
-                        Route::get('/{environment}/theme/connection/{kind}', [SiteEnvironmentController::class, 'themeConnectionFile'])->name('theme.connection');
+                        Route::get('/{environment}/ssh/status', [SiteEnvironmentController::class, 'developmentSSHStatus'])->name('ssh.status');
+                        Route::put('/{environment}/ssh', [SiteEnvironmentController::class, 'updateDevelopmentSSH'])->name('ssh.update');
+                        Route::delete('/{environment}/ssh', [SiteEnvironmentController::class, 'disableDevelopmentSSH'])->name('ssh.disable');
+                        Route::get('/{environment}/ssh/connection/{kind}', [SiteEnvironmentController::class, 'sshConnectionFile'])->name('ssh.connection');
                         Route::delete('/{environment}/theme', [SiteEnvironmentController::class, 'stopThemeEditor'])->name('theme.stop');
                         Route::get('/create', [SiteEnvironmentController::class, 'create'])->name('create');
                         Route::get('/create/capacity', [SiteEnvironmentController::class, 'creationCapacity'])->middleware('throttle:30,1')->name('create.capacity');

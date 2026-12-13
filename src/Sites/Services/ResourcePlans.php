@@ -243,13 +243,17 @@ class ResourcePlans
      * @param  array<string, int>  $credit  Existing reservation on the same worker.
      * @param  array<string, string>|null  $states  Installed or initially requested environments; null checks the whole plan.
      * @param  bool  $restoreStopped  Include sequential restore headroom.
+     * @param  array<string, int>  $overhead  Additional worker service limits for this placement.
      * @return void
      */
     public static function assertCapacity(array $status, array $plan, array $credit = [],
-        ?array $states = null, bool $restoreStopped = false): void
+        ?array $states = null, bool $restoreStopped = false, array $overhead = []): void
     {
         self::assertSupported($status);
         $total = $states === null ? self::total($plan) : self::reservationTotal($plan, $states, $restoreStopped);
+        foreach ($overhead as $unit => $limit) {
+            $total[$unit] += $limit;
+        }
         foreach (['cpu_millis', 'memory_mb'] as $unit) {
             if (! $status['configured'] || $total[$unit] > $status['remaining'][$unit] + ($credit[$unit] ?? 0)) {
                 throw ValidationException::withMessages(['resources' => "The requested environments need {$total['cpu_millis']} millicores and {$total['memory_mb']} MiB. The worker has insufficient available capacity. Reduce the limits or choose another worker."]);

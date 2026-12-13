@@ -6,6 +6,8 @@ use Illuminate\Support\Facades\DB;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareHostname;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
+use MM\Aeris\Integrations\Cloudflare\Models\CloudflareSSHHostname;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareEditorAccess;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareHostnameManager;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Sites\Models\Site;
@@ -55,11 +57,12 @@ class EnvironmentDeletionCleanup
     public function prepareWorkerDeletion(int $environmentId, string $fence, bool $retainFenceOnFailure = false): int
     {
         try {
+            app(CloudflareEditorAccess::class)->removeSSH($environmentId, $fence);
             foreach (CloudflareHostname::where('site_environment_id', $environmentId)->orderBy('id')->get() as $record) {
                 $this->hostnames->deleteForEnvironment($record, $fence);
             }
             foreach (CloudflareRoute::where('site_environment_id', $environmentId)->orderBy('id')->get() as $route) {
-                if ($route->kind !== 'site') {
+                if (! in_array($route->kind, ['site', 'editor'], true)) {
                     throw new CloudflareOperationException(Copy::text('messages.sites.environments.deletion.an-unmatched-custom-or-unrecognized-route-requires'));
                 }
                 $this->routing->removeForDeletion($route, $fence);
@@ -69,7 +72,8 @@ class EnvironmentDeletionCleanup
                 $environment = SiteEnvironment::lockForUpdate()->findOrFail($environmentId);
                 if ($environment->worker_action_pending !== $fence || $environment->worker_deletion_pending
                     || CloudflareHostname::where('site_environment_id', $environmentId)->exists()
-                    || CloudflareRoute::where('site_environment_id', $environmentId)->exists()) {
+                    || CloudflareRoute::where('site_environment_id', $environmentId)->exists()
+                    || CloudflareSSHHostname::where('site_environment_id', $environmentId)->exists()) {
                     throw new CloudflareOperationException(Copy::text('messages.sites.environments.deletion.environment-routing-changed-during-cleanup'));
                 }
                 $environment->update(['worker_action_pending' => null, 'worker_deletion_pending' => true,
@@ -84,7 +88,6 @@ class EnvironmentDeletionCleanup
             }
             throw $exception;
         }
-
     }
 
     /**
@@ -103,7 +106,8 @@ class EnvironmentDeletionCleanup
             $ids = array_column($recovery->environments, 'environment_id');
             if ($recovery->routing['local_cleanup_complete'] ?? false) {
                 if (CloudflareHostname::whereIn('site_environment_id', $ids)->exists()
-                    || CloudflareRoute::whereIn('site_environment_id', $ids)->exists()) {
+                    || CloudflareRoute::whereIn('site_environment_id', $ids)->exists()
+                    || CloudflareSSHHostname::whereIn('site_environment_id', $ids)->exists()) {
                     throw new CloudflareOperationException(Copy::text('messages.sites.environments.deletion.routing-reappeared-after-the-migration-cleanup'));
                 }
 
@@ -112,6 +116,9 @@ class EnvironmentDeletionCleanup
             foreach (CloudflareHostname::whereIn('site_environment_id', $ids)->orderBy('id')->get() as $record) {
                 $this->hostnames->deleteForMigration($record, $recovery);
             }
+            foreach (CloudflareSSHHostname::whereIn('site_environment_id', $ids)->orderBy('id')->get() as $record) {
+                app(CloudflareEditorAccess::class)->removeSSH($record->site_environment_id, 'recovery:'.$recovery->id);
+            }
             foreach (CloudflareRoute::whereIn('site_environment_id', $ids)->orderBy('id')->get() as $route) {
                 if ($route->kind !== 'site') {
                     throw new CloudflareOperationException(Copy::text('messages.sites.environments.deletion.an-unmatched-custom-or-unrecognized-route-requires'));
@@ -119,7 +126,8 @@ class EnvironmentDeletionCleanup
                 $this->routing->removeForMigration($route, $recovery);
             }
             if (CloudflareHostname::whereIn('site_environment_id', $ids)->exists()
-                || CloudflareRoute::whereIn('site_environment_id', $ids)->exists()) {
+                || CloudflareRoute::whereIn('site_environment_id', $ids)->exists()
+                || CloudflareSSHHostname::whereIn('site_environment_id', $ids)->exists()) {
                 throw new CloudflareOperationException(Copy::text('messages.sites.environments.deletion.migration-routing-cleanup-was-not-confirmed'));
             }
             $current = SiteRecovery::lockForUpdate()->findOrFail($recovery->id);

@@ -24,7 +24,10 @@ use MM\Aeris\Backups\Services\SiteBackups;
 use MM\Aeris\Demos\Models\DemoRequest;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
+use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareHostnameConflict;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
+use MM\Aeris\Integrations\Cloudflare\Models\CloudflareSSHHostname;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareEditorAccess;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareHostnameManager;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Organizations\Models\OrganizationDomain;
@@ -93,16 +96,29 @@ class SiteEnvironmentController extends Controller
         $environment = $this->themeEnvironment($request, false);
         $status = null;
         $editorError = null;
+        $ssh = null;
+        $sshError = null;
+        $cloudflareEnabled = app(CloudflareEditorAccess::class)->enabled($environment);
         try {
             $status = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->themeEditor($environment->worker_site_slug);
         } catch (RuntimeException $exception) {
             report($exception);
             $editorError = $exception->getMessage();
         }
+        try {
+            $ssh = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->developmentSSH($environment->worker_site_slug);
+        } catch (RuntimeException $exception) {
+            report($exception);
+            $sshError = $exception->getMessage();
+        }
+        $sshHostname = CloudflareSSHHostname::where('site_environment_id', $environment->id)
+            ->where('state', 'configured')->value('hostname');
 
         return view('aeris::applications.meros.theme-editor', $this->pageData($request, $environment->site) + [
             'environment' => $environment, 'editor' => $status, 'editorError' => $editorError,
             'connectionAlias' => $this->themeConnectionAlias($environment),
+            'ssh' => $ssh, 'sshError' => $sshError, 'sshHostname' => $sshHostname, 'cloudflareEnabled' => $cloudflareEnabled,
+            'browserRouteConfigured' => CloudflareRoute::where('site_environment_id', $environment->id)->where('kind', 'editor')->exists(),
         ]);
     }
 
@@ -143,6 +159,7 @@ class SiteEnvironmentController extends Controller
         $data = $this->pageData($request, $environment->site) + ['environment' => $environment];
         try {
             $worker = app(SiteEnvironmentOperations::class)->workerForIndividual($environment);
+            $origin = app(CloudflareEditorAccess::class)->browser($environment, $worker);
             $status = $worker->themeEditor($environment->worker_site_slug);
             if (! $status['browser_available']) {
                 throw new RuntimeException(Copy::text('messages.sites.environments.actions.browser-editing-is-not-configured-on-this'));
@@ -154,8 +171,15 @@ class SiteEnvironmentController extends Controller
                 throw new RuntimeException(Copy::text('messages.sites.environments.actions.theme-editing-could-not-be-prepared-close-the-editor-before-trying-again'));
             }
 
+            $handoff = $status['state'] === 'starting' ? null : $worker->themeEditorBrowser($environment->worker_site_slug);
+            if ($handoff !== null && (parse_url($handoff['url'], PHP_URL_SCHEME) !== 'https'
+                || parse_url($handoff['url'], PHP_URL_HOST) !== parse_url($origin, PHP_URL_HOST)
+                || parse_url($handoff['url'], PHP_URL_PORT) !== null)) {
+                throw new RuntimeException('The browser editor did not return the configured tunnel hostname.');
+            }
+
             return response()->view('aeris::applications.meros.theme-editor-opening', $data + [
-                'handoff' => $status['state'] === 'starting' ? null : $worker->themeEditorBrowser($environment->worker_site_slug),
+                'handoff' => $handoff,
             ])->header('Cache-Control', 'no-store')->header('Referrer-Policy', 'no-referrer')
                 ->header('Content-Security-Policy', "frame-ancestors 'none'");
         } catch (RuntimeException $exception) {
@@ -167,60 +191,127 @@ class SiteEnvironmentController extends Controller
     }
 
     /**
-     * Enroll a computer's public key without collecting its private identity.
+     * Enable native Development SSH or replace its public keys.
      *
-     * @param  Request  $request  One pasted or uploaded SSH public key.
-     * @return RedirectResponse Confirmed setup or visible failure.
+     * @param  Request  $request  Pasted or uploaded human public keys.
+     * @return RedirectResponse Confirmed SSH enrollment or visible failure.
      */
-    public function connectThemeDesktop(Request $request): RedirectResponse
+    public function updateDevelopmentSSH(Request $request): RedirectResponse
     {
         $environment = $this->themeEnvironment($request);
-        $input = ['public_key' => $request->input('public_key'), 'public_key_file' => $request->file('public_key_file')];
+        $input = ['public_keys' => $request->input('public_keys'), 'public_key_files' => $request->file('public_key_files')];
         // Never flash a mistakenly pasted private key into the session.
-        unset($request['public_key']);
+        unset($request['public_keys']);
         validator($input, [
-            'public_key' => ['nullable', 'string', 'max:8192', 'required_without:public_key_file'],
-            'public_key_file' => ['nullable', 'file', 'max:8', 'required_without:public_key'],
+            'public_keys' => ['nullable', 'string', 'max:262144', 'required_without:public_key_files'],
+            'public_key_files' => ['nullable', 'array', 'max:32', 'required_without:public_keys'],
+            'public_key_files.*' => ['required', 'file', 'max:8'],
         ])->validate();
-        $key = trim($request->file('public_key_file')?->get() ?? ($input['public_key'] ?? ''));
-        if (! preg_match('/\A(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) [A-Za-z0-9+\/]+={0,2}(?: [^\r\n]*)?\z/', $key)) {
-            throw ValidationException::withMessages(['public_key' => Copy::text('messages.sites.environments.actions.choose-an-ssh-public-key-ending-in')]);
+        $keys = array_values(array_filter(preg_split('/\r?\n/', trim($input['public_keys'] ?? '')), fn ($line) => $line !== ''));
+        foreach ($input['public_key_files'] ?? [] as $file) {
+            $keys[] = trim($file->get());
         }
+        if (count($keys) < 1 || count($keys) > 32) {
+            throw ValidationException::withMessages(['public_keys' => 'Provide between 1 and 32 SSH public keys.']);
+        }
+        foreach ($keys as &$key) {
+            $key = trim($key);
+            if (strlen($key) > 8192 || ! preg_match('/\A(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) [A-Za-z0-9+\/]+={0,2}(?: [^\r\n]*)?\z/', $key)) {
+                throw ValidationException::withMessages(['public_keys' => Copy::text('messages.sites.environments.actions.choose-an-ssh-public-key-ending-in')]);
+            }
+        }
+        unset($key);
         try {
-            $status = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->themeEditor($environment->worker_site_slug, 'desktop', $key);
-            if (! ($status['ssh']['enabled'] ?? false)) {
-                throw new RuntimeException(Copy::text('messages.sites.environments.actions.desktop-editing-was-not-confirmed-refresh-this'));
+            $access = app(CloudflareEditorAccess::class);
+            if (! $access->enabled($environment)) {
+                throw new RuntimeException(Copy::text('pages.sites.environments.theme-editor.cloudflare-required'));
+            }
+            $worker = app(SiteEnvironmentOperations::class)->workerForIndividual($environment);
+            $current = $worker->developmentSSH($environment->worker_site_slug);
+            if (! $current['available']) {
+                throw new RuntimeException($current['unavailable_reason'] ?? 'Native SSH is not configured on this worker.');
+            }
+            $access->ssh($environment, $current['hostname']);
+            $status = $worker->developmentSSH($environment->worker_site_slug, 'enable', $keys);
+            if (! $status['enabled']) {
+                throw new RuntimeException('Development SSH access was not confirmed. Check its status before retrying.');
             }
         } catch (RuntimeException $exception) {
             report($exception);
 
-            return back()->withErrors(['theme_editor' => $exception->getMessage()]);
+            return back()->withErrors(['ssh' => $exception->getMessage()]);
         }
+        $environment->forceFill(['ssh_public_keys' => $keys])->saveOrFail();
 
-        return back()->with('status', Copy::text('messages.sites.environments.actions.your-computer-is-connected-complete-the-one'));
+        return back()->with('status', Copy::text('pages.sites.environments.theme-editor.ssh-saved'));
     }
 
     /**
-     * Download public connection settings with explicit host-key verification.
+     * Observe native SSH idle expiry without extending its lifetime.
+     *
+     * @param  Request  $request  Authorized development environment.
+     * @return JsonResponse Public idle state or explicit unknown status.
+     */
+    public function developmentSSHStatus(Request $request): JsonResponse
+    {
+        $environment = $this->themeEnvironment($request, false);
+        try {
+            $status = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->developmentSSH($environment->worker_site_slug);
+
+            return response()->json(['state' => $status['enabled'] ? 'ready' : 'stopped', 'error' => null]
+                + array_intersect_key($status, array_flip(['idle_timeout_seconds', 'idle_warning_seconds', 'idle_expires_at'])))
+                ->header('Cache-Control', 'no-store');
+        } catch (RuntimeException $exception) {
+            report($exception);
+
+            return response()->json(['message' => Copy::text('pages.sites.environments.theme-editor.ssh-error')], 502);
+        }
+    }
+
+    /**
+     * Disable native SSH while retaining browser editing and saved public keys.
+     *
+     * @param  Request  $request  Authorized development environment.
+     * @return RedirectResponse Confirmed shutdown or an explicit uncertain outcome.
+     */
+    public function disableDevelopmentSSH(Request $request): RedirectResponse
+    {
+        $environment = $this->themeEnvironment($request, false);
+        try {
+            $status = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->developmentSSH($environment->worker_site_slug, 'disable');
+            if ($status['enabled']) {
+                throw new RuntimeException('Development SSH shutdown was not confirmed.');
+            }
+        } catch (RuntimeException $exception) {
+            report($exception);
+
+            return back()->withErrors(['ssh' => $exception->getMessage()]);
+        }
+
+        return back()->with('status', Copy::text('pages.sites.environments.theme-editor.ssh-closed'));
+    }
+
+    /**
+     * Download native SSH settings with explicit host-key verification.
      *
      * @param  Request  $request  Authorized configuration or trusted-key download.
      * @return Response|RedirectResponse Public connection file or visible failure.
      */
-    public function themeConnectionFile(Request $request): Response|RedirectResponse
+    public function sshConnectionFile(Request $request): Response|RedirectResponse
     {
         $environment = $this->themeEnvironment($request, false);
         try {
-            $status = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->themeEditor($environment->worker_site_slug);
+            $ssh = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->developmentSSH($environment->worker_site_slug);
         } catch (RuntimeException $exception) {
             report($exception);
 
             return redirect(route($this->prefix($request).'.theme.edit', $this->parameters($request, $environment->site) + ['environment' => $environment->id]))
                 ->withErrors(['theme_editor' => Copy::text('messages.sites.environments.actions.connection-settings-could-not-be-loaded-please')]);
         }
-        abort_unless($status['desktop_available'] && ($status['ssh']['enabled'] ?? false), 409, Copy::text('messages.shared.guards.connect-your-computer-before-downloading-connection-settings'));
+        abort_unless(app(CloudflareEditorAccess::class)->enabled($environment) && $ssh['enabled'], 409);
         $alias = $this->themeConnectionAlias($environment);
-        $host = $status['ssh_host'];
-        $ssh = $status['ssh'];
+        $host = CloudflareSSHHostname::where('site_environment_id', $environment->id)->where('state', 'configured')->value('hostname');
+        abort_unless(is_string($host), 409);
         $kind = $request->route('kind');
         abort_unless(in_array($kind, ['config', 'known-hosts'], true), 404);
         $contents = $kind === 'config'
@@ -233,10 +324,10 @@ class SiteEnvironmentController extends Controller
     }
 
     /**
-     * Close development sessions before content is replaced through sync.
+     * Close browser sessions and remove their route without disabling native SSH.
      *
      * @param  Request  $request  Authorized development workspace.
-     * @return RedirectResponse The confirmed closure or visible error.
+     * @return RedirectResponse The confirmed browser closure or visible error.
      */
     public function stopThemeEditor(Request $request): RedirectResponse
     {
@@ -246,6 +337,7 @@ class SiteEnvironmentController extends Controller
             if ($status['state'] !== 'stopped') {
                 throw new RuntimeException(Copy::text('messages.sites.environments.actions.the-worker-has-not-confirmed-that-theme'));
             }
+            app(CloudflareEditorAccess::class)->closeBrowser($environment);
         } catch (RuntimeException $exception) {
             report($exception);
 
@@ -570,7 +662,8 @@ class SiteEnvironmentController extends Controller
             } catch (RuntimeException $exception) {
                 report($exception);
 
-                return $this->mutationError($request, ['routing' => Copy::text('messages.sites.environments.actions.environment-creation-was-accepted-but-vanity-routing')], $this->pageData($request, $site)['recordUrl']);
+                return $this->mutationError($request, ['routing' => ($exception instanceof CloudflareHostnameConflict ? $exception->getMessage().' ' : '')
+                    .Copy::text('messages.sites.environments.actions.environment-creation-was-accepted-but-vanity-routing')], $this->pageData($request, $site)['recordUrl']);
             }
         }
 
@@ -861,7 +954,7 @@ class SiteEnvironmentController extends Controller
             $profiles[$name] = $plan[$environment->name];
         }
 
-        return response()->json(['capacity' => $capacity, 'profiles' => $profiles])->header('Cache-Control', 'no-store');
+        return response()->json(['capacity' => $capacity, 'profiles' => $profiles, 'overhead' => $budget['overhead']])->header('Cache-Control', 'no-store');
     }
 
     /**
@@ -932,7 +1025,7 @@ class SiteEnvironmentController extends Controller
         $allocation = ResourceAllocations::fromInput($request->all(), $environment->name);
         $worker = $operations->workerForIndividual($environment);
         $budget = ResourceAllocations::editCapacity($worker, $old, $environment->worker_site_slug);
-        ResourceAllocations::checkEdit($worker, $old, $allocation, $budget['credit'], $budget['capacity']);
+        ResourceAllocations::checkEdit($worker, $old, $allocation, $budget['credit'], $budget['capacity'], $budget['overhead']);
         $revision = DB::transaction(function () use ($environment, $operations): int {
             $current = SiteEnvironment::lockForUpdate()->findOrFail($environment->id);
             $operations->assertSnapshot($current, $environment);

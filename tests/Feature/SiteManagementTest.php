@@ -2,14 +2,18 @@
 
 namespace Tests\Feature;
 
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use MM\Aeris\Demos\Services\DemoFeature;
 use MM\Aeris\Enums\PortalRole;
+use MM\Aeris\Features\Features;
+use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareHostnameConflict;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
@@ -59,6 +63,68 @@ class SiteManagementTest extends TestCase
         Http::assertSent(fn ($request) => $request->method() === 'POST' && $request->hasHeader('Authorization', 'Bearer '.str_repeat('a', 32))
             && $request['admin_password'] === 'example-password'
             && $request['port'] === 8082);
+    }
+
+    /**
+     * Validate and persist filtered site fields without sending them to a worker.
+     *
+     * @return void
+     */
+    public function test_filtered_site_fields_validate_before_provisioning_and_save_atomically(): void
+    {
+        Schema::table('sites', fn (Blueprint $table) => $table->string('customer_reference')->nullable());
+        app(Features::class)->addFilter('forms.site.fields', fn (array $fields): array => $fields + [
+            'customer_reference' => ['label' => 'Customer reference', 'rules' => ['required', 'string', 'max:40']],
+        ]);
+        $this->post('/sites', $this->siteInput())->assertSessionHasErrors('customer_reference');
+        Http::assertNothingSent();
+        $this->assertDatabaseCount('sites', 0);
+        Http::fake(['127.0.0.1:8081/v1/sites' => Http::response($this->workerSite(), 202)]);
+        $this->post('/sites', $this->siteInput() + ['customer_reference' => 'Customer 7'])->assertRedirect('/');
+        $this->assertDatabaseHas('sites', ['slug' => 'example', 'customer_reference' => 'Customer 7']);
+        Http::assertSent(fn ($request) => $request->method() === 'POST' && str_ends_with($request->url(), '/v1/sites')
+            && ! array_key_exists('customer_reference', $request->data()));
+    }
+
+    /**
+     * Reject occupied explicit and repository-derived names before worker calls.
+     *
+     * @return void
+     */
+    public function test_duplicate_short_names_are_reported_without_provisioning(): void
+    {
+        Site::create(['slug' => 'example', 'title' => 'Existing']);
+        foreach ([
+            $this->siteInput(),
+            array_replace($this->siteInput(), ['theme_source' => 'git', 'theme_repository' => 'https://github.com/example/example.git']),
+        ] as $input) {
+            $field = ($input['theme_source'] ?? null) === 'git' ? 'theme_repository' : 'slug';
+            $this->post('/sites', $input)->assertSessionHasErrors([$field => 'This short name is already in use. Choose another name.']);
+        }
+        Http::assertNothingSent();
+        $this->assertDatabaseCount('sites', 1);
+        $this->assertDatabaseCount('site_environments', 0);
+    }
+
+    /**
+     * Explain a late DNS collision without losing the accepted site reservation.
+     *
+     * @return void
+     */
+    public function test_late_cloudflare_hostname_collision_is_reported_without_recreating_the_site(): void
+    {
+        $routing = Mockery::mock(CloudflareRouting::class);
+        $routing->shouldReceive('siteUrl')->twice()->andReturn('https://example.example.test');
+        $routing->shouldReceive('ensureWorkerTunnel')->once();
+        $routing->shouldReceive('publishSite')->once()->andThrow(new CloudflareHostnameConflict('This hostname is already in use. Existing DNS records were not changed.'));
+        $this->app->instance(CloudflareRouting::class, $routing);
+        Http::fake(['127.0.0.1:8081/v1/sites' => Http::response(array_replace($this->workerSite(), ['url' => 'https://example.example.test']), 202)]);
+        $this->post('/sites', $this->siteInput())->assertSessionHasErrors([
+            'worker' => 'This hostname is already in use. Existing DNS records were not changed. Site creation was accepted, but Cloudflare routing could not be confirmed. Do not create the site again.',
+        ]);
+        $this->assertDatabaseCount('sites', 1);
+        $this->assertTrue(Site::firstOrFail()->rootEnvironment->worker_claim_confirmed);
+        Http::assertSent(fn ($request) => $request->method() === 'POST' && str_ends_with($request->url(), '/v1/sites'));
     }
 
     /**
