@@ -11,6 +11,9 @@ use MM\Aeris\Auth\Middleware\RequireManagementMfa;
 use MM\Aeris\Auth\Middleware\RequireOperatorChallenge;
 use MM\Aeris\Backups\Controllers\BackupController;
 use MM\Aeris\Backups\Controllers\BackupSettingsController;
+use MM\Aeris\CustomerPortal\Controllers\CustomerPlanController;
+use MM\Aeris\CustomerPortal\Controllers\OperatorRequestController;
+use MM\Aeris\CustomerPortal\Middleware\CustomerPortalEnabled;
 use MM\Aeris\Demos\Controllers\DemoSettingsController;
 use MM\Aeris\Features\Controllers\FeatureController;
 use MM\Aeris\Integrations\Cloudflare\Controllers\CloudflareHostnameController;
@@ -47,6 +50,7 @@ use MM\Aeris\Workers\Middleware\NoWorkerBundleCache;
 
 Route::middleware(PortalAccess::class)->group(function (): void {
     Route::get('/branding/logo', [PortalSettingsController::class, 'logo'])->name('branding.logo');
+    require __DIR__.'/customer.php';
     Route::middleware('guest:web')->group(function (): void {
         Route::get('/login', [AuthenticatedSessionController::class, 'create'])->name('login');
         Route::post('/login', [AuthenticatedSessionController::class, 'store'])->name('management.login');
@@ -82,6 +86,18 @@ Route::middleware(PortalAccess::class)->group(function (): void {
             });
             Route::post('/sites/{site}/lifecycle', [SiteController::class, 'lifecycle'])->name('sites.lifecycle');
             Route::middleware('password.confirm')->group(function (): void {
+                Route::middleware(CustomerPortalEnabled::class)->group(function (): void {
+                    Route::get('/customer-plans', [CustomerPlanController::class, 'index'])->name('customer-plans.index');
+                    Route::get('/customer-plans/create', [CustomerPlanController::class, 'create'])->name('customer-plans.create');
+                    Route::post('/customer-plans', [CustomerPlanController::class, 'store'])->name('customer-plans.store');
+                    Route::get('/customer-plans/{plan}/edit', [CustomerPlanController::class, 'edit'])->name('customer-plans.edit');
+                    Route::put('/customer-plans/{plan}', [CustomerPlanController::class, 'update'])->name('customer-plans.update');
+                    Route::post('/customer-plans/{plan}/archive', [CustomerPlanController::class, 'archive'])->name('customer-plans.archive');
+                    Route::get('/customer-requests', [OperatorRequestController::class, 'index'])->name('customer-requests.index');
+                    Route::get('/customer-requests/{siteRequest}', [OperatorRequestController::class, 'show'])->name('customer-requests.show');
+                    Route::post('/customer-requests/{siteRequest}/reject', [OperatorRequestController::class, 'reject'])->name('customer-requests.reject');
+                    Route::post('/customer-requests/{siteRequest}/provision', [OperatorRequestController::class, 'provision'])->name('customer-requests.provision');
+                });
                 Route::get('/settings/extensions/{feature}', [FeatureController::class, 'edit'])->name('settings.extensions.edit');
                 Route::put('/settings/extensions/{feature}', [FeatureController::class, 'update'])->name('settings.extensions.update');
                 Route::get('/logs', [PortalLogsController::class, 'index'])->name('logs.index');

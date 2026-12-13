@@ -113,6 +113,7 @@ class PortalSettingsController extends Controller
                 'organizations_enabled' => ['required', Rule::in(['default', 'enabled', 'disabled'])],
                 'local_site_creation_enabled' => ['sometimes', 'required', Rule::in(['default', 'enabled', 'disabled'])],
                 'demo_site_enabled' => ['sometimes', 'required', Rule::in(['enabled', 'disabled'])],
+                'customer_portals_enabled' => ['sometimes', 'required', Rule::in(['enabled', 'disabled'])],
             ]);
             if (($data['demo_site_enabled'] ?? null) === 'enabled') {
                 app(DemoFeature::class)->assertCloudflareReady();
@@ -136,6 +137,9 @@ class PortalSettingsController extends Controller
         }
         if (array_key_exists('demo_site_enabled', $data)) {
             $settings->demo_site_enabled = $data['demo_site_enabled'] === 'enabled';
+        }
+        if (array_key_exists('customer_portals_enabled', $data)) {
+            $settings->customer_portals_enabled = $data['customer_portals_enabled'] === 'enabled';
         }
         $settings->saveOrFail();
 

@@ -676,3 +676,24 @@ test('destination profile buttons preserve disk and require a new review and app
     assert.equal(form.resourcesReady, false);
     await secondReview;
 });
+
+test('production-only migrations keep profiles and submitted plans within the entitlement', async t => {
+    const initial = {production: standardPlan().production};
+    const scoped = Object.fromEntries(Object.entries(profiles()).map(([name, plan]) => [name, {production: plan.production}]));
+    let submitted;
+    t.mock.method(globalThis, 'fetch', async url => {
+        submitted = JSON.parse(url.searchParams.get('resource_plan'));
+        return response({
+            status: capacity(), reservation_states: {production: 'ready'}, profiles: scoped,
+            resource_plan: submitted, source_plan: initial, resources_changed: true,
+            resource_fingerprint: 'c'.repeat(64),
+        });
+    });
+    const form = siteMigrationResources('/preview', {}, copy, initial, profiles());
+    form.destination = 'two';
+    await form.applyProfile(0);
+    assert.deepEqual(Object.keys(submitted), ['production']);
+    assert.equal(form.resourceError, '');
+    form.resourcesApproved = true;
+    assert.equal(form.resourcesReady, true);
+});

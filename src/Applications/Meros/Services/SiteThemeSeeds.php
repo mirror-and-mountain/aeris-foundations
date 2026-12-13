@@ -7,6 +7,7 @@ use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use MM\Aeris\Alerts\Services\AlertEvents;
 use MM\Aeris\Backups\Services\SiteBackups;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
@@ -50,6 +51,10 @@ class SiteThemeSeeds
             throw new RuntimeException(Copy::text('messages.sites.environments.actions.seed-queue-required'));
         }
         abort_unless(in_array($name, ResourcePlans::ENVIRONMENTS, true) && ResourceAllocations::valid($allocation, $name), 422);
+        if (! $site->allowsEnvironment($name)) {
+            throw ValidationException::withMessages(['name' => Copy::text('messages.sites.environments.plan.not-included')]);
+        }
+        abort_if($site->customerRequest()->exists(), 409, 'Customer plan environments must remain on the same worker.');
         $site->load('environments', 'rootEnvironment', 'organization');
         $root = $site->rootEnvironment;
         abort_unless($root && $site->organization_id !== null
@@ -73,6 +78,9 @@ class SiteThemeSeeds
             return Cache::lock('site-automation:'.$site->id, 240)->block(5, function () use ($site, $root, $localRoot, $name, $workerId, $allocation, $url, $automatic, $operations, $uptimeEnabled, $size): SiteRecovery {
                 return DB::transaction(function () use ($site, $root, $localRoot, $name, $workerId, $allocation, $url, $automatic, $operations, $uptimeEnabled, $size): SiteRecovery {
                     $current = Site::lockForUpdate()->findOrFail($site->id);
+                    if (! $current->allowsEnvironment($name)) {
+                        throw ValidationException::withMessages(['name' => Copy::text('messages.sites.environments.plan.not-included')]);
+                    }
                     $operations->assertSyncIdle($current);
                     WorkerConnection::lockForUpdate()->findOrFail($workerId);
                     $members = $current->environments()->orderBy('id')->lockForUpdate()->get();

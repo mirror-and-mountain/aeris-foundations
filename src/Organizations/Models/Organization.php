@@ -4,6 +4,7 @@ namespace MM\Aeris\Organizations\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\Sites\Models\Site;
 
 class Organization extends Model
@@ -50,5 +51,15 @@ class Organization extends Model
     public function workerAssignments(): HasMany
     {
         return $this->hasMany(OrganizationWorkerAssignment::class, 'organization_id');
+    }
+
+    /**
+     * Get customer site requests owned by this organization.
+     *
+     * @return HasMany
+     */
+    public function customerRequests(): HasMany
+    {
+        return $this->hasMany(PortalSiteRequest::class);
     }
 }

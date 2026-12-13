@@ -258,6 +258,13 @@ return [
     ],
     'sites' => [
         'environments' => [
+            'plan' => [
+                'not-included' => 'This environment is not included in the site plan.',
+                'initial-not-included' => 'The initial environment must be included in the site resource plan.',
+                'invalid' => 'Provide valid resource limits for at least one supported environment.',
+                'installed-not-included' => 'An installed environment is not included in the site resource plan.',
+                'migration-entitlements' => 'Moving a site cannot change its entitled environments.',
+            ],
             'status-check' => [
                 'environment-worker-placement-could-not-be-verified' => 'Environment worker placement could not be verified.',
                 'worker-returned-an-unexpected-environment-address-or' => 'Worker returned an unexpected environment address or port.',

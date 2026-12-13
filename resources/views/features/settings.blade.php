@@ -25,6 +25,12 @@
                     <label for="{{ $id }}">{{ $field->label }}</label>
                     @if ($field->type === 'textarea' && ! $field->secret)
                         <textarea id="{{ $id }}" name="{{ $name }}" rows="4" @if ($errors->has($errorKey)) aria-invalid="true" @endif>{{ $value }}</textarea>
+                    @elseif ($field->type === 'select')
+                        <select id="{{ $id }}" name="{{ $name }}" @if ($errors->has($errorKey)) aria-invalid="true" @endif>
+                            @foreach ($field->options as $option => $label)
+                                <option value="{{ $option }}" @selected($value === $option)>{{ $label }}</option>
+                            @endforeach
+                        </select>
                     @else
                         <input id="{{ $id }}" name="{{ $name }}" type="{{ $field->secret ? 'password' : $field->type }}" value="{{ $value }}" @if ($field->secret) autocomplete="new-password" @endif @if ($errors->has($errorKey)) aria-invalid="true" @endif>
                     @endif

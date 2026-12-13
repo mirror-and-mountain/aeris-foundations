@@ -55,6 +55,11 @@
             <label class="checkbox-label"><input type="radio" name="demo_site_enabled" value="enabled" @checked(old('demo_site_enabled', $settings->demo_site_enabled ? 'enabled' : 'disabled') === 'enabled')> @copy('pages.settings.edit.label-enabled')</label>
             <label class="checkbox-label"><input type="radio" name="demo_site_enabled" value="disabled" @checked(old('demo_site_enabled', $settings->demo_site_enabled ? 'enabled' : 'disabled') === 'disabled')> @copy('pages.settings.edit.label-disabled')</label>
         </fieldset>
+        <fieldset>
+            <legend>@copy('pages.customer-portals.feature-title')</legend>
+            <label class="checkbox-label"><input type="radio" name="customer_portals_enabled" value="enabled" @checked(old('customer_portals_enabled', $settings->customer_portals_enabled ? 'enabled' : 'disabled') === 'enabled')> @copy('pages.settings.edit.label-enabled')</label>
+            <label class="checkbox-label"><input type="radio" name="customer_portals_enabled" value="disabled" @checked(old('customer_portals_enabled', $settings->customer_portals_enabled ? 'enabled' : 'disabled') === 'disabled')> @copy('pages.settings.edit.label-disabled')</label>
+        </fieldset>
         <button class="button" type="submit">@copy('pages.settings.edit.button-save-feature-settings')</button>
     </form>
     @endif

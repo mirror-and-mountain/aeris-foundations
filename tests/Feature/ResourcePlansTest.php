@@ -35,6 +35,43 @@ class ResourcePlansTest extends TestCase
     }
 
     /**
+     * Accept partial plans but reject unsupported types and unentitled reservations.
+     *
+     * @return void
+     */
+    public function test_partial_environment_plans_are_valid_and_charge_only_installed_types(): void
+    {
+        $production = ResourceAllocations::defaults('production');
+        $plan = ['production' => $production];
+        $this->assertTrue(ResourcePlans::valid($plan));
+        $this->assertFalse(ResourcePlans::valid([]));
+        $this->assertFalse(ResourcePlans::valid($plan + ['unknown' => $production]));
+        $this->assertSame(ResourcePlans::total($plan), ResourcePlans::reservationTotal($plan, ['production' => 'ready']));
+
+        $this->expectException(ValidationException::class);
+        ResourcePlans::reservationTotal($plan, ['staging' => 'ready']);
+    }
+
+    /**
+     * A production-only reservation remains partial when inspected for migration.
+     *
+     * @return void
+     */
+    public function test_production_only_site_preserves_its_entitlements(): void
+    {
+        $worker = $this->worker();
+        $allocation = ResourceAllocations::defaults('production');
+        $site = Site::create(['slug' => 'production-only', 'title' => 'Production only',
+            'resource_plan' => ['production' => $allocation]]);
+        $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'production-only',
+            'worker_connection_id' => $worker->id, 'status' => 'ready', 'resource_allocation' => $allocation]);
+
+        $this->assertSame(['production' => $allocation], ResourcePlans::forSite($site));
+        $this->assertTrue($site->allowsEnvironment('production'));
+        $this->assertFalse($site->allowsEnvironment('staging'));
+    }
+
+    /**
      * Keep named profiles valid and consistent between site and environment editors.
      *
      * @return void

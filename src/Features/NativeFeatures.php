@@ -51,5 +51,17 @@ class NativeFeatures
                         && filled($record->credentials['token'] ?? null);
                 }),
         ]));
+        $features->register(new Feature('aeris.customer-portals', Copy::text('pages.customer-portals.feature-title'),
+            pages: [
+                new Page('plans', Copy::text('pages.customer-portals.plans'), section: 'workspace', route: 'customer-plans.index'),
+                new Page('requests', Copy::text('pages.customer-portals.requests'), section: 'workspace', route: 'customer-requests.index'),
+            ],
+            settings: [
+                new Setting('self_registration', Copy::text('pages.customer-portals.self-registration'), ['boolean'], default: false, type: 'checkbox'),
+                new Setting('plan_mode', Copy::text('pages.customer-portals.plan-mode'), ['required'], default: 'request', type: 'select',
+                    help: Copy::text('pages.customer-portals.plan-mode-help'),
+                    options: ['request' => Copy::text('pages.customer-portals.request-mode'), 'purchase' => Copy::text('pages.customer-portals.purchase-mode')]),
+            ],
+            enabled: fn (): bool => (bool) PortalSetting::current()->customer_portals_enabled));
     }
 }

@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Schema;
 use Laravel\Fortify\Actions\ConfirmTwoFactorAuthentication;
 use Laravel\Fortify\Actions\EnableTwoFactorAuthentication;
 use Laravel\Fortify\Fortify;
+use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\Users\Models\User;
 use PragmaRX\Google2FA\Google2FA;
 use Tests\TestCase;
@@ -16,14 +17,18 @@ class AuthenticationFoundationTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_only_operator_users_table_and_guard_exist(): void
+    public function test_operator_and_customer_guards_use_separate_identity_tables(): void
     {
         $user = User::create(['name' => 'Operator', 'email' => 'operator@example.test', 'password' => 'example-password', 'role' => 'super_admin']);
+        $customer = PortalUser::create(['name' => 'Customer', 'email' => 'operator@example.test', 'password' => 'different-password']);
         $this->assertTrue(Schema::hasTable('users'));
-        $this->assertFalse(Schema::hasTable('portal_users'));
+        $this->assertTrue(Schema::hasTable('portal_users'));
         $this->assertFalse(Schema::hasTable('organization_user'));
         $this->assertFalse(Schema::hasTable('organization_invitations'));
         $this->assertTrue(Auth::guard('web')->getProvider()->retrieveById($user->id)->is($user));
+        $this->assertTrue(Auth::guard('customer')->getProvider()->retrieveById($customer->id)->is($customer));
+        $this->assertFalse(Auth::guard('web')->getProvider()->validateCredentials($user, ['password' => 'different-password']));
+        $this->assertFalse(Auth::guard('customer')->getProvider()->validateCredentials($customer, ['password' => 'example-password']));
     }
 
     public function test_fortify_stores_and_confirms_encrypted_mfa_for_operator_accounts(): void

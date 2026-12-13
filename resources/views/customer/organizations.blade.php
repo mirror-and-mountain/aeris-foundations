@@ -1,0 +1,22 @@
+@extends('aeris::layouts.customer')
+@section('title', 'Organizations')
+@section('content')
+    <h1>@copy('pages.customer-portals.organizations')</h1>
+    <div class="card table-scroll"><table>
+        <thead><tr><th scope="col">Organization</th><th scope="col">@copy('pages.customer-portals.role')</th><th scope="col">@copy('pages.customer-portals.actions')</th></tr></thead>
+        <tbody>
+        @forelse ($memberships as $membership)
+            <tr><td>{{ $membership->organization->name }}</td><td>{{ \MM\Aeris\Support\Copy::text('pages.customer-portals.'.match ($membership->role) { 'owner' => 'owner', 'reader' => 'reader', 'site_admin' => 'site-administrator', default => 'role' }) }}</td>
+                <td><a class="icon-action" href="{{ route('customer.organizations.show', $membership->organization_id) }}" title="Open {{ $membership->organization->name }}" aria-label="Open {{ $membership->organization->name }}"><svg class="action-icon" aria-hidden="true"><use href="#icon-edit"></use></svg></a></td></tr>
+        @empty
+            <tr><td colspan="3">@copy('pages.customer-portals.empty-organizations')</td></tr>
+        @endforelse
+        </tbody>
+    </table></div>
+    <form class="card" method="post" action="{{ route('customer.organizations.store') }}">
+        @csrf
+        <h2>@copy('pages.customer-portals.create-organization')</h2>
+        <label for="name">@copy('pages.customer-portals.name')</label><input id="name" name="name" maxlength="100" required>
+        <button type="submit">@copy('pages.customer-portals.create-organization')</button>
+    </form>
+@endsection

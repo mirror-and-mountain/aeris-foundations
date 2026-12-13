@@ -112,7 +112,7 @@ class SiteRecoveryController extends Controller
             'confirmation' => ['required', 'in:move'], 'downtime' => ['accepted'], 'address_changes' => ['sometimes', 'accepted'],
             'address_plan' => ['nullable', 'string', 'size:64'], 'resource_changes' => ['sometimes', 'accepted'],
             'resource_fingerprint' => ['nullable', 'string', 'size:64']]);
-        $resourcePlan = $request->exists('resource_plan') ? ResourcePlans::fromInput($request->all(), 'development') : null;
+        $resourcePlan = $request->exists('resource_plan') ? ResourcePlans::fromInput($request->all(), 'development', allowPartial: true) : null;
 
         return $this->operate($request, fn (Site $site) => $recoveries->migrate($site, (int) $data['worker_connection_id'],
             $request->boolean('address_changes'), $data['address_plan'] ?? null, $request->boolean('resource_changes'),
@@ -134,7 +134,7 @@ class SiteRecoveryController extends Controller
             'fit' => ['sometimes', 'boolean', 'prohibits:resource_plan'],
         ]);
         $site = $this->authorizedSite($request);
-        $plan = array_key_exists('resource_plan', $data) ? ResourcePlans::fromInput($data, 'development') : null;
+        $plan = array_key_exists('resource_plan', $data) ? ResourcePlans::fromInput($data, 'development', allowPartial: true) : null;
         try {
             $preview = $recoveries->migrationResources($site, (int) $data['worker_connection_id'], $plan, $request->boolean('fit'));
         } catch (RuntimeException $exception) {

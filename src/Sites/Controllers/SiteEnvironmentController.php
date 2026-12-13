@@ -424,7 +424,7 @@ class SiteEnvironmentController extends Controller
     public function create(Request $request, SiteEnvironmentOperations $operations): View
     {
         $site = $this->site($request);
-        abort_unless($site->environments->count() < 3, 409);
+        abort_unless(collect($site->entitledEnvironments())->diff($site->environments->pluck('name'))->isNotEmpty(), 409);
 
         $addressError = null;
         try {
@@ -436,7 +436,8 @@ class SiteEnvironmentController extends Controller
         }
 
         $workers = WorkerConnection::whereKey($site->rootEnvironment?->worker_connection_id)->get();
-        if ($site->organization_id !== null) {
+        $commercial = $site->customerRequest;
+        if ($site->organization_id !== null && $commercial === null) {
             $workers = WorkerConnection::where(fn ($query) => $query->whereKey($site->rootEnvironment?->worker_connection_id)
                 ->orWhereIn('id', $site->organization->workerAssignments()->select('worker_connection_id')))
                 ->orderBy('name')->get();
@@ -453,9 +454,21 @@ class SiteEnvironmentController extends Controller
             }
         }
 
+        $commercialSizes = null;
+        if ($commercial !== null) {
+            $commercialSizes = [];
+            foreach ($commercial->plan_snapshot['environments'] ?? [] as $name => $size) {
+                if (! is_array($size) || ! isset($size['id'], $size['name'], $size['allocation'])
+                    || ! ResourceAllocations::valid($size['allocation'], $name)) {
+                    throw ValidationException::withMessages(['resources' => 'The recorded plan is invalid. Inspect the request before provisioning.']);
+                }
+                $commercialSizes[$name] = [$size];
+            }
+        }
+
         return view('aeris::environments.create', $this->pageData($request, $site) + [
             'creationAddresses' => $addresses, 'addressError' => $addressError,
-            'creationWorkers' => $workers, 'workerAddresses' => $workerAddresses,
+            'creationWorkers' => $workers, 'workerAddresses' => $workerAddresses, 'commercialSizes' => $commercialSizes,
         ]);
     }
 
@@ -563,6 +576,9 @@ class SiteEnvironmentController extends Controller
             'admin_email' => ['required', 'email:rfc', 'max:254'],
             'password' => ['required', 'string', 'min:12', 'max:256', 'confirmed', 'not_regex:/[\r\n]/'],
         ]);
+        if (! $site->allowsEnvironment($data['name'])) {
+            throw ValidationException::withMessages(['name' => Copy::text('messages.sites.environments.plan.not-included')]);
+        }
         if (strlen($data['password']) > 256 || strlen($data['admin_user']) > 60 || strlen($data['admin_email']) > 254) {
             throw ValidationException::withMessages(['password' => Copy::text('messages.sites.environments.actions.administrator-details-exceed-the-worker-byte-limits')]);
         }
@@ -574,7 +590,15 @@ class SiteEnvironmentController extends Controller
         }
         $worker = $operations->workerFor($root);
         $allocation = ResourceAllocations::fromInput($request->all(), $data['name']);
-        $size = EnvironmentSizes::assertAvailable($allocation, $data['name'], $request->input('size'));
+        $commercial = $site->customerRequest;
+        if ($commercial !== null) {
+            $size = $commercial->plan_snapshot['environments'][$data['name']] ?? null;
+            if (! is_array($size) || ! isset($size['name'], $size['allocation']) || $size['allocation'] != $allocation) {
+                throw ValidationException::withMessages(['resources' => 'The environment must use the recorded plan allocation.']);
+            }
+        } else {
+            $size = EnvironmentSizes::assertAvailable($allocation, $data['name'], $request->input('size'));
+        }
         $automatic = blank($data['public_url'] ?? null);
         try {
             $addresses = $operations->creationAddresses($site);
@@ -582,7 +606,7 @@ class SiteEnvironmentController extends Controller
                 throw ValidationException::withMessages(['public_url' => Copy::text('messages.sites.environments.actions.choose-one-of-the-available-site-addresses')]);
             }
             $url = $automatic ? $addresses['vanity'][$data['name']] : $this->address($site, $data['public_url']);
-            ResourcePlans::checkEnvironment($worker, $allocation, $data['name'], requireSize: true);
+            ResourcePlans::checkEnvironment($worker, $allocation, $data['name'], requireSize: $commercial === null);
             if ($automatic && $url !== null) {
                 $routing->ensureWorkerTunnel($root->worker_connection_id);
             }
@@ -597,6 +621,9 @@ class SiteEnvironmentController extends Controller
         try {
             $environment = DB::transaction(function () use ($site, $root, $data, $operations, $url, $automatic, $routing, $allocation, $size): SiteEnvironment {
                 $current = Site::lockForUpdate()->findOrFail($site->id);
+                if (! $current->allowsEnvironment($data['name'])) {
+                    throw ValidationException::withMessages(['name' => Copy::text('messages.sites.environments.plan.not-included')]);
+                }
                 WorkerConnection::lockForUpdate()->findOrFail($root->worker_connection_id);
                 $currentDefault = $routing->siteUrl($site->slug, $data['name'], $root->worker_connection_id);
                 if (($automatic && $currentDefault !== $url) || (! $automatic && $currentDefault === null)) {
@@ -690,6 +717,10 @@ class SiteEnvironmentController extends Controller
             'password' => ['prohibited'], 'password_confirmation' => ['prohibited'],
             'admin_user' => ['prohibited'], 'admin_email' => ['prohibited'],
         ]);
+        if (! $site->allowsEnvironment($data['name'])) {
+            throw ValidationException::withMessages(['name' => Copy::text('messages.sites.environments.plan.not-included')]);
+        }
+        abort_if($site->customerRequest()->exists(), 409, 'Customer plan environments must remain on the same worker.');
         $workerId = (int) $data['worker_connection_id'];
         abort_unless($site->organization_id !== null
             && $site->rootEnvironment && $site->rootEnvironment->worker_connection_id !== $workerId
@@ -970,12 +1001,16 @@ class SiteEnvironmentController extends Controller
         $operations->assertSyncIdle($site);
         $data = $request->validate(['name' => ['required', 'in:development,staging,production'],
             'worker_connection_id' => ['nullable', 'integer', 'min:1']]);
+        if (! $site->allowsEnvironment($data['name'])) {
+            throw ValidationException::withMessages(['name' => Copy::text('messages.sites.environments.plan.not-included')]);
+        }
         $root = $site->rootEnvironment;
         abort_unless($root && $root->status === 'ready', 409);
         $operations->assertIdle($root);
         abort_if($site->environments()->where('name', $data['name'])->exists(), 409);
         $workerId = (int) ($data['worker_connection_id'] ?? $root->worker_connection_id);
         $remote = $workerId !== $root->worker_connection_id;
+        abort_if($remote && $site->customerRequest()->exists(), 409, 'Customer plan environments must remain on the same worker.');
         $hasGroup = $remote && $site->environments->contains('worker_connection_id', $workerId);
         if ($remote) {
             abort_unless($site->organization_id !== null
@@ -1017,6 +1052,7 @@ class SiteEnvironmentController extends Controller
     public function resources(Request $request, SiteEnvironmentOperations $operations): RedirectResponse
     {
         $environment = $this->environment($request);
+        abort_if($environment->site->customerRequest()->exists(), 409, 'Customer plan resource terms cannot be changed here.');
         $operations->assertSyncIdle($environment->site);
         $operations->assertIdle($environment);
         abort_unless($environment->status === 'stopped', 409);

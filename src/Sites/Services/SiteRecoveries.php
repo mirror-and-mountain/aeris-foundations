@@ -176,6 +176,13 @@ class SiteRecoveries
     public function clone(Site $site, string $source, string $destination, ?int $workerId = null): SiteRecovery
     {
         abort_if($source === $destination, 422, Copy::text('messages.shared.guards.choose-a-different-destination-environment'));
+        if (! $site->allowsEnvironment($destination)) {
+            throw ValidationException::withMessages(['destination' => Copy::text('messages.sites.environments.plan.not-included')]);
+        }
+        if ($site->customerRequest()->exists() && $workerId !== null
+            && $workerId !== $site->rootEnvironment?->worker_connection_id) {
+            throw ValidationException::withMessages(['worker' => 'Customer plan environments must remain on the same worker.']);
+        }
 
         return $this->reserve($site, 'clone', $destination, source: $source, workerId: $workerId);
     }
@@ -216,6 +223,10 @@ class SiteRecoveries
             abort_unless($site->organization->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
         }
         $source = ResourcePlans::forSite($site);
+        $commercial = $site->customerRequest()->exists();
+        if ($commercial && ($fit || ($approved !== null && $approved != $source))) {
+            throw ValidationException::withMessages(['resources' => 'Customer plan resource terms cannot be changed during migration.']);
+        }
         $states = [];
         foreach ($site->environments as $environment) {
             $observed = app(SiteEnvironmentOperations::class)->workerFor($environment)->getSite($environment->worker_site_slug);
@@ -230,16 +241,22 @@ class SiteRecoveries
         }
         $status = ResourcePlans::status(AerisWorker::forConnection(WorkerConnection::findOrFail($workerId)));
         $context = ['status' => ResourcePlans::publicStatus($status), 'reservation_states' => $states];
-        $context['profiles'] = ResourcePlans::profiles();
+        $context['profiles'] = array_map(fn (array $profile): array => array_intersect_key($profile, $source), ResourcePlans::profiles());
         try {
             $plan = $approved ?? ResourcePlans::suggest($source, $status, $fit,
                 states: $states, restoreStopped: true);
+            if ($commercial && $plan != $source) {
+                throw ValidationException::withMessages(['resources' => 'The destination cannot accommodate the recorded plan allocation.']);
+            }
             ResourcePlans::assertCapacity($status, $plan, states: $states, restoreStopped: true);
         } catch (ValidationException $exception) {
             throw new ValidationException($exception->validator, response()->json($context + ['errors' => $exception->errors()], 422)
                 ->header('Cache-Control', 'no-store'));
         }
-        foreach (ResourcePlans::ENVIRONMENTS as $name) {
+        if (array_diff_key($source, $plan) || array_diff_key($plan, $source)) {
+            throw ValidationException::withMessages(['resources' => Copy::text('messages.sites.environments.plan.migration-entitlements')]);
+        }
+        foreach (array_keys($source) as $name) {
             if ($plan[$name]['disk_mb'] !== $source[$name]['disk_mb']) {
                 throw ValidationException::withMessages(['resources' => 'Moving a site preserves its disk quota allowances. Review disk changes separately.']);
             }
@@ -354,7 +371,14 @@ class SiteRecoveries
                     abort_unless($group->count() <= 1, 409);
                     $localRoot = $group->first();
                 }
-                $allocation = ResourceAllocations::forClone($sourceEnvironment->resource_allocation, $sourceEnvironment->name, $destination);
+                if ($site->customerRequest !== null) {
+                    $allocation = $site->customerRequest->plan_snapshot['environments'][$destination]['allocation'] ?? null;
+                    if (! ResourceAllocations::valid($allocation, $destination)) {
+                        throw ValidationException::withMessages(['resources' => 'The recorded plan allocation is invalid.']);
+                    }
+                } else {
+                    $allocation = ResourceAllocations::forClone($sourceEnvironment->resource_allocation, $sourceEnvironment->name, $destination);
+                }
                 $destinationWorker = AerisWorker::forConnection(WorkerConnection::findOrFail($placementWorkerId));
                 if ($localRoot !== null) {
                     app(SiteEnvironmentOperations::class)->assertWorkerGroupRoot($site, $localRoot, $destinationWorker);
@@ -367,6 +391,9 @@ class SiteRecoveries
                 return DB::transaction(function () use ($site, $kind, $destination, $backupId, $source, $workerId, $addressChanges, $addressPlan, $resources, $localRoot): SiteRecovery {
                     $current = Site::lockForUpdate()->findOrFail($site->id);
                     abort_unless($current->organization_id === $site->organization_id, 409);
+                    if ($kind === 'clone' && ! $current->allowsEnvironment($destination)) {
+                        throw ValidationException::withMessages(['destination' => Copy::text('messages.sites.environments.plan.not-included')]);
+                    }
                     $operations = app(SiteEnvironmentOperations::class);
                     $operations->assertSyncIdle($current);
                     $environments = $current->environments()->orderBy('id')->lockForUpdate()->get();
@@ -438,11 +465,12 @@ class SiteRecoveries
                                     'development' => 'dev', 'staging' => 'stage', 'production' => 'prod'
                                 }.'-'.Str::lower(Str::random(6)),
                                 'status' => 'provisioning', 'worker_claim_confirmed' => false,
-                                'resource_allocation' => ResourceAllocations::forClone(
-                                    $environments->firstWhere('name', $source)?->resource_allocation,
-                                    $source,
-                                    $destination,
-                                ),
+                                'resource_allocation' => $current->customerRequest?->plan_snapshot['environments'][$destination]['allocation']
+                                    ?? ResourceAllocations::forClone(
+                                        $environments->firstWhere('name', $source)?->resource_allocation,
+                                        $source,
+                                        $destination,
+                                    ),
                             ]);
                             if ($distributedRecovery) {
                                 $environments->push($target);

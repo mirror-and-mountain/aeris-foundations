@@ -48,17 +48,17 @@ class ResourcePlans
     }
 
     /**
-     * Validate all three allocations without accepting unknown service fields.
+     * Validate a nonempty set of environment allocations without unknown fields.
      *
      * @param  mixed  $plan  Untrusted submitted or worker-reported plan.
-     * @return bool Whether the complete plan is valid.
+     * @return bool Whether the plan is valid.
      */
     public static function valid(mixed $plan): bool
     {
-        if (! is_array($plan) || count($plan) !== 3 || array_diff(self::ENVIRONMENTS, array_keys($plan))) {
+        if (! is_array($plan) || $plan === [] || array_diff(array_keys($plan), self::ENVIRONMENTS)) {
             return false;
         }
-        foreach (self::ENVIRONMENTS as $name) {
+        foreach (array_keys($plan) as $name) {
             if (! ResourceAllocations::valid($plan[$name], $name)
                 || array_diff(array_keys($plan[$name]), array_keys(ResourceAllocations::defaults($name)))) {
                 return false;
@@ -78,9 +78,10 @@ class ResourcePlans
      *
      * @param  array<string, mixed>  $input  Resource form input.
      * @param  string  $environment  Initial environment type.
+     * @param  bool  $allowPartial  Accept an explicitly entitled subset of environments.
      * @return array<string, array<string, mixed>> Validated complete reservation.
      */
-    public static function fromInput(array $input, string $environment): array
+    public static function fromInput(array $input, string $environment, bool $allowPartial = false): array
     {
         if (! array_key_exists('resource_plan', $input)) {
             return self::fromAllocation(ResourceAllocations::fromInput($input, $environment), $environment);
@@ -93,8 +94,8 @@ class ResourcePlans
                 throw ValidationException::withMessages(['resources' => 'The complete site resource plan is not valid JSON.']);
             }
         }
-        if (! self::valid($plan)) {
-            throw ValidationException::withMessages(['resources' => 'Provide valid resource limits for development, staging and production.']);
+        if (! self::valid($plan) || (! $allowPartial && array_diff(self::ENVIRONMENTS, array_keys($plan)))) {
+            throw ValidationException::withMessages(['resources' => Copy::text('messages.sites.environments.plan.invalid')]);
         }
 
         return $plan;
@@ -120,6 +121,9 @@ class ResourcePlans
         foreach ($site->environments as $environment) {
             if (! ResourceAllocations::valid($environment->resource_allocation, $environment->name)) {
                 throw new RuntimeException('An environment has no verified resource allocation.');
+            }
+            if (! array_key_exists($environment->name, $plan)) {
+                throw new RuntimeException(Copy::text('messages.sites.environments.plan.installed-not-included'));
             }
             $plan[$environment->name] = $environment->resource_allocation;
         }
@@ -162,6 +166,9 @@ class ResourcePlans
         $total = ['cpu_millis' => 0, 'memory_mb' => 0, 'disk_mb' => 0];
         $temporary = ['cpu_millis' => 0, 'memory_mb' => 0];
         foreach ($states as $name => $state) {
+            if (! array_key_exists($name, $plan)) {
+                throw ValidationException::withMessages(['resources' => Copy::text('messages.sites.environments.plan.installed-not-included')]);
+            }
             $cost = self::total([$plan[$name]]);
             $total['disk_mb'] += $cost['disk_mb'];
             $released = $name !== 'production' && in_array($state, ['stopped', 'removed'], true);

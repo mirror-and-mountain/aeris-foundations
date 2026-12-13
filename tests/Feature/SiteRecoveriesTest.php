@@ -2775,6 +2775,32 @@ class SiteRecoveriesTest extends TestCase
     }
 
     /**
+     * Migrating a production-only site must not add or remove plan entitlements.
+     *
+     * @return void
+     */
+    public function test_migration_preview_preserves_a_production_only_plan(): void
+    {
+        [$site] = $this->site();
+        $allocation = ResourceAllocations::defaults('production');
+        $site->update(['resource_plan' => ['production' => $allocation]]);
+        $site->rootEnvironment->update(['name' => 'production', 'resource_allocation' => $allocation]);
+        $site = $site->fresh();
+        $destination = $this->worker('Destination');
+        $this->fakeWorkers($site);
+        $url = route('sites.migration-resources', $site);
+        $preview = $this->getJson($url.'?'.http_build_query(['worker_connection_id' => $destination->id]))
+            ->assertOk()->json();
+        $this->assertSame(['production'], array_keys($preview['resource_plan']));
+        $this->assertSame(['production'], array_keys($preview['profiles']['standard']));
+
+        $expanded = $preview['resource_plan'] + ['staging' => ResourceAllocations::defaults('staging')];
+        $this->getJson($url.'?'.http_build_query(['worker_connection_id' => $destination->id,
+            'resource_plan' => json_encode($expanded, JSON_THROW_ON_ERROR)]))
+            ->assertUnprocessable()->assertJsonValidationErrors('resources');
+    }
+
+    /**
      * Permit explicitly reviewed small testing plans without weakening admission.
      *
      * @return void

@@ -1,0 +1,139 @@
+<?php
+
+namespace MM\Aeris\CustomerPortal\Controllers;
+
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Validation\ValidationException;
+use MM\Aeris\CustomerPortal\Models\PortalInvitation;
+use MM\Aeris\CustomerPortal\Models\PortalMembership;
+use MM\Aeris\CustomerPortal\Models\PortalUser;
+use MM\Aeris\CustomerPortal\Services\CustomerAccess;
+use MM\Aeris\Http\Controllers\Controller;
+use MM\Aeris\Support\Models;
+use Throwable;
+
+class CustomerInvitationController extends Controller
+{
+    /**
+     * Issue an expiring one-time invitation after locking the owner boundary.
+     *
+     * @param  Request  $request  Invitation details.
+     * @param  int  $organization  Organization identifier.
+     * @param  CustomerAccess  $access  Membership boundary.
+     * @return RedirectResponse
+     */
+    public function store(Request $request, int $organization, CustomerAccess $access): RedirectResponse
+    {
+        $data = $request->validate(['email' => ['required', 'email:rfc', 'max:254'], 'role' => ['required', 'in:owner,reader,site_admin'],
+            'site_ids' => ['sometimes', 'array'], 'site_ids.*' => ['required', 'integer', 'distinct']]);
+        $token = bin2hex(random_bytes(32));
+        $invitation = DB::transaction(function () use ($request, $organization, $access, $data, $token): PortalInvitation {
+            $org = $access->lockOwner($request, $organization);
+            $ids = $access->validateSites($org, $data['role'], $data['site_ids'] ?? []);
+            $email = strtolower($data['email']);
+            if (PortalMembership::where('organization_id', $organization)->whereHas('user', fn ($query) => $query->where('email', $email))->exists()) {
+                throw ValidationException::withMessages(['email' => 'That customer is already a member.']);
+            }
+
+            return PortalInvitation::create(['organization_id' => $organization, 'invited_by' => $request->user('customer')->id,
+                'email' => $email, 'role' => $data['role'], 'site_ids' => $ids, 'token_hash' => hash('sha256', $token),
+                'expires_at' => now()->addDays(7)]);
+        });
+        $url = route('customer.invitations.show', $token);
+        try {
+            Mail::raw("You have been invited to a customer organization. Open this one-time link within seven days:\n\n".$url,
+                fn ($message) => $message->to($invitation->email)->subject('Customer organization invitation'));
+        } catch (Throwable) {
+            Log::warning('Customer invitation email could not be sent.');
+
+            return back()->withErrors(['email' => 'The invitation was recorded, but email delivery failed. Send a new invitation to retry.']);
+        }
+
+        return back()->with('status', 'Invitation sent.');
+    }
+
+    /**
+     * Show an invitation without exposing its token through referrers or caches.
+     *
+     * @param  string  $token  Raw one-time invitation token.
+     * @return Response
+     */
+    public function show(string $token): Response
+    {
+        $invitation = $this->invitation($token);
+
+        return response()->view('aeris::customer.invitation', [
+            'invitation' => $invitation, 'token' => $token,
+            'existing' => PortalUser::where('email', $invitation->email)->exists(),
+        ])->header('Cache-Control', 'no-store')->header('Referrer-Policy', 'no-referrer');
+    }
+
+    /**
+     * Consume an invitation only for its intended email and currently authorized issuer.
+     *
+     * @param  Request  $request  Existing or new customer details.
+     * @param  string  $token  Raw one-time token.
+     * @param  CustomerAccess  $access  Membership boundary.
+     * @return RedirectResponse
+     */
+    public function accept(Request $request, string $token, CustomerAccess $access): RedirectResponse
+    {
+        $invitation = $this->invitation($token);
+        $user = $request->user('customer');
+        if ($user !== null && $user->email !== $invitation->email) {
+            abort(403, 'Sign in with the invited customer account.');
+        }
+        $existing = PortalUser::where('email', $invitation->email)->first();
+        if ($existing !== null && $user === null) {
+            return redirect()->route('customer.login')->withErrors(['email' => 'Sign in with the invited account, then open the invitation again.']);
+        }
+        $data = $user === null ? $request->validate([
+            'name' => ['required', 'string', 'max:80'],
+            'password' => ['required', 'string', 'min:12', 'max:256', 'confirmed'],
+        ]) : [];
+        $user = DB::transaction(function () use ($invitation, $user, $data, $access): PortalUser {
+            $org = Models::organization()::query()->lockForUpdate()->findOrFail($invitation->organization_id);
+            $current = PortalInvitation::whereKey($invitation->id)->lockForUpdate()->firstOrFail();
+            abort_if($current->accepted_at !== null || $current->expires_at->isPast(), 404);
+            abort_unless(PortalMembership::where('organization_id', $org->id)->where('portal_user_id', $current->invited_by)
+                ->where('role', 'owner')->exists(), 409, 'The invitation is no longer authorized.');
+            $ids = $access->validateSites($org, $current->role, $current->site_ids);
+            $customer = $user ?? PortalUser::create(['name' => $data['name'], 'email' => $current->email, 'password' => $data['password']]);
+            abort_unless($customer->email === $current->email, 403);
+            if (PortalMembership::where('organization_id', $org->id)->where('portal_user_id', $customer->id)->exists()) {
+                throw ValidationException::withMessages(['email' => 'This account is already a member.']);
+            }
+            $member = PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $customer->id, 'role' => $current->role]);
+            $member->sites()->sync($ids);
+            $customer->forceFill(['email_verified_at' => $customer->email_verified_at ?? now()])->saveOrFail();
+            $current->update(['accepted_at' => now()]);
+
+            return $customer;
+        });
+        Auth::guard('customer')->login($user);
+        $request->session()->regenerate();
+        $request->session()->put('customer_password_version', hash_hmac('sha256', $user->password, config('app.key')));
+
+        return redirect()->route('customer.organizations.show', $invitation->organization_id)->with('status', 'Invitation accepted.');
+    }
+
+    /**
+     * Resolve only an unexpired, unused invitation.
+     *
+     * @param  string  $token  Raw token.
+     * @return PortalInvitation
+     */
+    private function invitation(#[\SensitiveParameter] string $token): PortalInvitation
+    {
+        abort_unless(preg_match('/\A[a-f0-9]{64}\z/', $token) === 1, 404);
+
+        return PortalInvitation::where('token_hash', hash('sha256', $token))->whereNull('accepted_at')
+            ->where('expires_at', '>', now())->firstOrFail();
+    }
+}

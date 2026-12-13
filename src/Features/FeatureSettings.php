@@ -4,6 +4,7 @@ namespace MM\Aeris\Features;
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Features\Models\FeatureConfiguration;
 use MM\Aeris\Organizations\Models\Organization;
@@ -69,6 +70,9 @@ class FeatureSettings
                 ? ['nullable'] : ['nullable', match ($setting->type) {
                     'checkbox' => 'boolean', 'number' => 'numeric', default => 'string',
                 }, ...$setting->rules];
+            if ($setting->type === 'select') {
+                $rules['feature_settings.'.$key][] = Rule::in(array_keys($setting->options));
+            }
         }
         $data = $request->validate($rules)['feature_settings'];
         DB::transaction(function () use ($feature, $organization, $definitions, $data): void {

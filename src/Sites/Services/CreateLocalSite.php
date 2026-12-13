@@ -102,6 +102,9 @@ class CreateLocalSite
         }
         $workerId = (int) $data['worker_connection_id'];
         $plan = ResourcePlans::fromInput($input, 'development');
+        if (! isset($plan['development'])) {
+            throw ValidationException::withMessages(['resources' => Copy::text('messages.sites.environments.plan.initial-not-included')]);
+        }
         $allocation = $plan['development'];
         $routing = app(CloudflareRouting::class);
         if (Site::where('slug', $data['slug'])->exists()) {

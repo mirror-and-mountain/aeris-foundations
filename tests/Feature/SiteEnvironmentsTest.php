@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Applications\Meros\Exceptions\ThemeEditingOpen;
@@ -74,6 +75,31 @@ class SiteEnvironmentsTest extends TestCase
         Http::preventStrayRequests();
         Queue::fake();
         WorkerConnection::create(['name' => 'Local', 'url' => 'http://127.0.0.1:8081', 'token' => str_repeat('w', 32)]);
+    }
+
+    /**
+     * Do not offer or provision an environment outside the site's saved plan.
+     *
+     * @return void
+     */
+    public function test_environment_creation_rejects_types_not_in_the_site_plan(): void
+    {
+        $site = $this->site();
+        $site->update(['resource_plan' => ['development' => $site->resource_plan['development']]]);
+
+        $this->get(route('sites.environments.create', $site))->assertStatus(409);
+        $this->post(route('sites.environments.store', $site), [
+            'name' => 'staging', 'admin_user' => 'admin', 'admin_email' => 'admin@example.com',
+            'password' => 'a-strong-password', 'password_confirmation' => 'a-strong-password',
+        ])->assertSessionHasErrors('name');
+        try {
+            app(SiteRecoveries::class)->clone($site->fresh(), 'development', 'staging');
+            $this->fail('A clone cannot create an unentitled environment.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('destination', $exception->errors());
+        }
+        $this->assertDatabaseMissing('site_environments', ['site_id' => $site->id, 'name' => 'staging']);
+        Http::assertNothingSent();
     }
 
     /**

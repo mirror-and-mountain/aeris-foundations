@@ -3,7 +3,7 @@
 @section('content')
     @php
         $root = $site->rootEnvironment;
-        $names = collect(['development', 'staging', 'production'])->reject(fn ($name) => $site->environments->contains('name', $name))->values();
+        $names = collect($site->entitledEnvironments())->reject(fn ($name) => $site->environments->contains('name', $name))->values();
         $selectedEnvironment = $names->contains(old('name')) ? old('name') : $names->first();
         $selectedWorker = $creationWorkers->contains('id', (int) old('worker_connection_id'))
             ? (string) old('worker_connection_id') : '';
@@ -28,7 +28,7 @@
             @csrf
             <fieldset @disabled(! $ready || $addressError)>
                 <label>@copy('pages.sites.environments.create.environment')<select name="name" x-model="environment" x-on:change="resourceReady = false">@foreach ($names as $name)<option value="{{ $name }}" @selected($selectedEnvironment === $name)>{{ config('aeris-copy.pages.sites.environments.create.environment-names.'.$name, ucfirst($name)) }}</option>@endforeach</select></label>
-                <div x-data="portalSizePicker(@js(\MM\Aeris\Sites\Services\EnvironmentSizes::options()), @js($plannedResources), @js(route($routePrefix.'.create.capacity', $routeParameters)), true, @js(config('aeris-copy.forms.sites.resource-plan')))"
+                <div x-data="portalSizePicker(@js($commercialSizes ?? \MM\Aeris\Sites\Services\EnvironmentSizes::options()), @js($plannedResources), @js(route($routePrefix.'.create.capacity', $routeParameters)), true, @js(config('aeris-copy.forms.sites.resource-plan')))"
                     x-effect="$dispatch('resource-allocation-status', { ready: ready })">
                 @include('aeris::environments.portal-size-select')
                 <label>@copy('pages.sites.environments.create.worker')<select data-resource-worker :name="worker === originalWorker ? null : 'worker_connection_id'" x-model="worker" x-on:change="resourceReady = false" :disabled="!currentSize" required><option value="">@copy('pages.sites.show.worker-domain-compatibility.select-a-worker')</option>@foreach ($creationWorkers as $worker)<option value="{{ $worker->id }}">{{ $worker->name }}</option>@endforeach</select></label>

@@ -60,7 +60,7 @@ class AppServiceProvider extends ServiceProvider
         Fortify::loginView(fn () => view('aeris::auth.login'));
         Fortify::twoFactorChallengeView(fn () => view('aeris::auth.challenge'));
         Fortify::confirmPasswordView(fn () => view('aeris::auth.confirm-password'));
-        View::composer(['aeris::layouts.app', 'aeris::layouts.auth'], function ($view): void {
+        View::composer(['aeris::layouts.app', 'aeris::layouts.auth', 'aeris::layouts.customer'], function ($view): void {
             $view->with('branding', PortalSetting::current());
         });
     }

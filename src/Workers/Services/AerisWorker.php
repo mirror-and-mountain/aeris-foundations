@@ -122,6 +122,118 @@ class AerisWorker
     }
 
     /**
+     * Reserve a set of exact environment allocations atomically on this worker.
+     *
+     * @param  string  $id  Random 32-character hexadecimal hold identifier.
+     * @param  string  $rootSlug  Worker slug of the first environment.
+     * @param  array<string, array{slug: string, resources: array<string, mixed>}>  $environments  Exact intended environments.
+     * @param  int  $expiresInSeconds  Hold lifetime, at most one hour.
+     * @return array<string, mixed> Verified worker hold.
+     */
+    public function createResourceHold(string $id, string $rootSlug, array $environments, int $expiresInSeconds = 3600): array
+    {
+        $this->validateHoldId($id);
+        $plan = [];
+        $slugs = [];
+        foreach ($environments as $name => $environment) {
+            if (! is_array($environment) || ! is_string($environment['slug'] ?? null)
+                || ! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $environment['slug'])
+                || ! is_array($environment['resources'] ?? null) || isset($slugs[$environment['slug']])) {
+                throw new RuntimeException('Invalid resource hold.');
+            }
+            $plan[$name] = $environment['resources'];
+            $slugs[$environment['slug']] = true;
+        }
+        if (! ResourcePlans::valid($plan) || ! isset($slugs[$rootSlug])
+            || $expiresInSeconds < 1 || $expiresInSeconds > 3600) {
+            throw new RuntimeException('Invalid resource hold.');
+        }
+        $result = $this->request('POST', '/v1/resource-holds', [
+            'id' => $id, 'root_slug' => $rootSlug, 'expires_in_seconds' => $expiresInSeconds,
+            'environments' => $environments,
+        ])->json();
+        $hold = $this->validatedResourceHold($id, $result);
+        if ($hold['root_slug'] !== $rootSlug || $hold['environments'] != $environments) {
+            throw new RuntimeException('The worker returned a different resource hold.');
+        }
+
+        return $hold;
+    }
+
+    /**
+     * Inspect an existing resource hold before attempting a retry.
+     *
+     * @param  string  $id  Previously issued hold identifier.
+     * @return array<string, mixed> Verified worker hold.
+     */
+    public function resourceHold(string $id): array
+    {
+        $this->validateHoldId($id);
+
+        return $this->validatedResourceHold($id, $this->request('GET', '/v1/resource-holds/'.$id)->json());
+    }
+
+    /**
+     * Release any unused held capacity, including an already released hold.
+     *
+     * @param  string  $id  Previously issued hold identifier.
+     * @return void
+     */
+    public function releaseResourceHold(string $id): void
+    {
+        $this->validateHoldId($id);
+        if ($this->request('DELETE', '/v1/resource-holds/'.$id)->status() !== 204) {
+            throw new RuntimeException('The worker did not confirm resource hold release.');
+        }
+    }
+
+    /**
+     * Reject unsafe hold identifiers before constructing a worker URL.
+     *
+     * @param  string  $id  Untrusted hold identifier.
+     * @return void
+     */
+    private function validateHoldId(string $id): void
+    {
+        if (! preg_match('/\A[a-f0-9]{32}\z/', $id)) {
+            throw new RuntimeException('Invalid resource hold identifier.');
+        }
+    }
+
+    /**
+     * Validate the identity and reservation fields of a worker hold.
+     *
+     * @param  string  $id  Expected identifier.
+     * @param  mixed  $value  Untrusted worker response.
+     * @return array<string, mixed>
+     */
+    private function validatedResourceHold(string $id, mixed $value): array
+    {
+        if (! is_array($value) || ($value['id'] ?? null) !== $id
+            || ! is_string($value['root_slug'] ?? null) || ! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $value['root_slug'])
+            || ! is_string($value['expires_at'] ?? null) || strtotime($value['expires_at']) === false
+            || ! is_array($value['environments'] ?? null) || $value['environments'] === []) {
+            throw new RuntimeException('The worker returned an invalid resource hold.');
+        }
+        $plan = [];
+        $slugs = [];
+        foreach ($value['environments'] as $name => $environment) {
+            if (! is_array($environment) || ! is_string($environment['slug'] ?? null)
+                || ! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $environment['slug'])
+                || ! is_array($environment['resources'] ?? null) || isset($slugs[$environment['slug']])) {
+                throw new RuntimeException('The worker returned an invalid resource hold.');
+            }
+            $plan[$name] = $environment['resources'];
+            $slugs[$environment['slug']] = true;
+        }
+        if (! ResourcePlans::valid($plan) || ! isset($slugs[$value['root_slug']])) {
+            throw new RuntimeException('The worker returned an invalid resource hold.');
+        }
+
+        return array_intersect_key($value, array_flip(['id', 'root_slug', 'expires_at', 'environments']));
+    }
+
+    /**
      * Read a validated snapshot of running container usage.
      *
      * @return array<int, array{slug: string, environment: string, containers: int, cpu_percent: float|int, memory_bytes: float|int, memory_limit_bytes: float|int}>

@@ -154,6 +154,7 @@ class FeatureController extends Controller
     {
         $features = app(Features::class);
         abort_unless(isset($features->all()[$feature]), 404);
+        abort_if($feature === 'aeris.customer-portals' && ! $features->enabled($feature), 404);
         abort_unless($features->allowed($organization === null ? Scope::Operator : Scope::Organization, $request, $organization), 403);
         $definition = $features->get($feature);
         abort_if(app(FeatureSettings::class)->definitions($definition, $organization) === [], 404);

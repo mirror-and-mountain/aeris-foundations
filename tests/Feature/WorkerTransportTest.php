@@ -6,12 +6,45 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use MM\Aeris\Backups\Services\SiteBackups;
+use MM\Aeris\Sites\Services\ResourceAllocations;
 use MM\Aeris\Workers\Services\AerisWorker;
 use RuntimeException;
 use Tests\TestCase;
 
 class WorkerTransportTest extends TestCase
 {
+    /**
+     * Resource holds must match exact requested environment slugs and allocations.
+     *
+     * @return void
+     */
+    public function test_resource_hold_round_trip_and_mismatched_response(): void
+    {
+        $id = str_repeat('a', 32);
+        $environments = ['production' => ['slug' => 'example', 'resources' => ResourceAllocations::defaults('production')]];
+        $changed = false;
+        Http::fake(function (Request $request) use ($id, $environments, &$changed) {
+            if ($request->method() === 'DELETE') {
+                return Http::response(null, 204);
+            }
+            $result = ['id' => $id, 'root_slug' => 'example', 'expires_at' => now()->addHour()->toIso8601String(), 'environments' => $environments];
+            if ($changed) {
+                $result['root_slug'] = 'another';
+            }
+
+            return Http::response($result, $request->method() === 'POST' ? 201 : 200);
+        });
+        $worker = new AerisWorker('https://worker.example.test', str_repeat('a', 32));
+        $this->assertSame($environments, $worker->createResourceHold($id, 'example', $environments)['environments']);
+        $this->assertSame($id, $worker->resourceHold($id)['id']);
+        $worker->releaseResourceHold($id);
+        Http::assertSent(fn (Request $request) => $request->method() === 'POST'
+            && $request['id'] === $id && $request['expires_in_seconds'] === 3600 && $request['environments'] === $environments);
+        $changed = true;
+        $this->expectException(RuntimeException::class);
+        $worker->createResourceHold($id, 'example', $environments);
+    }
+
     public function test_hosted_worker_requests_refuse_plaintext_even_on_loopback(): void
     {
         config(['aeris.access_mode' => 'hosted']);

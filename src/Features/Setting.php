@@ -15,6 +15,7 @@ final readonly class Setting
      * @param  Scope  $scope  Storage and authorization scope.
      * @param  bool  $secret  Mask the input and retain existing secrets when left empty.
      * @param  string  $help  Plain-text guidance.
+     * @param  array<string, string>  $options  Allowed values and labels for a select.
      * @return void
      */
     public function __construct(
@@ -26,5 +27,6 @@ final readonly class Setting
         public Scope $scope = Scope::Operator,
         public bool $secret = false,
         public string $help = '',
+        public array $options = [],
     ) {}
 }

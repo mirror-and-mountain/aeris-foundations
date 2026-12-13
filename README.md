@@ -42,6 +42,29 @@ namespace/view overrides and drain queues before deploying the namespace move.
 Restart long-lived consumers, rebuild caches and republish assets afterward.
 The structure supports future extension; provisioning still targets Meros/WordPress.
 
+Site resource plans may contain a nonempty subset of development, staging and
+production allocations. Missing types cannot be created or cloned, and site
+migrations preserve the set of types. Normal operator creation still requests
+all three; callers accepting a partial plan must explicitly opt in and ensure
+the initial environment is included. Worker capacity is charged for installed
+environments, not for uncreated plan entries.
+
+## Customer portals
+
+Customer portals are disabled by default under Settings → Features. When
+enabled, Customer Portals settings control self-registration and plan mode.
+Customers use `/customer/login`, separate identities and password resets; email
+verification is required. Organization owners can invite customers, assign
+readers or site administrators to organization-owned sites, and request plans.
+At least one owner must remain. Operators manage the plan catalogue and review
+requests; an assigned worker and a one-time administrator password are required
+for manual provisioning. Requested prices, sizes and environment allocations
+are snapshotted. A retained request and site require inspection if a worker
+outcome is uncertain; notification failures are shown explicitly.
+
+Purchase checkout and customer SSH access are not yet available. Selecting
+purchase mode does not enable checkout or accept site requests.
+
 ## Feature extension API
 
 Composer packages register immutable definitions with `MM\Aeris\Features\Features`

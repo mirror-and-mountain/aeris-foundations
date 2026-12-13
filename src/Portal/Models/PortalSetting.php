@@ -16,7 +16,7 @@ class PortalSetting extends Model
      */
     protected function casts(): array
     {
-        return ['organizations_enabled' => 'boolean', 'local_site_creation_enabled' => 'boolean', 'setup_completed_at' => 'datetime', 'backup_policies' => 'array', 'log_retention_days' => 'integer', 'environment_sizes' => 'array',
+        return ['organizations_enabled' => 'boolean', 'local_site_creation_enabled' => 'boolean', 'customer_portals_enabled' => 'boolean', 'setup_completed_at' => 'datetime', 'backup_policies' => 'array', 'log_retention_days' => 'integer', 'environment_sizes' => 'array',
             'demo_site_enabled' => 'boolean', 'demo_source_site_id' => 'integer', 'demo_lifetime_seconds' => 'integer', 'demo_reset_tables' => 'array'];
     }
 

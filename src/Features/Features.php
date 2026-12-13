@@ -48,8 +48,11 @@ class Features
                     throw new InvalidArgumentException('Invalid Aeris page: '.$id);
                 }
                 if ($item instanceof Setting && (! preg_match('/\A[a-z][a-z0-9_]*\z/', $id)
-                    || ! in_array($item->type, ['text', 'email', 'number', 'date', 'textarea', 'checkbox'], true)
-                    || ($item->secret && $item->type !== 'text'))) {
+                    || ! in_array($item->type, ['text', 'email', 'number', 'date', 'textarea', 'checkbox', 'select'], true)
+                    || ($item->secret && $item->type !== 'text')
+                    || ($item->type === 'select' && ($item->options === [] || collect($item->options)->contains(
+                        fn ($label, $value) => ! is_string($value) || ! is_string($label))))
+                    || ($item->type !== 'select' && $item->options !== []))) {
                     throw new InvalidArgumentException('Invalid Aeris setting: '.$id);
                 }
                 if (($item instanceof Card || $item instanceof Integration || $item instanceof Guide) && $item->view === '') {

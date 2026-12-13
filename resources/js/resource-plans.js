@@ -22,8 +22,8 @@ const validResourceAllocation = (allocation, name) => {
             });
 };
 
-const validResourcePlan = plan => !!plan && typeof plan === 'object' && Object.keys(plan).length === 3
-    && ['development', 'staging', 'production'].every(name => validResourceAllocation(plan[name], name));
+const validResourcePlan = plan => !!plan && typeof plan === 'object' && !Array.isArray(plan)
+    && Object.keys(plan).length > 0 && Object.keys(plan).every(name => validResourceAllocation(plan[name], name));
 
 const matchesProfile = (plan, profile) => !!plan && Object.entries(profile).every(([name, allocation]) =>
     Object.entries(allocation).every(([service, limits]) => service === 'disk_mb'
@@ -551,7 +551,10 @@ export const environmentResourceAllocation = (profiles, allocation, environment,
 });
 
 export const siteMigrationResources = (endpoint, plans, copy, initialPlan, profiles) => {
-    const controls = resourceProfiles(profiles, initialPlan ?? profiles.standard, copy.profiles, 'editablePlan');
+    const names = Object.keys(initialPlan ?? profiles.standard);
+    const scopedProfiles = Object.fromEntries(Object.entries(profiles).map(([name, plan]) =>
+        [name, Object.fromEntries(names.filter(environment => environment in plan).map(environment => [environment, plan[environment]]))]));
+    const controls = resourceProfiles(scopedProfiles, initialPlan ?? scopedProfiles.standard, copy.profiles, 'editablePlan');
     return {
         ...controls,
         busy: false,
@@ -653,6 +656,9 @@ export const siteMigrationResources = (endpoint, plans, copy, initialPlan, profi
                 }
                 if (!response.ok) throw new Error(Object.values(body.errors || {}).flat().join(' ') || body.message || copy['move-failed']);
                 if (!this.destinationStatus || !this.reservationStates || !validResourcePlan(body.resource_plan) || !validResourcePlan(body.source_plan)
+                    || Object.keys(body.source_plan).length !== names.length || !names.every(name => name in body.source_plan && name in body.resource_plan)
+                    || Object.keys(body.resource_plan).length !== names.length
+                    || !Object.keys(this.reservationStates).every(name => name in body.resource_plan)
                     || typeof body.resources_changed !== 'boolean'
                     || typeof body.resource_fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(body.resource_fingerprint)) {
                     throw new Error(copy['invalid-response']);

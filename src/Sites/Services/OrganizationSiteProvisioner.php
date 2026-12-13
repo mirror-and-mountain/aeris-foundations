@@ -1,0 +1,137 @@
+<?php
+
+namespace MM\Aeris\Sites\Services;
+
+use Closure;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+use MM\Aeris\Forms\FormFields;
+use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareHostnameConflict;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
+use MM\Aeris\Organizations\Models\Organization;
+use MM\Aeris\Sites\Models\Site;
+use MM\Aeris\Support\Copy;
+use MM\Aeris\Support\Models;
+use MM\Aeris\Workers\Models\WorkerConnection;
+use MM\Aeris\Workers\Services\AerisWorker;
+use RuntimeException;
+
+class OrganizationSiteProvisioner
+{
+    /**
+     * Reserve and provision an organization site without retaining credentials.
+     *
+     * @param  Organization  $organization  Authorized organization.
+     * @param  array<string, mixed>  $data  Validated site and administrator details.
+     * @param  array<string, array<string, mixed>>  $plan  Approved environment allocations.
+     * @param  array<string, mixed>  $size  Approved initial size snapshot.
+     * @param  array<string, mixed>  $extensions  Validated form extensions.
+     * @param  Closure|null  $reserved  Optional transaction callback receiving the reserved site.
+     * @return Site Confirmed site.
+     */
+    public function create(Organization $organization, #[\SensitiveParameter] array $data, array $plan, array $size, array $extensions = [], ?Closure $reserved = null): Site
+    {
+        $workerId = (int) $data['worker_connection_id'];
+        $environmentName = $data['environment'];
+        if (! ResourcePlans::valid($plan) || ! isset($plan[$environmentName])) {
+            throw ValidationException::withMessages(['resources' => Copy::text('messages.sites.environments.plan.initial-not-included')]);
+        }
+        abort_unless($organization->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
+        if ($organization->site_limit !== null && $organization->sites()->count() >= $organization->site_limit) {
+            throw ValidationException::withMessages(['site' => Copy::text('messages.users.site-creation.this-organization-has-reached-its-site-limit')]);
+        }
+        if (Site::where('slug', $data['slug'])->exists()) {
+            throw ValidationException::withMessages(['site' => Copy::text('messages.users.site-creation.the-site-slug-or-domain-is-already')]);
+        }
+        $allocation = $plan[$environmentName];
+        $status = ResourcePlans::status(AerisWorker::forConnection(WorkerConnection::findOrFail($workerId)));
+        ResourcePlans::assertCapacity($status, $plan, states: [$environmentName => 'provisioning']);
+        $routing = app(CloudflareRouting::class);
+        try {
+            $publicUrl = $routing->siteUrl($data['slug'], $environmentName, $workerId);
+            if ($publicUrl !== null) {
+                $routing->ensureWorkerTunnel($workerId);
+            }
+        } catch (RuntimeException $exception) {
+            report($exception);
+            throw ValidationException::withMessages(['domain_id' => $exception->getMessage()]);
+        }
+        try {
+            [$connection, $site] = DB::transaction(function () use ($organization, $data, $workerId, $environmentName, $routing, $publicUrl, $plan, $allocation, $size, $extensions, $reserved): array {
+                $connection = WorkerConnection::query()->lockForUpdate()->findOrFail($workerId);
+                if ($routing->siteUrl($data['slug'], $environmentName, $workerId) !== $publicUrl) {
+                    throw ValidationException::withMessages(['worker_connection_id' => Copy::text('pages.workers.routing.errors.policy-changed')]);
+                }
+                $org = Models::organization()::query()->lockForUpdate()->findOrFail($organization->id);
+                abort_unless($org->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
+                if ($org->site_limit !== null && $org->sites()->count() >= $org->site_limit) {
+                    throw ValidationException::withMessages(['site' => Copy::text('messages.users.site-creation.this-organization-has-reached-its-site-limit')]);
+                }
+                $site = new Site(['slug' => $data['slug'], 'title' => $data['title'], 'resource_plan' => $plan]);
+                $org->sites()->save($site);
+                if ($extensions !== []) {
+                    app(FormFields::class)->save($site, $extensions);
+                }
+                $environment = $site->environments()->create([
+                    'name' => $environmentName, 'worker_site_slug' => $data['slug'], 'worker_connection_id' => $workerId,
+                    'status' => 'provisioning', 'worker_claim_confirmed' => false, 'pending_url' => $publicUrl,
+                    'resource_allocation' => $allocation, 'size_snapshot' => ['name' => $size['name'], 'allocation' => $allocation],
+                ]);
+                app(EnvironmentUptime::class)->setEnabled($environment, (bool) ($data['uptime_enabled'] ?? false));
+                if ($publicUrl !== null) {
+                    app(SiteEnvironmentOperations::class)->reserveAddress($environment, $publicUrl);
+                }
+                if ($reserved !== null) {
+                    $reserved($site);
+                }
+
+                return [$connection, $site];
+            });
+        } catch (UniqueConstraintViolationException $exception) {
+            if (! Site::where('slug', $data['slug'])->exists()) {
+                throw $exception;
+            }
+            throw ValidationException::withMessages(['site' => Copy::text('messages.users.site-creation.the-site-slug-or-domain-is-already')]);
+        }
+        try {
+            $payload = ['slug' => $data['slug'], 'title' => $data['title'], 'port' => 0, 'auto_port' => true,
+                'environment' => $environmentName, 'admin_user' => $data['admin_user'], 'admin_email' => $data['admin_email'],
+                'admin_password' => $data['password'], 'resources' => $allocation];
+            if ($publicUrl !== null) {
+                $payload += ['public_url' => $publicUrl, 'managed_ingress' => true];
+            }
+            $result = AerisWorker::forConnection($connection)->createSite($payload);
+            if ($environmentName !== 'development' && ($result['environment'] ?? null) !== $environmentName) {
+                throw new RuntimeException(Copy::text('messages.users.site-creation.the-worker-did-not-confirm-the-requested'));
+            }
+        } catch (RuntimeException $exception) {
+            DB::transaction(function () use ($site): void {
+                $site->rootEnvironment()->where('worker_claim_confirmed', false)->lockForUpdate()->first()?->update([
+                    'status' => 'failed', 'error' => Copy::text('messages.users.site-creation.the-request-failed-or-its-outcome-is-unknown-do-not-retry-until-the-outcome-is-known'),
+                ]);
+            });
+            throw new SiteProvisioningFailed($site, false, Copy::text('messages.users.site-creation.the-request-failed-or-its-outcome-is-unknown-the-reservation-was-retained-do-not-retry-until-the-outcome-is-known'), $exception);
+        }
+        DB::transaction(function () use ($organization, $site, $result): void {
+            $locked = Models::organization()::query()->lockForUpdate()->findOrFail($organization->id);
+            $current = $locked->sites()->lockForUpdate()->findOrFail($site->id);
+            $environment = $current->rootEnvironment()->lockForUpdate()->firstOrFail();
+            abort_unless(! $environment->worker_claim_confirmed && $environment->worker_site_slug === $result['slug'], 409);
+            $environment->update(['port' => $result['port'], 'url' => $result['url'], 'status' => $result['status'],
+                'error' => $result['error'], 'worker_claim_confirmed' => true, 'pending_url' => null]);
+        });
+        if ($publicUrl !== null) {
+            try {
+                $routing->publishSite($site->rootEnvironment()->firstOrFail());
+            } catch (RuntimeException $exception) {
+                report($exception);
+                $message = ($exception instanceof CloudflareHostnameConflict ? $exception->getMessage().' ' : '')
+                    .Copy::text('messages.shared.runtime.site-route-unconfirmed');
+                throw new SiteProvisioningFailed($site, true, $message, $exception);
+            }
+        }
+
+        return $site->fresh();
+    }
+}

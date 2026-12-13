@@ -23,6 +23,7 @@ use Livewire\Livewire;
 use MM\Aeris\Alerts\Services\AlertEvents;
 use MM\Aeris\Api\Middleware\AuthenticatePortalApi;
 use MM\Aeris\Auth\OperatorSessionGuard;
+use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\Demos\Services\DemoCleanup;
 use MM\Aeris\Demos\Services\DemoCredentials;
 use MM\Aeris\Features\Features;
@@ -168,10 +169,13 @@ class AerisServiceProvider extends ServiceProvider
         config([
             'auth.guards.web' => ['driver' => 'aeris-operator-session', 'provider' => 'users'],
             'auth.providers.users' => ['driver' => 'eloquent', 'model' => Models::user()],
+            'auth.guards.customer' => ['driver' => 'session', 'provider' => 'portal_users'],
+            'auth.providers.portal_users' => ['driver' => 'eloquent', 'model' => PortalUser::class],
+            'auth.passwords.customers' => ['provider' => 'portal_users', 'table' => 'portal_password_reset_tokens', 'expire' => 60, 'throttle' => 60],
         ]);
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
         $this->loadViewsFrom(__DIR__.'/../resources/views', 'aeris');
-        View::composer(['aeris::layouts.app', 'aeris::layouts.auth'], function (\Illuminate\View\View $view): void {
+        View::composer(['aeris::layouts.app', 'aeris::layouts.auth', 'aeris::layouts.customer'], function (\Illuminate\View\View $view): void {
             $hashes = [];
             foreach (['js/aeris.js', 'css/aeris.css'] as $asset) {
                 $path = __DIR__.'/../public/'.$asset;
