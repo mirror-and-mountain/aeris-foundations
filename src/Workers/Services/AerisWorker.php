@@ -14,6 +14,7 @@ use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Sites\Support\SiteUrl;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Exceptions\WorkerCapacityRejected;
+use MM\Aeris\Workers\Exceptions\WorkerRejected;
 use MM\Aeris\Workers\Exceptions\WorkerUpdateRejected;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use RuntimeException;
@@ -927,7 +928,7 @@ class AerisWorker
      * @param  string  $slug  Authorized worker environment identifier.
      * @param  string  $action  Status, enable or disable.
      * @param  array<int, string>  $publicKeys  Human public keys for enabling access.
-     * @return array<string, mixed> Verified native SSH connection and idle status.
+     * @return array<string, mixed> Verified native SSH connection and idle status; `interrupted` marks access to disable before reuse.
      */
     public function developmentSSH(string $slug, string $action = 'status', array $publicKeys = []): array
     {
@@ -938,11 +939,20 @@ class AerisWorker
         };
         $status = $this->request($method, '/v1/sites/'.$slug.'/development-ssh',
             $action === 'enable' ? ['public_keys' => $publicKeys] : [], $action === 'status' ? 10 : 150)->json();
+        $hostKeyPattern = '/\Assh-ed25519 [A-Za-z0-9+\/]+={0,2}(?: [^\r\n]*)?\z/';
+        // Older workers report interrupted access as enabled without connection details.
+        $interrupted = is_array($status) && (($status['state'] ?? null) === 'interrupted'
+            || (! array_key_exists('state', $status) && ($status['enabled'] ?? null) === true
+                && (! is_int($status['port'] ?? null) || $status['port'] < 1024
+                    || ! is_string($status['host_key'] ?? null) || ! preg_match($hostKeyPattern, $status['host_key']))));
+        $usable = is_array($status) && ($status['enabled'] ?? null) === true && ! $interrupted;
         if (! is_array($status) || ! is_bool($status['enabled'] ?? null) || ! is_bool($status['available'] ?? null)
+            || (array_key_exists('state', $status) && ! in_array($status['state'], ['enabled', 'disabled', 'interrupted'], true))
+            || ($interrupted && ! $status['enabled'])
             || ! is_int($status['port'] ?? null) || $status['port'] < 0 || $status['port'] > 65535
-            || ($status['enabled'] && $status['port'] < 1024) || ($status['username'] ?? null) !== 'www-data'
+            || ($usable && $status['port'] < 1024) || ($status['username'] ?? null) !== 'www-data'
             || ($status['path'] ?? null) !== '/var/www/html/public' || ! is_string($status['host_key'] ?? null)
-            || ($status['enabled'] && ! preg_match('/\Assh-ed25519 [A-Za-z0-9+\/]+={0,2}(?: [^\r\n]*)?\z/', $status['host_key']))
+            || ($usable && ! preg_match($hostKeyPattern, $status['host_key']))
             || ! is_string($status['hostname'] ?? null)
             || (($status['available'] || $status['hostname'] !== '') && ! filter_var($status['hostname'], FILTER_VALIDATE_IP)
                 && ! preg_match('/\A[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?\z/', $status['hostname']))
@@ -961,7 +971,7 @@ class AerisWorker
             throw new RuntimeException('The worker returned invalid Development SSH connection details.');
         }
 
-        return array_intersect_key($status, array_flip(['enabled', 'available', 'unavailable_reason', 'hostname', 'port',
+        return ['interrupted' => $interrupted] + array_intersect_key($status, array_flip(['enabled', 'available', 'unavailable_reason', 'hostname', 'port',
             'username', 'path', 'host_key', 'fingerprints', 'idle_timeout_seconds', 'idle_warning_seconds', 'idle_expires_at', 'idle_warning']));
     }
 
@@ -1882,21 +1892,25 @@ class AerisWorker
                 if ($response->json('error') === 'insufficient_resources'
                     && (($method === 'POST' && preg_match('#\A/v1/sites/[a-z0-9][a-z0-9_-]{0,40}/start\z#', $path))
                         || ($method === 'PUT' && preg_match('#\A/v1/sites/[a-z0-9][a-z0-9_-]{0,40}/resources\z#', $path)))) {
-                    throw new WorkerCapacityRejected(Copy::text('forms.sites.resource-plan.resize-capacity'));
+                    throw new WorkerCapacityRejected(Copy::text('forms.sites.resource-plan.resize-capacity'), 409,
+                        Copy::text('forms.sites.resource-plan.resize-capacity'));
                 }
                 if ($allowWordPressUserErrors && $response->json('error') === 'wordpress_user_exists') {
                     return $response;
                 }
-                throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-cannot-perform-this-operation-because'));
+                throw new WorkerRejected(Copy::text('messages.workers.transport.the-worker-cannot-perform-this-operation-because'), 409,
+                    WorkerRejected::reasonFrom($response->body()));
             }
             if ($response->status() === 400) {
                 if ($allowWordPressUserErrors) {
                     return $response;
                 }
-                throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-rejected-the-site-details'));
+                throw new WorkerRejected(Copy::text('messages.workers.transport.the-worker-rejected-the-site-details'), 400,
+                    WorkerRejected::reasonFrom($response->body()));
             }
             if ($response->status() === 404) {
-                throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-could-not-find-this-site'), 404);
+                throw new WorkerRejected(Copy::text('messages.workers.transport.the-worker-could-not-find-this-site'), 404,
+                    Copy::text('messages.workers.transport.the-worker-could-not-find-this-site'));
             }
             if ($response->serverError()) {
                 throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-operation-failed-inspect-the-worker'));

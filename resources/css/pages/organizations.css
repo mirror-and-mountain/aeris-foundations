@@ -37,18 +37,6 @@
         @apply m-0;
     }
 
-    .operation-review-item-actions {
-        @apply mt-2;
-    }
-
-    .emergency-placement-list > li + li {
-        @apply mt-5;
-    }
-
-    .emergency-placement-list .emergency-placement-detail {
-        @apply mx-0 mb-0 mt-1.5;
-    }
-
     .domain-setup-dialog .status {
         @apply whitespace-normal;
     }

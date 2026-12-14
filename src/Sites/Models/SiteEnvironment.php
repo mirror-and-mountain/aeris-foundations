@@ -14,7 +14,7 @@ class SiteEnvironment extends Model
 {
     use TransactionalModelEvents;
 
-    protected $fillable = ['name', 'title', 'worker_site_slug', 'port', 'url', 'pending_url', 'status', 'error', 'worker_connection_id', 'worker_claim_confirmed', 'status_revision', 'worker_deletion_pending', 'worker_action_pending', 'status_checked_at', 'status_check_error', 'resource_allocation', 'size_snapshot', 'runtime_version'];
+    protected $fillable = ['name', 'title', 'worker_site_slug', 'port', 'url', 'pending_url', 'status', 'error', 'worker_connection_id', 'worker_claim_confirmed', 'status_revision', 'worker_deletion_pending', 'worker_action_pending', 'status_checked_at', 'status_check_error', 'resource_allocation', 'size_snapshot', 'runtime_version', 'issue_action', 'issue_reason', 'issue_definite', 'issue_at'];
 
     /**
      * Capture actual state transitions rather than initial API acceptance or polling errors.
@@ -101,7 +101,8 @@ class SiteEnvironment extends Model
             'status_checked_at' => 'datetime', 'status_check_expires_at' => 'datetime', 'status_check_due_at' => 'datetime', 'status_check_started_at' => 'datetime',
             'scheduled_backup_attempted_at' => 'datetime', 'resource_allocation' => 'array', 'size_snapshot' => 'array',
             'uptime_enabled' => 'boolean', 'uptime_sequence' => 'integer', 'uptime_status' => 'array', 'ssh_public_keys' => 'array',
-            'ssh_reconcile_pending' => 'boolean', 'ssh_shutdown_pending' => 'boolean'];
+            'ssh_reconcile_pending' => 'boolean', 'ssh_shutdown_pending' => 'boolean',
+            'issue_definite' => 'boolean', 'issue_at' => 'datetime', 'ssh_reconcile_attempts' => 'integer', 'ssh_reconcile_retry_at' => 'datetime'];
     }
 
     /**

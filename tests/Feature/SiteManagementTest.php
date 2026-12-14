@@ -96,6 +96,12 @@ class SiteManagementTest extends TestCase
         $this->post('/sites', $this->siteInput())->assertSessionHasNoErrors();
         $site = Site::firstOrFail();
         $this->assertSame('aeris-r2:one', $site->backup_location);
+        $page = new \DOMDocument;
+        $page->loadHTML($this->get("/sites/{$site->id}")->assertOk()->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+        $xpath = new \DOMXPath($page);
+        $this->assertSame(1, $xpath->query('//*[@id="backups"]//button[normalize-space()="Set backup location"]')->length);
+        $this->assertSame(1, $xpath->query('//*[@id="backups"]//dialog//select[@name="backup_location"]/option[@selected][@value="aeris-r2:one"]')->length);
+        $this->assertSame(1, $xpath->query('//select[@name="backup_location"]')->length);
         $this->put("/sites/{$site->id}/backup-location", ['backup_location' => 'aeris-r2:missing'])->assertSessionHasErrors('backup_location');
         $this->assertSame('aeris-r2:one', $site->fresh()->backup_location);
         $this->put("/sites/{$site->id}/backup-location", ['backup_location' => 'aeris'])->assertSessionHasNoErrors();
@@ -785,7 +791,7 @@ class SiteManagementTest extends TestCase
         $private = $organization->sites()->create(['title' => 'Private site', 'slug' => 'private']);
 
         $this->get("/sites/{$local->id}")->assertOk()
-            ->assertSee('Unconfirmed site')->assertSee('Site creation has not been confirmed');
+            ->assertSee('Unconfirmed site')->assertSee('Development was not confirmed on its worker')->assertSee('aria-label="Release reservation"', false);
         $this->get("/sites/{$private->id}")->assertNotFound();
     }
 

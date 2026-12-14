@@ -8,6 +8,10 @@
     $siteRoutePrefix = str_replace('.environments', '', $routePrefix);
     $canRecover = $canManageSites;
     $activeRuntimeRuns = $runtimeRuns->filter(fn ($run) => $site->environments->contains('worker_action_pending', 'runtime:'.$run->id));
+    $siteIssues = app(\MM\Aeris\Sites\Services\EnvironmentIssues::class)->forSite($site, [
+        'recoveries' => $siteRecoveries, 'syncRuns' => $syncRuns, 'backups' => $siteBackups,
+        'runtimeRuns' => $activeRuntimeRuns, 'routes' => $managedRoutes->flatten(1),
+    ]);
 @endphp
 <div data-environment-list x-data="{
     timer: null, checking: false, dirty: false, changed: false, unavailable: false,
@@ -32,15 +36,9 @@
             const jobs = this.$el.querySelector('[data-site-jobs]')
             const updatedJobs = latest.querySelector('[data-site-jobs]')
             if (jobs &amp;&amp; updatedJobs &amp;&amp; jobs.innerHTML !== updatedJobs.innerHTML) jobs.replaceWith(document.importNode(updatedJobs, true))
-            const review = this.$el.querySelector('[data-operation-review]')
-            const updatedReview = latest.querySelector('[data-operation-review]')
-            if (review &amp;&amp; updatedReview &amp;&amp; !review.querySelector('dialog[open]') &amp;&amp; !review.contains(document.activeElement) &amp;&amp; review.innerHTML !== updatedReview.innerHTML) {
-                const replacement = document.importNode(updatedReview, true)
-                const previousDetails = review.querySelector('.operation-review-details')
-                const nextDetails = replacement.querySelector('.operation-review-details')
-                if (previousDetails &amp;&amp; nextDetails &amp;&amp; previousDetails.dataset.needsReview === nextDetails.dataset.needsReview) nextDetails.open = previousDetails.open
-                review.replaceWith(replacement)
-            }
+            const issues = this.$el.querySelector('[data-site-issues]')
+            const updatedIssues = latest.querySelector('[data-site-issues]')
+            if (issues &amp;&amp; updatedIssues &amp;&amp; !issues.querySelector('dialog[open], details[open]') &amp;&amp; !issues.contains(document.activeElement) &amp;&amp; issues.innerHTML !== updatedIssues.innerHTML) issues.replaceWith(document.importNode(updatedIssues, true))
             const recoveryStatus = this.$el.querySelector('[data-recovery-status]')
             const updatedRecovery = latest.querySelector('[data-recovery-status]')
             if (recoveryStatus &amp;&amp; updatedRecovery &amp;&amp; !recoveryStatus.querySelector('dialog[open]') &amp;&amp; !recoveryStatus.contains(document.activeElement) &amp;&amp; !(this.dirty &amp;&amp; recoveryStatus.querySelector('[data-seed-credentials]'))) recoveryStatus.replaceWith(document.importNode(updatedRecovery, true))
@@ -51,7 +49,7 @@
             const updatedRuntimeStatus = latest.querySelector('[data-runtime-status]')
             if (runtimeStatus &amp;&amp; updatedRuntimeStatus &amp;&amp; !runtimeStatus.contains(document.activeElement) &amp;&amp; !(this.dirty &amp;&amp; runtimeStatus.querySelector('input'))) runtimeStatus.replaceWith(document.importNode(updatedRuntimeStatus, true))
             if (this.snapshot(this.$el) !== this.snapshot(latest)) {
-                if (this.dirty || this.$el.querySelector('details[open]:not(.operation-review-details), dialog[open]') || this.$el.contains(document.activeElement) && document.activeElement.matches('input, select, textarea, button')) {
+                if (this.dirty || this.$el.querySelector('details[open]:not(.site-issue-detail), dialog[open]') || this.$el.contains(document.activeElement) && document.activeElement.matches('input, select, textarea, button')) {
                     this.changed = true
                     window.aerisNotify({source: 'site-changed', type: 'warning', message: @js(\MM\Aeris\Support\Copy::text('pages.shared.notices.refresh-ready')), reload: true})
                 } else {
@@ -75,18 +73,10 @@
 <div class="site-record-header">
     <div><h1>{{ $site->title }}</h1></div>
 </div>
+@include('aeris::sites.partials.issues')
 @include('aeris::sites.partials.jobs')
-@include('aeris::sites.partials.operation-review')
 @include('aeris::sites.partials.runtime-status')
 @include('aeris::sites.partials.recovery-status')
-@if ($canManageSites)
-    <form class="card" method="post" action="{{ route($siteRoutePrefix.'.backup-location.update', $routeParameters) }}">
-        @csrf
-        @method('PUT')
-        @include('aeris::sites.partials.backup-location-select', ['selectedBackupLocation' => $site->backup_location])
-        <button type="submit">@copy('forms.sites.backup-location.save')</button>
-    </form>
-@endif
 <div class="environments-heading">
     <h2>@copy('pages.sites.show.content.environments') @include('aeris::guides.trigger', ['guide' => 'sites.partials.record-content.environments', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.overview.environments.heading')])</h2>
     @if ($canManageSites && ! $syncActive && ! $recoveryActive && collect($site->entitledEnvironments())->diff($site->environments->pluck('name'))->isNotEmpty())
@@ -101,13 +91,32 @@
 @endforelse
 @include('aeris::environments.sync')
 <section class="card" id="backups">
-    <h2>@copy('pages.sites.show.content.backups')</h2>
+    <div class="card-header">
+        <h2>@copy('pages.sites.show.content.backups')</h2>
+        @if ($canManageSites)
+            <div x-data="{ busy: false }" x-init="@if ($errors->has('backup_location')) $nextTick(() => $refs.backupLocation.showModal()) @endif">
+                <button type="button" class="button-secondary" x-on:click="$refs.backupLocation.showModal()">@copy('forms.sites.backup-location.open')</button>
+                <x-aeris::modal class="dialog-sm" x-ref="backupLocation" aria-labelledby="backup-location-heading" x-on:keydown.escape.capture.stop.prevent="if (!busy) $refs.backupLocation.close()">
+                    <div class="dialog-header"><h3 id="backup-location-heading">@copy('forms.sites.backup-location.label')</h3></div>
+                    <form method="post" action="{{ route($siteRoutePrefix.'.backup-location.update', $routeParameters) }}" x-on:submit="if (busy) $event.preventDefault(); else busy = true">
+                        @csrf
+                        @method('PUT')
+                        @include('aeris::sites.partials.backup-location-select', ['selectedBackupLocation' => $site->backup_location])
+                        @error('backup_location')<p class="field-error">{{ $message }}</p>@enderror
+                        <div class="dialog-actions"><button type="button" class="button-secondary" x-on:click="$refs.backupLocation.close()" :disabled="busy">@copy('forms.sites.backup-location.cancel')</button><button type="submit" :disabled="busy">@copy('forms.sites.backup-location.save')</button></div>
+                    </form>
+                </x-aeris::modal>
+            </div>
+        @endif
+    </div>
     @include('aeris::backups.table', [
         'backups' => $siteBackups, 'tableId' => 'site-'.$site->id, 'localFilters' => true,
         'canDeleteBackups' => ! $recoveryActive && $canManageSites,
         'deleteRoute' => str_replace('.environments', '', $routePrefix).'.backups.destroy',
         'deleteParameters' => $routeParameters,
         'restoreRoute' => $siteRoutePrefix.'.backups.restore',
+        'cancelTransferRoute' => auth('web')->user()?->role === \MM\Aeris\Enums\PortalRole::SuperAdmin
+            && \MM\Aeris\Sites\Services\EnvironmentIssues::transferCancellationAvailable() ? $siteRoutePrefix.'.backups.cancel-transfer' : null,
         'restoreEnvironments' => $site->environments->filter(fn ($target) => $target->status === 'ready' && $target->worker_claim_confirmed && ! $target->worker_action_pending && ! $target->worker_deletion_pending),
     ])
 </section>

@@ -67,6 +67,9 @@
                     <td>{{ app(\MM\Aeris\Backups\Services\SiteBackups::class)->storageLocation($backup) }}</td>
                     <td>{{ $backup->created_at?->format('Y-m-d H:i T') }}</td>
                     <td>
+                        @if (! empty($cancelTransferRoute) && $backup->site && in_array($backup->state, ['queued', 'running', 'transferring'], true) && ! $backup->transfer_cancel_requested_at)
+                            @include('aeris::backups.cancel-transfer', ['cancelTransferParameters' => $deleteParameters, 'cancelBackupId' => $backup->id, 'cancelSiteSlug' => $backup->site->slug])
+                        @endif
                         @if ($canDeleteBackups && in_array($backup->state, ['ready', 'failed'], true))
                             <div class="action-bar" x-data="{ deleting: false, restoring: false }">
                                 @if ($backup->state === 'ready' && $siteUrl)

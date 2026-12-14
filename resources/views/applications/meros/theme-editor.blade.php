@@ -5,7 +5,7 @@
         $parameters = $routeParameters + ['environment' => $environment->id];
         $canOpen = $environment->worker_claim_confirmed && ! $environment->worker_action_pending
             && ! $environment->worker_deletion_pending && $environment->displayStatus() === 'ready';
-        $sshOpen = $ssh && $ssh['enabled'];
+        $sshOpen = $ssh && $ssh['enabled'] && ! $ssh['interrupted'];
         $sshInitial = $ssh ? ['state' => $sshOpen ? 'ready' : 'stopped'] + \Illuminate\Support\Arr::only($ssh, ['idle_timeout_seconds', 'idle_warning_seconds', 'idle_expires_at']) : null;
     @endphp
     <nav aria-label="@copy('pages.sites.environments.theme-editor.breadcrumb')"><a href="{{ $recordUrl }}">{{ $site->title }}</a> / <span aria-current="page">@copy('pages.sites.environments.theme-editor.edit-theme-2')</span></nav>

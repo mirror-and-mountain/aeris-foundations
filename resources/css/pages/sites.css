@@ -1,4 +1,4 @@
-/* Site records: the site header, environment list heading, job list and address controls. */
+/* Site records: the site header, issues, environment list heading, job list and address controls. */
 
 @layer components {
     .site-record-header {
@@ -23,6 +23,50 @@
 
     .environments-heading h2 {
         @apply m-0;
+    }
+
+    .site-issues {
+        @apply border-danger/30;
+    }
+
+    .site-issue-table td {
+        @apply align-top;
+    }
+
+    .site-issue-body {
+        @apply min-w-[16rem];
+    }
+
+    .site-issue-scope {
+        @apply whitespace-nowrap;
+    }
+
+    .site-issue-title {
+        @apply [overflow-wrap:anywhere];
+    }
+
+    .site-issue-reason {
+        @apply mb-0 mt-1 text-fg-muted [overflow-wrap:anywhere];
+    }
+
+    .site-issue-detail {
+        @apply mt-2 text-sm;
+    }
+
+    .site-issue-detail p {
+        @apply mb-0 mt-1.5 [overflow-wrap:anywhere];
+    }
+
+    .site-issue-since {
+        @apply whitespace-nowrap text-sm text-fg-muted;
+    }
+
+    .site-issue-table .action-bar form {
+        @apply m-0;
+    }
+
+    .environment-issue-link {
+        @apply mb-0 mt-3;
     }
 
     .site-jobs h2 {

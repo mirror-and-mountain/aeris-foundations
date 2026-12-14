@@ -190,7 +190,7 @@ class PortalUiTest extends TestCase
     }
 
     /**
-     * Stop uncertain progress while showing one shared error dialog to administrators.
+     * Stop uncertain progress and show a failed backup once in the issues panel.
      *
      * @return void
      */
@@ -201,14 +201,14 @@ class PortalUiTest extends TestCase
         $this->backup($site, ['error' => 'The backup service is unavailable.']);
         $page = $this->get("/sites/{$site->id}")->assertOk();
         $xpath = $this->document($page->getContent());
-        $this->assertSame(1, $xpath->query('//*[@data-page-notices]')->length);
-        $this->assertSame(1, $xpath->query('//ul[@data-notice-details]/li')->length);
+        $this->assertSame(1, $xpath->query('//*[@data-site-issues]//tr[contains(@class, "site-issue")][contains(., "The backup service is unavailable.")]')->length);
+        $this->assertSame(0, $xpath->query('//ul[@data-notice-details]/li')->length);
         $this->assertSame(0, $xpath->query('//*[@role="progressbar"]')->length);
         $this->assertSame(0, $xpath->query('//*[@data-job-active]')->length);
         $this->assertSame(0, $xpath->query('//*[@data-completed-activity]')->length);
         $this->assertSame(0, $xpath->query('//*[@data-site-jobs]//button')->length);
         $this->assertSame(0, $xpath->query('//*[contains(concat(" ", normalize-space(@class), " "), " environment-card ")]//*[contains(concat(" ", normalize-space(@class), " "), " error ")]')->length);
-        $page->assertSee('Needs attention')->assertSee('Aeris support contact details have not been added');
+        $page->assertSee('Needs attention');
     }
 
     /**
@@ -279,21 +279,25 @@ class PortalUiTest extends TestCase
     }
 
     /**
-     * Explain inspected release without claiming that it stops jobs or repairs data.
+     * Show a stale operation once, tagged with its environment, with a single check action.
      *
      * @return void
      */
-    public function test_environment_review_explains_release_and_hides_special_missing_record_constraints(): void
+    public function test_stale_operation_is_one_environment_issue_with_one_action(): void
     {
         $site = $this->site();
         $site->developmentEnvironment->update(['worker_action_pending' => 'resources', 'status' => 'stopped']);
+        $fresh = $this->document($this->get('/sites/'.$site->id)->assertOk()->getContent());
+        $this->assertSame(0, $fresh->query('//*[@data-site-issues]//tr[contains(@class, "site-issue")]')->length);
+        $this->travel(5)->minutes();
         $response = $this->get('/sites/'.$site->id)->assertOk();
         $xpath = $this->document($response->getContent());
-        $this->assertSame(1, $xpath->query('//summary[text()="Resolve operation"]')->length);
-        $this->assertSame(1, $xpath->query('//summary[text()="Why release may be blocked"]')->length);
-        $this->assertSame(1, $xpath->query('//form[contains(@action, "/recover")]//button[text()="Release operation"]')->length);
-        $response->assertSee('It does not cancel work, repeat the operation or undo changes.')
-            ->assertDontSee('Stop and inspect original requests/jobs')->assertDontSee('Operator recovery');
+        $this->assertSame(1, $xpath->query('//*[@data-site-issues]//tr[contains(@class, "site-issue")]')->length);
+        $this->assertSame(1, $xpath->query('//*[@data-site-issues]//tr[contains(@class, "site-issue")]//*[contains(@class, "site-issue-scope")][text()="Development"]')->length);
+        $this->assertSame(1, $xpath->query('//*[@data-site-issues]//form[contains(@action, "/recover")]//button[@aria-label="Check and fix"]')->length);
+        $this->assertSame(1, $xpath->query('//*[contains(@class, "environment-card")]//a[@href="#site-issues"]')->length);
+        $this->assertSame(0, $xpath->query('//*[contains(@class, "environment-card")]//form[contains(@action, "/recover")]')->length);
+        $response->assertSee('Development resource limits were not changed')->assertDontSee('Resolve operation');
     }
 
     private function site(): Site

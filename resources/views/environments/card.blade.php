@@ -156,9 +156,7 @@
         @if ($environment->url)<dt>@copy('pages.sites.show.environment-card.site-address')</dt><dd>{{ $environment->url }}</dd>@endif
         <dt>@copy('pages.sites.show.environment-card.runtime-version')</dt><dd>{{ $environment->runtime_version ?? \MM\Aeris\Support\Copy::text('pages.sites.show.environment-card.runtime-unavailable') }}</dd>
     </dl>
-    @if ($canManageSites && $environment->status === 'failed' && ! $environment->worker_claim_confirmed)
-        <p class="notice">@copy('pages.sites.show.environment-card.provisioning-unconfirmed-guidance')</p>
-    @elseif ($canManageSites && $provisioningFailed)
+    @if ($canManageSites && $provisioningFailed && $environment->worker_claim_confirmed)
         <div class="notice">
             <p><strong>@copy('pages.sites.show.environment-card.provisioning-recovery-heading')</strong></p>
             <ol>
@@ -171,46 +169,10 @@
             </ol>
         </div>
     @endif
-    @if (! $environment->worker_claim_confirmed)
-        @if ($canManageSites && $isRootEnvironment && $site->environments->count() === 1)
-            <details>
-                <summary>@copy('pages.sites.show.environment-card.unconfirmed-reservation')</summary>
-                <form method="post" action="{{ route($localSite ? 'sites.release-reservation' : 'organizations.sites.release-reservation', $routeParameters) }}">
-                    @csrf
-                    <p>@copy('pages.sites.show.environment-card.inspect-the-worker-site-data-and-dns-first-stop-the-original-request-and')</p>
-                    <label class="checkbox-label"><input type="checkbox" name="inspected" value="1" required> @copy('pages.sites.show.environment-card.i-inspected-the-worker-and-dns-and-confirmed-all-related-work-has-stoppe')</label>
-                    <label>@copy('pages.sites.show.environment-card.type-value-to-release-this-reservation', ['value' => $site->slug])<input name="confirmation" required></label>
-                    <button class="button button-secondary">@copy('pages.sites.show.environment-card.release-reservation-only')</button>
-                </form>
-            </details>
-        @endif
-    @elseif (! $idle)
-        @if ($canManageSites && $environment->worker_action_pending === 'address' && $environment->pending_url)
-            <p>@copy('pages.sites.show.environment-card.requested-address-value', ['value' => $environment->pending_url])</p>
-            <form method="post" action="{{ route($routePrefix.'.address.reconcile', $parameters) }}">@csrf<button>@copy('pages.sites.show.environment-card.confirm-completed-address-change')</button></form>
-        @endif
+    @if (($siteIssues ?? collect())->contains(fn ($issue) => $issue['environment']?->id === $environment->id))
+        <p class="environment-issue-link"><a href="#site-issues">@copy('pages.shared.issues.card-link')</a></p>
     @endif
     @if ($canManageSites)
-        @if (! $idle && ! str_starts_with($environment->worker_action_pending ?? '', 'sync:') && ! str_starts_with($environment->worker_action_pending ?? '', 'recovery:'))
-            <details>
-                <summary>@copy('pages.sites.show.environment-card.operator-recovery-after-inspection')</summary>
-                <ol>
-                    <li>@copy('pages.sites.show.environment-card.review-check-work')</li>
-                    <li>@copy('pages.sites.show.environment-card.review-check-data')</li>
-                </ol>
-                <p>@copy('pages.sites.show.environment-card.stop-and-inspect-original-requests-jobs-first-resolve-partial-database-c')</p>
-                <details>
-                    <summary>@copy('pages.sites.show.environment-card.review-blocked-heading')</summary>
-                    <p class="muted">@copy('pages.sites.show.environment-card.missing-environment-recovery')</p>
-                </details>
-                <form method="post" action="{{ route($routePrefix.'.recover', $parameters) }}">
-                    @csrf
-                    <label>@copy('pages.sites.show.environment-card.type-value', ['value' => $environment->worker_site_slug])<input name="confirmation" required></label>
-                    <label><input name="inspected" type="checkbox" value="1" required> @copy('pages.sites.show.environment-card.i-stopped-the-original-requests-jobs-and-verified-worker-data-wordpress')</label>
-                    <button>@copy('pages.sites.show.environment-card.reconcile-inspected-worker-outcome')</button>
-                </form>
-            </details>
-        @endif
         @if ($canChangeAddress && $addressChoices !== [])
             <details id="change-site-address-{{ $environment->id }}" @if (session('address_setup_environment') === $environment->id) open @endif
                 x-data="siteAddress(@js([

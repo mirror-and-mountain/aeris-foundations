@@ -2175,8 +2175,8 @@ class SiteEnvironmentsTest extends TestCase
             ->assertDontSee('use Delete site in the environment actions');
 
         $child->update(['worker_claim_confirmed' => false]);
-        $this->get($path)->assertOk()->assertSee('The worker outcome is unconfirmed')
-            ->assertSee('Do not retry until the outcome is known')
+        $this->get($path)->assertOk()->assertSee('Staging was not confirmed on its worker')
+            ->assertSee('Worker stopped during provisioning; inspect the site before recovery.')
             ->assertDontSee('use Delete environment in the environment actions');
         $root->update(['error' => 'An unrelated operation failed']);
         $this->get($path)->assertOk()->assertDontSee('Next steps after provisioning failure');
@@ -2957,16 +2957,65 @@ class SiteEnvironmentsTest extends TestCase
         Http::fakeSequence()->push([$this->workerSite()])->push([
             array_replace($this->workerSite(), ['slug' => 'example-stage']),
         ]);
-        $this->post("/sites/{$site->id}/environments/{$child->id}/recover",
-            ['confirmation' => 'example-stage', 'inspected' => '1'])->assertRedirect()->assertSessionHasNoErrors();
+        $this->post("/sites/{$site->id}/environments/{$child->id}/recover", ['force' => '1',
+            'confirmation' => 'example-stage', 'inspected' => '1'])->assertRedirect()->assertSessionHasNoErrors();
         $this->assertModelMissing($child);
         $child = $site->environments()->create(['name' => 'staging', 'worker_site_slug' => 'example-stage',
             'worker_connection_id' => $site->developmentEnvironment->worker_connection_id,
             'worker_claim_confirmed' => false, 'status' => 'unknown']);
-        $this->post("/sites/{$site->id}/environments/{$child->id}/recover",
-            ['confirmation' => 'example-stage', 'inspected' => '1'])->assertRedirect()->assertSessionHasErrors('recovery');
+        $this->post("/sites/{$site->id}/environments/{$child->id}/recover", ['force' => '1',
+            'confirmation' => 'example-stage', 'inspected' => '1'])->assertRedirect()->assertSessionHasErrors('recovery');
         $this->assertModelExists($child);
         Http::assertSentCount(2);
+    }
+
+    /**
+     * A definite worker refusal releases the action and explains it once at the top of the page.
+     *
+     * @return void
+     */
+    public function test_rejected_start_clears_the_block_and_reports_the_worker_reason(): void
+    {
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $environment->update(['status' => 'stopped']);
+        Http::fake(['*/v1/sites/example/start' => Http::response(['error' => 'site operation conflicts with its current state: the theme volume is missing'], 409)]);
+        $this->post("/sites/{$site->id}/environments/{$environment->id}/lifecycle", ['action' => 'start'])
+            ->assertRedirect()->assertSessionHasErrors('worker');
+        $environment->refresh();
+        $this->assertNull($environment->worker_action_pending);
+        $this->assertSame('stopped', $environment->status);
+        $page = new \DOMDocument;
+        $page->loadHTML($this->get("/sites/{$site->id}")->assertOk()->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+        $rows = (new \DOMXPath($page))->query('//*[@data-site-issues]//tr[contains(@class, "site-issue")]');
+        $this->assertSame(1, $rows->length);
+        $this->assertStringContainsString('The theme volume is missing.', $rows->item(0)->textContent);
+    }
+
+    /**
+     * Check and fix releases a stale action on worker proof and offers a forced release only when the worker is unreachable.
+     *
+     * @return void
+     */
+    public function test_check_and_fix_uses_worker_proof_and_offers_force_when_unreachable(): void
+    {
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $path = "/sites/{$site->id}/environments/{$environment->id}/recover";
+        $environment->update(['worker_action_pending' => 'start', 'status' => 'stopped']);
+        Http::fakeSequence()->push([$this->workerSite()])->whenEmpty(Http::response([], 503));
+        $this->post($path)->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertNull($environment->fresh()->worker_action_pending);
+        $this->assertSame('ready', $environment->fresh()->status);
+
+        $environment->update(['worker_action_pending' => 'stop']);
+        $this->post($path)->assertRedirect()->assertSessionHasErrors('recovery')->assertSessionHas('issue_force', $environment->id);
+        $this->assertSame('stop', $environment->fresh()->worker_action_pending);
+        $this->post($path, ['force' => '1', 'confirmation' => 'wrong', 'inspected' => '1'])->assertStatus(422);
+        $this->assertSame('stop', $environment->fresh()->worker_action_pending);
+        $this->post($path, ['force' => '1', 'confirmation' => 'example', 'inspected' => '1'])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertNull($environment->fresh()->worker_action_pending);
+        $this->assertNotNull($environment->fresh()->status_check_error);
     }
 
     public function test_managed_jobs_reject_visibility_timeouts_that_could_duplicate_long_worker_operations(): void

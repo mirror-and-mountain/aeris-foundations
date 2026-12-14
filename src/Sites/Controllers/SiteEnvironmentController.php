@@ -45,6 +45,7 @@ use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Sites\Models\SiteSyncRun;
 use MM\Aeris\Sites\Services\EnvironmentDeletionCleanup;
+use MM\Aeris\Sites\Services\EnvironmentIssues;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Sites\Services\EnvironmentUptime;
 use MM\Aeris\Sites\Services\ResourceAllocations;
@@ -56,6 +57,7 @@ use MM\Aeris\Sites\Support\SiteUrl;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 use MM\Aeris\Workers\Exceptions\WorkerCapacityRejected;
+use MM\Aeris\Workers\Exceptions\WorkerRejected;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\AerisWorker;
 use RuntimeException;
@@ -230,7 +232,7 @@ class SiteEnvironmentController extends Controller
         try {
             $status = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->developmentSSH($environment->worker_site_slug);
 
-            return response()->json(['state' => $status['enabled'] ? 'ready' : 'stopped', 'error' => null]
+            return response()->json(['state' => $status['enabled'] && ! $status['interrupted'] ? 'ready' : 'stopped', 'error' => null]
                 + array_intersect_key($status, array_flip(['idle_timeout_seconds', 'idle_warning_seconds', 'idle_expires_at'])))
                 ->header('Cache-Control', 'no-store');
         } catch (RuntimeException $exception) {
@@ -273,7 +275,7 @@ class SiteEnvironmentController extends Controller
             return redirect(route($this->prefix($request).'.theme.edit', $this->parameters($request, $environment->site) + ['environment' => $environment->id]))
                 ->withErrors(['theme_editor' => Copy::text('messages.sites.environments.actions.connection-settings-could-not-be-loaded-please')]);
         }
-        abort_unless(app(CloudflareEditorAccess::class)->enabled($environment) && $ssh['enabled'], 409);
+        abort_unless(app(CloudflareEditorAccess::class)->enabled($environment) && $ssh['enabled'] && ! $ssh['interrupted'], 409);
         $alias = $this->themeConnectionAlias($environment);
         $host = CloudflareSSHHostname::where('site_environment_id', $environment->id)->where('state', 'configured')->value('hostname');
         abort_unless(is_string($host), 409);
@@ -891,18 +893,21 @@ class SiteEnvironmentController extends Controller
                 || ! SiteEnvironmentOperations::lifecycleResultMatches($environment->status, $data['action'], $result['status'])) {
                 throw new RuntimeException(Copy::text('messages.sites.environments.actions.the-worker-returned-an-unexpected-environment-state'));
             }
-        } catch (WorkerCapacityRejected $exception) {
+        } catch (WorkerRejected $exception) {
             OperationTelemetry::lifecycle('failed', $data['action'], $environment->site_id, $environment->id, $environment->worker_connection_id);
-            DB::transaction(function () use ($environment, $revision, $data): void {
-                $this->clearRejectedResourceAction($environment, $revision, $data['action']);
+            DB::transaction(function () use ($environment, $revision, $data, $exception): void {
+                $this->clearRejectedAction($environment, $revision, $data['action'], $exception->reason());
                 app(AlertEvents::class)->lifecycle($environment, $data['action'], false, (string) $revision);
             });
 
-            return $this->mutationError($request, ['resources' => $exception->getMessage()]);
+            return $this->mutationError($request, $exception instanceof WorkerCapacityRejected
+                ? ['resources' => $exception->getMessage()]
+                : ['worker' => EnvironmentIssues::rejectionMessage($data['action'], $exception->reason())]);
         } catch (RuntimeException $exception) {
             OperationTelemetry::lifecycle('failed', $data['action'], $environment->site_id, $environment->id, $environment->worker_connection_id);
             app(AlertEvents::class)->lifecycle($environment, $data['action'], false, (string) $revision);
             report($exception);
+            EnvironmentIssues::recordUnconfirmed($environment->id, $data['action'], $revision);
 
             return $this->mutationError($request, ['worker' => Copy::text('messages.sites.environments.actions.the-operation-could-not-be-confirmed-its')]);
         }
@@ -913,7 +918,7 @@ class SiteEnvironmentController extends Controller
                 && $current->worker_connection_id === $environment->worker_connection_id, 409);
             $current->update([
                 'worker_action_pending' => null, 'status' => $result['status'], 'error' => $result['error'],
-                'status_revision' => $revision + 1,
+                'status_revision' => $revision + 1, ...EnvironmentIssues::CLEARED,
             ]);
             app(AlertEvents::class)->lifecycle($current, $data['action'], true, (string) $revision);
         });
@@ -1043,14 +1048,17 @@ class SiteEnvironmentController extends Controller
                 || $result['status'] !== 'stopped') {
                 throw new RuntimeException('The worker returned an unexpected environment state.');
             }
-        } catch (WorkerCapacityRejected $exception) {
-            $this->clearRejectedResourceAction($environment, $revision, 'resources');
+        } catch (WorkerRejected $exception) {
+            $this->clearRejectedAction($environment, $revision, 'resources', $exception->reason());
 
-            return back()->withErrors(['resources' => $exception->getMessage()]);
+            return back()->withErrors($exception instanceof WorkerCapacityRejected
+                ? ['resources' => $exception->getMessage()]
+                : ['worker' => EnvironmentIssues::rejectionMessage('resources', $exception->reason())]);
         } catch (RuntimeException $exception) {
             report($exception);
+            EnvironmentIssues::recordUnconfirmed($environment->id, 'resources', $revision);
 
-            return back()->withErrors(['worker' => 'The resource update was not confirmed. Inspect and reconcile the worker before retrying.']);
+            return back()->withErrors(['worker' => Copy::text('messages.sites.environments.actions.the-operation-could-not-be-confirmed-its')]);
         }
         DB::transaction(function () use ($environment, $revision, $allocation, $result): void {
             $current = SiteEnvironment::lockForUpdate()->findOrFail($environment->id);
@@ -1058,7 +1066,7 @@ class SiteEnvironmentController extends Controller
                 && $current->worker_site_slug === $environment->worker_site_slug
                 && $current->worker_connection_id === $environment->worker_connection_id, 409);
             $current->update(['worker_action_pending' => null, 'resource_allocation' => $allocation,
-                'status' => $result['status'], 'status_revision' => $revision + 1]);
+                'status' => $result['status'], 'status_revision' => $revision + 1, ...EnvironmentIssues::CLEARED]);
             $this->saveResourcePlanAllocation($current, $allocation);
         });
 
@@ -1083,21 +1091,23 @@ class SiteEnvironmentController extends Controller
     }
 
     /**
-     * Release only the portal action that the worker rejected before mutation.
+     * Release only the portal action that the worker rejected before mutation and record why.
      *
      * @param  SiteEnvironment  $environment  Authorized pre-action snapshot.
      * @param  int  $revision  Revision reserved for the rejected action.
      * @param  string  $action  Expected pending action.
+     * @param  string|null  $reason  Sanitized worker explanation.
      * @return void
      */
-    private function clearRejectedResourceAction(SiteEnvironment $environment, int $revision, string $action): void
+    private function clearRejectedAction(SiteEnvironment $environment, int $revision, string $action, ?string $reason): void
     {
-        DB::transaction(function () use ($environment, $revision, $action): void {
+        DB::transaction(function () use ($environment, $revision, $action, $reason): void {
             $current = SiteEnvironment::lockForUpdate()->findOrFail($environment->id);
             abort_unless($current->status_revision === $revision && $current->worker_action_pending === $action
                 && $current->worker_site_slug === $environment->worker_site_slug
                 && $current->worker_connection_id === $environment->worker_connection_id, 409);
-            $current->update(['worker_action_pending' => null, 'status_revision' => $revision + 1]);
+            $current->update(['worker_action_pending' => null, 'status_revision' => $revision + 1,
+                'issue_action' => $action, 'issue_reason' => $reason, 'issue_definite' => true, 'issue_at' => now()]);
         });
     }
 
@@ -1147,93 +1157,35 @@ class SiteEnvironmentController extends Controller
     }
 
     /**
-     * Recover an inspected operation without repeating a worker mutation.
+     * Check an environment against its worker and clear whatever the evidence allows.
      *
-     * @param  Request  $request  The operator's inspection and identity confirmation.
-     * @param  SiteEnvironmentOperations  $operations  The worker operations service.
-     * @return RedirectResponse The reconciled state or retained reservation.
+     * @param  Request  $request  The scoped route and an optional typed forced release.
+     * @param  EnvironmentIssues  $issues  The shared issue resolver.
+     * @return RedirectResponse The outcome, or the site list when the missing site was removed.
      */
-    public function recover(Request $request, SiteEnvironmentOperations $operations): RedirectResponse
+    public function recover(Request $request, EnvironmentIssues $issues): RedirectResponse
     {
         $environment = $this->environment($request);
         abort_if(DemoRequest::where('site_id', $environment->site_id)->exists(), 409,
             Copy::text('messages.shared.guards.use-the-site-operation-controls-this-operation'));
-        if (Site::whereKey($environment->site_id)->whereNotNull('emergency_stop_requested_at')->exists()) {
-            throw ValidationException::withMessages(['emergency_stop' => 'Emergency stop inspection is required before releasing this operation.'])->status(409);
+        abort_if(EnvironmentIssues::managed($environment->worker_action_pending), 409,
+            Copy::text('messages.shared.guards.use-the-site-operation-controls-this-operation'));
+        $force = $request->boolean('force');
+        if ($force) {
+            $data = $request->validate(['confirmation' => ['required', 'string'], 'inspected' => ['accepted']]);
+            abort_unless($data['confirmation'] === $environment->worker_site_slug, 422);
         }
-        $data = $request->validate(['confirmation' => ['required', 'string'], 'inspected' => ['accepted']]);
-        abort_if(str_starts_with($environment->worker_action_pending ?? '', 'recovery:') || str_starts_with($environment->worker_action_pending ?? '', 'sync:')
-            || str_starts_with($environment->worker_action_pending ?? '', 'cleanup:')
-            || str_starts_with($environment->worker_action_pending ?? '', 'demo:')
-            || str_starts_with($environment->worker_action_pending ?? '', 'runtime:'), 409, Copy::text('messages.shared.guards.use-the-site-operation-controls-this-operation'));
-        abort_unless($data['confirmation'] === $environment->worker_site_slug, 422);
-        abort_unless(! $environment->worker_claim_confirmed || $environment->worker_action_pending || $environment->worker_deletion_pending, 409);
-        $root = $environment->site->rootEnvironment;
-        abort_unless($root, 409);
-        try {
-            $worker = $root->worker_connection_id === $environment->worker_connection_id
-                ? $operations->workerFor($root) : $operations->workerForIndividual($environment);
-            $result = collect($worker->sites())->firstWhere('slug', $environment->worker_site_slug);
-            $remove = $result === null;
-            if ($remove) {
-                if (($environment->id === $root->id && (! $environment->worker_deletion_pending || $environment->site->environments()->count() !== 1))
-                    || CloudflareRoute::where('site_environment_id', $environment->id)->exists()
-                    || ($environment->id === $root->id && $environment->site->organizationDomain?->cloudflareHostname()->exists())) {
-                    throw new RuntimeException(Copy::text('messages.sites.environments.actions.only-a-missing-child-or-the-last'));
-                }
-            } elseif (! $environment->worker_claim_confirmed || $result['port'] !== $environment->port
-                || $result['url'] !== $environment->url
-                || ! in_array($result['status'], ['ready', 'stopped', 'removed', 'failed', 'purge_failed'], true)) {
-                throw new RuntimeException(Copy::text('messages.sites.environments.actions.worker-ownership-address-port-or-stable-state'));
-            }
-            if ($result !== null && $environment->worker_action_pending === 'resources'
-                && ! ResourceAllocations::valid($result['resources'] ?? null, $environment->name)) {
-                throw new RuntimeException('The worker did not confirm valid environment resource limits. This operation remains blocked.');
-            }
-        } catch (RuntimeException $exception) {
-            report($exception);
-
-            return back()->withErrors(['recovery' => $exception->getMessage()]);
-        }
-        DB::transaction(function () use ($environment, $result, $remove, $root): void {
-            $site = Site::lockForUpdate()->findOrFail($environment->site_id);
-            abort_if($site->emergency_stop_requested_at !== null, 409);
-            abort_if(DemoRequest::where('site_id', $site->id)->exists(), 409);
-            $current = SiteEnvironment::lockForUpdate()->findOrFail($environment->id);
-            abort_unless($current->status_revision === $environment->status_revision
-                && $current->worker_claim_confirmed === $environment->worker_claim_confirmed
-                && $current->worker_action_pending === $environment->worker_action_pending
-                && $current->worker_deletion_pending === $environment->worker_deletion_pending
-                && $current->worker_connection_id === $environment->worker_connection_id
-                && $current->worker_site_slug === $environment->worker_site_slug
-                && $current->url === $environment->url && $current->pending_url === $environment->pending_url, 409);
-            if ($remove) {
-                $current->deleteOrFail();
-                if ($environment->id === $root->id) {
-                    $environment->site->deleteOrFail();
-
-                    return;
-                }
-            } else {
-                if ($current->worker_action_pending === 'resources') {
-                    abort_unless(ResourceAllocations::valid($result['resources'] ?? null, $current->name), 409);
-                    $current->resource_allocation = $result['resources'];
-                    $this->saveResourcePlanAllocation($current, $result['resources']);
-                }
-                $current->update(['worker_action_pending' => null, 'worker_deletion_pending' => false,
-                    'pending_url' => null, 'status' => $result['status'], 'error' => $result['error'],
-                    'status_revision' => $current->status_revision + 1]);
-            }
-        });
-
-        $response = $remove && $environment->id === $root->id
-            ? redirect()->route($request->route('organization') !== null ? 'organizations.show' : 'sites.local',
+        $outcome = $issues->resolve($environment, $force);
+        if ($outcome['site_deleted']) {
+            return redirect()->route($request->route('organization') !== null ? 'organizations.show' : 'sites.local',
                 $request->route('organization') !== null ? ['organization' => $request->route('organization')] : [])
-            : back();
+                ->with('status', $outcome['message']);
+        }
+        if (! $outcome['resolved']) {
+            return back()->withErrors(['recovery' => $outcome['message']])->with('issue_force', $outcome['force'] ? $environment->id : null);
+        }
 
-        return $response->with('status', $remove
-            ? Copy::text('messages.sites.environments.actions.the-worker-confirmed-absence-the-inspected-reservation')
-            : Copy::text('messages.sites.environments.actions.the-inspected-operation-was-cleared-using-verified'));
+        return back()->with('status', $outcome['message']);
     }
 
     /**

@@ -35,6 +35,8 @@ return [
             'transaction-active' => 'This operation must start before other database changes. Try again.',
             'save' => 'Save backup location',
             'saved' => 'Backup location updated.',
+            'open' => 'Set backup location',
+            'cancel' => 'Cancel',
         ],
         'environment-resources' => [
             'title' => 'Choose an environment size',

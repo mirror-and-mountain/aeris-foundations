@@ -22,6 +22,7 @@ use MM\Aeris\Organizations\Services\OrganizationAccess;
 use MM\Aeris\Portal\Services\OperationTelemetry;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Services\EnvironmentDeletionCleanup;
+use MM\Aeris\Sites\Services\EnvironmentIssues;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Sites\Services\OrganizationSiteProvisioner;
 use MM\Aeris\Sites\Services\ResourcePlans;
@@ -29,6 +30,8 @@ use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Sites\Services\SiteProvisioningFailed;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
+use MM\Aeris\Workers\Exceptions\WorkerCapacityRejected;
+use MM\Aeris\Workers\Exceptions\WorkerRejected;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\AerisWorker;
 use RuntimeException;
@@ -95,9 +98,17 @@ class OrganizationSiteController extends Controller
             if (! in_array($result['status'], $expectedStatuses, true)) {
                 throw new RuntimeException(Copy::text('messages.users.site-creation.the-worker-returned-an-unexpected-lifecycle-status'));
             }
+        } catch (WorkerRejected $exception) {
+            OperationTelemetry::lifecycle('failed', $data['action'], $site, $environmentId, $workerId);
+            EnvironmentIssues::recordRejected($environmentId, $data['action'], $revision, $exception->reason());
+
+            return back()->withErrors($exception instanceof WorkerCapacityRejected
+                ? ['resources' => $exception->getMessage()]
+                : ['worker' => EnvironmentIssues::rejectionMessage($data['action'], $exception->reason())]);
         } catch (RuntimeException $exception) {
             OperationTelemetry::lifecycle('failed', $data['action'], $site, $environmentId, $workerId);
             report($exception);
+            EnvironmentIssues::recordUnconfirmed($environmentId, $data['action'], $revision);
 
             return back()->withErrors(['worker' => Copy::text('messages.users.site-creation.the-worker-operation-could-not-be-confirmed')]);
         }
@@ -112,7 +123,7 @@ class OrganizationSiteController extends Controller
                 && $environment->worker_site_slug === $slug && $environment->url === $url && $environment->port === $port, 409);
             $environment->update([
                 'worker_action_pending' => null, 'status' => $result['status'], 'error' => $result['error'],
-                'status_revision' => $revision + 1,
+                'status_revision' => $revision + 1, ...EnvironmentIssues::CLEARED,
             ]);
         });
         OperationTelemetry::lifecycle('succeeded', $data['action'], $site, $environmentId, $workerId);

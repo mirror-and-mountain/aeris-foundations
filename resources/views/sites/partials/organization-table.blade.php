@@ -15,7 +15,7 @@
                             <a class="site-name" href="{{ $siteUrl }}">{{ $site->title }}</a>
                             <span class="site-meta">{{ $site->slug }}</span>
                             @if (! $customerSiteTable && $site->environments->contains(fn ($environment) => $environment->worker_deletion_pending || $environment->worker_action_pending || ! $environment->worker_claim_confirmed))
-                                <a class="organization-site-review" href="{{ $siteUrl }}#operation-review">@copy('pages.organizations.sites.table.review-operation')</a>
+                                <a class="organization-site-review" href="{{ $siteUrl }}#site-issues">@copy('pages.organizations.sites.table.review-operation')</a>
                             @endif
                         </th>
                     </tr>

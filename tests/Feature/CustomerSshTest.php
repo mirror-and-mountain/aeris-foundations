@@ -81,6 +81,7 @@ class CustomerSshTest extends TestCase
         $this->assertTrue($environment->fresh()->ssh_reconcile_pending);
         $this->assertStringContainsString('may still be active', $environment->fresh()->ssh_reconcile_error);
         $fail = false;
+        $this->travel(6)->minutes();
         $ssh->retryPending();
         $this->assertFalse($environment->fresh()->ssh_reconcile_pending);
         $this->assertSame(['ssh-ed25519 AAAA operator'], $applied);
@@ -93,6 +94,7 @@ class CustomerSshTest extends TestCase
         $this->assertSame('reader', $membership->fresh()->role);
         $this->assertTrue($environment->fresh()->ssh_reconcile_pending);
         $fail = false;
+        $this->travel(6)->minutes();
         $ssh->retryPending();
         $this->assertSame(['ssh-ed25519 AAAA operator'], $applied);
         $this->actingAs($customer, 'customer')->withSession(['customer_password_version' => hash_hmac('sha256', $customer->password, config('app.key'))]);

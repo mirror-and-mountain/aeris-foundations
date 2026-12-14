@@ -148,10 +148,15 @@ class RuntimeUpgradesTest extends TestCase
         [$site, $environment, $source, $candidate] = $this->fixture();
         $run = app(RuntimeUpgrades::class)->reserve($environment, $candidate, $source, null, fn () => null);
         $run->update(['state' => $state, 'phase' => $state, 'error' => $error]);
-        $response = $this->get("/sites/{$site->id}")->assertOk()->assertSee('Changing runtime to v2.0.0');
+        $response = $this->get("/sites/{$site->id}")->assertOk();
+        $needsAttention ? $response->assertDontSee('Changing runtime to v2.0.0') : $response->assertSee('Changing runtime to v2.0.0');
         $this->assertSame(1, preg_match('/<script type="application\/json" data-notice-source="site">(.*?)<\/script>/s', $response->getContent(), $match));
-        $messages = json_decode($match[1], true, flags: JSON_THROW_ON_ERROR)['messages'];
-        $this->assertSame($needsAttention ? [$error ?? Copy::text('pages.shared.notices.uncertain')] : [], $messages);
+        $this->assertSame([], json_decode($match[1], true, flags: JSON_THROW_ON_ERROR)['messages']);
+        $issues = $this->siteIssues($response->getContent());
+        $this->assertSame($needsAttention ? 1 : 0, $issues->query('//tr[contains(@class, "site-issue")][.//a[@href="#runtime-'.$run->id.'"]]')->length);
+        if ($needsAttention) {
+            $this->assertStringContainsString($error ?? Copy::text('pages.shared.issues.reasons.linked'), $issues->document->textContent);
+        }
     }
 
     /**
@@ -171,8 +176,23 @@ class RuntimeUpgradesTest extends TestCase
         } else {
             $run->delete();
         }
-        $this->get("/sites/{$site->id}")->assertOk()
-            ->assertSee(Copy::text('pages.shared.notices.uncertain'));
+        $this->travel(5)->minutes();
+        $issues = $this->siteIssues($this->get("/sites/{$site->id}")->assertOk()->getContent());
+        $this->assertSame($deletionPending ? 1 : 2, $issues->query('//tr[contains(@class, "site-issue")][contains(., "'.Copy::text('pages.shared.issues.reasons.unconfirmed').'")]')->length);
+    }
+
+    /**
+     * Parse the site issues panel from a rendered site page.
+     *
+     * @param  string  $html  Rendered page.
+     * @return \DOMXPath Query helper for the page.
+     */
+    private function siteIssues(string $html): \DOMXPath
+    {
+        $page = new \DOMDocument;
+        $page->loadHTML($html, LIBXML_NOERROR | LIBXML_NOWARNING);
+
+        return new \DOMXPath($page);
     }
 
     /**

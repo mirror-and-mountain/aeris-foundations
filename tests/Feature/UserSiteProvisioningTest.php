@@ -357,7 +357,8 @@ class UserSiteProvisioningTest extends TestCase
         $this->post($path, ['confirmation' => 'example', 'inspected' => 1])->assertRedirect('/confirm-password');
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $this->get("/organizations/{$org->id}/sites/{$site->id}")
-            ->assertOk()->assertSee('Unconfirmed reservation')->assertSee('Release reservation only');
+            ->assertOk()->assertSee('Development was not confirmed on its worker')
+            ->assertSee('aria-label="Release reservation"', false)->assertSee('Release reservation only');
         $this->post($path, ['confirmation' => 'example'])->assertSessionHasErrors('inspected');
         $this->post($path, ['confirmation' => 'wrong', 'inspected' => 1])->assertSessionHasErrors('confirmation');
         $this->from("/organizations/{$org->id}/sites/{$site->id}")

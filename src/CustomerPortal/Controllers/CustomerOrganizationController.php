@@ -18,7 +18,9 @@ use MM\Aeris\CustomerPortal\Services\CustomerSettings;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareSSHHostname;
+use MM\Aeris\Sites\Services\EnvironmentIssues;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 use RuntimeException;
 
@@ -156,8 +158,33 @@ class CustomerOrganizationController extends Controller
 
         return view('aeris::customer.site', ['site' => $record, 'organization' => $membership->organization,
             'membership' => $membership, 'development' => $development, 'sshStatus' => $sshStatus, 'sshHost' => $sshHost,
+            'issues' => app(EnvironmentIssues::class)->forSite($record, customer: true),
             'sshKeys' => $development ? PortalSshKey::where('site_environment_id', $development->id)
                 ->where('portal_user_id', $request->user('customer')->id)->first()?->public_keys ?? [] : []]);
+    }
+
+    /**
+     * Check an environment against its worker and clear only what the worker proves.
+     *
+     * @param  Request  $request  Authenticated customer request.
+     * @param  int  $organization  Organization identifier.
+     * @param  int  $site  Site identifier.
+     * @param  int  $environment  Environment identifier.
+     * @param  CustomerAccess  $access  Membership boundary.
+     * @param  EnvironmentIssues  $issues  Shared issue resolver.
+     * @return RedirectResponse The customer-safe outcome.
+     */
+    public function checkEnvironment(Request $request, int $organization, int $site, int $environment, CustomerAccess $access, EnvironmentIssues $issues): RedirectResponse
+    {
+        $membership = $access->membership($request, $organization);
+        abort_unless(in_array($membership->role, ['owner', 'site_admin'], true), 403);
+        $record = $access->sites($membership)->findOrFail($site);
+        $outcome = $issues->resolve($record->environments()->findOrFail($environment));
+        if (! $outcome['resolved']) {
+            return back()->withErrors(['environment' => Copy::text('pages.shared.issues.customer-outcome')]);
+        }
+
+        return back()->with('status', Copy::text('pages.shared.issues.customer-resolved'));
     }
 
     /**

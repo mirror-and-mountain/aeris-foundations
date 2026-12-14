@@ -63,8 +63,7 @@ class SiteEmergencyStopController extends Controller
     public function release(Request $request, SiteEmergencyStop $stop): RedirectResponse
     {
         $site = $this->site($request);
-        $request->validate(['confirmation' => ['required', 'string', Rule::in([$site->slug])], 'inspected' => ['accepted']]);
-        $result = $stop->release($site);
+        $result = $stop->checkAndRelease($site);
         if (! $result['released']) {
             return back()->withErrors(['emergency_stop' => $result['message']]);
         }

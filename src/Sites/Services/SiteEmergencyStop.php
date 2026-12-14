@@ -147,6 +147,33 @@ class SiteEmergencyStop
     }
 
     /**
+     * Check every placement, retry unconfirmed stops, release, then settle stale environment blocks.
+     *
+     * @param  Site  $site  Fenced site.
+     * @return array{released: bool, message: string} Confirmed release or the reason the block remains.
+     */
+    public function checkAndRelease(Site $site): array
+    {
+        $site = $site->fresh();
+        if ($site->emergency_stop_requested_at === null) {
+            return ['released' => false, 'message' => 'No emergency stop is recorded.'];
+        }
+        $results = $site->emergency_stop_results ?? [];
+        if (collect($results)->contains(fn ($target) => ($target['state'] ?? null) !== 'confirmed')) {
+            $this->requestStops($site, $results);
+        }
+        $result = $this->release($site);
+        if ($result['released']) {
+            $unsettled = $this->settleEnvironments($site, $results);
+            $result['message'] = $unsettled === 0
+                ? 'The site is released. Environments can be started again.'
+                : 'The site is released, but '.$unsettled.' environment '.($unsettled === 1 ? 'operation still needs' : 'operations still need').' checking.';
+        }
+
+        return $result;
+    }
+
+    /**
      * Release only after worker inspection and durable cancellation of unaccepted runtime requests.
      *
      * @param  Site  $site  Operator-inspected site.
@@ -236,6 +263,61 @@ class SiteEmergencyStop
 
             return ['released' => true, 'message' => 'The emergency stop block was released. Other operation review blocks remain in place.'];
         }, attempts: 3);
+    }
+
+    /**
+     * Clear lifecycle blocks the emergency stop superseded, using each released worker's current state.
+     *
+     * @param  Site  $site  Released site.
+     * @param  array<int, array<string, mixed>>  $placements  Placements the worker inspected and released.
+     * @return int Environments that still have an unresolved block.
+     */
+    private function settleEnvironments(Site $site, array $placements): int
+    {
+        $released = collect($placements)->map(fn ($target) => $target['worker_id'].':'.$target['slug']);
+        $unsettled = 0;
+        $environments = SiteEnvironment::where('site_id', $site->id)
+            ->whereIn('worker_action_pending', EnvironmentIssues::PLAIN_ACTIONS)->get();
+        foreach ($environments as $environment) {
+            if (! $environment->worker_claim_confirmed || $environment->worker_deletion_pending
+                || ! $released->contains($environment->worker_connection_id.':'.$environment->worker_site_slug)) {
+                $unsettled++;
+
+                continue;
+            }
+            try {
+                $state = AerisWorker::forConnection(WorkerConnection::findOrFail($environment->worker_connection_id))
+                    ->getSite($environment->worker_site_slug);
+                if (! EnvironmentIssues::provesIdle($environment, $state)) {
+                    $unsettled++;
+
+                    continue;
+                }
+                DB::transaction(function () use ($environment, $state): void {
+                    $site = Site::lockForUpdate()->findOrFail($environment->site_id);
+                    $current = SiteEnvironment::lockForUpdate()->findOrFail($environment->id);
+                    if ($site->emergency_stop_requested_at !== null || $current->status_revision !== $environment->status_revision
+                        || $current->worker_action_pending !== $environment->worker_action_pending) {
+                        return;
+                    }
+                    if ($current->worker_action_pending === 'resources') {
+                        $current->resource_allocation = $state['resources'];
+                        $plan = $site->resource_plan;
+                        if ($plan !== null) {
+                            $plan[$current->name] = $state['resources'];
+                            $site->update(['resource_plan' => $plan]);
+                        }
+                    }
+                    $current->update(['worker_action_pending' => null, 'status' => $state['status'], 'error' => $state['error'],
+                        'status_revision' => $current->status_revision + 1, ...EnvironmentIssues::CLEARED]);
+                });
+            } catch (Throwable $exception) {
+                report($exception);
+                $unsettled++;
+            }
+        }
+
+        return $unsettled;
     }
 
     /**

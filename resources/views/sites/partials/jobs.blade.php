@@ -39,12 +39,14 @@
             || $activeRuntimeRuns->contains(fn ($run) => $instance->worker_action_pending === 'runtime:'.$run->id)) continue;
         if ($instance->worker_action_pending === 'backup' && $activeBackups->contains('site_environment_id', $instance->id)) continue;
         if (! $instance->worker_action_pending && ! $instance->worker_deletion_pending && $instance->worker_claim_confirmed && ! in_array($instance->status, ['provisioning', 'operating', 'purging'], true)) continue;
+        if ($site->emergency_stop_requested_at || \MM\Aeris\Sites\Services\EnvironmentIssues::stuck($instance)) continue;
         $jobs->push([
             'title' => \MM\Aeris\Support\Copy::text('pages.shared.jobs.'.($instance->status === 'provisioning' ? 'creating' : 'environment'), ['environment' => \MM\Aeris\Support\Copy::text('pages.backups.filters.environments.'.$instance->name)]),
             'phase' => 'running',
             'attention' => (bool) ($instance->error || $instance->status_check_error || ! $instance->worker_claim_confirmed || ! in_array($instance->status, ['provisioning', 'operating', 'purging'], true)),
         ]);
     }
+    $jobs = $jobs->reject(fn ($job) => $job['attention'])->values();
     if ($jobs->isEmpty()) {
         $latest = $siteBackups->filter(fn ($operation) => $operation->state === 'ready' && ! $operation->site_recovery_id)
             ->concat($siteRecoveries->where('state', 'ready'))

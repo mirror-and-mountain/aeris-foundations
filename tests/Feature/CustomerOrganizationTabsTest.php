@@ -15,6 +15,7 @@ use MM\Aeris\Features\Models\FeatureConfiguration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
@@ -368,12 +369,12 @@ class CustomerOrganizationTabsTest extends TestCase
         $operatorUrl = route('organizations.sites.show', [$org->id, $site->id]);
         $this->get(route('customer.organizations.show', $org->id))->assertOk()
             ->assertSee('href="'.$customerUrl.'"', false)->assertDontSee($operatorUrl)
-            ->assertDontSee('#environment-'.$environment->id)->assertDontSee('#operation-review');
+            ->assertDontSee('#environment-'.$environment->id)->assertDontSee('#site-issues');
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $this->get(route('organizations.show', $org->id))->assertOk()
             ->assertSee('href="'.$operatorUrl.'#environment-'.$environment->id.'"', false)
-            ->assertSee('href="'.$operatorUrl.'#operation-review"', false);
+            ->assertSee('href="'.$operatorUrl.'#site-issues"', false);
     }
 
     /**
@@ -427,9 +428,50 @@ class CustomerOrganizationTabsTest extends TestCase
         $this->assertSame([], app(CustomerSsh::class)->aggregate($environment->fresh('site.organization')));
         $fail = false;
         app(CustomerSsh::class)->retryPending();
+        $this->assertTrue($environment->fresh()->ssh_reconcile_pending, 'Retries wait for the backoff delay.');
+        $this->travel(6)->minutes();
+        app(CustomerSsh::class)->retryPending();
         $this->assertFalse($environment->fresh()->ssh_reconcile_pending);
         $this->put(route('customer.organizations.ssh.update', $org->id), ['allow_customer_ssh' => '1'])->assertSessionHasNoErrors();
         $this->assertTrue((bool) $org->fresh()->allow_customer_ssh);
+    }
+
+    /**
+     * Customers see a plain issue and only owners or site administrators can check it.
+     *
+     * @return void
+     */
+    public function test_customer_check_status_resolves_a_stale_environment_with_generic_copy(): void
+    {
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
+        $site = $org->sites()->create(['title' => 'Site', 'slug' => 'site']);
+        $environment = $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'site',
+            'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'stopped',
+            'port' => 18090, 'url' => 'https://site.example.test']);
+        $environment->forceFill(['worker_action_pending' => 'start', 'error' => 'private worker diagnostic'])->saveOrFail();
+        $this->travel(5)->minutes();
+        $owner = $this->customer('owner@example.test');
+        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
+        $reader = $this->customer('reader@example.test');
+        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $reader->id, 'role' => 'reader']);
+        $check = route('customer.sites.environments.check', [$org->id, $site->id, $environment->id]);
+
+        $this->signIn($reader);
+        $this->get(route('customer.sites.show', [$org->id, $site->id]))->assertOk()
+            ->assertSee(Copy::text('pages.shared.issues.reasons.customer-unconfirmed'))
+            ->assertDontSee('private worker diagnostic')->assertDontSee($check);
+        $this->post($check)->assertForbidden();
+
+        $this->signIn($owner);
+        $this->get(route('customer.sites.show', [$org->id, $site->id]))->assertOk()->assertSee($check);
+        Http::fake(['*/v1/sites' => Http::response([['slug' => 'site', 'title' => 'Site', 'port' => 18090,
+            'url' => 'https://site.example.test', 'status' => 'ready', 'error' => null]])]);
+        $this->post($check)->assertRedirect()->assertSessionHasNoErrors()
+            ->assertSessionHas('status', Copy::text('pages.shared.issues.customer-resolved'));
+        $this->assertNull($environment->fresh()->worker_action_pending);
+        $this->assertSame('ready', $environment->fresh()->status);
+        $this->get(route('customer.sites.show', [$org->id, $site->id]))->assertOk()->assertDontSee($check);
     }
 
     /**

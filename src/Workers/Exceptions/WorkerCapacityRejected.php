@@ -2,6 +2,4 @@
 
 namespace MM\Aeris\Workers\Exceptions;
 
-use RuntimeException;
-
-class WorkerCapacityRejected extends RuntimeException {}
+class WorkerCapacityRejected extends WorkerRejected {}

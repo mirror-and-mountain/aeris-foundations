@@ -12,6 +12,7 @@ use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Support\Models;
+use MM\Aeris\Workers\Exceptions\WorkerRejected;
 use RuntimeException;
 use Throwable;
 
@@ -97,7 +98,8 @@ class CustomerSsh
             if (count($this->aggregate($current)) > 32) {
                 throw ValidationException::withMessages(['public_keys' => 'The combined operator and customer SSH key limit is 32.']);
             }
-            $current->forceFill(['ssh_reconcile_pending' => true, 'ssh_reconcile_error' => 'SSH access reconciliation is pending.'])->saveOrFail();
+            $current->forceFill(['ssh_reconcile_pending' => true, 'ssh_reconcile_error' => 'SSH access reconciliation is pending.',
+                'ssh_reconcile_attempts' => 0, 'ssh_reconcile_retry_at' => null])->saveOrFail();
         });
     }
 
@@ -148,6 +150,12 @@ class CustomerSsh
                 }
                 $worker = app(SiteEnvironmentOperations::class)->workerForIndividual($environment);
                 $status = $worker->developmentSSH($environment->worker_site_slug);
+                if ($status['interrupted']) {
+                    $status = $worker->developmentSSH($environment->worker_site_slug, 'disable');
+                    if ($status['enabled']) {
+                        throw new RuntimeException('Interrupted SSH access could not be closed.');
+                    }
+                }
                 if ($environment->ssh_shutdown_pending) {
                     if ($status['enabled'] && $worker->developmentSSH($environment->worker_site_slug, 'disable')['enabled']) {
                         throw new RuntimeException('SSH shutdown was not confirmed.');
@@ -176,13 +184,15 @@ class CustomerSsh
                         }
                     }
                 }
-                $environment->forceFill(['ssh_reconcile_pending' => false, 'ssh_reconcile_error' => null])->saveOrFail();
+                $environment->forceFill(['ssh_reconcile_pending' => false, 'ssh_reconcile_error' => null,
+                    'ssh_reconcile_attempts' => 0, 'ssh_reconcile_retry_at' => null])->saveOrFail();
 
                 return true;
             } catch (Throwable $exception) {
                 CustomerFailureLog::record('ssh.reconcile', $exception, environmentId: $environment->id);
-                $environment->forceFill(['ssh_reconcile_pending' => true,
-                    'ssh_reconcile_error' => 'SSH access could not be reconciled with the worker. Access may still be active; retry is pending.'])->saveOrFail();
+                $attempts = $environment->ssh_reconcile_attempts + 1;
+                $environment->forceFill(['ssh_reconcile_pending' => true, 'ssh_reconcile_error' => $this->failureReason($exception),
+                    'ssh_reconcile_attempts' => $attempts, 'ssh_reconcile_retry_at' => now()->addMinutes(self::retryDelay($attempts))])->saveOrFail();
 
                 return false;
             }
@@ -208,13 +218,15 @@ class CustomerSsh
                 if ($status['enabled']) {
                     throw new RuntimeException('SSH shutdown was not confirmed.');
                 }
-                $current->forceFill(['ssh_reconcile_pending' => false, 'ssh_shutdown_pending' => false, 'ssh_reconcile_error' => null])->saveOrFail();
+                $current->forceFill(['ssh_reconcile_pending' => false, 'ssh_shutdown_pending' => false, 'ssh_reconcile_error' => null,
+                    'ssh_reconcile_attempts' => 0, 'ssh_reconcile_retry_at' => null])->saveOrFail();
 
                 return true;
             } catch (Throwable $exception) {
                 CustomerFailureLog::record('ssh.shutdown', $exception, environmentId: $current->id);
                 $current->forceFill(['ssh_reconcile_pending' => true, 'ssh_shutdown_pending' => true,
-                    'ssh_reconcile_error' => 'SSH shutdown could not be confirmed. Access may still be active; retry is pending.'])->saveOrFail();
+                    'ssh_reconcile_error' => 'SSH shutdown could not be confirmed. '.$this->failureReason($exception),
+                    'ssh_reconcile_attempts' => 0, 'ssh_reconcile_retry_at' => null])->saveOrFail();
 
                 return false;
             }
@@ -234,7 +246,7 @@ class CustomerSsh
                 ->orWhereIn('id', PortalSshKey::select('site_environment_id')))
             ->pluck('id')->all();
         SiteEnvironment::whereIn('id', $ids)->update(['ssh_reconcile_pending' => true,
-            'ssh_reconcile_error' => 'SSH access reconciliation is pending.']);
+            'ssh_reconcile_error' => 'SSH access reconciliation is pending.', 'ssh_reconcile_attempts' => 0, 'ssh_reconcile_retry_at' => null]);
 
         return $ids;
     }
@@ -267,8 +279,39 @@ class CustomerSsh
      */
     public function retryPending(): void
     {
-        foreach (SiteEnvironment::where('ssh_reconcile_pending', true)->limit(100)->pluck('id') as $id) {
+        $due = SiteEnvironment::where('ssh_reconcile_pending', true)
+            ->where(fn ($query) => $query->whereNull('ssh_reconcile_retry_at')->orWhere('ssh_reconcile_retry_at', '<=', now()))
+            ->orderBy('ssh_reconcile_retry_at')->limit(100)->pluck('id');
+        foreach ($due as $id) {
             $this->reconcile($id);
         }
+    }
+
+    /**
+     * Space out automatic retries so a persistent failure does not hammer the worker.
+     *
+     * @param  int  $attempts  Consecutive failed attempts.
+     * @return int Minutes until the next automatic attempt.
+     */
+    public static function retryDelay(int $attempts): int
+    {
+        return min(5 * 2 ** max(0, min($attempts, 10) - 1), 360);
+    }
+
+    /**
+     * Explain a failed SSH change in a sentence safe to show operators.
+     *
+     * @param  Throwable  $exception  Reconcile failure.
+     * @return string Readable reason with the retry expectation.
+     */
+    private function failureReason(Throwable $exception): string
+    {
+        $reason = match (true) {
+            $exception instanceof WorkerRejected && $exception->reason() !== null => $exception->reason(),
+            $exception instanceof RuntimeException => $exception->getMessage(),
+            default => 'The worker could not be reached.',
+        };
+
+        return mb_substr(rtrim($reason, '.').'. Access may still be active; Aeris will retry automatically.', 0, 500);
     }
 }
