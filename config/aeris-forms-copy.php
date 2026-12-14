@@ -22,6 +22,17 @@ return [
         'save-uptime' => 'Save down detection',
     ],
     'sites' => [
+        'backup-location' => [
+            'label' => 'Backup location',
+            'help' => 'New backups use this location. Existing backups stay where they were stored.',
+            'unavailable' => 'Current location unavailable — select a location',
+            'unavailable-error' => 'The selected backup location is unavailable.',
+            'settings-changed' => 'Cloudflare storage settings changed. Try again.',
+            'settings-busy' => 'Cloudflare settings are being updated. Try again.',
+            'transaction-active' => 'This operation must start before other database changes. Try again.',
+            'save' => 'Save backup location',
+            'saved' => 'Backup location updated.',
+        ],
         'environment-resources' => [
             'title' => 'Choose an environment size',
             'description' => 'Sizes reflect the capacity available on this worker.',

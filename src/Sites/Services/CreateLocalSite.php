@@ -4,7 +4,6 @@ namespace MM\Aeris\Sites\Services;
 
 use Closure;
 use Illuminate\Database\UniqueConstraintViolationException;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -14,6 +13,7 @@ use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareHostnameConflict;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareSettingsLock;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Support\Copy;
@@ -36,6 +36,7 @@ class CreateLocalSite
     {
         $settings = PortalSetting::current();
         abort_unless($demoSource ? $settings->demo_site_enabled : $settings->localSiteCreationEnabled(), 404);
+        app(SiteBackupLocation::class)->fromInput($input);
         if ($demoSource) {
             app(DemoFeature::class)->assertCloudflareReady();
             if ($settings->demo_source_site_id !== null) {
@@ -127,7 +128,8 @@ class CreateLocalSite
             throw ValidationException::withMessages(['worker' => $exception->getMessage()]);
         }
         try {
-            [$connection, $reserved] = DB::connection()->transaction(function () use ($data, $workerId, $publicUrl, $routing, $allocation, $plan, $size, $demoSource, $extensions): array {
+            [$connection, $reserved] = app(CloudflareSettingsLock::class)->transaction(function () use ($data, $input, $workerId, $publicUrl, $routing, $allocation, $plan, $size, $demoSource, $extensions): array {
+                $backupLocation = app(SiteBackupLocation::class)->forPersistence($input);
                 if ($demoSource) {
                     $userId = auth('web')->id();
                     abort_if($userId === null, 403);
@@ -143,7 +145,7 @@ class CreateLocalSite
                 if ($routing->siteUrl($data['slug'], 'development', $workerId) !== $publicUrl) {
                     throw ValidationException::withMessages(['worker_connection_id' => Copy::text('pages.workers.routing.errors.policy-changed')]);
                 }
-                $site = Site::create(['slug' => $data['slug'], 'title' => $data['title'], 'resource_plan' => $plan]);
+                $site = Site::create(['slug' => $data['slug'], 'title' => $data['title'], 'resource_plan' => $plan, 'backup_location' => $backupLocation]);
                 if ($extensions !== []) {
                     app(FormFields::class)->save($site, $extensions);
                 }

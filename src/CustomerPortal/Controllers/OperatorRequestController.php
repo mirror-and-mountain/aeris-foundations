@@ -72,6 +72,7 @@ class OperatorRequestController extends Controller
         $data = $request->validate([
             'worker_connection_id' => ['required', 'integer', 'min:1'],
             'password' => ['required', 'string', 'min:12', 'max:256', 'confirmed', 'not_regex:/[\r\n]/'],
+            'backup_location' => ['sometimes', 'required', 'string'],
         ]);
         if (strlen($data['password']) > 256) {
             throw ValidationException::withMessages(['password' => 'The password must be at most 256 bytes.']);
@@ -94,6 +95,9 @@ class OperatorRequestController extends Controller
         $input = ['slug' => $record->slug, 'title' => $record->title, 'environment' => $environment,
             'worker_connection_id' => $data['worker_connection_id'], 'admin_user' => $record->admin_user,
             'admin_email' => $record->admin_email, 'password' => $data['password']];
+        if (array_key_exists('backup_location', $data)) {
+            $input['backup_location'] = $data['backup_location'];
+        }
         try {
             $site = $provisioner->create($record->organization, $input, $plan, $environments[$environment],
                 reserved: function (Site $site) use ($record): void {

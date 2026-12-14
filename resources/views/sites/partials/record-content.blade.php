@@ -79,6 +79,14 @@
 @include('aeris::sites.partials.operation-review')
 @include('aeris::sites.partials.runtime-status')
 @include('aeris::sites.partials.recovery-status')
+@if ($canManageSites)
+    <form class="card" method="post" action="{{ route($siteRoutePrefix.'.backup-location.update', $routeParameters) }}">
+        @csrf
+        @method('PUT')
+        @include('aeris::sites.partials.backup-location-select', ['selectedBackupLocation' => $site->backup_location])
+        <button type="submit">@copy('forms.sites.backup-location.save')</button>
+    </form>
+@endif
 <div class="environments-heading">
     <h2>@copy('pages.sites.show.content.environments') @include('aeris::guides.trigger', ['guide' => 'sites.partials.record-content.environments', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.overview.environments.heading')])</h2>
     @if ($canManageSites && ! $syncActive && ! $recoveryActive && collect($site->entitledEnvironments())->diff($site->environments->pluck('name'))->isNotEmpty())

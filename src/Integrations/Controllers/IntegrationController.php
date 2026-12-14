@@ -2,11 +2,9 @@
 
 namespace MM\Aeris\Integrations\Controllers;
 
-use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -24,6 +22,7 @@ use MM\Aeris\Integrations\Cloudflare\Services\CloudflareCleanup;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareEmail;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareSettingsLock;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerCompatibility;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Sites\Models\SiteEnvironment;
@@ -55,6 +54,11 @@ class IntegrationController extends Controller
     public function cloudflare(): View
     {
         $integration = Integration::where('provider', 'cloudflare')->first();
+        $selection = $integration?->settings['backup_storage'] ?? 'aeris';
+        $profileId = $integration?->settings['r2_profile_id'] ?? null;
+        if ($selection === 'r2') {
+            $selection = 'aeris-r2:'.(is_string($profileId) ? $profileId : '');
+        }
 
         return view('aeris::integrations.cloudflare.index', [
             'integration' => $integration,
@@ -62,7 +66,8 @@ class IntegrationController extends Controller
             'zoneReady' => $this->cloudflareZoneReady($integration),
             'domainsInUse' => $this->cloudflareDomainsInUse($integration),
             'zoneLocked' => $this->cloudflareZoneLocked($integration),
-            'r2Profile' => $integration?->settings['r2_profiles'][$integration?->settings['r2_profile_id'] ?? ''] ?? [],
+            'r2Locations' => $integration ? app(CloudflareR2Storage::class)->verifiedLocations($integration) : [],
+            'r2Default' => is_string($selection) ? $selection : 'invalid',
             'deployments' => CloudflareDeployment::with('routes')->get(),
             'workers' => WorkerConnection::orderBy('name')->get(),
             'workerEnvironmentCounts' => SiteEnvironment::selectRaw('worker_connection_id, COUNT(*) AS total')
@@ -117,7 +122,7 @@ class IntegrationController extends Controller
                 $routing->ensureWorkerTunnel($worker->id);
                 $compatibility->check($worker->fresh());
             }
-            Cache::lock('cloudflare-integration-settings', 120)->block(5, fn () => DB::transaction(function () use ($worker, $api, $data): void {
+            app(CloudflareSettingsLock::class)->synchronized(fn () => DB::transaction(function () use ($worker, $api, $data): void {
                 $current = WorkerConnection::lockForUpdate()->findOrFail($worker->id);
                 if (SiteRecovery::where('destination_worker_id', $current->id)->whereIn('state', ['queued', 'running', 'unknown', 'failed'])->exists()) {
                     throw new CloudflareOperationException(Copy::text('pages.workers.routing.errors.recovery-active'));
@@ -143,9 +148,7 @@ class IntegrationController extends Controller
                     throw new CloudflareOperationException(Copy::text('pages.workers.routing.errors.in-use'));
                 }
                 $current->forceFill(['cloudflare_enabled' => $data['mode'] === 'cloudflare'])->saveOrFail();
-            }));
-        } catch (LockTimeoutException) {
-            return back()->withErrors(['worker' => Copy::text('pages.workers.routing.errors.settings-busy')]);
+            }), 'worker', 'pages.workers.routing.errors.settings-busy');
         } catch (RuntimeException $exception) {
             report($exception);
 
@@ -233,35 +236,32 @@ class IntegrationController extends Controller
             'token' => ['required', 'string', 'max:4096', 'not_regex:/[\x00-\x20\x7f]/'],
             'verification' => ['required', 'string', 'size:64'],
         ]);
-        try {
-            return Cache::lock('cloudflare-integration-settings', 120)->block(5, function () use ($request, $data): RedirectResponse {
-                $integration = Integration::firstOrNew(['provider' => 'cloudflare']);
-                abort_if($integration->connected(), 409, Copy::text('messages.shared.guards.disconnect-the-saved-account-before-replacing-its'));
-                $proof = $request->session()->get('cloudflare.connection_test');
-                if (! is_array($proof) || ($proof['expires_at'] ?? 0) <= now()->timestamp
-                    || ($proof['account_id'] ?? null) !== strtolower($data['account_id'])
-                    || ($proof['record_id'] ?? null) !== $integration->id
-                    || ($proof['revision'] ?? null) !== ($integration->settings['connection_revision'] ?? null)
-                    || ! hash_equals($proof['token_hash'] ?? '', hash('sha256', $data['token']))
-                    || ! hash_equals($proof['verification'] ?? '', $data['verification'])) {
-                    throw ValidationException::withMessages(['connection' => Copy::text('messages.integrations.management.test-these-account-credentials-again-before-connecting')]);
-                }
-                $this->assertCloudflareCanReset($integration);
-                $integration->fill([
-                    'enabled' => false,
-                    'credentials' => ['token' => $data['token'], 'write_token' => $data['token']],
-                    'settings' => ['connected' => true, 'connection_revision' => (string) Str::uuid(),
-                        'account_id' => strtolower($data['account_id']), 'instance_id' => (string) Str::uuid(),
-                        'domains_enabled' => false, 'zone_verified' => false, 'automatic_domains' => false,
-                        'storage_enabled' => false, 'backup_storage' => 'aeris'],
-                ])->saveOrFail();
-                $request->session()->forget('cloudflare.connection_test');
 
-                return back()->with('status', Copy::text('messages.integrations.management.cloudflare-connected-configure-the-services-below'));
-            });
-        } catch (LockTimeoutException) {
-            throw ValidationException::withMessages(['connection' => Copy::text('messages.integrations.management.cloudflare-settings-are-being-updated-refresh-this')]);
-        }
+        return app(CloudflareSettingsLock::class)->synchronized(function () use ($request, $data): RedirectResponse {
+            $integration = Integration::firstOrNew(['provider' => 'cloudflare']);
+            abort_if($integration->connected(), 409, Copy::text('messages.shared.guards.disconnect-the-saved-account-before-replacing-its'));
+            $proof = $request->session()->get('cloudflare.connection_test');
+            if (! is_array($proof) || ($proof['expires_at'] ?? 0) <= now()->timestamp
+                || ($proof['account_id'] ?? null) !== strtolower($data['account_id'])
+                || ($proof['record_id'] ?? null) !== $integration->id
+                || ($proof['revision'] ?? null) !== ($integration->settings['connection_revision'] ?? null)
+                || ! hash_equals($proof['token_hash'] ?? '', hash('sha256', $data['token']))
+                || ! hash_equals($proof['verification'] ?? '', $data['verification'])) {
+                throw ValidationException::withMessages(['connection' => Copy::text('messages.integrations.management.test-these-account-credentials-again-before-connecting')]);
+            }
+            $this->assertCloudflareCanReset($integration);
+            $integration->fill([
+                'enabled' => false,
+                'credentials' => ['token' => $data['token'], 'write_token' => $data['token']],
+                'settings' => ['connected' => true, 'connection_revision' => (string) Str::uuid(),
+                    'account_id' => strtolower($data['account_id']), 'instance_id' => (string) Str::uuid(),
+                    'domains_enabled' => false, 'zone_verified' => false, 'automatic_domains' => false,
+                    'storage_enabled' => false, 'backup_storage' => 'aeris'],
+            ])->saveOrFail();
+            $request->session()->forget('cloudflare.connection_test');
+
+            return back()->with('status', Copy::text('messages.integrations.management.cloudflare-connected-configure-the-services-below'));
+        }, 'connection', 'messages.integrations.management.cloudflare-settings-are-being-updated-refresh-this');
     }
 
     /**
@@ -279,7 +279,7 @@ class IntegrationController extends Controller
             'cleanup_confirmation' => ['required_if:cleanup,1', 'nullable', Rule::in([Copy::text('pages.integrations.cloudflare.cleanup-confirmation-word')])],
         ]);
         try {
-            return Cache::lock('cloudflare-integration-settings', $request->boolean('cleanup') ? 900 : 120)->block(5, function () use ($request, $cleanup): RedirectResponse {
+            return app(CloudflareSettingsLock::class)->synchronized(function () use ($request, $cleanup): RedirectResponse {
                 if ($request->boolean('cleanup')) {
                     $integration = Integration::where('provider', 'cloudflare')->firstOrFail();
                     abort_unless($integration->connected(), 409);
@@ -298,9 +298,7 @@ class IntegrationController extends Controller
                         ? 'pages.integrations.cloudflare.cleanup-complete'
                         : 'messages.integrations.management.cloudflare-disconnected-and-its-saved-configuration-removed'));
                 });
-            });
-        } catch (LockTimeoutException) {
-            throw ValidationException::withMessages(['connection' => Copy::text('messages.integrations.management.cloudflare-settings-are-being-updated-refresh-this')]);
+            }, 'connection', 'messages.integrations.management.cloudflare-settings-are-being-updated-refresh-this');
         } catch (RuntimeException $exception) {
             report($exception);
 
@@ -332,7 +330,7 @@ class IntegrationController extends Controller
             'update_site_subdomain' => ['prohibited'],
             'automatic_domains' => ['sometimes', 'boolean'],
             'storage_enabled' => ['sometimes', 'boolean'],
-            'backup_storage' => ['sometimes', 'required', 'in:aeris,r2'],
+            'backup_storage' => ['sometimes', 'required', 'string', 'regex:/\A(?:aeris|r2|aeris-r2:[a-f0-9]{64})\z/'],
             'r2_bucket' => ['nullable', 'string', 'max:63'],
             'r2_access_key_id' => ['nullable', 'string', 'max:4096', 'not_regex:/[\x00-\x20\x7f]/'],
             'r2_secret_access_key' => ['nullable', 'string', 'max:4096', 'not_regex:/[\x00-\x20\x7f]/'],
@@ -341,134 +339,161 @@ class IntegrationController extends Controller
             'customer_email_enabled' => ['sometimes', 'boolean'],
             'customer_email_from' => ['nullable', 'string', 'email', 'max:254', 'required_if:customer_email_enabled,1'],
         ]);
-        try {
-            return Cache::lock('cloudflare-integration-settings', 120)->block(5, function () use ($request, $data, $api, $storage, $email): RedirectResponse {
-                $integration = Integration::firstOrNew(['provider' => 'cloudflare']);
-                if (! $integration->connected()) {
-                    throw ValidationException::withMessages(['connection' => Copy::text('messages.integrations.management.test-and-connect-your-cloudflare-account-before')]);
-                }
-                $credentials = $integration->credentials ?? [];
-                foreach (['token', 'write_token'] as $key) {
-                    if (filled($data[$key] ?? null) && ! hash_equals($credentials[$key] ?? '', $data[$key])) {
-                        throw ValidationException::withMessages([$key => Copy::text('messages.integrations.management.disconnect-cloudflare-before-replacing-account-credentials')]);
-                    }
-                }
-                $settings = $integration->settings ?? [];
-                if ($settings['cleanup_pending'] ?? false) {
-                    throw ValidationException::withMessages(['connection' => Copy::text('pages.integrations.cloudflare.cleanup-pending')]);
-                }
-                $domainsEnabled = $request->has('enabled') ? $request->boolean('enabled') : (bool) ($settings['domains_enabled'] ?? $integration->enabled);
-                $request->merge(['enabled' => $domainsEnabled, 'automatic_domains' => $domainsEnabled]);
-                $account = $settings['account_id'];
-                if (isset($data['account_id']) && strtolower($data['account_id']) !== $account) {
-                    throw ValidationException::withMessages(['account_id' => Copy::text('messages.integrations.management.disconnect-cloudflare-before-changing-accounts')]);
-                }
-                $testing = ($data['operation'] ?? 'save') === 'test';
-                $service = $data['service'] ?? (array_key_exists('storage_enabled', $data) ? 'storage' : 'domains');
-                if ($service === 'email' || $service === 'customer_email') {
-                    $enabledKey = $service === 'email' ? 'email_enabled' : 'customer_email_enabled';
-                    $fromKey = $service === 'email' ? 'email_from' : 'customer_email_from';
-                    if ($service === 'customer_email' && ! app(Features::class)->enabled('aeris.customer-portals')) {
-                        abort(404);
-                    }
-                    if (! array_key_exists($enabledKey, $data)) {
-                        throw ValidationException::withMessages([$enabledKey => Copy::text('messages.integrations.management.cloudflare-email-select')]);
-                    }
-                    $enabled = $request->boolean($enabledKey);
-                    if ($enabled) {
-                        try {
-                            $email->verify($integration);
-                        } catch (TransportExceptionInterface $exception) {
-                            throw ValidationException::withMessages([$enabledKey => $exception->getMessage()]);
-                        }
-                    }
-                    $domainsEnabled = (bool) ($settings['domains_enabled'] ?? $integration->enabled);
-                    $integration->settings = array_replace($settings, [
-                        'domains_enabled' => $domainsEnabled,
-                        $enabledKey => $enabled,
-                        $fromKey => $data[$fromKey] ?? null,
-                    ]);
-                    $integration->enabled = $domainsEnabled || (bool) ($settings['storage_enabled'] ?? false)
-                        || (bool) ($integration->settings['email_enabled'] ?? false)
-                        || (bool) ($integration->settings['customer_email_enabled'] ?? false);
-                    $integration->saveOrFail();
 
-                    return back()->with('status', Copy::text('messages.integrations.management.cloudflare-email-saved'));
+        return app(CloudflareSettingsLock::class)->synchronized(function () use ($request, $data, $api, $storage, $email): RedirectResponse {
+            $integration = Integration::firstOrNew(['provider' => 'cloudflare']);
+            if (! $integration->connected()) {
+                throw ValidationException::withMessages(['connection' => Copy::text('messages.integrations.management.test-and-connect-your-cloudflare-account-before')]);
+            }
+            $credentials = $integration->credentials ?? [];
+            foreach (['token', 'write_token'] as $key) {
+                if (filled($data[$key] ?? null) && ! hash_equals($credentials[$key] ?? '', $data[$key])) {
+                    throw ValidationException::withMessages([$key => Copy::text('messages.integrations.management.disconnect-cloudflare-before-replacing-account-credentials')]);
                 }
-                if ($service === 'storage') {
+            }
+            $settings = $integration->settings ?? [];
+            if ($settings['cleanup_pending'] ?? false) {
+                throw ValidationException::withMessages(['connection' => Copy::text('pages.integrations.cloudflare.cleanup-pending')]);
+            }
+            $domainsEnabled = $request->has('enabled') ? $request->boolean('enabled') : (bool) ($settings['domains_enabled'] ?? $integration->enabled);
+            $request->merge(['enabled' => $domainsEnabled, 'automatic_domains' => $domainsEnabled]);
+            $account = $settings['account_id'];
+            if (isset($data['account_id']) && strtolower($data['account_id']) !== $account) {
+                throw ValidationException::withMessages(['account_id' => Copy::text('messages.integrations.management.disconnect-cloudflare-before-changing-accounts')]);
+            }
+            $testing = ($data['operation'] ?? 'save') === 'test';
+            $service = $data['service'] ?? (array_key_exists('storage_enabled', $data) ? 'storage' : 'domains');
+            if ($service === 'email' || $service === 'customer_email') {
+                $enabledKey = $service === 'email' ? 'email_enabled' : 'customer_email_enabled';
+                $fromKey = $service === 'email' ? 'email_from' : 'customer_email_from';
+                if ($service === 'customer_email' && ! app(Features::class)->enabled('aeris.customer-portals')) {
+                    abort(404);
+                }
+                if (! array_key_exists($enabledKey, $data)) {
+                    throw ValidationException::withMessages([$enabledKey => Copy::text('messages.integrations.management.cloudflare-email-select')]);
+                }
+                $enabled = $request->boolean($enabledKey);
+                if ($enabled) {
                     try {
-                        $this->saveCloudflareStorage($integration, $data, $storage, $testing);
-                    } catch (RuntimeException $exception) {
-                        report($exception);
-                        throw ValidationException::withMessages(['r2_bucket' => $exception->getMessage().($testing
-                            ? ' Configuration was not saved. Any bucket created remains in Cloudflare.' : '')]);
-                    }
-                    $integration->saveOrFail();
-
-                    return back()->with('status', $testing
-                        ? Copy::text('messages.integrations.management.r2-configuration-tested-and-saved-you-can')
-                        : Copy::text('messages.integrations.management.r2-storage-settings-saved-domains-and-tunnels'));
-                }
-                if ($testing) {
-                    $domainsEnabled = (bool) ($settings['domains_enabled'] ?? $integration->enabled);
-                    $request->merge(['enabled' => $domainsEnabled, 'automatic_domains' => $domainsEnabled]);
-                }
-                $zoneId = strtolower($data['zone_id'] ?? $settings['zone_id'] ?? '');
-                if (strtolower($settings['zone_id'] ?? '') !== $zoneId && $this->cloudflareZoneLocked($integration)) {
-                    throw ValidationException::withMessages(['zone_id' => Copy::text('pages.integrations.cloudflare.zone-locked')]);
-                }
-                if (! $domainsEnabled && $this->cloudflareDomainsInUse($integration)) {
-                    throw ValidationException::withMessages(['enabled' => Copy::text('messages.integrations.management.remove-sites-using-cloudflare-vanity-domains-and')]);
-                }
-                if (! $testing && $domainsEnabled && ! $this->cloudflareZoneReady($integration)) {
-                    throw ValidationException::withMessages(['enabled' => Copy::text('messages.integrations.management.save-and-verify-the-zone-id-before')]);
-                }
-                if ($testing && $zoneId === '') {
-                    throw ValidationException::withMessages(['zone_id' => Copy::text('messages.integrations.management.enter-a-zone-id-before-testing-domains')]);
-                }
-                if ($domainsEnabled && ($settings['zone_id'] ?? '') !== $zoneId) {
-                    throw ValidationException::withMessages(['zone_id' => Copy::text('messages.integrations.management.disable-domains-and-tunnels-before-changing-the')]);
-                }
-                $zoneName = $settings['zone_name'] ?? null;
-                $changedZone = ($settings['account_id'] ?? '') !== $account || ($settings['zone_id'] ?? '') !== $zoneId;
-                $needsZone = $zoneId !== '' && ($changedZone || blank($zoneName) || ! $this->cloudflareZoneReady($integration));
-                if ($needsZone && ! $testing) {
-                    throw ValidationException::withMessages(['zone_id' => Copy::text('messages.integrations.management.test-and-save-this-configuration-before-enabling')]);
-                }
-                $needsZone = $needsZone || $testing;
-                if ($needsZone) {
-                    try {
-                        $zoneName = $api->zoneName($account, $zoneId, $credentials['token']);
-                    } catch (CloudflareOperationException $exception) {
-                        report($exception);
-                        throw ValidationException::withMessages(['zone_id' => 'The zone settings were not changed. Verify the Zone ID and account token, then try again. '.$exception->getMessage()]);
+                        $email->verify($integration);
+                    } catch (TransportExceptionInterface $exception) {
+                        throw ValidationException::withMessages([$enabledKey => $exception->getMessage()]);
                     }
                 }
-                $storageEnabled = $settings['storage_enabled'] ?? false;
-                $integration->fill([
-                    'enabled' => $request->boolean('enabled') || $storageEnabled || (bool) ($settings['email_enabled'] ?? false)
-                        || (bool) ($settings['customer_email_enabled'] ?? false),
-                    'credentials' => $credentials,
-                    'settings' => array_replace($settings, [
-                        'domains_enabled' => $request->boolean('enabled'),
-                        'account_id' => $account,
-                        'zone_id' => $zoneId,
-                        'zone_name' => $zoneName,
-                        'zone_verified' => $needsZone || $this->cloudflareZoneReady($integration),
-                        'base_domain' => $zoneName,
-                        'automatic_domains' => $request->boolean('automatic_domains'),
-                        'instance_id' => $integration->settings['instance_id'] ?? (string) Str::uuid(),
-                    ]),
+                $domainsEnabled = (bool) ($settings['domains_enabled'] ?? $integration->enabled);
+                $integration->settings = array_replace($settings, [
+                    'domains_enabled' => $domainsEnabled,
+                    $enabledKey => $enabled,
+                    $fromKey => $data[$fromKey] ?? null,
                 ]);
+                $integration->enabled = $domainsEnabled || (bool) ($settings['storage_enabled'] ?? false)
+                    || (bool) ($integration->settings['email_enabled'] ?? false)
+                    || (bool) ($integration->settings['customer_email_enabled'] ?? false);
                 $integration->saveOrFail();
 
+                return back()->with('status', Copy::text('messages.integrations.management.cloudflare-email-saved'));
+            }
+            if ($service === 'storage') {
+                try {
+                    if ($testing) {
+                        $this->saveCloudflareStorage($integration, $data, $storage, true);
+                        $integration->saveOrFail();
+                    } else {
+                        DB::transaction(function () use ($integration, $data, $storage, $settings): void {
+                            $this->pinLegacyBackupLocations($settings);
+                            $this->saveCloudflareStorage($integration, $data, $storage, false);
+                            $integration->saveOrFail();
+                        });
+                    }
+                } catch (RuntimeException $exception) {
+                    report($exception);
+                    throw ValidationException::withMessages(['r2_bucket' => $exception->getMessage().($testing
+                        ? ' Configuration was not saved. Any bucket created remains in Cloudflare.' : '')]);
+                }
+
                 return back()->with('status', $testing
-                    ? Copy::text('messages.integrations.management.domains-configuration-tested-and-saved-you-can')
-                    : Copy::text('messages.integrations.management.domains-and-tunnels-settings-saved-r2-storage'));
-            });
-        } catch (LockTimeoutException $exception) {
-            throw ValidationException::withMessages(['integration' => Copy::text('messages.integrations.management.another-administrator-is-updating-cloudflare-please-refresh')]);
+                    ? Copy::text('messages.integrations.management.r2-configuration-tested-and-saved-you-can')
+                    : Copy::text('messages.integrations.management.r2-storage-settings-saved-domains-and-tunnels'));
+            }
+            if ($testing) {
+                $domainsEnabled = (bool) ($settings['domains_enabled'] ?? $integration->enabled);
+                $request->merge(['enabled' => $domainsEnabled, 'automatic_domains' => $domainsEnabled]);
+            }
+            $zoneId = strtolower($data['zone_id'] ?? $settings['zone_id'] ?? '');
+            if (strtolower($settings['zone_id'] ?? '') !== $zoneId && $this->cloudflareZoneLocked($integration)) {
+                throw ValidationException::withMessages(['zone_id' => Copy::text('pages.integrations.cloudflare.zone-locked')]);
+            }
+            if (! $domainsEnabled && $this->cloudflareDomainsInUse($integration)) {
+                throw ValidationException::withMessages(['enabled' => Copy::text('messages.integrations.management.remove-sites-using-cloudflare-vanity-domains-and')]);
+            }
+            if (! $testing && $domainsEnabled && ! $this->cloudflareZoneReady($integration)) {
+                throw ValidationException::withMessages(['enabled' => Copy::text('messages.integrations.management.save-and-verify-the-zone-id-before')]);
+            }
+            if ($testing && $zoneId === '') {
+                throw ValidationException::withMessages(['zone_id' => Copy::text('messages.integrations.management.enter-a-zone-id-before-testing-domains')]);
+            }
+            if ($domainsEnabled && ($settings['zone_id'] ?? '') !== $zoneId) {
+                throw ValidationException::withMessages(['zone_id' => Copy::text('messages.integrations.management.disable-domains-and-tunnels-before-changing-the')]);
+            }
+            $zoneName = $settings['zone_name'] ?? null;
+            $changedZone = ($settings['account_id'] ?? '') !== $account || ($settings['zone_id'] ?? '') !== $zoneId;
+            $needsZone = $zoneId !== '' && ($changedZone || blank($zoneName) || ! $this->cloudflareZoneReady($integration));
+            if ($needsZone && ! $testing) {
+                throw ValidationException::withMessages(['zone_id' => Copy::text('messages.integrations.management.test-and-save-this-configuration-before-enabling')]);
+            }
+            $needsZone = $needsZone || $testing;
+            if ($needsZone) {
+                try {
+                    $zoneName = $api->zoneName($account, $zoneId, $credentials['token']);
+                } catch (CloudflareOperationException $exception) {
+                    report($exception);
+                    throw ValidationException::withMessages(['zone_id' => 'The zone settings were not changed. Verify the Zone ID and account token, then try again. '.$exception->getMessage()]);
+                }
+            }
+            $storageEnabled = $settings['storage_enabled'] ?? false;
+            $integration->fill([
+                'enabled' => $request->boolean('enabled') || $storageEnabled || (bool) ($settings['email_enabled'] ?? false)
+                    || (bool) ($settings['customer_email_enabled'] ?? false),
+                'credentials' => $credentials,
+                'settings' => array_replace($settings, [
+                    'domains_enabled' => $request->boolean('enabled'),
+                    'account_id' => $account,
+                    'zone_id' => $zoneId,
+                    'zone_name' => $zoneName,
+                    'zone_verified' => $needsZone || $this->cloudflareZoneReady($integration),
+                    'base_domain' => $zoneName,
+                    'automatic_domains' => $request->boolean('automatic_domains'),
+                    'instance_id' => $integration->settings['instance_id'] ?? (string) Str::uuid(),
+                ]),
+            ]);
+            $integration->saveOrFail();
+
+            return back()->with('status', $testing
+                ? Copy::text('messages.integrations.management.domains-configuration-tested-and-saved-you-can')
+                : Copy::text('messages.integrations.management.domains-and-tunnels-settings-saved-r2-storage'));
+        }, 'integration', 'messages.integrations.management.another-administrator-is-updating-cloudflare-please-refresh');
+    }
+
+    /**
+     * Preserve the current default for legacy sites before changing storage settings.
+     *
+     * @param  array<string, mixed>  $settings  Current Cloudflare settings.
+     * @return void
+     */
+    private function pinLegacyBackupLocations(array $settings): void
+    {
+        if (! DB::table('sites')->whereNull('backup_location')->exists()) {
+            return;
         }
+        $selection = $settings['backup_storage'] ?? 'aeris';
+        if ($selection === 'r2') {
+            $id = $settings['r2_profile_id'] ?? null;
+            $selection = is_string($id) ? 'aeris-r2:'.$id : '';
+        }
+        if (! is_string($selection) || ! preg_match('/\A(?:aeris|aeris-r2:[a-f0-9]{64})\z/', $selection)) {
+            throw new RuntimeException(Copy::text('messages.cloudflare.storage.cloudflare-r2-is-selected-but-its-storage'));
+        }
+        DB::table('sites')->whereNull('backup_location')->update(['backup_location' => $selection]);
     }
 
     /**
@@ -486,14 +511,22 @@ class IntegrationController extends Controller
         $domainsEnabled = (bool) ($settings['domains_enabled'] ?? $integration->enabled);
         $enabled = (bool) ($settings['storage_enabled'] ?? false);
         if ($testing) {
+            $selection = $settings['backup_storage'] ?? 'aeris';
+            if ($selection === 'r2') {
+                $id = $settings['r2_profile_id'] ?? null;
+                $selection = 'aeris-r2:'.(is_string($id) ? $id : '');
+            }
             $storage->configure($integration, array_replace($data, ['storage_enabled' => true, 'backup_storage' => 'aeris']));
             $storage->testConnection($integration);
-            $integration->settings = array_replace($integration->settings, [
+            $tested = $integration->settings;
+            $tested['r2_profiles'][$tested['r2_profile_id']]['verified'] = true;
+            $integration->settings = array_replace($tested, [
                 'storage_verified' => true, 'storage_enabled' => $enabled,
-                'backup_storage' => $enabled ? ($settings['backup_storage'] ?? 'aeris') : 'aeris',
+                'backup_storage' => $selection,
             ]);
         } else {
             $profileId = $settings['r2_profile_id'] ?? '';
+            $profileId = is_string($profileId) ? $profileId : '';
             $profile = $settings['r2_profiles'][$profileId] ?? [];
             $secrets = $integration->credentials['r2_profiles'][$profileId] ?? [];
             if ((array_key_exists('r2_bucket', $data) && ($data['r2_bucket'] ?? '') !== ($profile['bucket'] ?? ''))
@@ -502,12 +535,22 @@ class IntegrationController extends Controller
                 throw new CloudflareOperationException(Copy::text('messages.integrations.management.test-and-save-the-changed-bucket-or'));
             }
             $enabled = array_key_exists('storage_enabled', $data) ? (bool) $data['storage_enabled'] : $enabled;
-            if ($enabled && ($settings['storage_verified'] ?? false) !== true) {
+            $locations = $storage->verifiedLocations($integration);
+            if ($enabled && $locations === []) {
                 throw new CloudflareOperationException(Copy::text('messages.integrations.management.test-and-save-the-r2-configuration-before'));
             }
             $selection = $data['backup_storage'] ?? ($enabled ? ($settings['backup_storage'] ?? 'aeris') : 'aeris');
-            if (! $enabled && $selection === 'r2') {
+            if ($selection === 'r2') {
+                $selection = 'aeris-r2:'.$profileId;
+            }
+            if (! $enabled && $selection !== 'aeris') {
                 throw new CloudflareOperationException(Copy::text('messages.integrations.management.choose-aeris-storage-driver-before-disabling-r2'));
+            }
+            if (! $enabled) {
+                $storage->assertCanDisable();
+            }
+            if ($selection !== 'aeris' && ! isset($locations[$selection])) {
+                throw new CloudflareOperationException(Copy::text('messages.integrations.management.test-and-save-the-r2-configuration-before'));
             }
             $integration->settings = array_replace($settings, ['storage_enabled' => $enabled, 'backup_storage' => $selection]);
         }

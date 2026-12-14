@@ -36,6 +36,7 @@
             'workerCheckOrganization' => null,
         ])
         @include('aeris::environments.portal-size-status')
+        @include('aeris::sites.partials.backup-location-select')
         <label for="theme_source">@copy('forms.sites.local-creation.theme-source')</label>
         <select id="theme_source" name="theme_source" x-model="themeSource">
             <option value="composer" @selected(old('theme_source', 'composer') === 'composer')>@copy('forms.sites.local-creation.new-meros-theme')</option>

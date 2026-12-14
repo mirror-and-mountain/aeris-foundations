@@ -846,6 +846,8 @@ return [
     'integrations' => [
         'management' => [
             'cloudflare-email-check-failed' => 'Cloudflare email authentication could not be verified. Check Email Sending: Edit permission, token status and network access. Settings were not changed.',
+            'r2-sites-need-credentials' => 'Sites still use Cloudflare R2 as their backup location. Change their locations before disconnecting Cloudflare.',
+            'r2-sites-need-storage' => 'Sites still use Cloudflare R2 as their backup location. Change their locations before disabling R2 storage.',
             'cloudflare-email-incomplete' => 'Cloudflare email settings are incomplete or unavailable. Check the Cloudflare integration.',
             'cloudflare-email-select' => 'Select whether Cloudflare emails are enabled.',
             'cloudflare-email-saved' => 'Cloudflare email settings saved. Other Laravel mail settings were not changed.',

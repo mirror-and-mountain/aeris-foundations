@@ -21,6 +21,7 @@
             <label for="worker">Worker</label><select id="worker" name="worker_connection_id" required><option value="">Select a worker</option>
                 @foreach ($workers as $assignment)<option value="{{ $assignment->worker_connection_id }}">{{ $assignment->workerConnection->name }}</option>@endforeach
             </select>
+            @include('aeris::sites.partials.backup-location-select')
             <label for="password">Administrator password</label><input id="password" name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
             <label for="password_confirmation">Confirm password</label><input id="password_confirmation" name="password_confirmation" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
             <button type="submit" @disabled($workers->isEmpty())>Provision site</button>

@@ -10,6 +10,7 @@ use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareHostnameConflict;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareSettingsLock;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Support\Copy;
@@ -34,6 +35,7 @@ class OrganizationSiteProvisioner
      */
     public function create(Organization $organization, #[\SensitiveParameter] array $data, array $plan, array $size, array $extensions = [], ?Closure $reserved = null, ?string $resourceHoldId = null): Site
     {
+        app(SiteBackupLocation::class)->fromInput($data);
         $workerId = (int) $data['worker_connection_id'];
         $environmentName = $data['environment'];
         if (! ResourcePlans::valid($plan) || ! isset($plan[$environmentName])) {
@@ -72,7 +74,8 @@ class OrganizationSiteProvisioner
             throw ValidationException::withMessages(['domain_id' => $exception->getMessage()]);
         }
         try {
-            [$connection, $site] = DB::transaction(function () use ($organization, $data, $workerId, $environmentName, $routing, $publicUrl, $plan, $allocation, $size, $extensions, $reserved, $resourceHoldId): array {
+            [$connection, $site] = app(CloudflareSettingsLock::class)->transaction(function () use ($organization, $data, $workerId, $environmentName, $routing, $publicUrl, $plan, $allocation, $size, $extensions, $reserved, $resourceHoldId): array {
+                $backupLocation = app(SiteBackupLocation::class)->forPersistence($data);
                 $connection = WorkerConnection::query()->lockForUpdate()->findOrFail($workerId);
                 if ($routing->siteUrl($data['slug'], $environmentName, $workerId) !== $publicUrl) {
                     throw ValidationException::withMessages(['worker_connection_id' => Copy::text('pages.workers.routing.errors.policy-changed')]);
@@ -83,7 +86,7 @@ class OrganizationSiteProvisioner
                     + PortalPurchase::reservedSiteSlots($org->id, $resourceHoldId)->count() >= $org->site_limit) {
                     throw ValidationException::withMessages(['site' => Copy::text('messages.users.site-creation.this-organization-has-reached-its-site-limit')]);
                 }
-                $site = new Site(['slug' => $data['slug'], 'title' => $data['title'], 'resource_plan' => $plan]);
+                $site = new Site(['slug' => $data['slug'], 'title' => $data['title'], 'resource_plan' => $plan, 'backup_location' => $backupLocation]);
                 $org->sites()->save($site);
                 if ($extensions !== []) {
                     app(FormFields::class)->save($site, $extensions);

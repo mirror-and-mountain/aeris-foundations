@@ -38,6 +38,7 @@ use MM\Aeris\Portal\Controllers\PortalSetupController;
 use MM\Aeris\Portal\Middleware\AuthorizePortalUser;
 use MM\Aeris\Portal\Middleware\PortalAccess;
 use MM\Aeris\Sites\Controllers\RuntimeUpgradeController;
+use MM\Aeris\Sites\Controllers\SiteBackupLocationController;
 use MM\Aeris\Sites\Controllers\SiteController;
 use MM\Aeris\Sites\Controllers\SiteEmergencyStopController;
 use MM\Aeris\Sites\Controllers\SiteEnvironmentController;
@@ -308,6 +309,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::post('/organizations/{organization}/sites/workers/{worker}/domains/check', [OrganizationSiteController::class, 'checkDomainWorker'])->middleware('throttle:10,1')->name('organizations.sites.workers.check');
                     Route::post('/organizations/{organization}/sites', [OrganizationSiteController::class, 'store'])->name('organizations.sites.store');
                     Route::post('/organizations/{organization}/sites/{site}/refresh', [OrganizationSiteController::class, 'refresh'])->name('organizations.sites.refresh');
+                    Route::put('/organizations/{organization}/sites/{site}/backup-location', [SiteBackupLocationController::class, 'organization'])->name('organizations.sites.backup-location.update');
                     Route::post('/organizations/{organization}/sites/{site}/lifecycle', [OrganizationSiteController::class, 'lifecycle'])->name('organizations.sites.lifecycle');
                     Route::delete('/organizations/{organization}/sites/{site}', [OrganizationSiteController::class, 'destroy'])->name('organizations.sites.destroy');
                     Route::get('/organizations/{organization}/sites/{site}', [OrganizationManagementController::class, 'showSite'])->name('organizations.sites.show');
@@ -332,6 +334,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                         ->name('organizations.domains.cloudflare.release');
                 });
                 Route::get('/sites/{site}/delete', [SiteController::class, 'confirmDelete'])->name('sites.delete');
+                Route::put('/sites/{site}/backup-location', [SiteBackupLocationController::class, 'local'])->name('sites.backup-location.update');
                 Route::delete('/sites/{site}', [SiteController::class, 'destroy'])->name('sites.destroy');
                 Route::post('/sites/{site}/release-reservation', [SiteController::class, 'releaseReservation'])->name('sites.release-reservation');
             });

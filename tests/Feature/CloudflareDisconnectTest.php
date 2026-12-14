@@ -100,6 +100,12 @@ class CloudflareDisconnectTest extends TestCase
         } elseif ($blocker === 'backup') {
             SiteBackup::create(['worker_site_slug' => 'theme', 'site_slug' => 'theme', 'environment' => 'development',
                 'storage_disk' => 'aeris-r2:'.str_repeat('a', 64)]);
+        } elseif ($blocker === 'backup-location') {
+            $fixture['environment']->site->update(['backup_location' => 'aeris-r2:'.str_repeat('a', 64)]);
+        } elseif ($blocker === 'legacy-backup-location') {
+            $fixture['integration']->update(['settings' => array_replace(
+                $fixture['integration']->settings, ['backup_storage' => 'r2'],
+            )]);
         } else {
             $fixture['deployment']->update(['state' => 'uncertain']);
         }
@@ -125,6 +131,8 @@ class CloudflareDisconnectTest extends TestCase
             'pending custom address' => ['pending-address'],
             'worker operation in progress' => ['site-task'],
             'native R2 restore credentials' => ['backup'],
+            'site assigned to R2' => ['backup-location'],
+            'legacy site inheriting R2' => ['legacy-backup-location'],
             'uncertain tunnel reservation' => ['uncertain'],
         ];
     }

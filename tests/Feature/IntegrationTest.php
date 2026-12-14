@@ -2,8 +2,11 @@
 
 namespace Tests\Feature;
 
+use Illuminate\Cache\Lock;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use MM\Aeris\Backups\Models\SiteBackup;
@@ -48,6 +51,68 @@ class IntegrationTest extends TestCase
         ]);
         $this->withSession(['auth.password_confirmed_at' => time()]);
         Http::preventStrayRequests();
+    }
+
+    /**
+     * Lock Cloudflare settings before the operator row for every settings mutation.
+     *
+     * @return void
+     */
+    public function test_cloudflare_settings_lock_precedes_operator_authorization(): void
+    {
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'http://127.0.0.1:8081', 'token' => str_repeat('a', 32)]);
+        $checks = 0;
+        DB::listen(function ($query) use (&$checks): void {
+            if (str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, '"users"')) {
+                $other = Cache::lock('cloudflare-integration-settings', 10);
+                $acquired = $other->get();
+                if ($acquired) {
+                    $other->release();
+                }
+                $this->assertFalse($acquired);
+                $checks++;
+            }
+        });
+        foreach ([
+            ['PUT', '/integrations/cloudflare'],
+            ['POST', '/integrations/cloudflare/connection'],
+            ['DELETE', '/integrations/cloudflare/connection'],
+            ['PUT', "/integrations/cloudflare/workers/{$worker->id}"],
+        ] as [$method, $url]) {
+            $before = $checks;
+            $this->json($method, $url, [])->assertUnprocessable();
+            $this->assertGreaterThan($before, $checks);
+        }
+    }
+
+    /**
+     * Report a busy settings lock against the field appropriate to each route.
+     *
+     * @return void
+     */
+    public function test_cloudflare_settings_lock_contention_uses_route_specific_errors(): void
+    {
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'http://127.0.0.1:8081', 'token' => str_repeat('a', 32)]);
+        $lock = Mockery::mock(Lock::class);
+        $lock->shouldReceive('block')->with(5)->times(4)->andThrow(new LockTimeoutException);
+        $repository = Cache::store();
+        $original = $repository->getStore();
+        $store = Mockery::mock($original)->makePartial();
+        $store->shouldReceive('lock')->with('cloudflare-integration-settings', 900)->times(4)->andReturn($lock);
+        $repository->setStore($store);
+        try {
+            foreach ([
+                ['PUT', '/integrations/cloudflare', 'integration', 'messages.integrations.management.another-administrator-is-updating-cloudflare-please-refresh'],
+                ['POST', '/integrations/cloudflare/connection', 'connection', 'messages.integrations.management.cloudflare-settings-are-being-updated-refresh-this'],
+                ['DELETE', '/integrations/cloudflare/connection', 'connection', 'messages.integrations.management.cloudflare-settings-are-being-updated-refresh-this'],
+                ['PUT', "/integrations/cloudflare/workers/{$worker->id}", 'worker', 'pages.workers.routing.errors.settings-busy'],
+            ] as [$method, $url, $field, $copy]) {
+                $this->json($method, $url, [])->assertUnprocessable()->assertJsonValidationErrors($field)
+                    ->assertJsonPath("errors.$field.0", Copy::text($copy));
+            }
+        } finally {
+            $repository->setStore($original);
+        }
     }
 
     public function test_credentials_are_encrypted_write_only_and_not_flashed_on_validation_failure(): void

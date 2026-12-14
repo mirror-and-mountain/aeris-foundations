@@ -30,7 +30,7 @@
     <div class="cloudflare-integration" x-data="cloudflareIntegration(@js([
             'domainsEnabled' => (string) old('enabled', (int) ($integration?->settings['domains_enabled'] ?? $integration?->enabled ?? false)),
             'storageEnabled' => (string) old('storage_enabled', (int) ($integration?->settings['storage_enabled'] ?? false)),
-            'backupStorage' => old('backup_storage', $integration?->settings['backup_storage'] ?? 'aeris'),
+            'backupStorage' => old('backup_storage', $r2Default),
             'disconnectCleanup' => '0',
             'testConnectionUrl' => route('integrations.cloudflare.connection.test'),
             'copy' => config('aeris-copy.pages.integrations.cloudflare.runtime'),
@@ -89,25 +89,42 @@
         @endif
         </fieldset>
         </form>
-        <form class="card cloudflare-settings-card" method="post" action="{{ route('integrations.cloudflare.save') }}" x-data="{busy:false,dirty:false}" x-on:submit="if(busy){$event.preventDefault();return};$refs.operation.value=$event.submitter?.value || 'save';busy=true">
+        <div class="card cloudflare-settings-card">
+        <h2>@copy('pages.integrations.cloudflare.text-backup-storage') @include('aeris::guides.trigger', ['guide' => 'integrations.cloudflare.storage', 'title' => \MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.text-backup-storage')])</h2>
+        <div class="table-scroll">
+            <table class="data-table">
+                <thead><tr><th>@copy('pages.integrations.cloudflare.r2-bucket-heading')</th><th>@copy('pages.integrations.cloudflare.r2-status-heading')</th></tr></thead>
+                <tbody>
+                @forelse ($r2Locations as $handle => $label)
+                    <tr><td>{{ $label }}</td><td>@copy('pages.integrations.cloudflare.r2-verified')</td></tr>
+                @empty
+                    <tr><td colspan="2">@copy('pages.integrations.cloudflare.r2-no-buckets')</td></tr>
+                @endforelse
+                </tbody>
+            </table>
+        </div>
+        <form method="post" action="{{ route('integrations.cloudflare.save') }}" x-data="{busy:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
         @csrf @method('PUT')
         <input type="hidden" name="service" value="storage">
-        <input type="hidden" name="operation" value="save" x-ref="operation">
+        <input type="hidden" name="operation" value="test">
         <fieldset class="mt-0" @disabled(! $connected)>
-            <legend><h2>@copy('pages.integrations.cloudflare.text-backup-storage') @include('aeris::guides.trigger', ['guide' => 'integrations.cloudflare.storage', 'title' => \MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.text-backup-storage')])</h2></legend>
-            <div class="cloudflare-configuration-fields" x-on:input="dirty=true">
+            <legend>@copy('pages.integrations.cloudflare.r2-add-bucket')</legend>
+            <div class="cloudflare-configuration-fields">
                 <label for="r2_bucket">@copy('pages.integrations.cloudflare.label-private-r2-bucket')</label>
-                <input id="r2_bucket" name="r2_bucket" value="{{ old('r2_bucket', $r2Profile['bucket'] ?? '') }}" maxlength="63" placeholder="{{ \MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.placeholder-aeris-backups') }}">
+                <input id="r2_bucket" name="r2_bucket" value="{{ old('r2_bucket') }}" maxlength="63" placeholder="{{ \MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.placeholder-aeris-backups') }}">
                 <label for="r2_access_key_id">@copy('pages.integrations.cloudflare.label-r2-access-key-id')</label>
                 <input id="r2_access_key_id" name="r2_access_key_id" type="password" autocomplete="new-password">
                 <label for="r2_secret_access_key">@copy('pages.integrations.cloudflare.label-r2-secret-access-key')</label>
                 <input id="r2_secret_access_key" name="r2_secret_access_key" type="password" autocomplete="new-password">
             </div>
-            <div class="form-actions"><button type="submit" value="test" :disabled="busy" x-text="busy ? @js(\MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.action-working')) : @js(\MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.action-test-and-save-configuration'))">@copy('pages.integrations.cloudflare.action-test-and-save-configuration')</button></div>
-            <p x-cloak x-show="dirty" class="notice">@copy('pages.integrations.cloudflare.p-configuration-changed-test-and-save-it-again')</p>
-            @if (($integration?->settings['storage_verified'] ?? false) || ($integration?->settings['storage_enabled'] ?? false))
-            <div class="cloudflare-service-settings" x-show="!dirty">
-            @if ($integration?->settings['storage_verified'] ?? false)<p class="notice">@copy('pages.integrations.cloudflare.p-private-r2-upload-read-and-cleanup-verified')</p>@else<p class="notice">@copy('pages.integrations.cloudflare.p-test-the-saved-configuration-before-enabling-or')</p>@endif
+            <div class="form-actions"><button type="submit" :disabled="busy" x-text="busy ? @js(\MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.action-working')) : @js(\MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.action-test-and-save-configuration'))">@copy('pages.integrations.cloudflare.action-test-and-save-configuration')</button></div>
+        </fieldset>
+        </form>
+        @if ($r2Locations || ($integration?->settings['storage_enabled'] ?? false))
+        <form method="post" action="{{ route('integrations.cloudflare.save') }}" x-data="{busy:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
+        @csrf @method('PUT')
+        <input type="hidden" name="service" value="storage">
+        <fieldset class="mt-0" @disabled(! $connected)>
             <label for="storage_enabled">@copy('pages.integrations.cloudflare.label-cloudflare-r2-storage')</label>
             <select id="storage_enabled" name="storage_enabled" x-model="storageEnabled" x-on:change="if(storageEnabled === '0') backupStorage = 'aeris'">
                 <option value="0">@copy('pages.integrations.cloudflare.option-disabled')</option><option value="1" @selected(old('storage_enabled', $integration?->settings['storage_enabled'] ?? false) == 1)>@copy('pages.integrations.cloudflare.option-enabled')</option>
@@ -115,13 +132,20 @@
             <label for="backup_storage">@copy('pages.integrations.cloudflare.label-store-new-backups-in')</label>
             <select id="backup_storage" name="backup_storage" x-model="backupStorage">
                 <option value="aeris">@copy('pages.integrations.cloudflare.option-aeris-storage-driver')</option>
-                <option value="r2" :disabled="storageEnabled !== '1'" @selected(old('backup_storage', $integration?->settings['backup_storage'] ?? 'aeris') === 'r2')>@copy('pages.integrations.cloudflare.option-cloudflare-r2')</option>
+                @if ($r2Default !== 'aeris' && ! isset($r2Locations[$r2Default]))
+                    <option value="{{ $r2Default }}" disabled selected>@copy('pages.integrations.cloudflare.r2-invalid-default')</option>
+                @endif
+                @foreach ($r2Locations as $handle => $label)
+                    <option value="{{ $handle }}" :disabled="storageEnabled !== '1'" @selected(old('backup_storage', $r2Default) === $handle)>{{ $label }}</option>
+                @endforeach
             </select>
-            <div class="form-actions"><button type="submit" value="save" :disabled="busy || dirty">@copy('pages.integrations.cloudflare.button-save-storage-settings')</button></div>
-            </div>
-            @endif
+            <div class="form-actions"><button type="submit" :disabled="busy">@copy('pages.integrations.cloudflare.button-save-storage-settings')</button></div>
         </fieldset>
         </form>
+        @endif
+        </div>
+        </div>
+        <div class="card-grid">
         <form class="card cloudflare-settings-card" method="post" action="{{ route('integrations.cloudflare.save') }}" x-data="{busy:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
         @csrf @method('PUT')
         <input type="hidden" name="service" value="email">

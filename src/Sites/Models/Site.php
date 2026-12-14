@@ -13,7 +13,7 @@ use MM\Aeris\Support\Models;
 
 class Site extends Model
 {
-    protected $fillable = ['slug', 'title', 'resource_plan'];
+    protected $fillable = ['slug', 'title', 'resource_plan', 'backup_location'];
 
     /**
      * Cast site resource and lifecycle metadata.

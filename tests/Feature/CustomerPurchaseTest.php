@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request as ClientRequest;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -17,18 +18,80 @@ use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
+use MM\Aeris\CustomerPortal\Services\CustomerFulfillment;
 use MM\Aeris\Features\Models\FeatureConfiguration;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Services\OrganizationSiteProvisioner;
 use MM\Aeris\Workers\Models\WorkerConnection;
+use Mockery;
 use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
 
 class CustomerPurchaseTest extends TestCase
 {
     use RefreshDatabase;
+
+    /**
+     * Refuse nested fulfillment before acquiring the settings lock out of order.
+     *
+     * @return void
+     */
+    public function test_purchase_fulfillment_rejects_an_unprotected_enclosing_transaction(): void
+    {
+        [$organization, $plan] = $this->setupPurchase();
+        $this->reserveSiteSlot($organization, $plan);
+        $purchase = PortalPurchase::firstOrFail();
+        $purchase->update(['state' => 'paid']);
+
+        DB::transaction(function () use ($purchase): void {
+            PortalPurchase::lockForUpdate()->findOrFail($purchase->id);
+            try {
+                app(CustomerFulfillment::class)->advance($purchase->id);
+                $this->fail('Nested fulfillment must be rejected.');
+            } catch (ValidationException $exception) {
+                $this->assertArrayHasKey('backup_location', $exception->errors());
+            }
+            $this->assertSame('paid', $purchase->fresh()->state);
+        });
+
+        $this->assertSame('paid', $purchase->fresh()->state);
+        app(CustomerFulfillment::class)->advance($purchase->id);
+        $this->assertSame('refund_required', $purchase->fresh()->state);
+    }
+
+    /**
+     * Acquire the settings lock before reading or locking a purchase lease.
+     *
+     * @return void
+     */
+    public function test_purchase_fulfillment_acquires_settings_lock_before_the_purchase_row(): void
+    {
+        [$organization, $plan] = $this->setupPurchase();
+        $this->reserveSiteSlot($organization, $plan);
+        $purchase = PortalPurchase::firstOrFail();
+        $purchase->update(['state' => 'paid']);
+        $checked = false;
+        DB::listen(function ($query) use (&$checked): void {
+            if (! $checked && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, 'portal_purchases')) {
+                $checked = true;
+                $other = Cache::lock('cloudflare-integration-settings', 10);
+                $acquired = $other->get();
+                if ($acquired) {
+                    $other->release();
+                }
+                $this->assertFalse($acquired);
+            }
+        });
+
+        app(CustomerFulfillment::class)->advance($purchase->id);
+        $this->assertTrue($checked);
+        $other = Cache::lock('cloudflare-integration-settings', 10);
+        $this->assertTrue($other->get());
+        $other->release();
+    }
 
     /**
      * A retained site's purchase must not consume a second organization slot.
@@ -129,6 +192,13 @@ class CustomerPurchaseTest extends TestCase
     public function test_signed_paid_checkout_fulfills_once_when_customer_ui_is_disabled(): void
     {
         [$org, $plan] = $this->setupPurchase();
+        $storage = Mockery::mock(CloudflareR2Storage::class);
+        $storage->shouldReceive('defaultLocation')->andReturn('aeris-r2:operator');
+        $storage->shouldReceive('verifiedLocations')->andReturn(['aeris-r2:operator' => 'Private bucket']);
+        $this->app->instance(CloudflareR2Storage::class, $storage);
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
+            'connected' => true, 'storage_enabled' => true, 'backup_storage' => 'aeris-r2:operator',
+        ]]);
         $held = null;
         $creates = 0;
         Http::fake(function (ClientRequest $request) use (&$held, &$creates) {
@@ -170,7 +240,7 @@ class CustomerPurchaseTest extends TestCase
             }
             $this->fail('Unexpected HTTP request: '.$url);
         });
-        $this->post("/customer/organizations/{$org->id}/checkout", $this->input($plan))->assertRedirect('https://checkout.stripe.com/c/pay/cs_test_123');
+        $this->post("/customer/organizations/{$org->id}/checkout", $this->input($plan) + ['backup_location' => 'aeris'])->assertRedirect('https://checkout.stripe.com/c/pay/cs_test_123');
         $purchase = PortalPurchase::firstOrFail();
         $this->assertSame('checkout', $purchase->state);
         $this->assertStringNotContainsString('example-password', (string) DB::table('portal_purchases')->value('admin_password'));
@@ -201,6 +271,7 @@ class CustomerPurchaseTest extends TestCase
         $this->assertNull($purchase->admin_password);
         $this->assertSame(1, $creates);
         $this->assertSame('production', $purchase->siteRequest->site_id ? $purchase->siteRequest->organization->sites()->first()->rootEnvironment->name : null);
+        $this->assertSame('aeris-r2:operator', $purchase->siteRequest->organization->sites()->firstOrFail()->backup_location);
         $this->assertDatabaseCount('portal_stripe_events', 1);
     }
 

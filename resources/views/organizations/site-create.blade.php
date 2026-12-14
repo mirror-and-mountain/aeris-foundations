@@ -76,6 +76,7 @@
             x-on:input="if (!slugEdited) $refs.slug.value = $event.target.value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 41)">
         <label for="slug">@copy('forms.sites.organization-creation.short-name')</label>
         <input id="slug" name="slug" x-ref="slug" x-on:input="slugEdited = true" maxlength="41" pattern="[a-z0-9][a-z0-9_\-]*" value="{{ old('slug') }}" required>
+        @include('aeris::sites.partials.backup-location-select')
         </section>
         <section class="form-section">
         <h2>@copy('forms.sites.organization-creation.wordpress-administrator') @include('aeris::guides.trigger', ['guide' => 'organizations.site-create.3-wordpress-administrator', 'title' => \MM\Aeris\Support\Copy::text('forms.sites.organization-creation.wordpress-administrator')])</h2>

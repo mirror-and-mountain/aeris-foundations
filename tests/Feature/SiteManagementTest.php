@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
@@ -14,7 +15,10 @@ use MM\Aeris\Demos\Services\DemoFeature;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareHostnameConflict;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareSettingsLock;
+use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Livewire\CreateLocalSiteForm;
@@ -52,7 +56,11 @@ class SiteManagementTest extends TestCase
 
     public function test_creation_sends_the_password_only_to_the_worker(): void
     {
-        Http::fake(['127.0.0.1:8081/v1/sites' => Http::response($this->workerSite(), 202)]);
+        Http::fake(['127.0.0.1:8081/v1/sites' => function () {
+            $this->assertFalse(Cache::lock('cloudflare-integration-settings', 10)->get());
+
+            return Http::response($this->workerSite(), 202);
+        }]);
 
         $response = $this->post('/sites', $this->siteInput());
 
@@ -63,6 +71,169 @@ class SiteManagementTest extends TestCase
         Http::assertSent(fn ($request) => $request->method() === 'POST' && $request->hasHeader('Authorization', 'Bearer '.str_repeat('a', 32))
             && $request['admin_password'] === 'example-password'
             && $request['port'] === 8082);
+    }
+
+    /**
+     * Exercise local creation and updates with an operator-selected location.
+     *
+     * @return void
+     */
+    public function test_local_backup_location_is_validated_persisted_and_can_be_changed(): void
+    {
+        $storage = Mockery::mock(CloudflareR2Storage::class);
+        $storage->shouldReceive('availableLocations')->andReturn(['aeris' => 'Aeris', 'aeris-r2:one' => 'Private bucket']);
+        $storage->shouldReceive('defaultLocation')->andReturn('aeris-r2:one');
+        $storage->shouldReceive('verifiedLocations')->andReturn(['aeris-r2:one' => 'Private bucket']);
+        $this->app->instance(CloudflareR2Storage::class, $storage);
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
+            'connected' => true, 'storage_enabled' => true, 'backup_storage' => 'aeris-r2:one',
+        ]]);
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->get('/sites/create')->assertOk()->assertSee('Private bucket')->assertSee('name="backup_location"', false);
+        $this->post('/sites', $this->siteInput() + ['backup_location' => 'aeris-r2:missing'])->assertSessionHasErrors('backup_location');
+        Http::assertNothingSent();
+        Http::fake(['127.0.0.1:8081/v1/sites' => Http::response($this->workerSite(), 202)]);
+        $this->post('/sites', $this->siteInput())->assertSessionHasNoErrors();
+        $site = Site::firstOrFail();
+        $this->assertSame('aeris-r2:one', $site->backup_location);
+        $this->put("/sites/{$site->id}/backup-location", ['backup_location' => 'aeris-r2:missing'])->assertSessionHasErrors('backup_location');
+        $this->assertSame('aeris-r2:one', $site->fresh()->backup_location);
+        $this->put("/sites/{$site->id}/backup-location", ['backup_location' => 'aeris'])->assertSessionHasNoErrors();
+        $this->assertSame('aeris', $site->fresh()->backup_location);
+        $site->update(['backup_location' => null]);
+        $this->get("/sites/{$site->id}")->assertOk()->assertSee('value="aeris-r2:one" selected', false);
+        auth('web')->user()->update(['role' => PortalRole::ViewOnly]);
+        $this->put("/sites/{$site->id}/backup-location", ['backup_location' => 'aeris'])->assertForbidden();
+        $this->assertNull($site->fresh()->backup_location);
+    }
+
+    /**
+     * Persist the selected location instead of the configured default.
+     *
+     * @return void
+     */
+    public function test_local_creation_persists_the_operator_selected_location(): void
+    {
+        $storage = Mockery::mock(CloudflareR2Storage::class);
+        $storage->shouldReceive('availableLocations')->andReturn(['aeris' => 'Aeris', 'aeris-r2:one' => 'Private bucket']);
+        $storage->shouldReceive('verifiedLocations')->andReturn(['aeris-r2:one' => 'Private bucket']);
+        $this->app->instance(CloudflareR2Storage::class, $storage);
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
+            'connected' => true, 'storage_enabled' => true,
+        ]]);
+        Http::fake(['127.0.0.1:8081/v1/sites' => Http::response($this->workerSite(), 202)]);
+
+        $this->post('/sites', $this->siteInput() + ['backup_location' => 'aeris-r2:one'])->assertSessionHasNoErrors();
+        $this->assertSame('aeris-r2:one', Site::firstOrFail()->backup_location);
+        $other = Cache::lock('cloudflare-integration-settings', 10);
+        $this->assertTrue($other->get());
+        $other->release();
+    }
+
+    /**
+     * Keep settings locked through nested transactions and release at the outer scope.
+     *
+     * @return void
+     */
+    public function test_cloudflare_settings_lock_survives_nested_commit_and_releases_on_commit_or_rollback(): void
+    {
+        foreach (['commit', 'rollBack'] as $finish) {
+            app(CloudflareSettingsLock::class)->synchronized(function () use ($finish): void {
+                DB::beginTransaction();
+                app(CloudflareSettingsLock::class)->transaction(function (): void {
+                    $this->assertFalse(Cache::lock('cloudflare-integration-settings', 10)->get());
+                });
+                $this->assertFalse(Cache::lock('cloudflare-integration-settings', 10)->get());
+                DB::$finish();
+                $this->assertFalse(Cache::lock('cloudflare-integration-settings', 10)->get());
+            });
+            $other = Cache::lock('cloudflare-integration-settings', 10);
+            $this->assertTrue($other->get());
+            $other->release();
+        }
+        try {
+            app(CloudflareSettingsLock::class)->transaction(fn () => throw new \RuntimeException('rollback'));
+            $this->fail('The failed transaction must throw.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('rollback', $exception->getMessage());
+        }
+        $other = Cache::lock('cloudflare-integration-settings', 10);
+        $this->assertTrue($other->get());
+        $other->release();
+    }
+
+    /**
+     * An earlier failing commit callback must not leave the settings lock held.
+     *
+     * @return void
+     */
+    public function test_cloudflare_settings_lock_releases_when_an_earlier_commit_callback_throws(): void
+    {
+        $connection = DB::connection();
+        try {
+            app(CloudflareSettingsLock::class)->synchronized(function () use ($connection): void {
+                $connection->beginTransaction();
+                $connection->transaction(function () use ($connection): void {
+                    $connection->afterCommit(fn () => throw new \RuntimeException('earlier callback'));
+                });
+                app(CloudflareSettingsLock::class)->transaction(fn () => null);
+                $connection->commit();
+            });
+            $this->fail('The earlier commit callback must throw.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('earlier callback', $exception->getMessage());
+        }
+        $other = Cache::lock('cloudflare-integration-settings', 10);
+        $this->assertTrue($other->get(), 'The lock must be released even when an earlier callback fails.');
+        $other->release();
+    }
+
+    /**
+     * Refuse R2 assignments during cleanup and after account disconnection.
+     *
+     * @return void
+     */
+    public function test_unavailable_cloudflare_state_rejects_site_location_assignments(): void
+    {
+        $storage = Mockery::mock(CloudflareR2Storage::class);
+        $storage->shouldReceive('availableLocations')->andReturn(['aeris' => 'Aeris', 'aeris-r2:one' => 'Private bucket']);
+        $storage->shouldReceive('defaultLocation')->andReturn('aeris-r2:one');
+        $storage->shouldReceive('verifiedLocations')->andReturn(['aeris-r2:one' => 'Private bucket']);
+        $this->app->instance(CloudflareR2Storage::class, $storage);
+        $integration = Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
+            'connected' => true, 'storage_enabled' => true, 'backup_storage' => 'aeris-r2:one', 'cleanup_pending' => true,
+        ]]);
+        $site = Site::create(['slug' => 'existing', 'title' => 'Existing', 'backup_location' => 'aeris']);
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->put("/sites/{$site->id}/backup-location", ['backup_location' => 'aeris-r2:one'])->assertSessionHasErrors('backup_location');
+        $this->post('/sites', $this->siteInput())->assertSessionHasErrors('backup_location');
+        $integration->update(['settings' => ['connected' => false, 'storage_enabled' => true, 'backup_storage' => 'aeris-r2:one']]);
+        $this->put("/sites/{$site->id}/backup-location", ['backup_location' => 'aeris-r2:one'])->assertSessionHasErrors('backup_location');
+        $this->assertSame('aeris', $site->fresh()->backup_location);
+    }
+
+    /**
+     * Reject a location that becomes unavailable after initial validation.
+     *
+     * @return void
+     */
+    public function test_site_creation_rechecks_location_after_the_initial_validation(): void
+    {
+        $integration = Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
+            'connected' => true, 'storage_enabled' => true, 'backup_storage' => 'aeris',
+        ]]);
+        $storage = Mockery::mock(CloudflareR2Storage::class);
+        $storage->shouldReceive('availableLocations')->andReturnUsing(function () use ($integration): array {
+            $integration->update(['settings' => array_replace($integration->settings, ['cleanup_pending' => true])]);
+
+            return ['aeris' => 'Aeris', 'aeris-r2:one' => 'Private bucket'];
+        });
+        $this->app->instance(CloudflareR2Storage::class, $storage);
+        Http::fake(['127.0.0.1:8081/v1/sites' => Http::response($this->workerSite(), 202)]);
+
+        $this->post('/sites', $this->siteInput() + ['backup_location' => 'aeris-r2:one'])->assertSessionHasErrors('backup_location');
+        $this->assertDatabaseCount('sites', 0);
+        Http::assertNotSent(fn ($request) => $request->method() === 'POST' && str_ends_with($request->url(), '/v1/sites'));
     }
 
     /**
@@ -352,7 +523,16 @@ class SiteManagementTest extends TestCase
 
     public function test_livewire_site_creation_keeps_credentials_out_of_the_response_and_starts_provisioning(): void
     {
-        Http::fake(['127.0.0.1:8081/v1/sites' => Http::response($this->workerSite(), 202)]);
+        Http::fake(['127.0.0.1:8081/v1/sites' => function () {
+            $other = Cache::lock('cloudflare-integration-settings', 10);
+            $acquired = $other->get();
+            if ($acquired) {
+                $other->release();
+            }
+            $this->assertFalse($acquired);
+
+            return Http::response($this->workerSite(), 202);
+        }]);
         $page = $this->get('/sites/create')->assertOk()->assertSee('wire:loading', false);
         preg_match('/wire:snapshot="([^"]+)"/', $page->getContent(), $matches);
         $this->assertArrayHasKey(1, $matches);
@@ -368,6 +548,51 @@ class SiteManagementTest extends TestCase
         $response->assertOk()->assertDontSee('example-password')->assertSee('/');
         $this->assertDatabaseHas('site_environments', ['worker_site_slug' => 'example', 'status' => 'provisioning']);
         Http::assertSent(fn ($request) => $request->method() === 'POST' && $request['admin_password'] === 'example-password');
+    }
+
+    /**
+     * Leave unrelated Livewire component updates independent of Cloudflare settings.
+     *
+     * @return void
+     */
+    public function test_unrelated_livewire_update_does_not_acquire_cloudflare_settings_lock(): void
+    {
+        $page = $this->get('/sites')->assertOk();
+        preg_match('/wire:snapshot="([^"]+)"/', $page->getContent(), $matches);
+        $this->assertArrayHasKey(1, $matches);
+        Cache::partialMock()->shouldReceive('lock')->never();
+        $this->withHeader('X-Livewire', 'true')->postJson('/livewire/update', [
+            'components' => [[
+                'snapshot' => html_entity_decode($matches[1], ENT_QUOTES | ENT_HTML5),
+                'updates' => [],
+                'calls' => [],
+            ]],
+        ])->assertOk();
+    }
+
+    /**
+     * A forged component name cannot bypass creation locking and provision a site.
+     *
+     * @return void
+     */
+    public function test_forged_livewire_component_name_cannot_bypass_creation_lock(): void
+    {
+        $page = $this->get('/sites/create')->assertOk();
+        preg_match('/wire:snapshot="([^"]+)"/', $page->getContent(), $matches);
+        $this->assertArrayHasKey(1, $matches);
+        $snapshot = json_decode(html_entity_decode($matches[1], ENT_QUOTES | ENT_HTML5), true, flags: JSON_THROW_ON_ERROR);
+        $snapshot['memo']['name'] = 'site-list';
+        Http::fake();
+
+        $this->withHeader('X-Livewire', 'true')->postJson('/livewire/update', [
+            'components' => [[
+                'snapshot' => json_encode($snapshot, JSON_THROW_ON_ERROR),
+                'updates' => [],
+                'calls' => [['path' => '', 'method' => 'createSite', 'params' => [$this->siteInput()]]],
+            ]],
+        ])->assertStatus(419);
+        $this->assertDatabaseCount('sites', 0);
+        Http::assertNothingSent();
     }
 
     public function test_livewire_site_creation_reports_failures_without_retaining_credentials(): void

@@ -304,6 +304,7 @@ class OrganizationSiteController extends Controller
             'admin_user' => ['required', 'string', 'max:60', 'not_regex:/[\r\n]/'],
             'admin_email' => ['required', 'email:rfc', 'max:254'],
             'password' => ['required', 'string', 'min:12', 'max:256', 'confirmed', 'not_regex:/[\r\n]/'],
+            'backup_location' => ['sometimes', 'required', 'string'],
         ], ['domain_id.prohibited' => 'Create the site first, then connect a custom domain through the enabled Cloudflare Domains & Tunnels service.']);
         $data['environment'] ??= 'development';
         $extensions = app(FormFields::class)->validate('site', 'create', $request);

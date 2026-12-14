@@ -50,7 +50,7 @@ class SiteBackups
                 'organization_id' => $run->organization_id, 'site_id' => $run->site_id,
                 'site_environment_id' => $run->site_environment_id, 'worker_connection_id' => $run->worker_connection_id,
                 'worker_site_slug' => $run->worker_site_slug, 'site_slug' => $site->slug, 'environment' => $environment->name,
-                'reservation_action' => 'runtime:'.$run->id, 'storage_disk' => $this->configuredDisk(), 'provenance' => 'runtime', 'keep_stopped' => true,
+                'reservation_action' => 'runtime:'.$run->id, 'storage_disk' => $this->configuredDisk($site), 'provenance' => 'runtime', 'keep_stopped' => true,
             ]);
             $backup->id = $run->id;
             $backup->created_at = $run->created_at;
@@ -70,7 +70,7 @@ class SiteBackups
     public function storageLocation(SiteBackup $backup): string
     {
         return $this->isNativeDisk($backup->storage_disk)
-            ? Copy::text('pages.backups.table.location-r2')
+            ? app(CloudflareR2Storage::class)->locationLabel($backup->storage_disk)
             : Copy::text('pages.backups.table.location-aeris', ['disk' => $backup->storage_disk ?? 'local']);
     }
 
@@ -84,7 +84,7 @@ class SiteBackups
     public function reserveForSync(SiteEnvironment $environment, SiteSyncRun $run): SiteBackup
     {
         abort_unless($environment->worker_action_pending === 'sync:'.$run->id, 409);
-        $disk = $this->configuredDisk();
+        $disk = $this->configuredDisk($environment->site);
 
         return SiteBackup::create([
             'organization_id' => $environment->site->organization_id, 'site_id' => $environment->site_id,
@@ -202,7 +202,7 @@ class SiteBackups
     public function reserveForRecovery(SiteEnvironment $environment, SiteRecovery $recovery, bool $keepStopped = false): SiteBackup
     {
         abort_unless($environment->worker_action_pending === 'recovery:'.$recovery->id, 409);
-        $disk = $this->configuredDisk();
+        $disk = $this->configuredDisk($environment->site);
 
         return SiteBackup::create([
             'organization_id' => $environment->site->organization_id, 'site_id' => $environment->site_id,
@@ -217,11 +217,11 @@ class SiteBackups
      * Reserve a site backup before dispatching its worker operation.
      *
      * @param  SiteEnvironment  $environment  Authorized environment.
+     * @param  bool  $scheduled  Whether the backup was scheduled.
      * @return SiteBackup Durable operation.
      */
     public function queue(SiteEnvironment $environment, bool $scheduled = false): SiteBackup
     {
-        $disk = $this->configuredDisk();
         $connection = config('queue.default');
         $driver = config('queue.connections.'.$connection.'.driver');
         if (! in_array($driver, ['database', 'redis'], true)
@@ -229,8 +229,9 @@ class SiteBackups
             throw new RuntimeException(Copy::text('messages.sites.backups.service.configure-a-database-or-redis-queue-with'));
         }
         try {
-            return Cache::lock('site-automation:'.$environment->site_id, 240)->block(5, function () use ($environment, $disk, $scheduled): SiteBackup {
-                return DB::transaction(function () use ($environment, $disk, $scheduled): SiteBackup {
+            return Cache::lock('site-automation:'.$environment->site_id, 240)->block(5, function () use ($environment, $scheduled): SiteBackup {
+                return DB::transaction(function () use ($environment, $scheduled): SiteBackup {
+                    $site = Site::lockForUpdate()->findOrFail($environment->site_id);
                     $current = SiteEnvironment::whereKey($environment->id)->lockForUpdate()->firstOrFail();
                     $operations = app(SiteEnvironmentOperations::class);
                     $operations->assertSnapshot($current, $environment);
@@ -247,7 +248,7 @@ class SiteBackups
                         'worker_site_slug' => $current->worker_site_slug,
                         'site_slug' => $current->site->slug,
                         'environment' => $current->name,
-                        'storage_disk' => $disk,
+                        'storage_disk' => $this->configuredDisk($site),
                         'provenance' => $scheduled ? 'scheduled' : 'manual',
                     ]);
                     $current->update(['worker_action_pending' => 'backup', 'status_revision' => $current->status_revision + 1]);
@@ -713,17 +714,23 @@ class SiteBackups
     }
 
     /**
-     * Resolve and validate the configured disk before reserving a new backup.
+     * Resolve and validate the site's destination before reserving a new backup.
      *
+     * @param  Site  $site  Site owning the backup.
      * @return string The configured Laravel disk name.
      */
-    private function configuredDisk(): string
+    private function configuredDisk(Site $site): string
     {
-        $r2 = app(CloudflareR2Storage::class)->selectedDisk();
-        if ($r2 !== null) {
-            $this->disk($r2);
+        $storage = app(CloudflareR2Storage::class);
+        $location = Site::findOrFail($site->id)->backup_location ?? $storage->defaultLocation();
+        if ($location !== 'aeris') {
+            if (! array_key_exists($location, $storage->availableLocations())) {
+                throw new RuntimeException(Copy::text('messages.cloudflare.storage.cloudflare-r2-is-selected-but-its-storage'));
+            }
+            $storage->assertPrivate($location);
+            $this->disk($location);
 
-            return $r2;
+            return $location;
         }
         $name = config('aeris.backup_disk', 'local');
         if (! is_string($name) || trim($name) !== $name || $name === '' || $this->isNativeDisk($name)) {

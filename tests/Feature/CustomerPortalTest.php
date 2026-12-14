@@ -19,12 +19,15 @@ use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\CustomerPortal\Notifications\ResetPassword;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Features\Models\FeatureConfiguration;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
+use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Users\Models\User;
 use MM\Aeris\Workers\Models\WorkerConnection;
+use Mockery;
 use Symfony\Component\Mime\Email;
 use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
@@ -569,6 +572,14 @@ class CustomerPortalTest extends TestCase
         $this->enable();
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
+        $storage = Mockery::mock(CloudflareR2Storage::class);
+        $storage->shouldReceive('availableLocations')->andReturn(['aeris' => 'Aeris', 'aeris-r2:one' => 'Private bucket']);
+        $storage->shouldReceive('defaultLocation')->andReturn('aeris');
+        $storage->shouldReceive('verifiedLocations')->andReturn(['aeris-r2:one' => 'Private bucket']);
+        $this->app->instance(CloudflareR2Storage::class, $storage);
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
+            'connected' => true, 'storage_enabled' => true, 'backup_storage' => 'aeris',
+        ]]);
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
         $org->workerAssignments()->create(['worker_connection_id' => $worker->id]);
@@ -585,12 +596,18 @@ class CustomerPortalTest extends TestCase
             return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => 'http://localhost:45678',
                 'status' => 'provisioning', 'environment' => 'production', 'resources' => $allocation], 202);
         });
-        $this->get("/customer-requests/{$record->id}")->assertOk()->assertSee('Worker');
+        $this->get("/customer-requests/{$record->id}")->assertOk()->assertSee('Worker')->assertSee('Private bucket');
         $this->post("/customer-requests/{$record->id}/provision", ['worker_connection_id' => $worker->id,
-            'password' => 'example-password', 'password_confirmation' => 'example-password'])->assertSessionHasNoErrors();
+            'password' => 'example-password', 'password_confirmation' => 'example-password',
+            'backup_location' => 'aeris-r2:missing'])->assertSessionHasErrors('backup_location');
+        Http::assertNothingSent();
+        $this->post("/customer-requests/{$record->id}/provision", ['worker_connection_id' => $worker->id,
+            'password' => 'example-password', 'password_confirmation' => 'example-password',
+            'backup_location' => 'aeris-r2:one'])->assertSessionHasNoErrors();
         $record->refresh();
         $this->assertSame('submitted', $record->status);
         $site = Site::findOrFail($record->site_id);
+        $this->assertSame('aeris-r2:one', $site->backup_location);
         $this->assertSame(['production'], array_keys($site->resource_plan));
         $this->assertSame('production', $site->rootEnvironment->name);
         $this->assertStringNotContainsString('example-password', json_encode($record->toArray()));

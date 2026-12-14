@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareSettingsLock;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Services\OrganizationSiteProvisioner;
@@ -28,6 +29,18 @@ class CustomerFulfillment
      * @return void
      */
     public function advance(int $id, bool $cancel = false): void
+    {
+        app(CloudflareSettingsLock::class)->synchronized(fn () => $this->advanceLocked($id, $cancel));
+    }
+
+    /**
+     * Advance a purchase after acquiring the Cloudflare settings lock.
+     *
+     * @param  int  $id  Purchase identifier.
+     * @param  bool  $cancel  Request expiration before the normal checkout deadline.
+     * @return void
+     */
+    private function advanceLocked(int $id, bool $cancel): void
     {
         $token = (string) Str::uuid();
         $purchase = DB::transaction(function () use ($id, $token): ?PortalPurchase {

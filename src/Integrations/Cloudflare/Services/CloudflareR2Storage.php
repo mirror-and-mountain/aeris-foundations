@@ -5,6 +5,7 @@ namespace MM\Aeris\Integrations\Cloudflare\Services;
 use Aws\Exception\AwsException;
 use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Filesystem\AwsS3V3Adapter;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
 use MM\Aeris\Integrations\Models\Integration;
@@ -38,6 +39,9 @@ class CloudflareR2Storage
         if (! $enabled && $selection === 'r2') {
             throw new CloudflareOperationException(Copy::text('messages.cloudflare.storage.choose-aeris-storage-driver-before-disabling-r2'));
         }
+        if (! $enabled) {
+            $this->assertCanDisable();
+        }
         if ($enabled) {
             $api = app(CloudflareApi::class);
             $account = $api->identifier($settings['account_id'] ?? null, '/\A[a-f0-9]{32}\z/i');
@@ -47,6 +51,11 @@ class CloudflareR2Storage
             $secrets = $credentials['r2_profiles'] ?? [];
             if (! is_array($profiles) || ! is_array($secrets)) {
                 throw new CloudflareOperationException(Copy::text('messages.cloudflare.storage.the-saved-r2-profiles-are-invalid-inspect'));
+            }
+            $legacyId = $settings['r2_profile_id'] ?? null;
+            if (is_string($legacyId) && isset($profiles[$legacyId]) && is_array($profiles[$legacyId])
+                && ! array_key_exists('verified', $profiles[$legacyId])) {
+                $profiles[$legacyId]['verified'] = ($settings['storage_verified'] ?? false) === true;
             }
             $previous = $secrets[$profileId] ?? [];
             $key = $input['r2_access_key_id'] ?? '';
@@ -72,7 +81,7 @@ class CloudflareR2Storage
                     ? 'messages.shared.runtime.r2-bucket-credentials-existing'
                     : 'messages.shared.runtime.r2-bucket-credentials-created'));
             }
-            $profiles[$profileId] = ['account_id' => $account, 'bucket' => $bucket];
+            $profiles[$profileId] = ['account_id' => $account, 'bucket' => $bucket, 'verified' => false];
             $secrets[$profileId] = ['access_key_id' => $key, 'secret_access_key' => $secret, 'management_token' => $token];
             $settings['r2_profiles'] = $profiles;
             $settings['r2_profile_id'] = $profileId;
@@ -82,7 +91,8 @@ class CloudflareR2Storage
         $settings['backup_storage'] = $selection;
         $integration->settings = $settings;
         $integration->credentials = $credentials;
-        $integration->enabled = (bool) ($settings['domains_enabled'] ?? $integration->enabled) || $enabled;
+        $integration->enabled = (bool) ($settings['domains_enabled'] ?? $integration->enabled) || $enabled
+            || (bool) ($settings['email_enabled'] ?? false) || (bool) ($settings['customer_email_enabled'] ?? false);
     }
 
     /**
@@ -114,20 +124,166 @@ class CloudflareR2Storage
      */
     public function selectedDisk(): ?string
     {
+        $location = $this->defaultLocation();
+        if ($location === 'aeris') {
+            return null;
+        }
+        $this->assertPrivate($location);
+
+        return $location;
+    }
+
+    /**
+     * List storage locations currently available for new site selections.
+     *
+     * @return array<string, string> Location handles mapped to display-safe labels.
+     */
+    public function availableLocations(): array
+    {
+        $integration = Integration::where('provider', 'cloudflare')->first();
+        $locations = ['aeris' => 'Aeris'];
+        if ($this->storageAvailable($integration)) {
+            foreach ($this->verifiedLocations($integration) as $handle => $bucket) {
+                $locations[$handle] = Copy::text('pages.integrations.cloudflare.r2-profile-label', ['bucket' => $bucket]);
+            }
+        }
+
+        return $locations;
+    }
+
+    /**
+     * Resolve the configured default, rejecting unavailable R2 selections.
+     *
+     * @return string The Aeris location or a verified R2 handle.
+     */
+    public function defaultLocation(): string
+    {
         $integration = Integration::where('provider', 'cloudflare')->first();
         $settings = $integration?->settings ?? [];
         $selection = $settings['backup_storage'] ?? 'aeris';
-        if ($selection === 'aeris') {
-            return null;
+        if ($selection === 'r2') {
+            $id = $settings['r2_profile_id'] ?? null;
+            $selection = is_string($id) ? self::PREFIX.$id : '';
         }
-        if ($integration?->enabled !== true || $selection !== 'r2' || ($settings['storage_enabled'] ?? false) !== true
-            || ! is_string($settings['r2_profile_id'] ?? null)) {
+        if ($selection === 'aeris') {
+            return 'aeris';
+        }
+        if (! is_string($selection) || ! $this->storageAvailable($integration)
+            || ! isset($this->verifiedLocations($integration)[$selection])) {
             throw new RuntimeException(Copy::text('messages.cloudflare.storage.cloudflare-r2-is-selected-but-its-storage'));
         }
-        $handle = self::PREFIX.$settings['r2_profile_id'];
-        $this->assertPrivate($handle);
 
-        return $handle;
+        return $selection;
+    }
+
+    /**
+     * Determine whether R2 is enabled on a connected, stable integration.
+     *
+     * @param  Integration|null  $integration  Current Cloudflare integration.
+     * @return bool Whether R2 locations may be selected.
+     */
+    private function storageAvailable(?Integration $integration): bool
+    {
+        return $integration?->enabled === true
+            && ($integration->settings['storage_enabled'] ?? false) === true
+            && ($integration->settings['cleanup_pending'] ?? false) === false
+            && $integration->connected();
+    }
+
+    /**
+     * Label a recorded location independently of its current availability.
+     *
+     * @param  string  $handle  Aeris location or recorded R2 handle.
+     * @return string Display-safe label, including an unavailable-profile fallback.
+     */
+    public function locationLabel(string $handle): string
+    {
+        if ($handle === 'aeris') {
+            return 'Aeris';
+        }
+        if (! str_starts_with($handle, self::PREFIX)) {
+            throw new RuntimeException(Copy::text('messages.cloudflare.storage.the-cloudflare-r2-backup-profile-handle-is'));
+        }
+        try {
+            $integration = Integration::where('provider', 'cloudflare')->first();
+            if ($integration !== null) {
+                return Copy::text('pages.integrations.cloudflare.r2-profile-label', [
+                    'bucket' => $this->profileMetadata($integration, $handle)['bucket'],
+                ]);
+            }
+        } catch (RuntimeException) {
+            // Backup tables must remain usable when the recorded profile is invalid.
+        }
+
+        return Copy::text('pages.integrations.cloudflare.r2-profile-unavailable');
+    }
+
+    /**
+     * Reject R2 disablement while sites have assigned R2 locations.
+     *
+     * @return void
+     */
+    public function assertCanDisable(): void
+    {
+        if ($this->hasSiteDependencies()) {
+            throw new CloudflareOperationException(Copy::text('messages.integrations.management.r2-sites-need-storage'));
+        }
+    }
+
+    /**
+     * Include legacy sites inheriting an R2 default when checking storage dependencies.
+     *
+     * @return bool Whether a site currently depends on R2.
+     */
+    public function hasSiteDependencies(): bool
+    {
+        $selection = Integration::where('provider', 'cloudflare')->first()?->settings['backup_storage'] ?? 'aeris';
+        $legacyUsesR2 = is_string($selection) && ($selection === 'r2' || str_starts_with($selection, self::PREFIX));
+
+        return DB::table('sites')->where(function ($query) use ($legacyUsesR2): void {
+            $query->where('backup_location', 'like', self::PREFIX.'%');
+            if ($legacyUsesR2) {
+                $query->orWhereNull('backup_location');
+            }
+        })->exists();
+    }
+
+    /**
+     * List verified profiles with valid credentials, including while storage is disabled.
+     *
+     * @param  Integration  $integration  Integration holding profile history.
+     * @return array<string, string> R2 handles mapped to bucket labels.
+     */
+    public function verifiedLocations(Integration $integration): array
+    {
+        $settings = $integration->settings ?? [];
+        $profiles = $settings['r2_profiles'] ?? [];
+        if (! is_array($profiles)) {
+            return [];
+        }
+        $locations = [];
+        foreach ($profiles as $id => $profile) {
+            if (! is_string($id) || ! is_array($profile)) {
+                continue;
+            }
+            $verified = $profile['verified'] ?? (($settings['r2_profile_id'] ?? null) === $id
+                && ($settings['storage_verified'] ?? false) === true);
+            if ($verified !== true) {
+                continue;
+            }
+            try {
+                [$validated, $credentials] = $this->profileFromIntegration($integration, self::PREFIX.$id);
+                $token = $credentials['management_token'] ?? null;
+                if (! is_string($token) || $token === '' || strlen($token) > 4096 || preg_match('/[\x00-\x20\x7f]/', $token)) {
+                    continue;
+                }
+                $locations[self::PREFIX.$id] = $validated['bucket'];
+            } catch (RuntimeException) {
+                continue;
+            }
+        }
+
+        return $locations;
     }
 
     /**
@@ -311,12 +467,31 @@ class CloudflareR2Storage
      */
     private function profileFromIntegration(Integration $integration, string $handle): array
     {
+        $profile = $this->profileMetadata($integration, $handle);
+        $id = substr($handle, strlen(self::PREFIX));
+        $credentials = $integration->credentials['r2_profiles'][$id] ?? null;
+        if (! is_array($credentials)) {
+            throw new RuntimeException(Copy::text('messages.cloudflare.storage.the-recorded-cloudflare-r2-backup-profile-or'));
+        }
+        $this->validateCredentials($credentials['access_key_id'] ?? null, $credentials['secret_access_key'] ?? null);
+
+        return [$profile, $credentials];
+    }
+
+    /**
+     * Validate the immutable account and bucket identity of a recorded profile.
+     *
+     * @param  Integration  $integration  Integration holding profile history.
+     * @param  string  $handle  Durable storage handle.
+     * @return array{account_id: string, bucket: string} Validated profile identity.
+     */
+    private function profileMetadata(Integration $integration, string $handle): array
+    {
         if (! preg_match('/\Aaeris-r2:([a-f0-9]{64})\z/', $handle, $matches)) {
             throw new RuntimeException(Copy::text('messages.cloudflare.storage.the-cloudflare-r2-backup-profile-handle-is'));
         }
         $profile = $integration->settings['r2_profiles'][$matches[1]] ?? null;
-        $credentials = $integration->credentials['r2_profiles'][$matches[1]] ?? null;
-        if (! is_array($profile) || ! is_array($credentials)) {
+        if (! is_array($profile)) {
             throw new RuntimeException(Copy::text('messages.cloudflare.storage.the-recorded-cloudflare-r2-backup-profile-or'));
         }
         $api = app(CloudflareApi::class);
@@ -325,9 +500,8 @@ class CloudflareR2Storage
         if (! hash_equals($matches[1], hash('sha256', $account.'/'.$bucket))) {
             throw new RuntimeException(Copy::text('messages.cloudflare.storage.the-recorded-cloudflare-r2-backup-profile-was'));
         }
-        $this->validateCredentials($credentials['access_key_id'] ?? null, $credentials['secret_access_key'] ?? null);
 
-        return [['account_id' => $account, 'bucket' => $bucket], $credentials];
+        return ['account_id' => $account, 'bucket' => $bucket];
     }
 
     /**

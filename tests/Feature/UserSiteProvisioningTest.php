@@ -6,6 +6,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use MM\Aeris\Enums\PortalRole;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Sites\Services\ResourceAllocations;
@@ -13,6 +14,7 @@ use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Users\Models\User;
 use MM\Aeris\Workers\Models\WorkerConnection;
+use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
@@ -48,6 +50,49 @@ class UserSiteProvisioningTest extends TestCase
         $this->assertDatabaseCount('sites', 0);
         $this->assertDatabaseCount('site_environments', 0);
         Http::assertNothingSent();
+    }
+
+    /**
+     * Enforce organization scope and operator roles for destination changes.
+     *
+     * @return void
+     */
+    public function test_organization_backup_location_selection_and_authorization(): void
+    {
+        [$user, $org] = $this->fixture();
+        $storage = Mockery::mock(CloudflareR2Storage::class);
+        $storage->shouldReceive('availableLocations')->andReturn(['aeris' => 'Aeris', 'aeris-r2:one' => 'Private bucket']);
+        $storage->shouldReceive('defaultLocation')->andReturn('aeris');
+        $storage->shouldReceive('verifiedLocations')->andReturn(['aeris-r2:one' => 'Private bucket']);
+        $this->app->instance(CloudflareR2Storage::class, $storage);
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
+            'connected' => true, 'storage_enabled' => true, 'backup_storage' => 'aeris',
+        ]]);
+        $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
+        $this->get("/organizations/{$org->id}/sites/create")->assertOk()->assertSee('Private bucket');
+        $this->post("/organizations/{$org->id}/sites", $this->input() + ['backup_location' => 'aeris-r2:missing'])->assertSessionHasErrors('backup_location');
+        Http::assertNothingSent();
+        Http::fake(['worker.example/v1/sites' => Http::response($this->workerSite(), 202)]);
+        $this->post("/organizations/{$org->id}/sites", $this->input() + ['backup_location' => 'aeris-r2:one'])->assertSessionHasNoErrors();
+        $site = $org->sites()->firstOrFail();
+        $this->assertSame('aeris-r2:one', $site->backup_location);
+        $manager = User::factory()->create(['role' => PortalRole::OrganizationManager]);
+        $this->actingAs($manager, 'web');
+        $url = "/organizations/{$org->id}/sites/{$site->id}/backup-location";
+        $this->put($url, ['backup_location' => 'aeris'])->assertNotFound();
+        $manager->organizationAssignments()->create(['organization_id' => $org->id]);
+        $this->put($url, ['backup_location' => 'aeris-r2:missing'])->assertSessionHasErrors('backup_location');
+        $this->put($url, ['backup_location' => 'aeris'])->assertSessionHasNoErrors();
+        $this->assertSame('aeris', $site->fresh()->backup_location);
+        $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
+        $otherSite = $other->sites()->create(['slug' => 'other', 'title' => 'Other']);
+        $this->put("/organizations/{$org->id}/sites/{$otherSite->id}/backup-location", ['backup_location' => 'aeris'])->assertNotFound();
+        $this->put("/sites/{$site->id}/backup-location", ['backup_location' => 'aeris'])->assertForbidden();
+        $manager->update(['role' => PortalRole::ViewOnly]);
+        $this->get("/organizations/{$org->id}/sites/{$site->id}")->assertOk()->assertDontSee('name="backup_location"', false);
+        $this->put($url, ['backup_location' => 'aeris-r2:one'])->assertForbidden();
+        $this->assertSame('aeris', $site->fresh()->backup_location);
+        $this->actingAs($user, 'web')->put("/sites/{$site->id}/backup-location", ['backup_location' => 'aeris'])->assertNotFound();
     }
 
     /**

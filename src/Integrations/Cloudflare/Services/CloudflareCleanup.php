@@ -81,6 +81,9 @@ class CloudflareCleanup
      */
     public function assertNoBackupDependencies(): void
     {
+        if (app(CloudflareR2Storage::class)->hasSiteDependencies()) {
+            throw ValidationException::withMessages(['connection' => Copy::text('messages.integrations.management.r2-sites-need-credentials')]);
+        }
         $backups = SiteBackup::where('storage_disk', 'like', 'aeris-r2:%')->pluck('storage_disk');
         if ($backups->contains(fn (string $disk): bool => preg_match('/\Aaeris-r2:[0-9a-f]{64}\z/', $disk) === 1)) {
             throw ValidationException::withMessages(['connection' => Copy::text('messages.integrations.management.r2-backups-still-need-the-saved-credentials')]);

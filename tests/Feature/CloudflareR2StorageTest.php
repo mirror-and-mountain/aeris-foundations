@@ -11,6 +11,7 @@ use Illuminate\Filesystem\AwsS3V3Adapter;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use MM\Aeris\Backups\Models\SiteBackup;
@@ -23,11 +24,13 @@ use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteSyncRun;
 use Mockery;
 use RuntimeException;
+use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
 
 class CloudflareR2StorageTest extends TestCase
 {
     use RefreshDatabase;
+    use UsesPortalAuthentication;
 
     /**
      * Configure private API responses without contacting Cloudflare.
@@ -38,6 +41,182 @@ class CloudflareR2StorageTest extends TestCase
     {
         parent::setUp();
         Http::preventStrayRequests();
+    }
+
+    /**
+     * Preserve the default, credentials and other services when managing multiple buckets.
+     *
+     * @return void
+     */
+    public function test_multiple_verified_buckets_preserve_legacy_default_and_service_states(): void
+    {
+        $this->setUpPortalAuthentication();
+        $this->signInManager();
+        $this->fakeWorkerCapacity();
+        config(['services.aeris_worker.local_portal_enabled' => true, 'services.aeris_worker.url' => 'http://127.0.0.1:8081']);
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->privateBuckets();
+        $record = Integration::create([
+            'provider' => 'cloudflare', 'enabled' => true,
+            'credentials' => ['token' => 'read-token', 'write_token' => 'write-token'],
+            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32), 'domains_enabled' => false,
+                'storage_enabled' => false, 'customer_email_enabled' => true, 'backup_storage' => 'aeris'],
+        ]);
+        $this->partialMock(CloudflareR2Storage::class, function ($mock): void {
+            $mock->shouldReceive('testConnection')->twice()->andReturnNull();
+            $mock->shouldReceive('testConnection')->once()->andThrow(new CloudflareOperationException('Probe failed.'));
+        });
+        $data = ['service' => 'storage', 'operation' => 'test', 'r2_bucket' => 'first-bucket',
+            'r2_access_key_id' => 'first-key', 'r2_secret_access_key' => 'first-secret'];
+        $this->from('/integrations/cloudflare')->put('/integrations/cloudflare', $data)->assertRedirect('/integrations/cloudflare')->assertSessionHasNoErrors()->assertSessionHas('status');
+        $record->refresh();
+        $firstId = $record->settings['r2_profile_id'];
+        $first = 'aeris-r2:'.$firstId;
+        $this->put('/integrations/cloudflare', ['service' => 'storage', 'storage_enabled' => '1', 'backup_storage' => $first])
+            ->assertSessionHasNoErrors();
+        $record->refresh();
+        $settings = $record->settings;
+        unset($settings['r2_profiles'][$firstId]['verified']);
+        $settings['backup_storage'] = 'r2';
+        $record->update(['settings' => $settings]);
+
+        $secondData = array_replace($data, ['r2_bucket' => 'second-bucket', 'r2_access_key_id' => 'second-key',
+            'r2_secret_access_key' => 'second-secret']);
+        $this->put('/integrations/cloudflare', $secondData)->assertSessionHasNoErrors();
+        $record->refresh();
+        $second = 'aeris-r2:'.$record->settings['r2_profile_id'];
+        $service = app(CloudflareR2Storage::class);
+        $this->assertSame($first, $service->defaultLocation());
+        $this->assertSame(['aeris' => 'Aeris', $first => 'Cloudflare R2 (first-bucket)', $second => 'Cloudflare R2 (second-bucket)'], $service->availableLocations());
+        $this->assertSame('first-secret', $record->credentials['r2_profiles'][$firstId]['secret_access_key']);
+        $this->assertTrue($record->settings['customer_email_enabled']);
+        $this->get('/integrations/cloudflare')->assertOk()->assertSee('first-bucket')->assertSee('second-bucket')
+            ->assertDontSee('first-secret')->assertDontSee('second-secret');
+
+        $this->put('/integrations/cloudflare', array_replace($secondData, ['r2_secret_access_key' => 'new-secret']))
+            ->assertSessionHasErrors('r2_bucket');
+        $this->assertSame('second-secret', $record->fresh()->credentials['r2_profiles'][$record->settings['r2_profile_id']]['secret_access_key']);
+        $this->assertSame($first, $service->defaultLocation());
+        $legacy = Site::create(['slug' => 'legacy-site', 'title' => 'Legacy site']);
+        $this->put('/integrations/cloudflare', ['service' => 'storage', 'storage_enabled' => '0', 'backup_storage' => 'aeris'])
+            ->assertSessionHasErrors('r2_bucket');
+        $this->assertNull($legacy->fresh()->backup_location);
+        $this->put('/integrations/cloudflare', ['service' => 'storage', 'storage_enabled' => '1', 'backup_storage' => $second])
+            ->assertSessionHasNoErrors();
+        $this->assertSame($second, $service->defaultLocation());
+        $this->assertSame($first, $legacy->fresh()->backup_location);
+        $site = Site::create(['slug' => 'assigned-site', 'title' => 'Assigned site']);
+        DB::table('sites')->where('id', $site->id)->update(['backup_location' => $first]);
+        $this->put('/integrations/cloudflare', ['service' => 'storage', 'storage_enabled' => '0', 'backup_storage' => 'aeris'])
+            ->assertSessionHasErrors(['r2_bucket' => 'Sites still use Cloudflare R2 as their backup location. Change their locations before disabling R2 storage.']);
+        $this->assertSame($second, $service->defaultLocation());
+        $this->assertTrue($record->fresh()->settings['storage_enabled']);
+        DB::table('sites')->where('id', $site->id)->update(['backup_location' => 'aeris']);
+        DB::table('sites')->where('id', $legacy->id)->update(['backup_location' => 'aeris']);
+        $this->put('/integrations/cloudflare', ['service' => 'storage', 'storage_enabled' => '0', 'backup_storage' => 'aeris'])
+            ->assertSessionHasNoErrors();
+        $this->assertSame(['aeris' => 'Aeris'], $service->availableLocations());
+        $this->assertTrue($record->fresh()->enabled);
+        $this->assertTrue($record->fresh()->settings['customer_email_enabled']);
+    }
+
+    /**
+     * Exclude unverified or incomplete profiles and reject an unavailable default.
+     *
+     * @return void
+     */
+    public function test_locations_exclude_unverified_or_incomplete_profiles_and_reject_invalid_defaults(): void
+    {
+        $this->privateBuckets();
+        $service = app(CloudflareR2Storage::class);
+        $integration = $this->integration();
+        $service->configure($integration, ['storage_enabled' => true, 'backup_storage' => 'r2',
+            'r2_bucket' => 'private-bucket', 'r2_access_key_id' => 'key', 'r2_secret_access_key' => 'secret']);
+        $integration->saveOrFail();
+        $this->assertSame(['aeris' => 'Aeris'], $service->availableLocations());
+        try {
+            $service->defaultLocation();
+            $this->fail('An unverified default must fail closed.');
+        } catch (RuntimeException) {
+            $this->assertSame(['aeris' => 'Aeris'], $service->availableLocations());
+        }
+        $this->markVerified($integration);
+        $credentials = $integration->credentials;
+        unset($credentials['r2_profiles'][$integration->settings['r2_profile_id']]['management_token']);
+        $integration->credentials = $credentials;
+        $integration->saveOrFail();
+        $this->assertSame(['aeris' => 'Aeris'], $service->availableLocations());
+        $this->expectException(RuntimeException::class);
+        $service->defaultLocation();
+    }
+
+    /**
+     * Disconnected and cleanup-pending integrations cannot offer new R2 locations.
+     *
+     * @return void
+     */
+    public function test_r2_locations_are_unavailable_while_disconnected_or_cleanup_is_pending(): void
+    {
+        $this->privateBuckets();
+        $service = app(CloudflareR2Storage::class);
+        $integration = $this->integration();
+        $service->configure($integration, ['storage_enabled' => true, 'backup_storage' => 'r2',
+            'r2_bucket' => 'old-bucket', 'r2_access_key_id' => 'key', 'r2_secret_access_key' => 'secret']);
+        $this->markVerified($integration);
+        $integration->saveOrFail();
+        $handle = 'aeris-r2:'.$integration->settings['r2_profile_id'];
+        $this->assertSame($handle, $service->defaultLocation());
+        $configs = [];
+        $this->mockBuiltDisk($configs);
+        foreach ([
+            ['connected' => false, 'cleanup_pending' => false],
+            ['connected' => true, 'cleanup_pending' => true],
+        ] as $state) {
+            $integration->settings = array_replace($integration->settings, $state, ['backup_storage' => $handle]);
+            $integration->saveOrFail();
+            $this->assertSame(['aeris' => 'Aeris'], $service->availableLocations());
+            try {
+                $service->defaultLocation();
+                $this->fail('An unavailable R2 default must fail closed.');
+            } catch (RuntimeException) {
+                $this->assertSame('Cloudflare R2 (old-bucket)', $service->locationLabel($handle));
+            }
+            $service->disk($handle);
+            $integration->settings = array_replace($integration->settings, ['backup_storage' => 'aeris']);
+            $integration->saveOrFail();
+            $this->assertSame('aeris', $service->defaultLocation());
+        }
+        $this->assertCount(2, $configs);
+    }
+
+    /**
+     * Label historical profiles without requiring enabled storage or credentials.
+     *
+     * @return void
+     */
+    public function test_recorded_location_labels_work_without_enabled_storage_or_credentials(): void
+    {
+        $this->privateBuckets();
+        $service = app(CloudflareR2Storage::class);
+        $integration = $this->integration();
+        $service->configure($integration, ['storage_enabled' => true, 'backup_storage' => 'aeris',
+            'r2_bucket' => 'old-bucket', 'r2_access_key_id' => 'key', 'r2_secret_access_key' => 'secret']);
+        $handle = 'aeris-r2:'.$integration->settings['r2_profile_id'];
+        $settings = $integration->settings;
+        $settings['storage_enabled'] = false;
+        $integration->settings = $settings;
+        $integration->credentials = [];
+        $integration->enabled = false;
+        $integration->saveOrFail();
+        $this->assertSame('Aeris', $service->locationLabel('aeris'));
+        $this->assertSame('Cloudflare R2 (old-bucket)', $service->locationLabel($handle));
+        $this->assertSame('Cloudflare R2 (profile unavailable)', $service->locationLabel('aeris-r2:'.str_repeat('f', 64)));
+        $this->assertSame('Cloudflare R2 (profile unavailable)', $service->locationLabel('aeris-r2:invalid'));
+        $settings['r2_profiles'][$settings['r2_profile_id']]['bucket'] = 'other-bucket';
+        $integration->update(['settings' => $settings]);
+        $this->assertSame('Cloudflare R2 (profile unavailable)', $service->locationLabel($handle));
+        $this->expectException(RuntimeException::class);
+        $service->disk($handle);
     }
 
     /**
@@ -53,6 +232,7 @@ class CloudflareR2StorageTest extends TestCase
         $first = ['storage_enabled' => true, 'backup_storage' => 'r2', 'r2_bucket' => 'first-bucket',
             'r2_access_key_id' => 'first-key', 'r2_secret_access_key' => 'first-secret'];
         $service->configure($integration, $first);
+        $this->markVerified($integration);
         $integration->saveOrFail();
         $firstHandle = $service->selectedDisk();
         $firstId = $integration->settings['r2_profile_id'];
@@ -66,6 +246,7 @@ class CloudflareR2StorageTest extends TestCase
         $second = array_replace($first, ['r2_bucket' => 'second-bucket', 'r2_access_key_id' => 'second-key',
             'r2_secret_access_key' => 'second-secret']);
         $service->configure($integration, $second);
+        $this->markVerified($integration);
         $integration->saveOrFail();
         $secondHandle = $service->selectedDisk();
         $this->assertNotSame($firstHandle, $secondHandle);
@@ -371,6 +552,7 @@ class CloudflareR2StorageTest extends TestCase
         $integration = $this->integration();
         $service->configure($integration, ['storage_enabled' => true, 'backup_storage' => 'r2',
             'r2_bucket' => 'first-bucket', 'r2_access_key_id' => 'first-key', 'r2_secret_access_key' => 'first-secret']);
+        $this->markVerified($integration);
         $integration->saveOrFail();
         $configs = [];
         $this->mockBuiltDisk($configs);
@@ -380,6 +562,7 @@ class CloudflareR2StorageTest extends TestCase
             'worker_action_pending' => 'sync:'.$run->id, 'status' => 'ready']);
         $backup = app(SiteBackups::class)->reserveForSync($environment, $run);
         $handle = $backup->storage_disk;
+        $site->update(['backup_location' => 'aeris']);
         $service->configure($integration, ['storage_enabled' => false, 'backup_storage' => 'aeris']);
         $integration->saveOrFail();
         $this->assertSame($handle, $backup->fresh()->storage_disk);
@@ -547,6 +730,7 @@ class CloudflareR2StorageTest extends TestCase
         $integration = $this->integration();
         $service->configure($integration, ['storage_enabled' => true, 'backup_storage' => 'r2',
             'r2_bucket' => 'private-bucket', 'r2_access_key_id' => 'access', 'r2_secret_access_key' => 'secret']);
+        $this->markVerified($integration);
         $integration->saveOrFail();
         $handle = $service->selectedDisk();
         $service->configure($integration, ['storage_enabled' => false, 'backup_storage' => 'aeris']);
@@ -623,6 +807,19 @@ class CloudflareR2StorageTest extends TestCase
         return new Integration(['provider' => 'cloudflare', 'enabled' => false,
             'credentials' => ['token' => 'read-token', 'write_token' => 'management-token'],
             'settings' => ['account_id' => str_repeat('a', 32), 'domains_enabled' => false]]);
+    }
+
+    /**
+     * Mark the current test profile as having passed verification.
+     *
+     * @param  Integration  $integration  Integration with a configured test profile.
+     * @return void
+     */
+    private function markVerified(Integration $integration): void
+    {
+        $settings = $integration->settings;
+        $settings['r2_profiles'][$settings['r2_profile_id']]['verified'] = true;
+        $integration->settings = $settings;
     }
 
     /**

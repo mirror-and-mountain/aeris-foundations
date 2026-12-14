@@ -20,6 +20,7 @@ use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareApi;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
@@ -550,17 +551,108 @@ class SiteRecoveriesTest extends TestCase
     {
         [$site] = $this->site();
         $this->backup($site);
+        $account = str_repeat('a', 32);
+        $firstId = hash('sha256', $account.'/first-bucket');
+        $secondId = hash('sha256', $account.'/second-bucket');
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true,
+            'credentials' => ['token' => 'synthetic-token'],
+            'settings' => ['connected' => true, 'account_id' => $account, 'storage_enabled' => false,
+                'r2_profiles' => [
+                    $firstId => ['account_id' => $account, 'bucket' => 'first-bucket'],
+                    $secondId => ['account_id' => $account, 'bucket' => 'second-bucket'],
+                ]]]);
         $remote = $this->backup($site);
-        $remote->update(['storage_disk' => 'aeris-r2:'.str_repeat('a', 64)]);
+        $remote->update(['storage_disk' => 'aeris-r2:'.$firstId]);
+        $remoteSecond = $this->backup($site);
+        $remoteSecond->update(['storage_disk' => 'aeris-r2:'.$secondId]);
         $other = $this->backup($site);
         $other->update(['storage_disk' => 'archives']);
         config(['aeris.backup_disk' => 'changed-default']);
 
         $this->get("/sites/{$site->id}")->assertOk()
-            ->assertSee('Location')->assertSee('Cloudflare R2')->assertSee('Aeris storage (local)')
-            ->assertSee('Aeris storage (archives)')->assertDontSee('aeris-r2:'.str_repeat('a', 64))
+            ->assertSee('Location')->assertSee('Cloudflare R2')->assertSee('first-bucket')->assertSee('second-bucket')
+            ->assertSee('Aeris storage (local)')
+            ->assertSee('Aeris storage (archives)')->assertDontSeeText('aeris-r2:'.$firstId)
             ->assertDontSee('Aeris storage (changed-default)');
         Http::assertNothingSent();
+    }
+
+    /**
+     * Snapshot each site's selected location at reservation time without changing older backups.
+     *
+     * @return void
+     */
+    public function test_site_backup_reservations_follow_location_changes(): void
+    {
+        [$site] = $this->site();
+        $environment = $site->developmentEnvironment;
+        $first = 'aeris-r2:'.str_repeat('a', 64);
+        $second = 'aeris-r2:'.str_repeat('b', 64);
+        $storage = Mockery::mock(CloudflareR2Storage::class);
+        $storage->shouldReceive('availableLocations')->andReturn(['aeris' => 'Aeris', $first => 'First', $second => 'Second']);
+        $storage->shouldReceive('assertPrivate')->twice()->with($first);
+        $storage->shouldReceive('assertPrivate')->once()->with($second);
+        $storage->shouldReceive('disk')->twice()->with($first)->andReturn(Storage::disk('local'));
+        $storage->shouldReceive('disk')->once()->with($second)->andReturn(Storage::disk('local'));
+        $this->app->instance(CloudflareR2Storage::class, $storage);
+
+        $site->update(['backup_location' => $first]);
+        $sync = new SiteSyncRun;
+        $sync->id = '11111111-1111-4111-8111-111111111111';
+        $environment->update(['worker_action_pending' => 'sync:'.$sync->id]);
+        $firstBackup = app(SiteBackups::class)->reserveForSync($environment, $sync);
+        $production = $site->environments()->create([
+            'name' => 'production', 'worker_site_slug' => 'example-production',
+            'worker_connection_id' => $environment->worker_connection_id, 'status' => 'ready',
+            'worker_action_pending' => 'sync:'.$sync->id,
+        ]);
+        $productionBackup = app(SiteBackups::class)->reserveForSync($production, $sync);
+        $site->update(['backup_location' => $second]);
+        $sync->id = '22222222-2222-4222-8222-222222222222';
+        $environment->update(['worker_action_pending' => 'sync:'.$sync->id]);
+        $secondBackup = app(SiteBackups::class)->reserveForSync($environment, $sync);
+
+        $this->assertSame($first, $firstBackup->fresh()->storage_disk);
+        $this->assertSame($first, $productionBackup->fresh()->storage_disk);
+        $this->assertSame($second, $secondBackup->fresh()->storage_disk);
+        $site->update(['backup_location' => 'aeris-r2:'.str_repeat('c', 64)]);
+        $this->expectException(RuntimeException::class);
+        app(SiteBackups::class)->reserveForSync($environment, $sync);
+    }
+
+    /**
+     * Use the same selected destination for manual, recovery, and runtime snapshots.
+     *
+     * @return void
+     */
+    public function test_other_backup_reservations_use_the_site_location(): void
+    {
+        [$site] = $this->site();
+        $this->fakeWorkers($site);
+        $environment = $site->developmentEnvironment;
+        $location = 'aeris-r2:'.str_repeat('a', 64);
+        $site->update(['backup_location' => $location]);
+        $storage = Mockery::mock(CloudflareR2Storage::class);
+        $storage->shouldReceive('availableLocations')->andReturn(['aeris' => 'Aeris', $location => 'Bucket']);
+        $storage->shouldReceive('assertPrivate')->times(3)->with($location);
+        $storage->shouldReceive('disk')->times(3)->with($location)->andReturn(Storage::disk('local'));
+        $this->app->instance(CloudflareR2Storage::class, $storage);
+
+        $manual = app(SiteBackups::class)->queue($environment);
+        $recovery = SiteRecovery::create(['site_id' => $site->id, 'kind' => 'restore', 'environments' => [], 'routing' => []]);
+        $environment->update(['worker_action_pending' => 'recovery:'.$recovery->id]);
+        $safety = app(SiteBackups::class)->reserveForRecovery($environment, $recovery);
+        $run = RuntimeUpgradeRun::create([
+            'site_id' => $site->id, 'site_environment_id' => $environment->id,
+            'worker_connection_id' => $environment->worker_connection_id, 'worker_site_slug' => $environment->worker_site_slug,
+            'version' => '2', 'reference' => 'new', 'previous_version' => '1', 'previous_reference' => 'old',
+            'placement' => [], 'state' => 'reserved', 'phase' => 'reserved',
+        ]);
+        $runtime = app(SiteBackups::class)->reserveForRuntimeUpgrade($run);
+
+        $this->assertSame($location, $manual->storage_disk);
+        $this->assertSame($location, $safety->storage_disk);
+        $this->assertSame($location, $runtime->storage_disk);
     }
 
     /**
