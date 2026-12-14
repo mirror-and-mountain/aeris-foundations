@@ -26,12 +26,12 @@ class CloudflareEditorAccess
     /**
      * Check the explicit integration and worker assignment without provider writes.
      *
-     * @param  SiteEnvironment  $environment  Authorized development environment.
-     * @return bool Whether Cloudflare development access is enabled.
+     * @param  SiteEnvironment  $environment  Authorized environment.
+     * @return bool Whether Cloudflare environment access is enabled.
      */
     public function enabled(SiteEnvironment $environment): bool
     {
-        return $environment->name === 'development' && $environment->worker_connection_id !== null
+        return $environment->worker_connection_id !== null
             && $this->api->workerDomains($environment->worker_connection_id);
     }
 
@@ -89,6 +89,9 @@ class CloudflareEditorAccess
      */
     public function browser(SiteEnvironment $environment, AerisWorker $worker): string
     {
+        if ($environment->name !== 'development') {
+            throw new CloudflareOperationException(Copy::text('pages.sites.environments.theme-editor.cloudflare-required'));
+        }
         $site = $this->siteRoute($environment);
         $this->routing->ensureWorkerTunnel($environment->worker_connection_id);
         $hostname = 'editor-'.$site->hostname;

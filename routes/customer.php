@@ -15,7 +15,6 @@ use MM\Aeris\CustomerPortal\Controllers\CustomerMfaController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerMfaPolicyController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerOrganizationController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerRequestController;
-use MM\Aeris\CustomerPortal\Controllers\CustomerSshController;
 use MM\Aeris\CustomerPortal\Middleware\CustomerAuthenticated;
 use MM\Aeris\CustomerPortal\Middleware\CustomerPortalEnabled;
 use MM\Aeris\Sites\Controllers\SiteEnvironmentController;
@@ -87,7 +86,6 @@ foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $n
             });
             Route::post('/organizations/{organization}/sites/{site}/environments/{environment}/check', [CustomerOrganizationController::class, 'checkEnvironment'])->middleware('throttle:10,1')->name('sites.environments.check');
             Route::post('/organizations/{organization}/sites/{site}/environments/{environment}/retry', [SiteEnvironmentController::class, 'retryIssue'])->middleware('throttle:10,1')->name('sites.environments.retry');
-            Route::put('/organizations/{organization}/sites/{site}/ssh', [CustomerSshController::class, 'update'])->middleware('throttle:10,1')->name('sites.ssh');
             Route::delete('/organizations/{organization}/sites/{site}/backups/{backup}', [BackupController::class, 'destroyForSite'])->middleware('throttle:10,1')->name('sites.backups.destroy');
             Route::post('/organizations/{organization}/sites/{site}/backups/{backup}/restore', [SiteRecoveryController::class, 'restore'])->middleware('throttle:10,1')->name('sites.backups.restore');
             Route::post('/organizations/{organization}/sites/{site}/clone', [SiteRecoveryController::class, 'clone'])->middleware('throttle:10,1')->name('sites.clone');
@@ -104,6 +102,11 @@ foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $n
                 Route::get('/{environment}/theme/status', [SiteEnvironmentController::class, 'themeEditorStatus'])->middleware('throttle:60,1')->name('theme.status');
                 Route::post('/{environment}/theme/browser', [SiteEnvironmentController::class, 'openThemeBrowser'])->middleware('throttle:10,1')->name('theme.browser');
                 Route::delete('/{environment}/theme', [SiteEnvironmentController::class, 'stopThemeEditor'])->middleware('throttle:10,1')->name('theme.stop');
+                Route::get('/{environment}/ssh', [SiteEnvironmentController::class, 'showSSH'])->name('ssh.show');
+                Route::get('/{environment}/ssh/status', [SiteEnvironmentController::class, 'sshStatus'])->middleware('throttle:60,1')->name('ssh.status');
+                Route::put('/{environment}/ssh', [SiteEnvironmentController::class, 'updateSSH'])->middleware('throttle:10,1')->name('ssh.update');
+                Route::delete('/{environment}/ssh', [SiteEnvironmentController::class, 'disableSSH'])->middleware('throttle:10,1')->name('ssh.disable');
+                Route::get('/{environment}/ssh/connection/{kind}', [SiteEnvironmentController::class, 'sshConnectionFile'])->middleware('throttle:30,1')->name('ssh.connection');
                 Route::get('/{environment}/wordpress-administrators/create', [SiteEnvironmentController::class, 'createWordPressAdministrator'])->name('wordpress-administrators.create');
                 Route::post('/{environment}/wordpress-administrators', [SiteEnvironmentController::class, 'storeWordPressAdministrator'])->middleware('throttle:10,1')->name('wordpress-administrators.store');
             });

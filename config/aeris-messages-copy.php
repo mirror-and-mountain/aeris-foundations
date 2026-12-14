@@ -60,6 +60,7 @@ return [
         ],
         'transport' => [
             'a-writable-backup-destination-is-required' => 'A writable backup destination is required.',
+            'turn-off-ssh-before-operations' => 'Turn off SSH access on every environment of this site before starting this operation.',
             'close-theme-editing-in-the-development-environment' => 'Close theme editing in the development environment before creating backups, synchronizing, restoring or moving this site.',
             'could-not-connect-to-the-worker-or' => 'The service could not be reached or the request timed out. The operation may have completed; do not retry until its outcome is known.',
             'invalid-backup-identity' => 'Invalid backup identity.',

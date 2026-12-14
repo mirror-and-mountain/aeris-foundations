@@ -221,7 +221,7 @@ class PortalApiTest extends TestCase
         $capacity = $this->workerCapacity();
         $capacity['size_presets'] = 'recommended';
         $capacity['environments_registered'] = 2;
-        $capacity['remaining'] = ['cpu_millis' => 475, 'memory_mb' => 1344];
+        $capacity['remaining'] = ['cpu_millis' => 475, 'memory_mb' => 1536];
         Http::fake(['*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $capacity])]);
         $this->withToken(ApiToken::issue('Operator', ['workers:read', 'sites:read', 'organizations:write'])['secret']);
         $url = "/api/v1/workers/{$candidate->id}/sizes?environment=production&site_id={$site->id}";

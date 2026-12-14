@@ -11,18 +11,15 @@ use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
-use MM\Aeris\CustomerPortal\Models\PortalSshKey;
 use MM\Aeris\CustomerPortal\Services\CustomerAccess;
 use MM\Aeris\CustomerPortal\Services\CustomerMfaPolicy;
 use MM\Aeris\CustomerPortal\Services\CustomerSettings;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
 use MM\Aeris\Http\Controllers\Controller;
-use MM\Aeris\Integrations\Cloudflare\Models\CloudflareSSHHostname;
 use MM\Aeris\Sites\Services\EnvironmentIssues;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
-use RuntimeException;
 
 class CustomerOrganizationController extends Controller
 {
@@ -146,24 +143,10 @@ class CustomerOrganizationController extends Controller
         $data = app(SiteEnvironmentOperations::class)->recordData($record, true);
         $canManage = $access->canManage($membership);
 
-        $development = $record->environments->firstWhere('name', 'development');
-        $sshStatus = null;
-        $sshHost = null;
-        if ($development && $membership->organization->allow_customer_ssh && $canManage) {
-            try {
-                $sshStatus = app(SiteEnvironmentOperations::class)->workerForIndividual($development)->developmentSSH($development->worker_site_slug);
-                $sshHost = CloudflareSSHHostname::where('site_environment_id', $development->id)->where('state', 'configured')->value('hostname');
-            } catch (RuntimeException) {
-                $sshStatus = null;
-            }
-        }
-
         return view('aeris::customer.site', $data + ['organization' => $membership->organization,
-            'membership' => $membership, 'development' => $development, 'sshStatus' => $sshStatus, 'sshHost' => $sshHost,
+            'membership' => $membership,
             'customerView' => true, 'customerOwner' => $membership->role === 'owner', 'canManageSites' => $canManage,
-            'localSite' => false, 'siteTableMode' => 'management', 'backUrl' => route('customer.organizations.show', $organization),
-            'sshKeys' => $development ? PortalSshKey::where('site_environment_id', $development->id)
-                ->where('portal_user_id', $request->user('customer')->id)->first()?->public_keys ?? [] : []]);
+            'localSite' => false, 'siteTableMode' => 'management', 'backUrl' => route('customer.organizations.show', $organization)]);
     }
 
     /**

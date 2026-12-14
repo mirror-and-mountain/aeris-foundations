@@ -561,8 +561,10 @@ class SiteEnvironmentsTest extends TestCase
             ->assertDontSee('aria-label="Edit theme: Staging"', false);
         $this->get("/sites/{$site->id}/environments/{$stage->id}/theme")->assertNotFound();
         $this->get("/sites/{$site->id}/environments/{$environment->id}/theme")->assertOk()
-            ->assertSee('Edit your development theme')->assertSee('Open browser editor')->assertSee('Enable SSH access')
+            ->assertSee('Edit your development theme')->assertSee('Open browser editor')->assertDontSee('Enable SSH access')
+            ->assertSee("/sites/{$site->id}/environments/{$environment->id}/ssh", false)
             ->assertDontSee('Open theme in VS Code')->assertDontSee('vscode://', false);
+        $this->get("/sites/{$site->id}/environments/{$environment->id}/ssh")->assertOk()->assertSee('Enable SSH access');
         Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
     }
 
@@ -734,7 +736,7 @@ class SiteEnvironmentsTest extends TestCase
         $site = $this->site();
         $environment = $site->developmentEnvironment;
         $base = "/sites/{$site->id}/environments/{$environment->id}";
-        $path = $base.'/theme';
+        $path = $base.'/ssh';
         $public = 'ssh-ed25519 '.base64_encode(str_repeat('a', 51));
         $enabled = false;
         Http::fake([
@@ -766,7 +768,7 @@ class SiteEnvironmentsTest extends TestCase
         $this->get($base.'/ssh/connection/known-hosts')->assertOk()
             ->assertSee('[ssh.example.com]:18090 ssh-ed25519')->assertHeader('X-Content-Type-Options', 'nosniff');
         $this->get($path)->assertOk()->assertDontSee('vscode://', false)
-            ->assertSee('Disable SSH access')->assertSee('ssh -p 18090 www-data@ssh.example.com')
+            ->assertSee('Turn off SSH access')->assertSee('ssh -p 18090 www-data@ssh.example.com')
             ->assertSee('/var/www/html/public', false);
         $this->delete($base.'/ssh')->assertSessionHasNoErrors();
         $this->assertSame([$public], $environment->fresh()->ssh_public_keys);
@@ -827,8 +829,48 @@ class SiteEnvironmentsTest extends TestCase
             '*/theme-editor' => Http::response($this->themeEditorStatus()),
             '*/development-ssh' => Http::response($this->nativeSSHStatus(true))]);
         $this->expectException(ThemeEditingOpen::class);
-        $this->expectExceptionMessage('Disable Development SSH access');
+        $this->expectExceptionMessage('Turn off SSH access on every environment');
         AerisWorker::forConnection(WorkerConnection::firstOrFail())->assertThemeEditingClosed('example');
+    }
+
+    /**
+     * Offer SSH outside development only on workers that advertise it, without the editor.
+     *
+     * @return void
+     */
+    public function test_staging_ssh_requires_environment_ssh_support_and_keeps_editor_development_only(): void
+    {
+        $this->editorCloudflare();
+        $site = $this->site();
+        $stage = $this->stage($site);
+        $stage->update(['status' => 'ready']);
+        $public = 'ssh-ed25519 '.base64_encode(str_repeat('a', 51));
+        $supported = false;
+        $enabled = false;
+        Http::fake([
+            '*/v1/worker' => function () use (&$supported) {
+                return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'environment_ssh_supported' => $supported]);
+            },
+            '*/development-ssh' => function ($request) use (&$enabled) {
+                $enabled = $request->method() === 'PUT' ? true : ($request->method() === 'DELETE' ? false : $enabled);
+
+                return Http::response($this->nativeSSHStatus($enabled));
+            },
+        ]);
+        $base = "/sites/{$site->id}/environments/{$stage->id}";
+        $this->get("/sites/{$site->id}")->assertOk()->assertSee('aria-label="SSH access: Staging"', false);
+        $this->get($base.'/theme')->assertNotFound();
+        $this->get($base.'/ssh')->assertStatus(409);
+        $supported = true;
+        $this->get($base.'/ssh')->assertOk()->assertSee('SSH access: Staging')->assertSee('Enable SSH access');
+        $this->from($base.'/ssh')->put($base.'/ssh', ['public_keys' => $public])->assertSessionHasNoErrors();
+        Http::assertSent(fn ($request) => $request->method() === 'PUT' && str_ends_with($request->url(), '/v1/sites/'.$stage->worker_site_slug.'/development-ssh'));
+        $this->assertSame([$public], $stage->fresh()->ssh_public_keys);
+        $this->assertSame([$stage->id], array_map(fn ($environment) => $environment->id,
+            array_values(array_filter(SiteEnvironmentOperations::accessCheckedEnvironments($site->fresh()->environments),
+                fn ($environment) => $environment->name !== 'development'))));
+        $this->delete($base.'/ssh')->assertSessionHasNoErrors();
+        $this->assertFalse($enabled);
     }
 
     /**
@@ -2233,7 +2275,6 @@ class SiteEnvironmentsTest extends TestCase
         $path = "/sites/{$site->id}/environments/{$environment->id}/ssh";
         $this->get("/sites/{$site->id}")->assertOk()
             ->assertDontSee('Rotate automation key')->assertDontSee('SSH settings')->assertDontSee('name="public_keys"', false);
-        $this->get($path)->assertStatus(405);
         $this->post($path.'/rotate')->assertNotFound();
         Http::assertNothingSent();
     }

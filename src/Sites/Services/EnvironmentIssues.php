@@ -190,7 +190,7 @@ class EnvironmentIssues
             && in_array($environment->status, ['stopped', 'removed'], true)) {
             return 'start';
         }
-        if ($kind === 'ssh' && $environment->ssh_reconcile_pending && $environment->name === 'development') {
+        if ($kind === 'ssh' && $environment->ssh_reconcile_pending) {
             return 'ssh';
         }
 

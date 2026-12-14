@@ -81,7 +81,7 @@ class AerisWorker
     /**
      * Read running identity, tolerating older workers without update support.
      *
-     * @return array{version: ?string, updates_supported: bool, updates_unavailable_reason: ?string, emergency_stop_supported: bool, emergency_release_supported: bool, runtime_upgrade_supported: bool, development_ssh_supported: bool, resources: ?array}
+     * @return array{version: ?string, updates_supported: bool, updates_unavailable_reason: ?string, emergency_stop_supported: bool, emergency_release_supported: bool, runtime_upgrade_supported: bool, development_ssh_supported: bool, environment_ssh_supported: bool, resources: ?array}
      */
     public function identity(): array
     {
@@ -104,6 +104,7 @@ class AerisWorker
             'emergency_release_supported' => $response->json('emergency_release_supported') === true,
             'runtime_upgrade_supported' => $response->json('runtime_upgrade_supported') === true,
             'development_ssh_supported' => $response->json('development_ssh_supported') === true,
+            'environment_ssh_supported' => $response->json('environment_ssh_supported') === true,
             'resources' => $this->validResourceStatus($response->json('resources')) ? $response->json('resources') : null];
     }
 
@@ -923,7 +924,7 @@ class AerisWorker
     }
 
     /**
-     * Manage native Development SSH independently of the browser editor.
+     * Manage native SSH independently of the browser editor.
      *
      * @param  string  $slug  Authorized worker environment identifier.
      * @param  string  $action  Status, enable or disable.
@@ -935,7 +936,7 @@ class AerisWorker
         $this->validSlug($slug);
         $method = match ($action) {
             'status' => 'GET', 'enable' => 'PUT', 'disable' => 'DELETE',
-            default => throw new RuntimeException('Invalid Development SSH operation.'),
+            default => throw new RuntimeException('Invalid SSH operation.'),
         };
         $status = $this->request($method, '/v1/sites/'.$slug.'/development-ssh',
             $action === 'enable' ? ['public_keys' => $publicKeys] : [], $action === 'status' ? 10 : 150)->json();
@@ -968,7 +969,7 @@ class AerisWorker
             || ($status['idle_expires_at'] !== null && (! is_string($status['idle_expires_at'])
                 || ! preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\z/', $status['idle_expires_at'])
                 || strtotime($status['idle_expires_at']) === false))) {
-            throw new RuntimeException('The worker returned invalid Development SSH connection details.');
+            throw new RuntimeException('The worker returned invalid SSH connection details.');
         }
 
         return ['interrupted' => $interrupted] + array_intersect_key($status, array_flip(['enabled', 'available', 'unavailable_reason', 'hostname', 'port',
@@ -1049,23 +1050,25 @@ class AerisWorker
     }
 
     /**
-     * Reject queued data operations while a supported development workspace is open.
+     * Reject queued data operations while a supported workspace or SSH access is open.
      *
-     * @param  string  $slug  Confirmed development environment identifier.
+     * @param  string  $slug  Confirmed environment identifier.
+     * @param  bool  $development  Whether the environment can also host the theme editor.
      * @return void
      */
-    public function assertThemeEditingClosed(string $slug): void
+    public function assertThemeEditingClosed(string $slug, bool $development = true): void
     {
         $this->validSlug($slug);
         $data = $this->request('GET', '/v1/worker', timeout: 5)->json();
         if (! is_array($data) || ($data['service'] ?? null) !== 'aeris-worker' || ($data['api_version'] ?? null) !== '1') {
             throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-unexpected-response-while'));
         }
-        if (($data['theme_editor_supported'] ?? false) === true && $this->themeEditor($slug)['state'] !== 'stopped') {
+        if ($development && ($data['theme_editor_supported'] ?? false) === true && $this->themeEditor($slug)['state'] !== 'stopped') {
             throw new ThemeEditingOpen(Copy::text('messages.workers.transport.close-theme-editing-in-the-development-environment'));
         }
-        if (($data['development_ssh_supported'] ?? false) === true && $this->developmentSSH($slug)['enabled']) {
-            throw new ThemeEditingOpen('Disable Development SSH access before starting this operation.');
+        $ssh = $development ? 'development_ssh_supported' : 'environment_ssh_supported';
+        if (($data[$ssh] ?? false) === true && $this->developmentSSH($slug)['enabled']) {
+            throw new ThemeEditingOpen(Copy::text('messages.workers.transport.turn-off-ssh-before-operations'));
         }
     }
 

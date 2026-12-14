@@ -155,9 +155,10 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::get('/{environment}/theme', [SiteEnvironmentController::class, 'editTheme'])->name('theme.edit');
                     Route::get('/{environment}/theme/status', [SiteEnvironmentController::class, 'themeEditorStatus'])->name('theme.status');
                     Route::post('/{environment}/theme/browser', [SiteEnvironmentController::class, 'openThemeBrowser'])->name('theme.browser');
-                    Route::get('/{environment}/ssh/status', [SiteEnvironmentController::class, 'developmentSSHStatus'])->name('ssh.status');
-                    Route::put('/{environment}/ssh', [SiteEnvironmentController::class, 'updateDevelopmentSSH'])->name('ssh.update');
-                    Route::delete('/{environment}/ssh', [SiteEnvironmentController::class, 'disableDevelopmentSSH'])->name('ssh.disable');
+                    Route::get('/{environment}/ssh', [SiteEnvironmentController::class, 'showSSH'])->name('ssh.show');
+                    Route::get('/{environment}/ssh/status', [SiteEnvironmentController::class, 'sshStatus'])->name('ssh.status');
+                    Route::put('/{environment}/ssh', [SiteEnvironmentController::class, 'updateSSH'])->name('ssh.update');
+                    Route::delete('/{environment}/ssh', [SiteEnvironmentController::class, 'disableSSH'])->name('ssh.disable');
                     Route::get('/{environment}/ssh/connection/{kind}', [SiteEnvironmentController::class, 'sshConnectionFile'])->name('ssh.connection');
                     Route::delete('/{environment}/theme', [SiteEnvironmentController::class, 'stopThemeEditor'])->name('theme.stop');
                     Route::get('/create', [SiteEnvironmentController::class, 'create'])->name('create');
@@ -260,9 +261,10 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                         Route::get('/{environment}/theme', [SiteEnvironmentController::class, 'editTheme'])->name('theme.edit');
                         Route::get('/{environment}/theme/status', [SiteEnvironmentController::class, 'themeEditorStatus'])->name('theme.status');
                         Route::post('/{environment}/theme/browser', [SiteEnvironmentController::class, 'openThemeBrowser'])->name('theme.browser');
-                        Route::get('/{environment}/ssh/status', [SiteEnvironmentController::class, 'developmentSSHStatus'])->name('ssh.status');
-                        Route::put('/{environment}/ssh', [SiteEnvironmentController::class, 'updateDevelopmentSSH'])->name('ssh.update');
-                        Route::delete('/{environment}/ssh', [SiteEnvironmentController::class, 'disableDevelopmentSSH'])->name('ssh.disable');
+                        Route::get('/{environment}/ssh', [SiteEnvironmentController::class, 'showSSH'])->name('ssh.show');
+                        Route::get('/{environment}/ssh/status', [SiteEnvironmentController::class, 'sshStatus'])->name('ssh.status');
+                        Route::put('/{environment}/ssh', [SiteEnvironmentController::class, 'updateSSH'])->name('ssh.update');
+                        Route::delete('/{environment}/ssh', [SiteEnvironmentController::class, 'disableSSH'])->name('ssh.disable');
                         Route::get('/{environment}/ssh/connection/{kind}', [SiteEnvironmentController::class, 'sshConnectionFile'])->name('ssh.connection');
                         Route::delete('/{environment}/theme', [SiteEnvironmentController::class, 'stopThemeEditor'])->name('theme.stop');
                         Route::get('/create', [SiteEnvironmentController::class, 'create'])->name('create');

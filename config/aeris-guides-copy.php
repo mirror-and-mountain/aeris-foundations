@@ -175,7 +175,7 @@ return [
                 'opens-in-a-new-tab-the-first-launch-may-take-a-few-minutes' => 'Opens in a new tab. The first launch may take a few minutes.',
             ],
             'connection' => [
-                'heading' => 'Development SSH',
+                'heading' => 'SSH access',
                 'native-description' => 'Use any ordinary SSH client. Cloudflare integration and an operator-configured reachable SSH address are required; no Cloudflare client or login is needed.',
                 'native-keys' => 'Paste public keys or upload .pub files and enable SSH access. Keep private keys on your own computer.',
                 'native-connect' => 'Use the displayed SSH hostname, port and username. Add -i with your private key path if it is not a default SSH identity. The workspace contains only this environment’s WordPress document root, including wp-content.',

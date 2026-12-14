@@ -54,7 +54,7 @@ class CustomerSsh
     /**
      * Aggregate independently owned keys for the current authorization state.
      *
-     * @param  SiteEnvironment  $environment  Locked development environment.
+     * @param  SiteEnvironment  $environment  Locked environment.
      * @return array<int, string> Distinct operator and currently authorized customer keys.
      */
     public function aggregate(SiteEnvironment $environment): array
@@ -77,7 +77,7 @@ class CustomerSsh
     /**
      * Save one principal's keys under the same lock used for revocation.
      *
-     * @param  SiteEnvironment  $environment  Authorized development environment.
+     * @param  SiteEnvironment  $environment  Authorized environment.
      * @param  array<int, string>  $keys  Validated public keys.
      * @param  int|null  $customerId  Customer identity, or null for operator keys.
      * @return void
@@ -106,7 +106,7 @@ class CustomerSsh
     /**
      * Recheck a customer's site scope while the owning organization is locked.
      *
-     * @param  SiteEnvironment  $environment  Development environment.
+     * @param  SiteEnvironment  $environment  Environment.
      * @param  int  $customerId  Customer identity.
      * @return bool Whether the customer may manage SSH on this site.
      */
@@ -122,7 +122,7 @@ class CustomerSsh
     /**
      * Reconcile active SSH without reopening an idle-expired session.
      *
-     * @param  int  $environmentId  Development environment.
+     * @param  int  $environmentId  Environment identifier.
      * @param  bool  $enable  Explicitly enable SSH after saving keys.
      * @param  int|null  $customerId  Reauthorize this customer before explicitly enabling.
      * @return bool Whether the worker confirmed the desired state.
@@ -202,7 +202,7 @@ class CustomerSsh
     /**
      * Serialize operator shutdown with customer key updates and revocations.
      *
-     * @param  SiteEnvironment  $environment  Authorized development environment.
+     * @param  SiteEnvironment  $environment  Authorized environment.
      * @return bool Whether the worker confirmed shutdown.
      */
     public function disable(SiteEnvironment $environment): bool
@@ -234,14 +234,14 @@ class CustomerSsh
     }
 
     /**
-     * Schedule all development environments after a membership or policy change.
+     * Schedule every environment with SSH keys after a membership or policy change.
      *
      * @param  int  $organization  Locked organization identifier.
      * @return array<int, int> Environment identifiers to reconcile after commit.
      */
     public function markOrganization(int $organization): array
     {
-        $ids = SiteEnvironment::where('name', 'development')->whereHas('site', fn ($query) => $query->where('organization_id', $organization))
+        $ids = SiteEnvironment::whereHas('site', fn ($query) => $query->where('organization_id', $organization))
             ->where(fn ($query) => $query->whereNotNull('ssh_public_keys')->orWhere('ssh_reconcile_pending', true)
                 ->orWhereIn('id', PortalSshKey::select('site_environment_id')))
             ->pluck('id')->all();

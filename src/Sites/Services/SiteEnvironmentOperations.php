@@ -7,6 +7,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Backups\Models\SiteBackup;
+use MM\Aeris\CustomerPortal\Models\PortalSshKey;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareHostname;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareApi;
@@ -421,17 +422,40 @@ class SiteEnvironmentOperations
     }
 
     /**
-     * Check the live workspace before reserving a queued data operation.
+     * Check live workspaces and SSH access before reserving a queued data operation.
      *
      * @param  Site  $site  Authorized logical collection.
      * @return void
      */
     public function assertThemeEditingClosed(Site $site): void
     {
-        $development = $site->environments()->where('name', 'development')->where('worker_claim_confirmed', true)->first();
-        if ($development) {
-            $this->workerForIndividual($development)->assertThemeEditingClosed($development->worker_site_slug);
+        foreach (self::accessCheckedEnvironments($site->environments()->where('worker_claim_confirmed', true)->get()) as $environment) {
+            $this->workerForIndividual($environment)->assertThemeEditingClosed(
+                $environment->worker_site_slug, $environment->name === 'development');
         }
+    }
+
+    /**
+     * Select environments that may have an open editor or SSH listener.
+     *
+     * The development environment is always checked; others only once SSH keys
+     * have been configured, so sites that never used SSH avoid extra requests.
+     *
+     * @param  iterable<int, SiteEnvironment>  $environments  Candidate environments.
+     * @return array<int, SiteEnvironment> Environments requiring a live worker check.
+     */
+    public static function accessCheckedEnvironments(iterable $environments): array
+    {
+        $checked = [];
+        foreach ($environments as $environment) {
+            if ($environment->name === 'development' || ! empty($environment->ssh_public_keys)
+                || $environment->ssh_reconcile_pending || $environment->ssh_shutdown_pending
+                || PortalSshKey::where('site_environment_id', $environment->id)->exists()) {
+                $checked[] = $environment;
+            }
+        }
+
+        return $checked;
     }
 
     /**

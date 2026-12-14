@@ -21,6 +21,7 @@ use MM\Aeris\Applications\Meros\Exceptions\ThemeEditingOpen;
 use MM\Aeris\Applications\Meros\Services\SiteThemeSeeds;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Backups\Services\SiteBackups;
+use MM\Aeris\CustomerPortal\Models\PortalSshKey;
 use MM\Aeris\CustomerPortal\Services\CustomerAccess;
 use MM\Aeris\CustomerPortal\Services\CustomerBillingGate;
 use MM\Aeris\CustomerPortal\Services\CustomerDomainEntitlements;
@@ -104,8 +105,6 @@ class SiteEnvironmentController extends Controller
         $environment = $this->themeEnvironment($request, false);
         $status = null;
         $editorError = null;
-        $ssh = null;
-        $sshError = null;
         $cloudflareEnabled = app(CloudflareEditorAccess::class)->enabled($environment);
         try {
             $status = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->themeEditor($environment->worker_site_slug);
@@ -113,19 +112,10 @@ class SiteEnvironmentController extends Controller
             report($exception);
             $editorError = $exception->getMessage();
         }
-        try {
-            $ssh = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->developmentSSH($environment->worker_site_slug);
-        } catch (RuntimeException $exception) {
-            report($exception);
-            $sshError = $exception->getMessage();
-        }
-        $sshHostname = CloudflareSSHHostname::where('site_environment_id', $environment->id)
-            ->where('state', 'configured')->value('hostname');
 
         return view('aeris::applications.meros.theme-editor', $this->pageData($request, $environment->site) + [
             'environment' => $environment, 'editor' => $status, 'editorError' => $editorError,
-            'connectionAlias' => $this->themeConnectionAlias($environment),
-            'ssh' => $ssh, 'sshError' => $sshError, 'sshHostname' => $sshHostname, 'cloudflareEnabled' => $cloudflareEnabled,
+            'cloudflareEnabled' => $cloudflareEnabled, 'sshAllowed' => $this->sshAllowed($request, $environment),
             'browserRouteConfigured' => CloudflareRoute::where('site_environment_id', $environment->id)->where('kind', 'editor')->exists(),
         ]);
     }
@@ -199,36 +189,73 @@ class SiteEnvironmentController extends Controller
     }
 
     /**
-     * Enable native Development SSH or replace its public keys.
+     * Show per-environment SSH access, connection details and key management.
+     *
+     * @param  Request  $request  Authorized environment.
+     * @return View The SSH access page.
+     */
+    public function showSSH(Request $request): View
+    {
+        $environment = $this->sshEnvironment($request, false);
+        $ssh = null;
+        $sshError = null;
+        try {
+            $ssh = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->developmentSSH($environment->worker_site_slug);
+        } catch (RuntimeException $exception) {
+            report($exception);
+            $sshError = $exception->getMessage();
+        }
+        $customer = $request->routeIs('customer.*') ? $request->user('customer') : null;
+        $keys = $customer !== null
+            ? (PortalSshKey::where('site_environment_id', $environment->id)->where('portal_user_id', $customer->id)->value('public_keys') ?? [])
+            : ($environment->ssh_public_keys ?? []);
+
+        return view('aeris::environments.ssh', $this->pageData($request, $environment->site) + [
+            'environment' => $environment, 'ssh' => $ssh, 'sshError' => $sshError, 'publicKeys' => $keys,
+            'environmentLabel' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name)),
+            'sshHostname' => CloudflareSSHHostname::where('site_environment_id', $environment->id)->where('state', 'configured')->value('hostname'),
+            'cloudflareEnabled' => app(CloudflareEditorAccess::class)->enabled($environment),
+            'canOpen' => $environment->worker_claim_confirmed && ! $environment->worker_action_pending
+                && ! $environment->worker_deletion_pending && $environment->displayStatus() === 'ready',
+            'connectionAlias' => $this->themeConnectionAlias($environment),
+        ]);
+    }
+
+    /**
+     * Enable native SSH or replace the caller's public keys.
+     *
+     * Operators manage the environment's operator keys; customers manage only
+     * their own keys and may submit none to remove them.
      *
      * @param  Request  $request  Pasted or uploaded human public keys.
      * @return RedirectResponse Confirmed SSH enrollment or visible failure.
      */
-    public function updateDevelopmentSSH(Request $request): RedirectResponse
+    public function updateSSH(Request $request): RedirectResponse
     {
-        $environment = $this->themeEnvironment($request);
+        $customer = $request->routeIs('customer.*') ? $request->user('customer') : null;
         $ssh = app(CustomerSsh::class);
-        $keys = $ssh->keys($request);
-        if (! app(CloudflareEditorAccess::class)->enabled($environment)) {
-            return back()->withErrors(['ssh' => Copy::text('pages.sites.environments.theme-editor.cloudflare-required')]);
+        $keys = $ssh->keys($request, $customer !== null);
+        $environment = $this->sshEnvironment($request, $keys !== []);
+        if ($keys !== [] && ! app(CloudflareEditorAccess::class)->enabled($environment)) {
+            return back()->withErrors(['ssh' => Copy::text('pages.sites.environments.ssh.cloudflare-required')]);
         }
-        $ssh->save($environment, $keys);
-        if (! $ssh->reconcile($environment->id, true)) {
-            return back()->withErrors(['ssh' => 'SSH access could not be confirmed. Reconciliation is pending.']);
+        $ssh->save($environment, $keys, $customer?->id);
+        if (! $ssh->reconcile($environment->id, $keys !== [], $customer?->id)) {
+            return back()->withErrors(['ssh' => Copy::text('pages.sites.environments.ssh.reconcile-pending')]);
         }
 
-        return back()->with('status', Copy::text('pages.sites.environments.theme-editor.ssh-saved'));
+        return back()->with('status', Copy::text('pages.sites.environments.ssh.'.($keys === [] ? 'keys-removed' : 'saved')));
     }
 
     /**
      * Observe native SSH idle expiry without extending its lifetime.
      *
-     * @param  Request  $request  Authorized development environment.
+     * @param  Request  $request  Authorized environment.
      * @return JsonResponse Public idle state or explicit unknown status.
      */
-    public function developmentSSHStatus(Request $request): JsonResponse
+    public function sshStatus(Request $request): JsonResponse
     {
-        $environment = $this->themeEnvironment($request, false);
+        $environment = $this->sshEnvironment($request, false);
         try {
             $status = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->developmentSSH($environment->worker_site_slug);
 
@@ -238,24 +265,24 @@ class SiteEnvironmentController extends Controller
         } catch (RuntimeException $exception) {
             report($exception);
 
-            return response()->json(['message' => Copy::text('pages.sites.environments.theme-editor.ssh-error')], 502);
+            return response()->json(['message' => Copy::text('pages.sites.environments.ssh.error')], 502);
         }
     }
 
     /**
-     * Disable native SSH while retaining browser editing and saved public keys.
+     * Turn native SSH off while retaining saved public keys.
      *
-     * @param  Request  $request  Authorized development environment.
+     * @param  Request  $request  Authorized environment.
      * @return RedirectResponse Confirmed shutdown or an explicit uncertain outcome.
      */
-    public function disableDevelopmentSSH(Request $request): RedirectResponse
+    public function disableSSH(Request $request): RedirectResponse
     {
-        $environment = $this->themeEnvironment($request, false);
+        $environment = $this->sshEnvironment($request, false);
         if (! app(CustomerSsh::class)->disable($environment)) {
-            return back()->withErrors(['ssh' => 'SSH shutdown could not be confirmed. Access may still be active; retry is pending.']);
+            return back()->withErrors(['ssh' => Copy::text('pages.sites.environments.ssh.shutdown-unconfirmed')]);
         }
 
-        return back()->with('status', Copy::text('pages.sites.environments.theme-editor.ssh-closed'));
+        return back()->with('status', Copy::text('pages.sites.environments.ssh.closed'));
     }
 
     /**
@@ -266,14 +293,14 @@ class SiteEnvironmentController extends Controller
      */
     public function sshConnectionFile(Request $request): Response|RedirectResponse
     {
-        $environment = $this->themeEnvironment($request, false);
+        $environment = $this->sshEnvironment($request, false);
         try {
             $ssh = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->developmentSSH($environment->worker_site_slug);
         } catch (RuntimeException $exception) {
             report($exception);
 
-            return redirect(route($this->prefix($request).'.theme.edit', $this->parameters($request, $environment->site) + ['environment' => $environment->id]))
-                ->withErrors(['theme_editor' => Copy::text('messages.sites.environments.actions.connection-settings-could-not-be-loaded-please')]);
+            return redirect(route($this->prefix($request).'.ssh.show', $this->parameters($request, $environment->site) + ['environment' => $environment->id]))
+                ->withErrors(['ssh' => Copy::text('messages.sites.environments.actions.connection-settings-could-not-be-loaded-please')]);
         }
         abort_unless(app(CloudflareEditorAccess::class)->enabled($environment) && $ssh['enabled'] && ! $ssh['interrupted'], 409);
         $alias = $this->themeConnectionAlias($environment);
@@ -288,6 +315,52 @@ class SiteEnvironmentController extends Controller
         return response($contents, 200, ['Content-Type' => 'text/plain; charset=UTF-8',
             'Content-Disposition' => 'attachment; filename="'.$alias.($kind === 'config' ? '.conf' : '.known_hosts').'"',
             'Cache-Control' => 'no-store', 'X-Content-Type-Options' => 'nosniff']);
+    }
+
+    /**
+     * Report whether the caller may manage SSH on an environment.
+     *
+     * @param  Request  $request  Scoped environment route.
+     * @param  SiteEnvironment  $environment  Authorized environment.
+     * @return bool Whether SSH management is permitted for this caller.
+     */
+    private function sshAllowed(Request $request, SiteEnvironment $environment): bool
+    {
+        return ! $request->routeIs('customer.*') || (bool) $environment->site->organization?->allow_customer_ssh;
+    }
+
+    /**
+     * Resolve an authorized environment for SSH and fence newly opened access.
+     *
+     * Development environments use the established capability; other
+     * environments require a worker that advertises environment SSH.
+     *
+     * @param  Request  $request  Scoped environment route.
+     * @param  bool  $opening  Whether new SSH access is being prepared.
+     * @return SiteEnvironment The authorized environment.
+     */
+    private function sshEnvironment(Request $request, bool $opening = true): SiteEnvironment
+    {
+        $environment = $this->environment($request);
+        abort_unless($this->sshAllowed($request, $environment), 403);
+        abort_unless($environment->worker_connection_id !== null && $environment->worker_site_slug !== null, 404);
+        if ($environment->name !== 'development') {
+            try {
+                $supported = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->identity()['environment_ssh_supported'];
+            } catch (RuntimeException $exception) {
+                report($exception);
+                $supported = false;
+            }
+            abort_unless($supported, 409, Copy::text('pages.sites.environments.ssh.worker-update-required'));
+        }
+        if ($opening) {
+            $operations = app(SiteEnvironmentOperations::class);
+            $operations->assertSyncIdle($environment->site);
+            $operations->assertIdle($environment);
+            abort_unless($environment->status === 'ready', 409, Copy::text('pages.sites.environments.ssh.start-first'));
+        }
+
+        return $environment;
     }
 
     /**

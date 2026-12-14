@@ -170,7 +170,7 @@ Run the Laravel scheduler continuously and monitor pending recovery notices.
 
 Customer SSH is off by default for each organization and can be enabled by an
 operator or an organization owner. Owners and assigned site administrators manage only their own
-Development public keys. Operator and authorized customer keys are aggregated
+public keys on each environment. Operator and authorized customer keys are aggregated
 server-side. Changes and revocations are retried when workers cannot confirm
 them; a pending warning means access may still be active. Native SSH still
 requires the existing worker and Cloudflare setup.
@@ -364,10 +364,11 @@ workers without `resource_overhead` metadata cannot be resized through the new
 portal. Stopped production environments retain credit for these services;
 confirmed stopped development and staging environments release CPU and memory.
 
-## Development access
+## SSH and development access
 
-The Development editing page provides independent **browser editing** and
-**native SSH** controls. Both require the Cloudflare Domains & Tunnels integration
+Every environment has its own **native SSH** page, reached from the terminal icon
+on its environment card. **Browser editing** remains Development-only and is
+independent of SSH. Both require the Cloudflare Domains & Tunnels integration
 and a configured managed site hostname. Browser editing uses the existing worker
 tunnel and a separate HTTPS origin with one-use portal handoffs; developers do
 not install a Cloudflare client or authenticate through Cloudflare Access.
@@ -380,7 +381,7 @@ developer's computer. Use any SSH client or its usual VS Code Remote - SSH setup
 the portal no longer launches desktop VS Code.
 
 Available, configured supporting workers provision a DNS-only `ssh.<site-hostname>` record
-when publishing each Development site, or on the first SSH enable after worker
+when publishing each Development site, or on the first SSH enable for any environment after worker
 configuration. Occupied generated SSH names receive a stable suffix; unrelated
 records are never adopted or overwritten. The DNS-only name exposes the worker
 address and connects directly, not through the Cloudflare tunnel. Strict host-key
@@ -393,7 +394,9 @@ project root. This is not a full chroot. SSH and browser editing each expire aft
 SSH access; keepalives and SFTP traffic alone do not. Close browser editing and
 disable SSH separately before backups, synchronization or other data operations.
 Disabling SSH retains public keys and does not close the browser editor. Legacy
-desktop editor sessions must be closed before enabling native SSH.
+desktop editor sessions must be closed before enabling native SSH. SSH outside
+Development requires a worker that reports `environment_ssh_supported`; SSH
+sidecars reserve 512 MB on Development (for VS Code Server) and 256 MB elsewhere.
 
 User-chosen short names and custom domains are not automatically renamed.
 Duplicate short names and exact verified or actively reserved domains return

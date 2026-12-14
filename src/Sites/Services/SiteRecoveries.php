@@ -490,9 +490,9 @@ class SiteRecoveries
                                 'worker_connection_id' => $cloneSource->worker_connection_id];
                     }
                     if ($distributedRecovery) {
-                        $development = $environments->firstWhere('name', 'development');
-                        if ($development !== null) {
-                            $this->recoveryWorkerFor($current, $root, $development)->assertThemeEditingClosed($development->worker_site_slug);
+                        foreach (SiteEnvironmentOperations::accessCheckedEnvironments($environments) as $checked) {
+                            $this->recoveryWorkerFor($current, $root, $checked)->assertThemeEditingClosed(
+                                $checked->worker_site_slug, $checked->name === 'development');
                         }
                     } else {
                         $operations->assertThemeEditingClosed($current);
