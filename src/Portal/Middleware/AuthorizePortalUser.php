@@ -78,6 +78,7 @@ class AuthorizePortalUser
             abort_unless($user->organizationAssignments()->where('organization_id', $organizationId)->lockForUpdate()->first() !== null, 404);
             abort_unless($request->routeIs(
                 'organizations.show', 'organizations.settings', 'organizations.sites.show', 'organizations.details.update', 'organizations.destroy',
+                'organizations.users', 'organizations.users.store',
                 'organizations.domains.destroy',
                 'organizations.api', 'organizations.api.*',
                 'organizations.alerts', 'organizations.alerts.update',

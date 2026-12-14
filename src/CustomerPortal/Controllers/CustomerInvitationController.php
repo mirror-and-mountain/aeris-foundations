@@ -7,16 +7,15 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\CustomerPortal\Models\PortalInvitation;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\CustomerPortal\Services\CustomerAccess;
+use MM\Aeris\CustomerPortal\Services\CustomerInvitations;
+use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Support\Models;
-use Throwable;
 
 class CustomerInvitationController extends Controller
 {
@@ -26,9 +25,10 @@ class CustomerInvitationController extends Controller
      * @param  Request  $request  Invitation details.
      * @param  int  $organization  Organization identifier.
      * @param  CustomerAccess  $access  Membership boundary.
+     * @param  CustomerInvitations  $invitations  Invitation mail delivery.
      * @return RedirectResponse
      */
-    public function store(Request $request, int $organization, CustomerAccess $access): RedirectResponse
+    public function store(Request $request, int $organization, CustomerAccess $access, CustomerInvitations $invitations): RedirectResponse
     {
         $data = $request->validate(['email' => ['required', 'email:rfc', 'max:254'], 'role' => ['required', 'in:owner,reader,site_admin'],
             'site_ids' => ['sometimes', 'array'], 'site_ids.*' => ['required', 'integer', 'distinct']]);
@@ -45,13 +45,7 @@ class CustomerInvitationController extends Controller
                 'email' => $email, 'role' => $data['role'], 'site_ids' => $ids, 'token_hash' => hash('sha256', $token),
                 'expires_at' => now()->addDays(7)]);
         });
-        $url = route('customer.invitations.show', $token);
-        try {
-            Mail::raw("You have been invited to a customer organization. Open this one-time link within seven days:\n\n".$url,
-                fn ($message) => $message->to($invitation->email)->subject('Customer organization invitation'));
-        } catch (Throwable) {
-            Log::warning('Customer invitation email could not be sent.');
-
+        if (! $invitations->send($invitation, $token)) {
             return back()->withErrors(['email' => 'The invitation was recorded, but email delivery failed. Send a new invitation to retry.']);
         }
 
@@ -98,11 +92,20 @@ class CustomerInvitationController extends Controller
             'password' => ['required', 'string', 'min:12', 'max:256', 'confirmed'],
         ]) : [];
         $user = DB::transaction(function () use ($invitation, $user, $data, $access): PortalUser {
+            $operator = $invitation->issuer_type === 'operator' && $invitation->operator_invited_by !== null
+                ? Models::user()::whereKey($invitation->operator_invited_by)->lockForUpdate()->first() : null;
             $org = Models::organization()::query()->lockForUpdate()->findOrFail($invitation->organization_id);
             $current = PortalInvitation::whereKey($invitation->id)->lockForUpdate()->firstOrFail();
             abort_if($current->accepted_at !== null || $current->expires_at->isPast(), 404);
-            abort_unless(PortalMembership::where('organization_id', $org->id)->where('portal_user_id', $current->invited_by)
-                ->where('role', 'owner')->exists(), 409, 'The invitation is no longer authorized.');
+            $authorized = match ($current->issuer_type) {
+                'customer' => $current->invited_by !== null && PortalMembership::where('organization_id', $org->id)
+                    ->where('portal_user_id', $current->invited_by)->where('role', 'owner')->exists(),
+                'operator' => $operator !== null && $operator->id === $current->operator_invited_by
+                    && ($operator->role === PortalRole::SuperAdmin || ($operator->role === PortalRole::OrganizationManager
+                        && $operator->organizationAssignments()->where('organization_id', $org->id)->exists())),
+                default => false,
+            };
+            abort_unless($authorized, 409, 'The invitation is no longer authorized.');
             $ids = $access->validateSites($org, $current->role, $current->site_ids);
             $customer = $user ?? PortalUser::create(['name' => $data['name'], 'email' => $current->email, 'password' => $data['password']]);
             abort_unless($customer->email === $current->email, 403);

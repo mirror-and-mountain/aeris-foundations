@@ -13,6 +13,7 @@ use MM\Aeris\Backups\Controllers\BackupController;
 use MM\Aeris\Backups\Controllers\BackupSettingsController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerPlanController;
 use MM\Aeris\CustomerPortal\Controllers\OperatorBillingController;
+use MM\Aeris\CustomerPortal\Controllers\OperatorCustomerController;
 use MM\Aeris\CustomerPortal\Controllers\OperatorRequestController;
 use MM\Aeris\CustomerPortal\Controllers\StripeIntegrationController;
 use MM\Aeris\CustomerPortal\Middleware\CustomerPortalEnabled;
@@ -283,6 +284,11 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     });
                     Route::get('/organizations/create', [OrganizationDirectoryController::class, 'create'])->name('organizations.create');
                     Route::get('/organizations/{organization}', [OrganizationManagementController::class, 'show'])->name('organizations.show');
+                    Route::middleware(CustomerPortalEnabled::class)->group(function (): void {
+                        Route::get('/organizations/{organization}/users', [OrganizationManagementController::class, 'show'])->name('organizations.users');
+                        Route::post('/organizations/{organization}/users', [OperatorCustomerController::class, 'store'])
+                            ->middleware('throttle:10,1')->name('organizations.users.store');
+                    });
                     Route::get('/organizations/{organization}/settings', [OrganizationManagementController::class, 'show'])->name('organizations.settings');
                     Route::get('/organizations/{organization}/alerts', [AlertPreferencesController::class, 'organization'])->name('organizations.alerts');
                     Route::put('/organizations/{organization}/alerts', [AlertPreferencesController::class, 'updateOrganization'])->name('organizations.alerts.update');

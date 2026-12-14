@@ -17,6 +17,39 @@
     @include('aeris::sites.partials.organization-table', ['siteTableMode' => 'management'])
     <x-aeris::cards name="organization" :organization="$organization" />
     @endif
+    @if (request()->routeIs('organizations.users'))
+        <h2>@copy('pages.customer-portals.operator-customers')</h2>
+        <div class="card table-scroll"><table class="data-table">
+            <thead><tr><th scope="col">@copy('pages.customer-portals.operator-user')</th><th scope="col">@copy('pages.customer-portals.email')</th><th scope="col">@copy('pages.customer-portals.role')</th><th scope="col">@copy('pages.customer-portals.sites')</th></tr></thead>
+            <tbody>
+                @forelse ($customerMembers as $member)
+                    <tr><td>{{ $member->user->name }}</td><td>{{ $member->user->email }}</td><td>{{ match ($member->role) { 'owner' => \MM\Aeris\Support\Copy::text('pages.customer-portals.owner'), 'site_admin' => \MM\Aeris\Support\Copy::text('pages.customer-portals.site-administrator'), default => \MM\Aeris\Support\Copy::text('pages.customer-portals.reader') } }}</td><td>{{ $member->sites->pluck('title')->join(', ') ?: '—' }}</td></tr>
+                @empty <tr><td colspan="4">@copy('pages.customer-portals.operator-customer-empty')</td></tr> @endforelse
+            </tbody>
+        </table></div>
+        <h2>@copy('pages.customer-portals.operator-invitations')</h2>
+        <div class="card table-scroll"><table class="data-table">
+            <thead><tr><th scope="col">@copy('pages.customer-portals.email')</th><th scope="col">@copy('pages.customer-portals.role')</th><th scope="col">@copy('pages.customer-portals.operator-invitation-expires')</th></tr></thead>
+            <tbody>
+                @forelse ($customerInvitations as $invitation)
+                    <tr><td>{{ $invitation->email }}</td><td>{{ match ($invitation->role) { 'owner' => \MM\Aeris\Support\Copy::text('pages.customer-portals.owner'), 'site_admin' => \MM\Aeris\Support\Copy::text('pages.customer-portals.site-administrator'), default => \MM\Aeris\Support\Copy::text('pages.customer-portals.reader') } }}</td><td>{{ $invitation->expires_at->format('Y-m-d H:i') }}</td></tr>
+                @empty <tr><td colspan="3">@copy('pages.customer-portals.operator-invitations-empty')</td></tr> @endforelse
+            </tbody>
+        </table></div>
+        <form class="card" method="post" action="{{ route('organizations.users.store', $organization) }}" x-data="{ role: @js(old('role', 'reader')) }">
+            @csrf
+            <h2>@copy('pages.customer-portals.operator-customer-add')</h2>
+            <p>@copy('pages.customer-portals.operator-customer-help')</p>
+            <label for="customer-email">@copy('pages.customer-portals.email')</label>
+            <input id="customer-email" name="email" type="email" maxlength="254" value="{{ old('email') }}" required>
+            <label for="customer-role">@copy('pages.customer-portals.role')</label>
+            <select id="customer-role" name="role" x-model="role"><option value="reader">@copy('pages.customer-portals.reader')</option><option value="owner">@copy('pages.customer-portals.owner')</option><option value="site_admin">@copy('pages.customer-portals.site-administrator')</option></select>
+            <fieldset :disabled="role !== 'site_admin'"><legend>@copy('pages.customer-portals.site-assignments')</legend>
+                @foreach ($sites as $site)<label class="checkbox-label"><input type="checkbox" name="site_ids[]" value="{{ $site->id }}" @checked(is_array(old('site_ids')) && in_array($site->id, old('site_ids')))> {{ $site->title }}</label>@endforeach
+            </fieldset>
+            <button type="submit">@copy('pages.customer-portals.operator-customer-submit')</button>
+        </form>
+    @endif
 
     @if (request()->routeIs('organizations.settings'))
     <form class="card" method="post" action="{{ route('organizations.details.update', $organization) }}">

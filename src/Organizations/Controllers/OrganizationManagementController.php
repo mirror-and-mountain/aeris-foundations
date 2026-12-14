@@ -8,6 +8,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 use MM\Aeris\Api\Models\ApiToken;
+use MM\Aeris\CustomerPortal\Models\PortalInvitation;
+use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
@@ -43,6 +45,10 @@ class OrganizationManagementController extends Controller
             'workers' => WorkerConnection::query()->select(['id', 'name', 'server_label'])->orderBy('name')->get(),
             'sshPending' => SiteEnvironment::where('ssh_reconcile_pending', true)
                 ->whereHas('site', fn ($query) => $query->where('organization_id', $organization->id))->with('site')->get(),
+            'customerMembers' => $request->routeIs('organizations.users')
+                ? PortalMembership::where('organization_id', $organization->id)->with(['user', 'sites'])->get() : collect(),
+            'customerInvitations' => $request->routeIs('organizations.users')
+                ? PortalInvitation::where('organization_id', $organization->id)->whereNull('accepted_at')->where('expires_at', '>', now())->orderBy('email')->get() : collect(),
         ]);
     }
 

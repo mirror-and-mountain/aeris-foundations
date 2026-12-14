@@ -2,6 +2,9 @@
     <a href="{{ route('organizations.show', $organization) }}" @if (request()->routeIs('organizations.show')) aria-current="page" @endif>@copy('pages.organizations.show.overview')</a>
     @if (auth('web')->user()->role !== \MM\Aeris\Enums\PortalRole::ViewOnly)
         <a href="{{ route('organizations.domains', $organization) }}" @if (request()->routeIs('organizations.domains')) aria-current="page" @endif>@copy('pages.organizations.show.domains')</a>
+        @if (\MM\Aeris\Portal\Models\PortalSetting::current()->customer_portals_enabled)
+            <a href="{{ route('organizations.users', $organization) }}" @if (request()->routeIs('organizations.users')) aria-current="page" @endif>@copy('pages.customer-portals.operator-users-tab')</a>
+        @endif
         @if (auth('web')->user()->role === \MM\Aeris\Enums\PortalRole::SuperAdmin)
             <a href="{{ route('organizations.workers', $organization) }}" @if (request()->routeIs('organizations.workers')) aria-current="page" @endif>@copy('pages.organizations.show.workers')</a>
         @endif

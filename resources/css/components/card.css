@@ -12,6 +12,10 @@
         @apply my-4 rounded-card border border-line bg-surface p-5 shadow-card max-md:p-4;
     }
 
+    .card > :where(h1, h2, h3, h4, label):nth-child(1 of :not(input[type='hidden'], [hidden])) {
+        @apply mt-0;
+    }
+
     .card > :last-child {
         margin-bottom: 0;
     }

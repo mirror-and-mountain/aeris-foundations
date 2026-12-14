@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Mail\Message;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Notification;
@@ -15,12 +16,15 @@ use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\CustomerPortal\Notifications\ResetPassword;
+use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Features\Models\FeatureConfiguration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
+use MM\Aeris\Users\Models\User;
 use MM\Aeris\Workers\Models\WorkerConnection;
+use Symfony\Component\Mime\Email;
 use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
 
@@ -210,6 +214,144 @@ class CustomerPortalTest extends TestCase
         $this->signInCustomer($reader);
         $this->post("/customer/organizations/{$org->id}/invitations", ['email' => 'other@example.test', 'role' => 'reader'])
             ->assertForbidden();
+    }
+
+    /**
+     * Operators can add an existing customer without sending an invitation.
+     *
+     * @return void
+     */
+    public function test_operator_adds_existing_customer_with_scoped_sites(): void
+    {
+        $this->enable();
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $site = $org->sites()->create(['title' => 'Example', 'slug' => 'example']);
+        $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
+        $foreign = $other->sites()->create(['title' => 'Foreign', 'slug' => 'foreign']);
+        $customer = $this->customer('existing@example.test');
+        $url = "/organizations/{$org->id}/users";
+        $this->get("/organizations/{$org->id}")->assertOk()->assertSee('Users')->assertDontSee('Add an organisation user');
+        $this->get($url)->assertOk()->assertSee('Organisation Users')->assertSee('No organisation users are assigned.');
+        $this->post($url, ['email' => 'EXISTING@example.test', 'role' => 'site_admin', 'site_ids' => [$foreign->id]])->assertSessionHasErrors('site_ids');
+        $this->post($url, ['email' => 'EXISTING@example.test', 'role' => 'site_admin', 'site_ids' => [$site->id]])->assertSessionHasNoErrors();
+        $member = PortalMembership::where('organization_id', $org->id)->where('portal_user_id', $customer->id)->firstOrFail();
+        $this->assertSame('site_admin', $member->role);
+        $this->assertSame([$site->id], $member->sites()->pluck('sites.id')->all());
+        $this->assertDatabaseCount('portal_invitations', 0);
+        $this->get($url)->assertSee('existing@example.test')->assertSee('Site Administrator');
+        $this->post($url, ['email' => 'existing@example.test', 'role' => 'owner'])->assertSessionHasErrors('email');
+        $this->assertSame('site_admin', $member->fresh()->role);
+    }
+
+    /**
+     * An operator invitation creates a customer only after the email link is used.
+     *
+     * @return void
+     */
+    public function test_operator_invites_new_customer_with_self_registration_disabled(): void
+    {
+        $this->enable();
+        $operator = $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $token = null;
+        Mail::shouldReceive('raw')->once()->andReturnUsing(function (string $body, callable $address) use (&$token): void {
+            $message = new Message(new Email);
+            $address($message);
+            $this->assertSame('new@example.test', $message->getSymfonyMessage()->getTo()[0]->getAddress());
+            $this->assertSame(1, preg_match('~/customer/invitations/([a-f0-9]{64})~', $body, $matches));
+            $token = $matches[1];
+        });
+        $this->post("/organizations/{$org->id}/users", ['email' => 'NEW@example.test', 'role' => 'owner'])->assertSessionHasNoErrors();
+        $invite = PortalInvitation::firstOrFail();
+        $this->assertSame('operator', $invite->issuer_type);
+        $this->assertSame($operator->id, $invite->operator_invited_by);
+        $this->assertSame(hash('sha256', $token), $invite->token_hash);
+        $this->assertDatabaseMissing('portal_users', ['email' => 'new@example.test']);
+        $this->get("/organizations/{$org->id}/users")->assertSee('new@example.test');
+        $this->post("/customer/invitations/$token", ['name' => 'New customer', 'password' => 'customer-password',
+            'password_confirmation' => 'customer-password'])->assertRedirect("/customer/organizations/{$org->id}");
+        $customer = PortalUser::where('email', 'new@example.test')->firstOrFail();
+        $this->assertNotNull($customer->email_verified_at);
+        $this->assertDatabaseHas('portal_memberships', ['organization_id' => $org->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
+        $this->get("/customer/invitations/$token")->assertNotFound();
+    }
+
+    /**
+     * Invitations cease to be authorized after an operator loses organization access.
+     *
+     * @return void
+     */
+    public function test_operator_invitation_is_revoked_when_issuer_loses_access(): void
+    {
+        $this->enable();
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $operator = User::create(['name' => 'Manager', 'email' => 'manager@example.test', 'role' => PortalRole::OrganizationManager, 'password' => 'example-password']);
+        $operator->organizationAssignments()->create(['organization_id' => $org->id]);
+        $this->actingAs($operator, 'web')->withSession(['auth.password_confirmed_at' => time()]);
+        $token = null;
+        Mail::shouldReceive('raw')->once()->andReturnUsing(function (string $body) use (&$token): void {
+            $this->assertSame(1, preg_match('~/customer/invitations/([a-f0-9]{64})~', $body, $matches));
+            $token = $matches[1];
+        });
+        $this->post("/organizations/{$org->id}/users", ['email' => 'new@example.test', 'role' => 'reader'])->assertSessionHasNoErrors();
+        $operator->organizationAssignments()->delete();
+        $this->post("/customer/invitations/$token", ['name' => 'New', 'password' => 'customer-password',
+            'password_confirmation' => 'customer-password'])->assertStatus(409);
+        $this->assertDatabaseMissing('portal_users', ['email' => 'new@example.test']);
+        $this->assertNull(PortalInvitation::firstOrFail()->accepted_at);
+    }
+
+    /**
+     * Failed delivery is explicit and replacing an invitation invalidates its old link.
+     *
+     * @return void
+     */
+    public function test_operator_invitation_delivery_failure_and_retry(): void
+    {
+        $this->enable();
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $url = "/organizations/{$org->id}/users";
+        $oldToken = str_repeat('a', 64);
+        $old = PortalInvitation::create(['organization_id' => $org->id, 'invited_by' => null, 'email' => 'new@example.test',
+            'role' => 'reader', 'site_ids' => [], 'token_hash' => hash('sha256', $oldToken), 'expires_at' => now()->addDay()]);
+        Mail::shouldReceive('raw')->once()->andThrow(new \RuntimeException('mail unavailable'));
+        $this->post($url, ['email' => 'new@example.test', 'role' => 'owner'])->assertSessionHasErrors('email');
+        $this->assertTrue($old->fresh()->expires_at->isPast());
+        $this->get("/customer/invitations/$oldToken")->assertNotFound();
+        $this->assertDatabaseCount('portal_invitations', 2);
+        $this->assertDatabaseMissing('portal_users', ['email' => 'new@example.test']);
+    }
+
+    /**
+     * Only authorized operators may add customer identities, and the feature is gated.
+     *
+     * @return void
+     */
+    public function test_operator_customer_management_respects_role_assignment_and_feature_gate(): void
+    {
+        $this->enable();
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
+        $manager = User::create(['name' => 'Manager', 'email' => 'manager@example.test', 'role' => PortalRole::OrganizationManager, 'password' => 'example-password']);
+        $manager->organizationAssignments()->create(['organization_id' => $other->id]);
+        $this->actingAs($manager, 'web')->withSession(['auth.password_confirmed_at' => time()]);
+        $url = "/organizations/{$org->id}/users";
+        $this->post($url, ['email' => 'new@example.test', 'role' => 'reader'])->assertNotFound();
+        $manager->update(['role' => PortalRole::ViewOnly]);
+        $this->get($url)->assertForbidden();
+        $this->post($url, ['email' => 'new@example.test', 'role' => 'reader'])->assertForbidden();
+        $manager->update(['role' => PortalRole::SuperAdmin]);
+        $settings = PortalSetting::current();
+        $settings->forceFill(['customer_portals_enabled' => false])->saveOrFail();
+        $this->post($url, ['email' => 'new@example.test', 'role' => 'reader'])->assertNotFound();
+        $this->get($url)->assertNotFound();
+        $this->get("/organizations/{$org->id}")->assertDontSee('Add an organisation user');
+        $this->assertDatabaseCount('portal_invitations', 0);
     }
 
     /**

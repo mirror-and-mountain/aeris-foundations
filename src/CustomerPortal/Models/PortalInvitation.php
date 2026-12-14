@@ -6,7 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 
 class PortalInvitation extends Model
 {
-    protected $fillable = ['organization_id', 'invited_by', 'email', 'role', 'site_ids', 'token_hash', 'expires_at', 'accepted_at'];
+    protected $fillable = ['organization_id', 'invited_by', 'operator_invited_by', 'issuer_type', 'email', 'role', 'site_ids', 'token_hash', 'expires_at', 'accepted_at'];
 
     protected $hidden = ['token_hash'];
 
