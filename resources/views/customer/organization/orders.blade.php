@@ -1,6 +1,6 @@
 <h2>@copy('pages.customer-portals.orders')</h2>
 <p class="mb-5 text-fg-muted">@copy('pages.customer-portals.orders-description')</p>
-@if ($mode === 'purchase')
+@if ($paymentMethods !== [])
     <a class="button" href="{{ route('customer.checkout.create', $organization->id) }}">@copy('pages.customer-portals.purchase-new-site')</a>
 @endif
 <form method="get" action="{{ route('customer.organizations.orders', $organization->id) }}" class="card filter-bar">
@@ -21,13 +21,14 @@
 </form>
 <div class="card table-scroll">
     <table class="data-table">
-        <thead><tr><th scope="col">@copy('pages.customer-portals.site')</th><th scope="col">@copy('pages.customer-portals.request-plan')</th><th scope="col">@copy('pages.customer-portals.status')</th><th scope="col">@copy('pages.customer-portals.actions')</th></tr></thead>
+        <thead><tr><th scope="col">@copy('pages.customer-portals.site')</th><th scope="col">@copy('pages.customer-portals.request-plan')</th><th scope="col">@copy('pages.customer-portals.payment-method')</th><th scope="col">@copy('pages.customer-portals.status')</th><th scope="col">@copy('pages.customer-portals.actions')</th></tr></thead>
         <tbody>
             @forelse ($purchases as $purchase)
                 <tr>
                     <td>@if ($purchase->siteRequest->site_id && $sites->contains('id', $purchase->siteRequest->site_id))<a href="{{ route('customer.sites.show', [$organization->id, $purchase->siteRequest->site_id]) }}">{{ $purchase->siteRequest->title }}</a>@else {{ $purchase->siteRequest->title }} @endif</td>
                     <td>{{ $purchase->siteRequest->plan_snapshot['name'] }}</td>
-                    <td><span class="status">@if (in_array($purchase->state, ['checkout', 'released'], true)) @copy('pages.customer-portals.order-awaiting-payment') @else {{ str_replace('_', ' ', $purchase->state) }} @endif</span>
+                    <td>@copy('pages.customer-portals.payment-methods.'.$purchase->siteRequest->payment_method)</td>
+                    <td><span class="status">@if (in_array($purchase->state, ['checkout', 'released'], true) && ! $purchase->siteRequest->paysByInvoice()) @copy('pages.customer-portals.order-awaiting-payment') @else {{ str_replace('_', ' ', $purchase->state) }} @endif</span>
                         @if ($purchase->recovery_note)<p class="notice warning">{{ $purchase->recovery_note }}</p>@endif
                     </td>
                     <td class="py-1 align-middle">
@@ -38,10 +39,11 @@
                             @if ($purchase->state === 'checkout' && $purchase->checkout_expires_at?->isFuture() && $purchase->checkout_url)
                                 <a class="icon-action" href="{{ route('customer.checkout.show', [$organization->id, $purchase->id]) }}" title="@copy('pages.customer-portals.order-resume'): {{ $purchase->siteRequest->title }}" aria-label="@copy('pages.customer-portals.order-resume'): {{ $purchase->siteRequest->title }}"><svg class="action-icon" aria-hidden="true"><use href="#icon-open-site"></use></svg></a>
                             @endif
-                            @if ($mode === 'purchase' && in_array($purchase->state, ['released', 'unavailable'], true) && ! $purchase->hold_release_pending)
+                            @if ($paymentMethods !== [] && in_array($purchase->state, ['released', 'unavailable'], true) && ! $purchase->hold_release_pending)
                                 <a class="icon-action" href="{{ route('customer.checkout.retry', [$organization->id, $purchase->id]) }}" title="@copy('pages.customer-portals.order-retry'): {{ $purchase->siteRequest->title }}" aria-label="@copy('pages.customer-portals.order-retry'): {{ $purchase->siteRequest->title }}"><svg class="action-icon" aria-hidden="true"><use href="#icon-refresh"></use></svg></a>
                             @endif
-                            @if (in_array($purchase->state, ['checkout', 'checkout_uncertain', 'holding', 'release_pending', 'released', 'unavailable'], true))
+                            @if (in_array($purchase->state, ['checkout', 'checkout_uncertain', 'holding', 'release_pending', 'released', 'unavailable'], true)
+                                || ($purchase->state === 'awaiting_setup' && $purchase->payment_confirmed_at === null))
                                 @include('aeris::customer.partials.cancel-action', [
                                     'label' => \MM\Aeris\Support\Copy::text('pages.customer-portals.order-cancel'),
                                     'description' => \MM\Aeris\Support\Copy::text('pages.customer-portals.order-cancel-confirm'),
@@ -55,7 +57,7 @@
                     </td>
                 </tr>
             @empty
-                <tr><td colspan="4">@copy('pages.customer-portals.orders-filter-empty')</td></tr>
+                <tr><td colspan="5">@copy('pages.customer-portals.orders-filter-empty')</td></tr>
             @endforelse
         </tbody>
     </table>

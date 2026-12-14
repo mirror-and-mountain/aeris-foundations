@@ -21,11 +21,14 @@ use Throwable;
 class CustomerCheckout
 {
     /**
-     * Snapshot an order and hold exact worker capacity before opening Stripe.
+     * Snapshot an order and hold exact worker capacity before opening Stripe or administrator setup.
+     *
+     * Card orders continue to Stripe Checkout. Invoice orders move straight to administrator
+     * setup; their emailed-invoice subscription starts once the site is ready.
      *
      * @param  Request  $request  Authenticated owner.
      * @param  int  $organization  Organization identifier.
-     * @param  array<string, mixed>  $data  Validated checkout input.
+     * @param  array<string, mixed>  $data  Validated order input, including payment_method.
      * @return PortalPurchase Durable order.
      */
     public function start(Request $request, int $organization, #[\SensitiveParameter] array $data): PortalPurchase
@@ -70,7 +73,7 @@ class CustomerCheckout
                 $requestRecord = PortalSiteRequest::create(['organization_id' => $organization, 'portal_user_id' => $request->user('customer')->id,
                     'portal_plan_id' => $plan->id, 'slug' => $data['slug'], 'title' => $data['title'],
                     'admin_user' => null, 'admin_email' => null, 'plan_snapshot' => $terms,
-                    'status' => 'checkout']);
+                    'status' => 'checkout', 'payment_method' => $data['payment_method'] ?? 'subscription']);
                 $root = collect(['development', 'production', 'staging'])->first(fn ($name) => isset($terms['environments'][$name]));
                 $environments = [];
                 foreach ($terms['environments'] as $name => $size) {
@@ -139,12 +142,18 @@ class CustomerCheckout
             $purchase->siteRequest->update(['status' => 'unavailable']);
             throw ValidationException::withMessages(['plan' => 'This plan is not available at the moment.']);
         }
-        $purchase->update(['state' => 'holding', 'checkout_expires_at' => now()->addMinutes(30),
-            'stripe_session_expires_at' => now()->addSeconds(1860)]);
+        $invoice = ($data['payment_method'] ?? 'subscription') === 'invoice';
+        $purchase->update(['state' => $invoice ? 'awaiting_setup' : 'holding', 'checkout_expires_at' => now()->addMinutes(30),
+            'stripe_session_expires_at' => $invoice ? null : now()->addSeconds(1860)]);
         DB::transaction(function () use ($purchase): void {
             $organization = Models::organization()::whereKey($purchase->organization_id)->lockForUpdate()->firstOrFail();
             $organization->workerAssignments()->firstOrCreate(['worker_connection_id' => $purchase->worker_connection_id]);
         });
+        if ($invoice) {
+            $purchase->siteRequest->update(['status' => 'awaiting_setup']);
+
+            return $purchase->fresh();
+        }
         try {
             $account = app(StripeCustomerForOrganization::class)->resolve($purchase->organization_id, $request->user('customer'));
             $purchase->update(['stripe_customer_id' => $account->stripe_customer_id]);

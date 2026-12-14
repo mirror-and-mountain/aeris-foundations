@@ -16,9 +16,6 @@
             ->pluck('organization_id');
         $workspace = [$link('customer.organizations.index', ['customer.organizations.*', 'customer.sites.*', 'customer.legacy.organizations.*', 'customer.legacy.sites.*'], 'organizations', $text('pages.customer-portals.organizations'), false)];
         if ($ownerOrganizations->isNotEmpty()) {
-            if (app(\MM\Aeris\CustomerPortal\Services\CustomerSettings::class)->values()['plan_mode'] === 'request') {
-                $workspace[] = $link('customer.requests.index', ['customer.requests.index', 'customer.legacy.requests.index'], 'sites', $text('pages.customer-portals.site-requests'), false);
-            }
             $workspace[] = $link('customer.invoices.index', ['customer.invoices.*', 'customer.legacy.invoices.*'], 'logs', $text('pages.customer-portals.invoices'), false);
         }
         $groups = [$text('pages.layout.nav-group-workspace') => $workspace];

@@ -212,13 +212,13 @@ class CustomerBillingLifecycle
                 }
             }
             $record->stripe_subscription_status = $status;
-            $purchase = $record->purchase()->exists();
+            $paysByInvoice = $record->paysByInvoice();
             if ($status === 'canceled' && $record->cancellation_requested_at !== null) {
                 $record->billing_status = 'cancelled';
                 $record->cancellation_effective_at ??= now();
                 $record->billing_deletion_at ??= now()->addDays($this->retentionDays());
             } elseif ($status === 'unpaid' || ($status === 'canceled' && $record->cancellation_requested_at === null)
-                || (! $purchase && $overdue)) {
+                || ($paysByInvoice && $overdue)) {
                 $this->markPaymentIssue($record);
             } elseif ($status === 'active' && ! $overdue && $record->billing_status === 'payment_issue') {
                 $record->billing_status = 'active';

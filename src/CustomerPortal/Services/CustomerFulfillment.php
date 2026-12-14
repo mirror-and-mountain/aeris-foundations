@@ -25,6 +25,9 @@ class CustomerFulfillment
     /**
      * Save administrator credentials once, after rechecking ownership and payment.
      *
+     * Card orders require confirmed payment. Invoice orders only require their live
+     * capacity reservation; an expired reservation is released so the customer can order again.
+     *
      * @param  int  $id  Confirmed purchase identifier.
      * @param  array<string, string>  $data  Validated credentials, encrypted only while provisioning.
      * @param  Closure  $authorize  Recheck organization ownership under transaction.
@@ -37,11 +40,20 @@ class CustomerFulfillment
                 $authorize();
                 $purchase = PortalPurchase::whereKey($id)->lockForUpdate()->firstOrFail();
                 $siteRequest = $purchase->siteRequest()->lockForUpdate()->firstOrFail();
-                abort_unless($purchase->state === 'awaiting_setup' && $purchase->payment_confirmed_at !== null
-                    && $purchase->stripe_subscription_id !== null && $siteRequest->site_id === null
-                    && $siteRequest->billing_status === 'active'
-                    && ! $siteRequest->cancellation_effective_at?->isPast()
-                    && ! $purchase->lease_expires_at?->isFuture(), 409);
+                $invoice = $siteRequest->paysByInvoice();
+                abort_unless($purchase->state === 'awaiting_setup' && $siteRequest->site_id === null
+                    && ! $purchase->lease_expires_at?->isFuture()
+                    && ($invoice ? $purchase->payment_confirmed_at === null
+                        : $purchase->payment_confirmed_at !== null && $purchase->stripe_subscription_id !== null
+                            && $siteRequest->billing_status === 'active' && ! $siteRequest->cancellation_effective_at?->isPast()), 409);
+                if ($invoice && (! $purchase->hold_expires_at?->isFuture() || $purchase->hold_release_pending
+                    || ! $purchase->checkout_expires_at?->isFuture())) {
+                    $purchase->update(['state' => 'release_pending', 'admin_password' => null, 'reserved_slug' => null,
+                        'recovery_note' => 'The capacity reservation expired before administrator setup. Place a new order.']);
+                    $siteRequest->update(['status' => 'expired']);
+
+                    return;
+                }
                 if (! $purchase->hold_expires_at?->isFuture() || $purchase->hold_release_pending) {
                     $note = 'The paid order capacity reservation expired before administrator setup. Support must secure fresh capacity and recover the order or arrange a refund. Do not purchase again.';
                     $purchase->update(['state' => 'refund_required', 'admin_password' => null,
@@ -123,7 +135,8 @@ class CustomerFulfillment
             return;
         }
         try {
-            if (in_array($purchase->state, ['selecting', 'holding', 'checkout', 'checkout_uncertain'], true)
+            if ((in_array($purchase->state, ['selecting', 'holding', 'checkout', 'checkout_uncertain'], true)
+                || ($purchase->state === 'awaiting_setup' && $purchase->payment_confirmed_at === null))
                 && ($cancel || $purchase->checkout_expires_at?->isPast())) {
                 $this->expireCheckout($purchase);
                 $purchase->refresh();
@@ -205,7 +218,9 @@ class CustomerFulfillment
                 }
             }
         }
-        $updated = PortalPurchase::whereKey($purchase->id)->whereIn('state', ['selecting', 'holding', 'checkout', 'checkout_uncertain'])
+        $updated = PortalPurchase::whereKey($purchase->id)
+            ->where(fn ($query) => $query->whereIn('state', ['selecting', 'holding', 'checkout', 'checkout_uncertain'])
+                ->orWhere(fn ($query) => $query->where('state', 'awaiting_setup')->whereNull('payment_confirmed_at')))
             ->update(['state' => 'release_pending', 'admin_password' => null, 'checkout_url' => null]);
         if ($updated) {
             $purchase->siteRequest->update(['status' => 'expired']);
@@ -400,7 +415,11 @@ class CustomerFulfillment
         }
         if ($ready && $site->environments->count() === count($purchase->hold_environments)) {
             $purchase->update(['state' => 'ready', 'reserved_slug' => null]);
-            $purchase->siteRequest->update(['status' => 'ready']);
+            $request = $purchase->siteRequest;
+            $request->update(['status' => 'ready'] + ($request->paysByInvoice() && in_array($request->billing_status, [null, 'not_configured'], true) ? [
+                'billing_status' => 'setup_pending', 'billing_retry_at' => now(),
+                'invoice_due_days' => $request->invoice_due_days ?? $this->invoiceDueDays(),
+            ] : []));
         }
     }
 
@@ -413,6 +432,9 @@ class CustomerFulfillment
      */
     private function recover(PortalPurchase $purchase, string $note): void
     {
+        if ($purchase->siteRequest->paysByInvoice()) {
+            $note = 'Provisioning could not be completed. Inspect the worker and recover or cancel this invoice order; no invoice has been issued.';
+        }
         $purchase->update(['state' => 'refund_required', 'admin_password' => null, 'checkout_url' => null,
             'recovery_note' => $note, 'hold_release_pending' => true]);
         $purchase->siteRequest->update(['status' => 'recovery_required', 'review_note' => $note]);
@@ -479,9 +501,23 @@ class CustomerFulfillment
         foreach (PortalPurchase::whereIn('state', ['paid', 'provisioning', 'waiting_root', 'submitted', 'release_pending', 'hold_release_pending'])
             ->orWhere(fn ($query) => $query->whereIn('state', ['selecting', 'holding', 'checkout', 'checkout_uncertain'])
                 ->where('checkout_expires_at', '<=', now()))
+            ->orWhere(fn ($query) => $query->where('state', 'awaiting_setup')->whereNull('payment_confirmed_at')
+                ->where('checkout_expires_at', '<=', now()))
             ->orWhere(fn ($query) => $query->where('state', 'refund_required')->where('notification_status', '!=', 'sent'))
             ->orWhere('hold_release_pending', true)->orderBy('updated_at')->limit(100)->pluck('id') as $id) {
             $this->advance($id);
         }
+    }
+
+    /**
+     * Read the operator's invoice payment deadline, falling back to 14 days.
+     *
+     * @return int Days until each emailed invoice is due.
+     */
+    private function invoiceDueDays(): int
+    {
+        $days = app(CustomerSettings::class)->values()['invoice_due_days'] ?? 14;
+
+        return is_numeric($days) && (int) $days >= 1 && (int) $days <= 90 ? (int) $days : 14;
     }
 }

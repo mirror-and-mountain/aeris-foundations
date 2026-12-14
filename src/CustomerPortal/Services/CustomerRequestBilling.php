@@ -13,14 +13,14 @@ use Throwable;
 class CustomerRequestBilling
 {
     /**
-     * Reconcile request-mode subscriptions that still need to be created or confirmed.
+     * Reconcile invoice-paid order subscriptions that still need to be created or confirmed.
      *
      * @return void
      */
     public function runPending(): void
     {
         PortalSiteRequest::query()->whereNotNull('site_id')->whereIn('billing_status', ['setup_pending', 'setup_uncertain'])
-            ->whereDoesntHave('purchase')->where(fn (Builder $query) => $query->whereNull('billing_retry_at')->orWhere('billing_retry_at', '<=', now()))
+            ->where('payment_method', 'invoice')->where(fn (Builder $query) => $query->whereNull('billing_retry_at')->orWhere('billing_retry_at', '<=', now()))
             ->orderBy('id')->chunkById(50, function ($requests): void {
                 foreach ($requests as $request) {
                     $this->ensureSubscription($request->id);
@@ -29,7 +29,7 @@ class CustomerRequestBilling
     }
 
     /**
-     * Ensure that one provisioned manual request has exactly one Stripe subscription.
+     * Ensure that one provisioned invoice order has exactly one Stripe subscription.
      *
      * @param  int  $requestId  Request identifier.
      * @return void
@@ -40,7 +40,7 @@ class CustomerRequestBilling
         $request = DB::transaction(function () use ($requestId, $lease): ?PortalSiteRequest {
             $record = PortalSiteRequest::whereKey($requestId)->lockForUpdate()->first();
             if (! $record || $record->site_id === null || ! in_array($record->billing_status, ['setup_pending', 'setup_uncertain'], true)
-                || $record->purchase()->exists() || ($record->billing_lease_expires_at?->isFuture() ?? false)) {
+                || ! $record->paysByInvoice() || ($record->billing_lease_expires_at?->isFuture() ?? false)) {
                 return null;
             }
             if ($record->invoice_due_days === null) {

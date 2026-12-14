@@ -66,8 +66,8 @@ class CustomerOrganizationController extends Controller
     public function show(Request $request, int $organization, CustomerAccess $access): View|RedirectResponse
     {
         $membership = $access->membership($request, $organization, $request->routeIs(
-            'customer.organizations.users', 'customer.organizations.settings', 'customer.organizations.requests', 'customer.organizations.orders',
-            'customer.legacy.organizations.users', 'customer.legacy.organizations.settings', 'customer.legacy.organizations.requests', 'customer.legacy.organizations.orders'
+            'customer.organizations.users', 'customer.organizations.settings', 'customer.organizations.orders',
+            'customer.legacy.organizations.users', 'customer.legacy.organizations.settings', 'customer.legacy.organizations.orders'
         ));
         if ($membership->role === 'owner'
             && $request->routeIs('customer.organizations.show', 'customer.legacy.organizations.show')
@@ -78,10 +78,6 @@ class CustomerOrganizationController extends Controller
         $sites = $access->sites($membership)->with('environments')->orderBy('title')->get();
         $purchases = $membership->role === 'owner' ? PortalPurchase::where('organization_id', $organization)
             ->where('state', '!=', 'superseded')->with('siteRequest')->latest()->get() : collect();
-        $requests = $membership->role === 'owner' ? $org->customerRequests()->whereDoesntHave('purchase')->latest()->get() : collect();
-        $requestSearch = '';
-        $requestStatus = 'all';
-        $requestStatuses = ['pending', 'provisioning', 'submitted', 'recovery_required', 'rejected', 'cancelled'];
         $orderSearch = '';
         $orderStatus = 'all';
         $orderStatuses = [
@@ -105,24 +101,12 @@ class CustomerOrganizationController extends Controller
                     ->contains(fn (string $value) => Str::contains($value, $orderSearch, true)));
             });
         }
-        if ($request->routeIs('customer.organizations.requests', 'customer.legacy.organizations.requests')) {
-            $filters = $request->validate([
-                'q' => ['nullable', 'string', 'max:100'],
-                'status' => ['nullable', 'string', Rule::in(['all', ...$requestStatuses])],
-            ]);
-            $requestSearch = trim($filters['q'] ?? '');
-            $requestStatus = $filters['status'] ?? 'all';
-            $requests = $requests->filter(fn ($siteRequest): bool => ($requestStatus === 'all' || $siteRequest->status === $requestStatus)
-                && ($requestSearch === '' || collect([$siteRequest->title, $siteRequest->slug, $siteRequest->plan_snapshot['name']])
-                    ->contains(fn (string $value) => Str::contains($value, $requestSearch, true))));
-        }
 
         return view('aeris::customer.organization', [
             'organization' => $org, 'membership' => $membership, 'sites' => $sites,
             'members' => $membership->role === 'owner' ? PortalMembership::where('organization_id', $organization)->with(['user', 'sites'])->get() : collect(),
-            'requests' => $requests, 'requestSearch' => $requestSearch, 'requestStatus' => $requestStatus, 'requestStatuses' => $requestStatuses,
             'purchases' => $purchases, 'orderSearch' => $orderSearch, 'orderStatus' => $orderStatus, 'orderStatuses' => $orderStatuses,
-            'mode' => app(CustomerSettings::class)->values()['plan_mode'],
+            'paymentMethods' => app(CustomerSettings::class)->paymentMethods(),
             'ownerCount' => $membership->role === 'owner' ? PortalMembership::where('organization_id', $organization)->where('role', 'owner')->count() : 0,
         ]);
     }

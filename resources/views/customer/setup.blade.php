@@ -4,9 +4,16 @@
     <nav><a href="{{ route('customer.organizations.orders', $organization->id) }}">@copy('pages.customer-portals.back-orders')</a></nav>
     <h1>@copy('pages.customer-portals.order-setup')</h1>
     <h2>{{ $purchase->siteRequest->title }}</h2>
-    <p>@copy('pages.customer-portals.order-setup-help')</p>
-    @if (! $purchase->hold_expires_at?->isFuture())
-        <p class="notice warning">@copy('pages.customer-portals.order-setup-expired')</p>
+    @if ($purchase->siteRequest->paysByInvoice())
+        <p>@copy('pages.customer-portals.order-setup-invoice-help')</p>
+        @if (! $purchase->checkout_expires_at?->isFuture() || ! $purchase->hold_expires_at?->isFuture())
+            <p class="notice warning">@copy('pages.customer-portals.order-setup-invoice-expired')</p>
+        @endif
+    @else
+        <p>@copy('pages.customer-portals.order-setup-help')</p>
+        @if (! $purchase->hold_expires_at?->isFuture())
+            <p class="notice warning">@copy('pages.customer-portals.order-setup-expired')</p>
+        @endif
     @endif
     <form class="card" method="post" action="{{ route('customer.checkout.setup.store', [$organization->id, $purchase->id]) }}">
         @csrf

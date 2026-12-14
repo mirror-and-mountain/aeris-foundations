@@ -18,18 +18,17 @@ use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\CustomerPortal\Notifications\ResetPassword;
 use MM\Aeris\CustomerPortal\Services\CustomerRequestBilling;
+use MM\Aeris\CustomerPortal\Services\CustomerSettings;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Features\FeatureSettings;
 use MM\Aeris\Features\Models\FeatureConfiguration;
-use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Organizations\Services\DomainDns;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteAddressClaim;
-use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Users\Models\User;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use Mockery;
@@ -71,12 +70,14 @@ class CustomerPortalTest extends TestCase
         $this->put('/settings/features', ['organizations_enabled' => 'enabled', 'customer_portals_enabled' => 'enabled'])->assertSessionHasNoErrors();
         $this->get('/c/login')->assertOk();
         $this->get('/customer-plans')->assertOk();
-        $this->get('/settings/extensions/aeris.customer-portals')->assertOk()->assertSee('<select', false)->assertSee('Purchase')
+        $this->get('/settings/extensions/aeris.customer-portals')->assertOk()
+            ->assertSee('Allow pay by card subscription')->assertSee('Allow pay by invoice')
             ->assertSee('value="14"', false)->assertSee('value="30"', false);
-        $settings = ['self_registration' => '1', 'plan_mode' => 'invalid', 'invoice_due_days' => '14', 'retention_days' => '30'];
+        $settings = ['self_registration' => '1', 'allow_pay_by_subscription' => '0', 'allow_pay_by_invoice' => '0',
+            'invoice_due_days' => '14', 'retention_days' => '30'];
         $this->put('/settings/extensions/aeris.customer-portals', ['feature_settings' => $settings])
-            ->assertSessionHasErrors('feature_settings.plan_mode');
-        $settings['plan_mode'] = 'request';
+            ->assertSessionHasErrors(['feature_settings.allow_pay_by_invoice' => 'Enable at least one payment method for customer portals.']);
+        $settings['allow_pay_by_invoice'] = '1';
         $settings['invoice_due_days'] = '14.5';
         $this->put('/settings/extensions/aeris.customer-portals', ['feature_settings' => $settings])
             ->assertSessionHasErrors('feature_settings.invoice_due_days');
@@ -85,8 +86,27 @@ class CustomerPortalTest extends TestCase
             ->assertSessionHasNoErrors();
         $values = app(FeatureSettings::class)->values(app(Features::class)->get('aeris.customer-portals'));
         $this->assertSame(14, $values['invoice_due_days']);
+        $this->assertSame(['invoice'], app(CustomerSettings::class)->paymentMethods());
         $this->assertSame(30, $values['retention_days']);
         $this->get('/c/register')->assertOk();
+    }
+
+    /**
+     * Upgrading translates an encrypted plan mode into payment-method settings without losing other settings.
+     *
+     * @return void
+     */
+    public function test_payment_method_migration_translates_encrypted_plan_mode(): void
+    {
+        $migration = require __DIR__.'/../../database/migrations/2026_12_17_100000_add_order_payment_methods.php';
+        $migration->down();
+        FeatureConfiguration::create(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator',
+            'settings' => ['plan_mode' => 'purchase', 'retention_days' => 45]]);
+
+        $migration->up();
+
+        $this->assertSame(['retention_days' => 45, 'allow_pay_by_subscription' => true, 'allow_pay_by_invoice' => false],
+            FeatureConfiguration::firstOrFail()->settings);
     }
 
     /**
@@ -96,7 +116,7 @@ class CustomerPortalTest extends TestCase
      */
     public function test_registration_verification_reset_and_guard_isolation(): void
     {
-        $this->enable(['self_registration' => true, 'plan_mode' => 'request']);
+        $this->enable(['self_registration' => true]);
         Notification::fake();
         $operator = $this->signInManager();
         $this->post('/c/register', ['name' => 'Customer', 'email' => 'CUSTOMER@example.test',
@@ -147,7 +167,7 @@ class CustomerPortalTest extends TestCase
         $this->get("/c/organizations/{$org->id}")->assertOk()->assertSee('Allowed site')->assertDontSee('Hidden site');
         $this->get("/c/organizations/{$org->id}/sites/{$hidden->id}")->assertNotFound();
         $this->get("/c/organizations/{$other->id}/sites/{$foreign->id}")->assertNotFound();
-        $this->post("/c/organizations/{$org->id}/requests", [])->assertForbidden();
+        $this->post("/c/organizations/{$org->id}/checkout", [])->assertForbidden();
     }
 
     /**
@@ -547,7 +567,7 @@ class CustomerPortalTest extends TestCase
     }
 
     /**
-     * Plan edits never change recorded requests and purchase mode fails explicitly.
+     * Plan edits never change recorded order terms and ordering fails closed without a payment method.
      *
      * @return void
      */
@@ -567,25 +587,17 @@ class CustomerPortalTest extends TestCase
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
         $this->enableStripeIntegration();
         $this->signInCustomer($customer);
-        $this->post("/c/organizations/{$org->id}/requests", ['plan' => $plan->id, 'period' => 'monthly',
-            'title' => 'Example', 'slug' => 'example', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test'])
-            ->assertRedirect(route('customer.organizations.requests', $org->id))->assertSessionHasNoErrors();
-        $record = PortalSiteRequest::firstOrFail();
-        $this->assertSame(1200, $record->plan_snapshot['price']);
-        $this->assertSame(['production'], array_keys($record->plan_snapshot['environments']));
-        $this->assertSame('sent', $record->notification_status);
-        $this->actingAs($manager, 'web');
-        $this->withSession(['auth.password_confirmed_at' => time()]);
-        $this->get(route('customer-requests.index'))->assertOk()
-            ->assertSee('<a href="'.route('organizations.show', $org->id).'">Alpha</a>', false)
-            ->assertSee('<a href="'.route('customer-requests.show', $record->id).'">Example</a>', false)
-            ->assertSee('<a href="'.route('customer-plans.edit', $plan->id).'">Launch</a>', false);
-        $this->signInCustomer($customer);
+        $record = PortalSiteRequest::create(['organization_id' => $org->id, 'portal_plan_id' => $plan->id,
+            'title' => 'Example', 'slug' => 'example', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
+            'plan_snapshot' => $plan->snapshot() + ['price' => 1200, 'period' => 'monthly']]);
         $plan->update(['monthly_price' => 5000, 'name' => 'Changed']);
         $this->assertSame(1200, $record->fresh()->plan_snapshot['price']);
         $this->assertSame('Launch', $record->fresh()->plan_snapshot['name']);
-        $this->settings(['self_registration' => false, 'plan_mode' => 'purchase']);
-        $this->post("/c/organizations/{$org->id}/requests", [])->assertSessionHasErrors('plan');
+        $this->settings(['self_registration' => false, 'allow_pay_by_subscription' => false, 'allow_pay_by_invoice' => true]);
+        $this->post("/c/organizations/{$org->id}/checkout", ['plan' => $plan->id, 'period' => 'monthly',
+            'title' => 'Other', 'slug' => 'other', 'payment_method' => 'subscription'])->assertSessionHasErrors('payment_method');
+        $this->settings(['self_registration' => false, 'allow_pay_by_subscription' => false, 'allow_pay_by_invoice' => false]);
+        $this->post("/c/organizations/{$org->id}/checkout", [])->assertNotFound();
         $this->assertDatabaseCount('portal_site_requests', 1);
     }
 
@@ -753,179 +765,7 @@ class CustomerPortalTest extends TestCase
     }
 
     /**
-     * Owners and operators can cancel only pending manual requests; operators can revise their terms.
-     *
-     * @return void
-     */
-    public function test_pending_manual_requests_can_be_revised_and_cancelled_by_authorized_actors(): void
-    {
-        $this->enable();
-        $this->signInManager();
-        $this->withSession(['auth.password_confirmed_at' => time()]);
-        $owner = $this->customer('owner@example.test');
-        $reader = $this->customer('reader@example.test');
-        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
-        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
-        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $reader->id, 'role' => 'reader']);
-        $first = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']]);
-        $second = PortalPlan::create(['name' => 'Growth', 'enabled' => true, 'currency' => 'USD', 'yearly_price' => 24000, 'environments' => ['production' => 'basic']]);
-        $record = PortalSiteRequest::create(['organization_id' => $org->id, 'portal_plan_id' => $first->id,
-            'title' => 'Example', 'slug' => 'example', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
-            'plan_snapshot' => $first->snapshot() + ['price' => 1200, 'period' => 'monthly']]);
-        $this->patch(route('customer-requests.plan', $record->id), ['plan' => $second->id, 'period' => 'monthly'])->assertSessionHasErrors('period');
-        $this->assertSame('Launch', $record->fresh()->plan_snapshot['name']);
-        $this->patch(route('customer-requests.plan', $record->id), ['plan' => $second->id, 'period' => 'yearly'])->assertSessionHasNoErrors();
-        $this->assertSame(24000, $record->fresh()->plan_snapshot['price']);
-        $this->assertSame('Growth', $record->fresh()->plan_snapshot['name']);
-        $this->assertTrue($record->fresh()->terms_approval_required);
-        $token = $record->fresh()->termsToken();
-        $this->post(route('customer-requests.provision', $record->id), [
-            'worker_connection_id' => 1, 'password' => 'example-password', 'password_confirmation' => 'example-password',
-        ])->assertSessionHasErrors('plan');
-        $this->signInCustomer($reader);
-        $this->post(route('customer.requests.accept-terms', [$org->id, $record->id]), ['terms_token' => $token])->assertForbidden();
-        $this->delete(route('customer.requests.cancel', [$org->id, $record->id]))->assertForbidden();
-        $this->signInCustomer($owner);
-        $this->get(route('customer.organizations.requests', $org->id))->assertOk()->assertSee('Growth')->assertSee($token);
-        $this->post(route('customer.requests.accept-terms', [$org->id + 1, $record->id]), ['terms_token' => $token])->assertNotFound();
-        $this->post(route('customer.requests.accept-terms', [$org->id, $record->id]), ['terms_token' => str_repeat('a', 64)])->assertSessionHasErrors('terms');
-        $this->assertTrue($record->fresh()->terms_approval_required);
-        $this->post(route('customer.requests.accept-terms', [$org->id, $record->id]), ['terms_token' => $token])->assertSessionHasNoErrors();
-        $this->assertFalse($record->fresh()->terms_approval_required);
-        $this->assertSame($owner->id, $record->fresh()->terms_approved_by);
-        $this->assertNotNull($record->fresh()->terms_approved_at);
-        $this->assertSame($token, $record->fresh()->approved_terms_token);
-        $this->post(route('customer.requests.accept-terms', [$org->id, $record->id]), ['terms_token' => $token])->assertStatus(409);
-        $this->patch(route('customer-requests.plan', $record->id), ['plan' => $first->id, 'period' => 'monthly'])->assertSessionHasNoErrors();
-        $this->assertTrue($record->fresh()->terms_approval_required);
-        $this->assertNull($record->fresh()->terms_approved_at);
-        $this->post(route('customer.requests.accept-terms', [$org->id, $record->id]), ['terms_token' => $token])->assertSessionHasErrors('terms');
-        $this->delete(route('customer.requests.cancel', [$org->id + 1, $record->id]))->assertNotFound();
-        $this->delete(route('customer.requests.cancel', [$org->id, $record->id]))->assertSessionHasNoErrors();
-        $this->assertSame('cancelled', $record->fresh()->status);
-        $this->delete(route('customer.requests.cancel', [$org->id, $record->id]))->assertStatus(409);
-        $this->patch(route('customer-requests.plan', $record->id), ['plan' => $first->id, 'period' => 'monthly'])->assertStatus(409);
-
-        $another = $record->replicate();
-        $another->status = 'pending';
-        $another->saveOrFail();
-        $this->delete(route('customer-requests.cancel', $another->id))->assertSessionHasNoErrors();
-        $this->assertSame('cancelled', $another->fresh()->status);
-    }
-
-    /**
-     * Provision the recorded production-only allocation without storing the password.
-     *
-     * @return void
-     */
-    public function test_operator_provisions_the_recorded_production_only_snapshot(): void
-    {
-        $this->enable();
-        $this->signInManager();
-        $this->withSession(['auth.password_confirmed_at' => time()]);
-        $storage = Mockery::mock(CloudflareR2Storage::class);
-        $storage->shouldReceive('availableLocations')->andReturn(['aeris' => 'Aeris', 'aeris-r2:one' => 'Private bucket']);
-        $storage->shouldReceive('defaultLocation')->andReturn('aeris');
-        $storage->shouldReceive('verifiedLocations')->andReturn(['aeris-r2:one' => 'Private bucket']);
-        $this->app->instance(CloudflareR2Storage::class, $storage);
-        Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
-            'connected' => true, 'storage_enabled' => true, 'backup_storage' => 'aeris',
-        ]]);
-        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
-        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
-        $org->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $plan = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']]);
-        $snapshot = $plan->snapshot() + ['price' => 1200, 'period' => 'monthly'];
-        $record = PortalSiteRequest::create(['organization_id' => $org->id, 'portal_plan_id' => $plan->id,
-            'title' => 'Example', 'slug' => 'example', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'plan_snapshot' => $snapshot]);
-        $allocation = EnvironmentSizes::allocation(EnvironmentSizes::find('production', 'basic'), 'production');
-        Http::fake(function ($request) use ($allocation) {
-            if (str_ends_with($request->url(), '/v1/worker')) {
-                return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $this->workerCapacity()]);
-            }
-
-            return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => 'http://localhost:45678',
-                'status' => 'provisioning', 'environment' => 'production', 'resources' => $allocation], 202);
-        });
-        $this->get("/customer-requests/{$record->id}")->assertOk()->assertSee('Worker')->assertSee('Private bucket');
-        $this->post("/customer-requests/{$record->id}/provision", ['worker_connection_id' => $worker->id,
-            'password' => 'example-password', 'password_confirmation' => 'example-password',
-            'backup_location' => 'aeris-r2:missing'])->assertSessionHasErrors('backup_location');
-        Http::assertNothingSent();
-        $this->post("/customer-requests/{$record->id}/provision", ['worker_connection_id' => $worker->id,
-            'password' => 'example-password', 'password_confirmation' => 'example-password',
-            'backup_location' => 'aeris-r2:one'])->assertSessionHasNoErrors();
-        $record->refresh();
-        $this->assertSame('submitted', $record->status);
-        $site = Site::findOrFail($record->site_id);
-        $this->assertSame('aeris-r2:one', $site->backup_location);
-        $this->assertSame(['production'], array_keys($site->resource_plan));
-        $this->assertSame('production', $site->rootEnvironment->name);
-        $this->assertStringNotContainsString('example-password', json_encode($record->toArray()));
-        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/v1/sites') && $request['environment'] === 'production' && $request['resources'] === $allocation);
-        $this->post("/customer-requests/{$record->id}/provision", ['worker_connection_id' => $worker->id,
-            'password' => 'example-password', 'password_confirmation' => 'example-password'])->assertStatus(409);
-    }
-
-    /**
-     * A failed worker call leaves a durable site and a visible recovery requirement.
-     *
-     * @return void
-     */
-    public function test_failed_worker_provisioning_retains_the_request_for_recovery(): void
-    {
-        $this->enable();
-        $this->signInManager();
-        $this->withSession(['auth.password_confirmed_at' => time()]);
-        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
-        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
-        $org->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $plan = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']]);
-        $record = PortalSiteRequest::create(['organization_id' => $org->id, 'portal_plan_id' => $plan->id,
-            'title' => 'Example', 'slug' => 'example', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
-            'plan_snapshot' => $plan->snapshot() + ['price' => 1200, 'period' => 'monthly']]);
-        Http::fake(function ($request) {
-            if (str_ends_with($request->url(), '/v1/worker')) {
-                return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $this->workerCapacity()]);
-            }
-
-            throw new ConnectionException('Connection failed.');
-        });
-        $this->post("/customer-requests/{$record->id}/provision", ['worker_connection_id' => $worker->id,
-            'password' => 'example-password', 'password_confirmation' => 'example-password'])->assertSessionHasErrors('worker');
-        $record->refresh();
-        $this->assertSame('recovery_required', $record->status);
-        $this->assertNotNull($record->site_id);
-        $this->assertSame('failed', Site::findOrFail($record->site_id)->rootEnvironment->status);
-        $this->get("/customer-requests/{$record->id}")->assertOk()->assertSee('Inspect retained site');
-        $this->post("/customer-requests/{$record->id}/provision", ['worker_connection_id' => $worker->id,
-            'password' => 'example-password', 'password_confirmation' => 'example-password'])->assertStatus(409);
-    }
-
-    /**
-     * Email failures must not erase the request or report successful notification.
-     *
-     * @return void
-     */
-    public function test_failed_operator_notification_is_visible_and_request_is_durable(): void
-    {
-        $this->enable();
-        $this->signInManager();
-        $owner = $this->customer('owner@example.test');
-        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
-        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
-        $plan = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']]);
-        $this->enableStripeIntegration();
-        $this->signInCustomer($owner);
-        Mail::shouldReceive('raw')->once()->andThrow(new \RuntimeException('Mail failed.'));
-        $this->post("/c/organizations/{$org->id}/requests", ['plan' => $plan->id, 'period' => 'monthly',
-            'title' => 'Example', 'slug' => 'example', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test'])
-            ->assertSessionHasErrors('notification');
-        $this->assertDatabaseHas('portal_site_requests', ['organization_id' => $org->id, 'status' => 'pending', 'notification_status' => 'failed']);
-    }
-
-    /**
-     * Provisioned manual requests receive one recurring emailed-invoice subscription with recorded terms.
+     * Ready pay-by-invoice orders receive one recurring emailed-invoice subscription with recorded terms.
      *
      * @return void
      */
@@ -940,7 +780,7 @@ class CustomerPortalTest extends TestCase
             'portal_plan_id' => $plan->id, 'site_id' => $site->id, 'title' => 'Example', 'slug' => 'example',
             'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
             'plan_snapshot' => $plan->snapshot() + ['price' => 1200, 'period' => 'monthly'],
-            'status' => 'submitted', 'billing_status' => 'setup_pending', 'invoice_due_days' => 14]);
+            'status' => 'submitted', 'billing_status' => 'setup_pending', 'invoice_due_days' => 14, 'payment_method' => 'invoice']);
         $this->enableStripeIntegration();
         $periodEnd = now()->addMonth()->timestamp;
         $subscription = null;
@@ -1052,7 +892,7 @@ class CustomerPortalTest extends TestCase
      * @param  array<string, mixed>  $settings  Customer feature settings.
      * @return void
      */
-    private function enable(array $settings = ['self_registration' => false, 'plan_mode' => 'request']): void
+    private function enable(array $settings = ['self_registration' => false]): void
     {
         $portal = PortalSetting::current();
         $portal->id = 1;

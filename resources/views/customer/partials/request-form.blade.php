@@ -17,16 +17,20 @@
             'available' => $available, 'terms_token' => isset($retry) && $available ? $plan->checkoutTermsToken($plan->snapshot()) : null];
     })->all();
 @endphp
-<form class="card" method="post" action="{{ route($mode === 'request' ? 'customer.requests.store' : 'customer.checkout.store', $organization->id) }}"
+@php
+    $paymentMethods = $paymentMethods ?? ['subscription'];
+    $selectedPaymentMethod = old('payment_method', in_array($retry->siteRequest->payment_method ?? null, $paymentMethods, true) ? $retry->siteRequest->payment_method : $paymentMethods[0]);
+@endphp
+<form class="card" method="post" action="{{ route('customer.checkout.store', $organization->id) }}"
     x-data="customerPlanForm(@js($planChoices), @js(old('plan', $retry->siteRequest->portal_plan_id ?? '')), @js(old('period', $retry->siteRequest->plan_snapshot['period'] ?? '')), @js(old('title', $retry->siteRequest->title ?? '')), @js(old('slug', $retry->siteRequest->slug ?? '')))" x-init="choosePlan()">
     @csrf
     @isset($retry)
         <input type="hidden" name="retry_of_purchase_id" value="{{ $retry->id }}">
         <input type="hidden" name="retry_terms_token" x-bind:value="plan?.terms_token || ''">
     @endisset
-    <h2>@copy($mode === 'request' ? 'pages.customer-portals.request-site' : 'pages.customer-portals.purchase-site')</h2>
+    <h2>@copy('pages.customer-portals.purchase-site')</h2>
     <div class="grid gap-6 lg:grid-cols-2">
-    <div>
+    <div x-data="{ paymentMethod: @js($selectedPaymentMethod) }">
     <label for="plan">@copy('pages.customer-portals.request-plan')</label>
     <select id="plan" name="plan" x-model="selected" x-on:change="choosePlan()" required>
         <option value="">@copy('pages.customer-portals.request-select-plan')</option>
@@ -45,16 +49,25 @@
     <label for="slug">@copy('pages.customer-portals.request-site-slug')</label>
     <input id="slug" name="slug" maxlength="41" pattern="[a-z0-9][a-z0-9_-]*" value="{{ old('slug', $retry->siteRequest->slug ?? '') }}" x-model="slug" x-on:input="slugEdited = true" aria-describedby="short-name-help" @isset($retry) readonly @endisset required>
     <small id="short-name-help">@copy('pages.customer-portals.request-short-name-help')</small>
-    @if ($mode === 'purchase')
-        <p>@copy('pages.customer-portals.purchase-setup-help')</p>
+    @if (count($paymentMethods) > 1)
+        <fieldset>
+            <legend>@copy('pages.customer-portals.payment-method')</legend>
+            @foreach ($paymentMethods as $method)
+                <label class="flex items-start gap-2 font-normal">
+                    <input type="radio" name="payment_method" value="{{ $method }}" x-model="paymentMethod" required>
+                    <span><span class="font-semibold">@copy('pages.customer-portals.payment-methods.'.$method)</span><br><small>@copy('pages.customer-portals.payment-method-help.'.$method)</small></span>
+                </label>
+            @endforeach
+        </fieldset>
     @else
-        <label for="admin_user">@copy('pages.customer-portals.request-admin-user')</label>
-        <input id="admin_user" name="admin_user" maxlength="60" value="{{ old('admin_user') }}" required>
-        <label for="admin_email">@copy('pages.customer-portals.request-admin-email')</label>
-        <input id="admin_email" name="admin_email" type="email" maxlength="254" value="{{ old('admin_email') }}" required>
-        <p>@copy('pages.customer-portals.request-no-password-help')</p>
+        <input type="hidden" name="payment_method" value="{{ $paymentMethods[0] }}">
+        <p>@copy('pages.customer-portals.payment-method-help.'.$paymentMethods[0])</p>
     @endif
-    <button type="submit" @disabled($plans->isEmpty())>@copy($mode === 'request' ? 'pages.customer-portals.request-site' : 'pages.customer-portals.continue-checkout')</button>
+    <p>@copy('pages.customer-portals.purchase-setup-help')</p>
+    <button type="submit" @disabled($plans->isEmpty())>
+        <span x-show="paymentMethod !== 'invoice'">@copy('pages.customer-portals.continue-checkout')</span>
+        <span x-cloak x-show="paymentMethod === 'invoice'">@copy('pages.customer-portals.place-invoice-order')</span>
+    </button>
     </div>
     <aside class="rounded-card border border-line bg-surface-muted p-5" aria-labelledby="selected-plan-heading" aria-live="polite">
         <h3 id="selected-plan-heading">@copy('pages.customer-portals.request-plan-summary')</h3>

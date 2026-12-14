@@ -14,7 +14,6 @@ use MM\Aeris\CustomerPortal\Controllers\CustomerMfaChallengeController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerMfaController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerMfaPolicyController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerOrganizationController;
-use MM\Aeris\CustomerPortal\Controllers\CustomerRequestController;
 use MM\Aeris\CustomerPortal\Middleware\CustomerAuthenticated;
 use MM\Aeris\CustomerPortal\Middleware\CustomerPortalEnabled;
 use MM\Aeris\Sites\Controllers\SiteEnvironmentController;
@@ -42,7 +41,6 @@ foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $n
         Route::middleware(CustomerAuthenticated::class)->group(function (): void {
             Route::get('/', [CustomerOrganizationController::class, 'index'])->name('organizations.index');
             Route::get('/account', [CustomerAccountController::class, 'show'])->name('account.show');
-            Route::get('/requests', [CustomerRequestController::class, 'index'])->name('requests.index');
             Route::get('/invoices', [CustomerBillingController::class, 'index'])->name('invoices.index');
             Route::get('/security/two-factor', [CustomerMfaController::class, 'show'])->name('mfa.show');
             Route::post('/security/two-factor/unlock', [CustomerMfaController::class, 'unlock'])->middleware('throttle:6,1')->name('mfa.unlock');
@@ -54,8 +52,6 @@ foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $n
             Route::put('/account/password', [CustomerAccountController::class, 'password'])->middleware('throttle:6,1')->name('account.password');
             Route::post('/organizations', [CustomerOrganizationController::class, 'store'])->middleware('throttle:10,1')->name('organizations.store');
             Route::get('/organizations/{organization}', [CustomerOrganizationController::class, 'show'])->name('organizations.show');
-            Route::get('/organizations/{organization}/requests', [CustomerOrganizationController::class, 'show'])->name('organizations.requests');
-            Route::get('/organizations/{organization}/requests/create', [CustomerRequestController::class, 'create'])->name('requests.create');
             Route::get('/organizations/{organization}/orders', [CustomerOrganizationController::class, 'show'])->name('organizations.orders');
             Route::get('/organizations/{organization}/orders/create', [CustomerCheckoutController::class, 'create'])->name('checkout.create');
             Route::get('/organizations/{organization}/users', [CustomerOrganizationController::class, 'show'])->name('organizations.users');
@@ -110,9 +106,6 @@ foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $n
                 Route::get('/{environment}/wordpress-administrators/create', [SiteEnvironmentController::class, 'createWordPressAdministrator'])->name('wordpress-administrators.create');
                 Route::post('/{environment}/wordpress-administrators', [SiteEnvironmentController::class, 'storeWordPressAdministrator'])->middleware('throttle:10,1')->name('wordpress-administrators.store');
             });
-            Route::post('/organizations/{organization}/requests', [CustomerRequestController::class, 'store'])->middleware('throttle:10,1')->name('requests.store');
-            Route::post('/organizations/{organization}/requests/{siteRequest}/accept-terms', [CustomerRequestController::class, 'acceptTerms'])->name('requests.accept-terms');
-            Route::delete('/organizations/{organization}/requests/{siteRequest}', [CustomerRequestController::class, 'cancel'])->name('requests.cancel');
             Route::post('/organizations/{organization}/checkout', [CustomerCheckoutController::class, 'store'])->middleware('throttle:5,1')->name('checkout.store');
             Route::get('/organizations/{organization}/checkout/{purchase}', [CustomerCheckoutController::class, 'show'])->name('checkout.show');
             Route::get('/organizations/{organization}/checkout/{purchase}/retry', [CustomerCheckoutController::class, 'retry'])->name('checkout.retry');

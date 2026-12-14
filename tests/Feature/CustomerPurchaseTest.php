@@ -620,6 +620,142 @@ class CustomerPurchaseTest extends TestCase
     }
 
     /**
+     * Invoice orders hold capacity, skip Stripe Checkout, provision after setup and then start invoicing.
+     *
+     * @return void
+     */
+    public function test_invoice_order_provisions_without_checkout_and_starts_invoicing_when_ready(): void
+    {
+        [$org, $plan] = $this->setupPurchase();
+        $this->post("/customer/organizations/{$org->id}/checkout", $this->input($plan) + ['payment_method' => 'invoice'])
+            ->assertSessionHasErrors('payment_method');
+        $this->assertDatabaseCount('portal_purchases', 0);
+        $this->allowPaymentMethods(['allow_pay_by_subscription' => false, 'allow_pay_by_invoice' => true]);
+        $sites = $this->fakeInvoiceOrderWorker();
+
+        $purchase = $this->placeInvoiceOrder($org, $plan);
+        $this->assertSame('awaiting_setup', $purchase->state);
+        $this->assertNull($purchase->payment_confirmed_at);
+        $this->assertTrue($purchase->siteRequest->paysByInvoice());
+        $this->get(route('customer.organizations.orders', $org->id))->assertOk()->assertSee('Pay by invoice')
+            ->assertSee(route('customer.checkout.setup', [$org->id, $purchase->id]))
+            ->assertSee(route('customer.checkout.cancel', [$org->id, $purchase->id]));
+        $this->get(route('customer.checkout.setup', [$org->id, $purchase->id]))->assertOk()
+            ->assertSee('Stripe emails the first invoice once the site is ready.');
+        $this->post(route('customer.checkout.setup.store', [$org->id, $purchase->id]), $this->credentials())
+            ->assertRedirect(route('customer.organizations.orders', $org->id))->assertSessionHasNoErrors();
+
+        $purchase->refresh();
+        $record = $purchase->siteRequest;
+        $this->assertSame('ready', $purchase->state);
+        $this->assertNull($purchase->admin_password);
+        $this->assertCount(1, $sites());
+        $this->assertSame('setup_pending', $record->billing_status);
+        $this->assertSame(14, $record->invoice_due_days);
+        $this->assertNotNull($record->billing_retry_at);
+        Http::assertNotSent(fn (ClientRequest $request) => str_contains($request->url(), '/v1/checkout/sessions'));
+    }
+
+    /**
+     * An invoice order that is not set up in time releases its capacity instead of provisioning.
+     *
+     * @return void
+     */
+    public function test_expired_invoice_order_setup_releases_capacity_without_provisioning(): void
+    {
+        [$org, $plan] = $this->setupPurchase();
+        $this->allowPaymentMethods(['allow_pay_by_subscription' => true, 'allow_pay_by_invoice' => true]);
+        $sites = $this->fakeInvoiceOrderWorker();
+        $purchase = $this->placeInvoiceOrder($org, $plan);
+
+        $this->travel(31)->minutes();
+        $this->post(route('customer.checkout.setup.store', [$org->id, $purchase->id]), $this->credentials())
+            ->assertRedirect(route('customer.organizations.orders', $org->id))
+            ->assertSessionHasErrors(['checkout' => 'This order has expired and its reserved capacity has been released. No invoice has been issued. Place a new order to continue.']);
+        $purchase->refresh();
+        $this->assertContains($purchase->state, ['release_pending', 'released']);
+        $this->assertNull($purchase->admin_password);
+        $this->assertSame('expired', $purchase->siteRequest->status);
+        $this->assertSame('not_configured', $purchase->siteRequest->billing_status);
+        $this->assertCount(0, $sites());
+        Http::assertSent(fn (ClientRequest $request) => $request->method() === 'DELETE' && str_contains($request->url(), '/resource-holds/'));
+    }
+
+    /**
+     * Save the operator's allowed customer payment methods.
+     *
+     * @param  array<string, bool>  $methods  Payment method settings.
+     * @return void
+     */
+    private function allowPaymentMethods(array $methods): void
+    {
+        FeatureConfiguration::where('feature', 'aeris.customer-portals')->where('scope_key', 'operator')->firstOrFail()
+            ->update(['settings' => $methods + ['self_registration' => false]]);
+    }
+
+    /**
+     * Place an invoice order and assert that it continues to administrator setup.
+     *
+     * @param  Organization  $org  Ordering organization.
+     * @param  PortalPlan  $plan  Ordered plan.
+     * @return PortalPurchase
+     */
+    private function placeInvoiceOrder(Organization $org, PortalPlan $plan): PortalPurchase
+    {
+        $response = $this->post("/customer/organizations/{$org->id}/checkout", $this->input($plan) + ['payment_method' => 'invoice'])
+            ->assertSessionHasNoErrors();
+        $purchase = PortalPurchase::firstOrFail();
+        $response->assertRedirect(route('customer.checkout.setup', [$org->id, $purchase->id]));
+
+        return $purchase;
+    }
+
+    /**
+     * Fake a worker that supports capacity holds and provisions requested sites.
+     *
+     * @return \Closure(): array<string, array<string, mixed>> Provisioned sites keyed by slug.
+     */
+    private function fakeInvoiceOrderWorker(): \Closure
+    {
+        $held = null;
+        $sites = [];
+        Http::fake(function (ClientRequest $request) use (&$held, &$sites) {
+            $url = $request->url();
+            if (str_ends_with($url, '/v1/worker')) {
+                return Http::response(['service' => 'aeris-worker', 'api_version' => '1',
+                    'resources' => $this->workerCapacity() + ['resource_holds_supported' => true]]);
+            }
+            if (str_ends_with($url, '/v1/resource-holds') && $request->method() === 'POST') {
+                $held = ['id' => $request['id'], 'root_slug' => $request['root_slug'], 'environments' => $request['environments'],
+                    'expires_at' => now()->addHour()->toIso8601String()];
+
+                return Http::response($held, 201);
+            }
+            if (str_contains($url, '/v1/resource-holds/')) {
+                return $request->method() === 'DELETE' ? Http::response(null, 204) : Http::response($held);
+            }
+            if (str_ends_with($url, '/v1/customers')) {
+                return Http::response(['id' => 'cus_123']);
+            }
+            if (str_ends_with($url, '/v1/sites') && $request->method() === 'POST') {
+                $site = ['slug' => $request['slug'], 'title' => 'Example', 'port' => 45678, 'url' => 'http://localhost:45678',
+                    'status' => 'ready', 'environment' => $request['environment'], 'resources' => $request['resources']];
+                $sites[$site['slug']] = $site;
+
+                return Http::response($site, 202);
+            }
+            if (str_contains($url, '/v1/sites/')) {
+                return Http::response($sites[basename($url)] ?? [], isset($sites[basename($url)]) ? 200 : 404);
+            }
+            $this->fail('Unexpected HTTP request: '.$url);
+        });
+
+        return function () use (&$sites): array {
+            return $sites;
+        };
+    }
+
+    /**
      * No capable worker means no Stripe session and an explicit unavailable result.
      *
      * @return void
@@ -826,6 +962,7 @@ class CustomerPurchaseTest extends TestCase
         PortalBillingAccount::create(['organization_id' => $org->id, 'stripe_customer_id' => 'cus_123']);
         $this->createBillingSubscription($org, 'sub_123');
         $record = PortalSiteRequest::where('organization_id', $org->id)->firstOrFail();
+        $record->update(['payment_method' => 'invoice']);
         $paid = false;
         Http::fake(function (ClientRequest $request) use (&$paid) {
             if ($request->url() === 'https://api.stripe.com/v1/subscriptions/sub_123') {
@@ -1241,12 +1378,10 @@ class CustomerPurchaseTest extends TestCase
             'admin_password' => 'example-password', 'state' => 'checkout']);
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
-        $this->get(route('customer-requests.index'))->assertOk()->assertDontSee('Example');
         $this->get(route('customer-orders.index'))->assertOk()
             ->assertSee('<a href="'.route('customer-orders.show', $purchase->id).'">Example</a>', false)
             ->assertSee('<a href="'.route('organizations.show', $org->id).'">'.$org->name.'</a>', false)
             ->assertSee('<a href="'.route('customer-plans.edit', $plan->id).'">'.$plan->name.'</a>', false);
-        $this->get(route('customer-requests.show', $record->id))->assertRedirect(route('customer-orders.show', $purchase->id));
         $this->get(route('customer-orders.show', $purchase->id))->assertOk()->assertSee(route('customer-orders.cancel', $purchase->id));
         Http::fake(function (ClientRequest $request) use ($purchase) {
             if (str_ends_with($request->url(), '/v1/checkout/sessions/cs_test_123') && $request->method() === 'GET') {
@@ -1530,7 +1665,7 @@ class CustomerPurchaseTest extends TestCase
         $setting->id = 1;
         $setting->customer_portals_enabled = true;
         $setting->saveOrFail();
-        FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator'], ['settings' => ['plan_mode' => 'purchase', 'self_registration' => false]]);
+        FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator'], ['settings' => ['allow_pay_by_subscription' => true, 'allow_pay_by_invoice' => false, 'self_registration' => false]]);
         Integration::create(['provider' => 'stripe', 'enabled' => true, 'credentials' => ['secret_key' => 'sk_test_123', 'webhook_secret' => 'whsec_123'], 'settings' => []]);
         WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);

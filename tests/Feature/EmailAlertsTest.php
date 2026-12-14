@@ -433,7 +433,7 @@ class EmailAlertsTest extends TestCase
     {
         PortalSetting::create(['portal_name' => 'Branded portal'])->forceFill(['customer_portals_enabled' => true])->saveOrFail();
         FeatureConfiguration::create(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator',
-            'settings' => ['self_registration' => true, 'plan_mode' => 'request']]);
+            'settings' => ['self_registration' => true]]);
         Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'credentials' => ['token' => 'synthetic-token'],
             'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32), 'email_enabled' => false,
                 'customer_email_enabled' => true, 'customer_email_from' => 'customers@example.test']]);
@@ -473,7 +473,7 @@ class EmailAlertsTest extends TestCase
     {
         PortalSetting::create(['portal_name' => 'Aeris'])->forceFill(['customer_portals_enabled' => true])->saveOrFail();
         FeatureConfiguration::create(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator',
-            'settings' => ['self_registration' => true, 'plan_mode' => 'request']]);
+            'settings' => ['self_registration' => true]]);
         Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'credentials' => ['token' => 'synthetic-token'],
             'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32),
                 'customer_email_enabled' => true, 'customer_email_from' => 'customers@example.test']]);
@@ -501,7 +501,7 @@ class EmailAlertsTest extends TestCase
     {
         PortalSetting::create(['portal_name' => 'Aeris'])->forceFill(['customer_portals_enabled' => true])->saveOrFail();
         FeatureConfiguration::create(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator',
-            'settings' => ['self_registration' => true, 'plan_mode' => 'request']]);
+            'settings' => ['self_registration' => true]]);
         Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'credentials' => ['token' => 'synthetic-token'],
             'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32), 'email_enabled' => true,
                 'email_from' => 'alerts@example.test', 'customer_email_enabled' => false]]);

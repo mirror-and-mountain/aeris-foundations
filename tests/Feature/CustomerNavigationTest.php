@@ -7,7 +7,6 @@ use Illuminate\Support\Facades\URL;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
-use MM\Aeris\Features\Models\FeatureConfiguration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
 use Tests\Concerns\UsesPortalAuthentication;
@@ -35,7 +34,6 @@ class CustomerNavigationTest extends TestCase
         foreach (['/c', '/customer'] as $path) {
             $this->get($path)->assertOk()
                 ->assertSee('id="portal-sidebar"', false)
-                ->assertSee('href="'.route('customer.requests.index').'"', false)
                 ->assertSee('href="'.route('customer.invoices.index').'"', false)
                 ->assertSee('href="'.route('customer.account.show').'"', false)
                 ->assertSee('id="icon-account"', false);
@@ -43,11 +41,11 @@ class CustomerNavigationTest extends TestCase
     }
 
     /**
-     * Purchase mode hides global requests even when request history exists.
+     * Manual site requests were replaced by orders, so their pages no longer exist.
      *
      * @return void
      */
-    public function test_purchase_mode_hides_requests_navigation_with_existing_history(): void
+    public function test_removed_request_pages_are_not_linked_or_routed(): void
     {
         $this->enableCustomers();
         $customer = $this->customer('owner@example.test');
@@ -55,11 +53,12 @@ class CustomerNavigationTest extends TestCase
         PortalMembership::create(['organization_id' => $organization->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
         PortalSiteRequest::create(['organization_id' => $organization->id, 'title' => 'Old request', 'slug' => 'old-request',
             'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'plan_snapshot' => ['name' => 'Standard']]);
-        FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator'], ['settings' => ['plan_mode' => 'purchase']]);
         $this->signInCustomer($customer);
 
-        $this->get('/c')->assertOk()->assertDontSee('href="'.route('customer.requests.index').'"', false);
-        $this->get(route('customer.requests.index'))->assertOk()->assertSee('Old request');
+        $this->get('/c')->assertOk()->assertDontSee('Site requests');
+        $this->get('/c/requests')->assertNotFound();
+        $this->get("/c/organizations/{$organization->id}/requests")->assertNotFound();
+        $this->get(route('customer.organizations.orders', $organization->id))->assertOk()->assertDontSee('Old request');
     }
 
     /**
@@ -96,28 +95,6 @@ class CustomerNavigationTest extends TestCase
     }
 
     /**
-     * Global requests expose only organizations owned by the current customer.
-     *
-     * @return void
-     */
-    public function test_requests_are_filtered_by_ownership(): void
-    {
-        $this->enableCustomers();
-        $customer = $this->customer('owner@example.test');
-        $owned = Organization::create(['name' => 'Owned', 'slug' => 'owned']);
-        $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
-        PortalMembership::create(['organization_id' => $owned->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
-        PortalMembership::create(['organization_id' => $other->id, 'portal_user_id' => $customer->id, 'role' => 'reader']);
-        foreach ([[$owned, 'Visible request'], [$other, 'Private request']] as [$organization, $title]) {
-            PortalSiteRequest::create(['organization_id' => $organization->id, 'title' => $title, 'slug' => str_replace(' ', '-', strtolower($title)),
-                'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'plan_snapshot' => ['name' => 'Standard']]);
-        }
-        $this->signInCustomer($customer);
-
-        $this->get('/c/requests')->assertOk()->assertSee('Visible request')->assertDontSee('Private request');
-    }
-
-    /**
      * Customers without billing or request access do not see those navigation links.
      *
      * @return void
@@ -131,7 +108,6 @@ class CustomerNavigationTest extends TestCase
         $this->signInCustomer($customer);
 
         $this->get('/c')->assertOk()
-            ->assertDontSee('href="'.route('customer.requests.index').'"', false)
             ->assertDontSee('href="'.route('customer.invoices.index').'"', false);
     }
 
@@ -154,11 +130,11 @@ class CustomerNavigationTest extends TestCase
     }
 
     /**
-     * Global requests do not reveal an organization that requires MFA until enrollment.
+     * Customer navigation does not reveal an organization that requires MFA until enrollment.
      *
      * @return void
      */
-    public function test_requests_exclude_organizations_pending_two_factor_authentication(): void
+    public function test_navigation_excludes_organizations_pending_two_factor_authentication(): void
     {
         $this->enableCustomers();
         $customer = $this->customer('owner@example.test');
@@ -173,7 +149,6 @@ class CustomerNavigationTest extends TestCase
             ->assertSee('Some organizations require two-factor authentication')
             ->assertSee('href="'.route('customer.mfa.show').'"', false)
             ->assertDontSee('href="'.route('customer.invoices.index').'"', false);
-        $this->get('/c/requests')->assertOk()->assertDontSee('Protected request');
         $this->get("/c/organizations/{$organization->id}")->assertRedirect(route('customer.mfa.show'));
     }
 

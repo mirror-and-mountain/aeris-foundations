@@ -27,7 +27,7 @@ class AuthorizePortalUser
         $settingsRoute = $request->routeIs('integrations.cloudflare.save', 'integrations.cloudflare.connection.store',
             'integrations.cloudflare.connection.destroy', 'integrations.cloudflare.workers.save');
         if ($request->routeIs('sites.store', 'organizations.sites.store', 'sites.backup-location.update',
-            'organizations.sites.backup-location.update', 'customer-requests.provision', 'settings.demo.source.store')
+            'organizations.sites.backup-location.update', 'settings.demo.source.store')
             || $settingsRoute || $this->createsLocalSite($request)) {
             [$field, $copy] = match (true) {
                 $request->routeIs('integrations.cloudflare.workers.save') => ['worker', 'pages.workers.routing.errors.settings-busy'],

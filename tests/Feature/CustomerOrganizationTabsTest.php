@@ -115,10 +115,7 @@ class CustomerOrganizationTabsTest extends TestCase
         $member = PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
         $this->signIn($owner);
         foreach (['customer.', 'customer.legacy.'] as $prefix) {
-            foreach (['organizations.show', 'organizations.requests', 'organizations.orders', 'organizations.users', 'organizations.settings', 'alerts.show', 'billing.show', 'domains.index'] as $name) {
-                FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator'], [
-                    'settings' => ['plan_mode' => $name === 'organizations.orders' ? 'purchase' : 'request'],
-                ]);
+            foreach (['organizations.show', 'organizations.orders', 'organizations.users', 'organizations.settings', 'alerts.show', 'billing.show', 'domains.index'] as $name) {
                 $response = $this->get(route($prefix.$name, $org->id))->assertOk();
                 $this->assertMatchesRegularExpression('/href="'.preg_quote(route('customer.'.$name, $org->id), '/').'"\\s+aria-current="page"/', $response->getContent());
             }
@@ -126,17 +123,16 @@ class CustomerOrganizationTabsTest extends TestCase
         $member->update(['role' => 'reader']);
         $this->get(route('customer.organizations.show', $org->id))->assertOk()
             ->assertDontSee(route('customer.alerts.show', $org->id));
-        $this->get(route('customer.organizations.requests', $org->id))->assertForbidden();
-        $this->get(route('customer.legacy.organizations.requests', $org->id))->assertForbidden();
         $this->get(route('customer.organizations.orders', $org->id))->assertForbidden();
+        $this->get(route('customer.legacy.organizations.orders', $org->id))->assertForbidden();
     }
 
     /**
-     * Purchase and request navigation follows the configured mode without blocking history URLs.
+     * Orders are the single customer and operator entry point whichever payment methods are enabled.
      *
      * @return void
      */
-    public function test_order_and_request_navigation_matches_plan_mode(): void
+    public function test_order_navigation_is_shown_for_every_payment_method(): void
     {
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $owner = $this->customer('owner@example.test');
@@ -144,30 +140,24 @@ class CustomerOrganizationTabsTest extends TestCase
         $this->signIn($owner);
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
-        foreach (['request', 'purchase'] as $mode) {
-            FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator'], ['settings' => ['plan_mode' => $mode]]);
-            $visible = $mode === 'request' ? 'requests' : 'orders';
-            $hidden = $mode === 'request' ? 'orders' : 'requests';
+        foreach ([[true, false], [false, true], [true, true]] as [$subscription, $invoice]) {
+            $this->paymentMethods($subscription, $invoice);
             $this->get(route('customer.organizations.show', $org->id))->assertOk()
-                ->assertSee('href="'.route('customer.organizations.'.$visible, $org->id).'"', false)
-                ->assertDontSee('href="'.route('customer.organizations.'.$hidden, $org->id).'"', false);
-            $this->get(route('customer.alerts.show', $org->id))->assertOk()
-                ->assertSee('href="'.route('customer.organizations.'.$visible, $org->id).'"', false)
-                ->assertDontSee('href="'.route('customer.organizations.'.$hidden, $org->id).'"', false);
-            $this->get(route('customer.organizations.'.$hidden, $org->id))->assertOk();
+                ->assertSee('href="'.route('customer.organizations.orders', $org->id).'"', false)
+                ->assertDontSee('Site requests');
             $this->get(route('organizations.index'))->assertOk()
-                ->assertSee('href="'.route('customer-'.$visible.'.index').'"', false)
-                ->assertDontSee('href="'.route('customer-'.$hidden.'.index').'"', false);
-            $this->get(route('customer-'.$hidden.'.index'))->assertOk();
+                ->assertSee('href="'.route('customer-orders.index').'"', false)
+                ->assertDontSee('Site requests');
         }
+        $this->get('/customer-requests')->assertNotFound();
     }
 
     /**
-     * Requests and checkout recovery stay on an owner-only page across plan modes.
+     * Checkout recovery stays on the owner-only orders page and the order form never collects passwords.
      *
      * @return void
      */
-    public function test_request_page_preserves_forms_history_and_checkout_recovery(): void
+    public function test_orders_page_preserves_history_and_checkout_recovery(): void
     {
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $owner = $this->customer('owner@example.test');
@@ -180,73 +170,27 @@ class CustomerOrganizationTabsTest extends TestCase
             'reference' => str_repeat('a', 32), 'hold_id' => str_repeat('b', 32), 'hold_environments' => [],
             'state' => 'checkout', 'checkout_expires_at' => now()->addHour(), 'checkout_url' => 'https://checkout.stripe.com/c/pay/cs_test_123']);
         $this->signIn($owner);
-        FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator'], ['settings' => ['plan_mode' => 'request']]);
-        $page = route('customer.organizations.requests', $org->id);
-        $this->get(route('customer.organizations.show', $org->id))->assertOk()->assertSee($page)
-            ->assertDontSee('Requested site')->assertDontSee('Resume checkout for')->assertDontSee('name="plan"', false);
         $orders = route('customer.organizations.orders', $org->id);
-        $this->get($page)->assertOk()->assertDontSee('Requested site')->assertSee(route('customer.requests.create', $org->id))
-            ->assertDontSee('name="plan"', false)
-            ->assertDontSee(route('customer.checkout.show', [$org->id, $purchase->id]));
-        $requestPage = $this->get(route('customer.requests.create', $org->id))->assertOk()
-            ->assertSee(route('customer.requests.store', $org->id))->assertDontSee('name="password"', false);
-        $this->assertMatchesRegularExpression('/href="'.preg_quote($page, '/').'"\\s+aria-current="page"/', $requestPage->getContent());
-        $this->get($orders)->assertOk()->assertSee('Requested site')
-            ->assertSee(route('customer.checkout.show', [$org->id, $purchase->id]))->assertSee(route('customer.checkout.cancel', [$org->id, $purchase->id]));
+        $this->get(route('customer.organizations.show', $org->id))->assertOk()->assertSee($orders)
+            ->assertDontSee('Requested site')->assertDontSee('name="plan"', false);
+        $this->get($orders)->assertOk()->assertSee('Requested site')->assertSee('Card subscription')
+            ->assertSee(route('customer.checkout.show', [$org->id, $purchase->id]))->assertSee(route('customer.checkout.cancel', [$org->id, $purchase->id]))
+            ->assertSee(route('customer.checkout.create', $org->id))
+            ->assertDontSee('action="'.route('customer.checkout.store', $org->id).'"', false)->assertDontSee('name="password"', false);
         foreach (['returned', 'cancelled'] as $checkout) {
             $this->get(route('customer.organizations.show', ['organization' => $org->id, 'checkout' => $checkout]))
                 ->assertRedirect(route('customer.organizations.orders', ['organization' => $org->id, 'checkout' => $checkout]));
         }
-        FeatureConfiguration::where('feature', 'aeris.customer-portals')->where('scope_key', 'operator')->firstOrFail()->update(['settings' => ['plan_mode' => 'purchase']]);
-        $this->get($orders)->assertOk()->assertSee(route('customer.checkout.create', $org->id))
-            ->assertDontSee('action="'.route('customer.checkout.store', $org->id).'"', false)->assertDontSee('name="password"', false);
         $purchasePage = $this->get(route('customer.checkout.create', $org->id))->assertOk()
             ->assertSee(route('customer.checkout.store', $org->id))->assertDontSee('name="password"', false)
-            ->assertDontSee('name="admin_user"', false)->assertDontSee('name="admin_email"', false);
+            ->assertDontSee('name="admin_user"', false)->assertDontSee('name="admin_email"', false)
+            ->assertSee('<input type="hidden" name="payment_method" value="subscription">', false);
         $this->assertMatchesRegularExpression('/href="'.preg_quote($orders, '/').'"\\s+aria-current="page"/', $purchasePage->getContent());
-    }
-
-    /**
-     * Request history is searchable by site and plan and filterable without hiding statuses by default.
-     *
-     * @return void
-     */
-    public function test_requests_search_and_status_filters_and_request_page_authorization(): void
-    {
-        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
-        $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
-        $owner = $this->customer('owner@example.test');
-        $reader = $this->customer('reader@example.test');
-        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
-        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $reader->id, 'role' => 'reader']);
-        $site = $org->sites()->create(['title' => 'Ready site', 'slug' => 'ready-site']);
-        foreach ([
-            ['Active project', 'active-short', 'Launch', 'pending', null],
-            ['Completed project', 'completed-short', 'Premium', 'submitted', $site->id],
-            ['Cancelled project', 'cancelled-short', 'Launch', 'cancelled', null],
-        ] as [$title, $slug, $plan, $status, $siteId]) {
-            PortalSiteRequest::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'site_id' => $siteId,
-                'title' => $title, 'slug' => $slug, 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
-                'plan_snapshot' => ['name' => $plan], 'status' => $status]);
-        }
-        FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator'], ['settings' => ['plan_mode' => 'request']]);
-        $this->signIn($owner);
-        $requests = route('customer.organizations.requests', $org->id);
-        $this->get($requests)->assertOk()->assertSee('Active project')->assertSee('Completed project')->assertSee('Cancelled project')
-            ->assertSee('value="all" selected', false)->assertSee(route('customer.sites.show', [$org->id, $site->id]));
-        $this->get($requests.'?status=cancelled')->assertOk()->assertSee('Cancelled project')->assertDontSee('Active project');
-        $this->get($requests.'?q=PREMIUM')->assertOk()->assertSee('Completed project')->assertDontSee('Active project');
-        $this->get($requests.'?q=active-short&status=pending')->assertOk()->assertSee('Active project')->assertDontSee('Completed project');
-        $this->get($requests.'?q=missing')->assertOk()->assertSee('No requests match these filters.');
-        $this->get($requests.'?status=invalid')->assertSessionHasErrors('status');
-        $this->get(route('customer.legacy.requests.create', $org->id))->assertOk();
-        $this->get(route('customer.requests.create', $other->id))->assertNotFound();
-        $this->signIn($reader);
-        $this->get(route('customer.requests.create', $org->id))->assertForbidden();
-        $this->signIn($owner);
-        FeatureConfiguration::where('feature', 'aeris.customer-portals')->where('scope_key', 'operator')->firstOrFail()->update(['settings' => ['plan_mode' => 'purchase']]);
-        $this->get(route('customer.requests.create', $org->id))->assertNotFound();
-        $this->get($requests)->assertOk()->assertDontSee(route('customer.requests.create', $org->id));
+        $this->paymentMethods(true, true);
+        $this->get(route('customer.checkout.create', $org->id))->assertOk()
+            ->assertSee('name="payment_method" value="subscription"', false)
+            ->assertSee('name="payment_method" value="invoice"', false)
+            ->assertSee('Pay by invoice');
     }
 
     /**
@@ -293,11 +237,11 @@ class CustomerOrganizationTabsTest extends TestCase
     }
 
     /**
-     * Restrict the purchase page to owners while purchase mode is enabled.
+     * Restrict the order page to owners while at least one payment method is enabled.
      *
      * @return void
      */
-    public function test_purchase_page_requires_owner_access_and_purchase_mode(): void
+    public function test_order_page_requires_owner_access_and_a_payment_method(): void
     {
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
@@ -305,7 +249,6 @@ class CustomerOrganizationTabsTest extends TestCase
         $reader = $this->customer('reader@example.test');
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $reader->id, 'role' => 'reader']);
-        FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator'], ['settings' => ['plan_mode' => 'purchase']]);
         $this->signIn($owner);
         $this->get(route('customer.checkout.create', $org->id))->assertOk()->assertSee(route('customer.checkout.store', $org->id));
         $this->get(route('customer.legacy.checkout.create', $org->id))->assertOk();
@@ -313,7 +256,7 @@ class CustomerOrganizationTabsTest extends TestCase
         $this->signIn($reader);
         $this->get(route('customer.checkout.create', $org->id))->assertForbidden();
         $this->signIn($owner);
-        FeatureConfiguration::where('feature', 'aeris.customer-portals')->where('scope_key', 'operator')->firstOrFail()->update(['settings' => ['plan_mode' => 'request']]);
+        $this->paymentMethods(false, false);
         $this->get(route('customer.checkout.create', $org->id))->assertNotFound();
         $this->get(route('customer.organizations.orders', $org->id))->assertOk()->assertDontSee(route('customer.checkout.create', $org->id));
     }
@@ -336,9 +279,9 @@ class CustomerOrganizationTabsTest extends TestCase
             'environments' => ['production' => 'basic', 'staging' => 'basic']]);
         $this->signIn($owner);
 
-        foreach (['request' => 'customer.requests.create', 'purchase' => 'customer.checkout.create'] as $mode => $route) {
-            FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator'], ['settings' => ['plan_mode' => $mode]]);
-            $this->get(route($route, $org->id))->assertOk()
+        foreach ([[true, false], [false, true]] as [$subscription, $invoice]) {
+            $this->paymentMethods($subscription, $invoice);
+            $this->get(route('customer.checkout.create', $org->id))->assertOk()
                 ->assertSee('\\u0022cpu_millis\\u0022:1750', false)
                 ->assertSee('\\u0022memory_mb\\u0022:2048', false)
                 ->assertSee('\\u0022disk_mb\\u0022:5120', false)
@@ -543,5 +486,19 @@ class CustomerOrganizationTabsTest extends TestCase
     private function signIn(PortalUser $user): void
     {
         $this->actingAs($user, 'customer')->withSession(['customer_password_version' => hash_hmac('sha256', $user->password, config('app.key'))]);
+    }
+
+    /**
+     * Save which customer payment methods the operator allows.
+     *
+     * @param  bool  $subscription  Whether card subscriptions are allowed.
+     * @param  bool  $invoice  Whether invoice payment is allowed.
+     * @return void
+     */
+    private function paymentMethods(bool $subscription, bool $invoice): void
+    {
+        FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator'], [
+            'settings' => ['allow_pay_by_subscription' => $subscription, 'allow_pay_by_invoice' => $invoice],
+        ]);
     }
 }

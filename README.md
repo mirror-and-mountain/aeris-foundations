@@ -56,7 +56,7 @@ enabled, Customer Portals settings control self-registration and plan mode.
 Customers use `/c/login`, separate identities and password resets; existing
 `/customer` links remain available and email verification is required.
 Organization owners can invite customers, assign
-readers or site administrators to organization-owned sites, and request plans.
+readers or site administrators to organization-owned sites, and order plans.
 From an organization's Users tab, operators can add an existing customer by
 email or send a one-time account invitation to a new customer, even when
 self-registration is disabled. Site administrators can view organization
@@ -69,13 +69,20 @@ Owners can require two-factor authentication for their organization's members.
 Members use an authenticator or recovery code; organizations requiring it are
 unavailable until enrollment is complete. Owners and assigned site
 administrators can configure alert recipients for the sites they can access.
-Operators manage the plan catalogue and review
-requests; an assigned worker and a one-time administrator password are required
-for manual provisioning. Requested prices, sizes and environment allocations
-are snapshotted. An owner must approve revised plan terms before provisioning;
-existing pending requests also require approval because earlier revisions were
-not recorded. A retained request and site require inspection if a worker
-outcome is uncertain; notification failures are shown explicitly.
+Operators manage the plan catalogue and review orders. Order prices, sizes and
+environment allocations are snapshotted.
+
+Customer Portals feature settings choose the payment methods customers may use:
+**Allow pay by subscription** (Stripe Checkout and a recurring card
+subscription) and **Allow pay by invoice** (a recurring Stripe subscription with
+emailed invoices). At least one must be enabled; when both are disabled
+customers cannot place orders. Both methods use the same order flow: Aeris
+holds worker capacity, the owner chooses the site administrator, and the site is
+provisioned. Invoice orders skip Stripe Checkout and continue straight to
+administrator setup; billing starts after the site is ready. The earlier manual
+site request and operator approval flow has been removed; upgrading cancels
+pending unprovisioned requests and translates the earlier plan mode into the
+payment-method settings.
 
 Configure Stripe under Settings → Integrations and register the displayed
 webhook URL for `checkout.session.completed`,
@@ -84,8 +91,8 @@ webhook URL for `checkout.session.completed`,
 `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.created`,
 `invoice.finalized`, `invoice.finalization_failed`, `invoice.paid`,
 `invoice.payment_failed`, `invoice.voided` and
-`invoice.marked_uncollectible`. Prices are minor currency units. Purchase-mode
-checkout uses a fresh authoritative worker capacity hold without collecting
+`invoice.marked_uncollectible`. Prices are minor currency units. Card
+subscription checkout uses a fresh authoritative worker capacity hold without collecting
 administrator credentials. A verified paid webhook moves the order to
 `awaiting_setup`; an organization owner then chooses the administrator username,
 email and password from **Orders > Set up administrator** before provisioning
@@ -103,8 +110,10 @@ failures retain the site and record a recovery/refund requirement. For recurring
 card subscriptions, configure Stripe's retry policy to mark an exhausted
 subscription `unpaid`.
 
-In request mode, Aeris creates a recurring Stripe subscription with emailed
-invoices after a requested site is provisioned. The default invoice due period
+For invoice orders, Aeris creates a recurring Stripe subscription with emailed
+invoices after the ordered site is provisioned. Unconfirmed invoice orders that
+are not set up within 30 minutes are released without issuing an
+invoice. The default invoice due period
 is 14 days. Owners can schedule cancellation at the end of the billing period.
 Overdue emailed invoices and subscriptions Stripe marks `unpaid` stop the site's
 environments. Resolving payment automatically restarts only environments that
@@ -132,17 +141,16 @@ also cancel it. After checkout expiry, owners can review current plan terms and
 start a new checkout after Aeris confirms the previous session expired unpaid.
 Each attempt remains recorded for late-payment recovery. If Stripe cannot
 confirm the previous outcome, the owner must contact support before retrying.
-Navigation follows the configured plan mode; direct links to earlier requests
-and orders remain available. Owners can start a purchase from the Orders page,
+Owners can start an order from the Orders page, choosing a payment method when
+more than one is enabled,
 and search orders by site or plan. All orders are shown by default and can be
 filtered by status. Superseded retry attempts remain hidden unless they require
-recovery. In request mode, owners can start a request from a separate form and
-search and filter request history by site, plan and status.
+recovery.
 
 Operators choose Yes or No for custom-domain inclusion separately for each
 offered environment. Domains are included in the hosting plan price, not sold
 as separate add-ons; price the plan accordingly. The selection is snapshotted
-with the request or purchase, so later catalogue edits do not change existing
+with the order, so later catalogue edits do not change existing
 entitlements. Each included environment supports one custom domain.
 
 Organization owners add and verify exact domain names under Domains using a
