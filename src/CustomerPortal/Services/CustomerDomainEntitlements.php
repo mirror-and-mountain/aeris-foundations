@@ -6,6 +6,7 @@ use Illuminate\Http\Request;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Sites\Models\SiteEnvironment;
+use MM\Aeris\Support\Models;
 
 class CustomerDomainEntitlements
 {
@@ -29,16 +30,19 @@ class CustomerDomainEntitlements
     }
 
     /**
-     * Recheck owner, site and hosting entitlement under the organization's mutation lock.
+     * Recheck the manager's site access and hosting entitlement under the organization's mutation lock.
      *
-     * @param  Request  $request  Authenticated owner request.
+     * @param  Request  $request  Authenticated owner or assigned site administrator request.
      * @param  SiteEnvironment  $environment  Exact environment being connected.
      * @return Organization Locked organization.
      */
     public function authorize(Request $request, SiteEnvironment $environment): Organization
     {
-        $organization = app(CustomerAccess::class)->lockOwner($request, (int) $request->route('organization'));
-        $site = $organization->sites()->findOrFail($request->route('site'));
+        $access = app(CustomerAccess::class);
+        $organization = Models::organization()::query()->lockForUpdate()->findOrFail((int) $request->route('organization'));
+        $membership = $access->membership($request, $organization->id);
+        abort_unless($access->canManage($membership), 403);
+        $site = $access->sites($membership)->findOrFail($request->route('site'));
         $current = $site->environments()->findOrFail($environment->id);
         $billing = PortalSiteRequest::where('organization_id', $organization->id)->where('site_id', $site->id)
             ->lockForUpdate()->firstOrFail();

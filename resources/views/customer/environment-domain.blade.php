@@ -7,7 +7,11 @@
     <p>@copy($included ? 'pages.customer-portals.domain-included' : 'pages.customer-portals.domain-not-included')</p>
     @unless ($billingActive)<p class="notice">@copy('pages.customer-portals.domain-billing-inactive')</p>@endunless
     <p>@copy('pages.customer-portals.domain-current-address'): {{ $environment->url }}</p>
-    <p><a href="{{ route('customer.domains.index', $organization->id) }}">@copy('pages.organizations.domains.domains')</a></p>
+    @if ($isOwner)
+        <p><a href="{{ route('customer.domains.index', $organization->id) }}">@copy('pages.organizations.domains.domains')</a></p>
+    @else
+        <p>@copy('pages.customer-portals.domain-owner-verifies')</p>
+    @endif
     @if (! $canChangeAddress)
         <p class="notice">@copy('pages.organizations.domains.custom-domains-require-a-connected-cloudflare-account')</p>
     @elseif ($environment->worker_action_pending === 'address' && $environment->pending_url)

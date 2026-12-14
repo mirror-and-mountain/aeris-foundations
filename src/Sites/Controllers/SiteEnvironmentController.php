@@ -1711,9 +1711,7 @@ class SiteEnvironmentController extends Controller
         $organization = $request->route('organization');
         if ($organization !== null) {
             if ($request->routeIs('customer.*')) {
-                $owner = $request->routeIs('customer.environment-domain.*', 'customer.legacy.environment-domain.*');
-
-                return app(CustomerAccess::class)->managedSite($request, (int) $organization, $request->route('site'), $owner)
+                return app(CustomerAccess::class)->managedSite($request, (int) $organization, $request->route('site'))
                     ->load('environments', 'rootEnvironment');
             }
             $access = app(OrganizationAccess::class);

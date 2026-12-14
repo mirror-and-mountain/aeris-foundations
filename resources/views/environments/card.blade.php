@@ -81,7 +81,7 @@
                         </button>
                     </form>
                 @endif
-                @if ($customerView && ($customerOwner ?? false) && $environment->status === 'ready')
+                @if ($customerView && ($canManageSites ?? false) && $environment->status === 'ready')
                     <a class="icon-action" href="{{ route('customer.environment-domain.show', $parameters) }}" title="@copy('pages.customer-portals.domain-manage')" aria-label="@copy('pages.sites.show.environment-card.action-label', ['action' => \MM\Aeris\Support\Copy::text('pages.customer-portals.domain-manage'), 'environment' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-domain"></use></svg></a>
                 @endif
                 @if ($canManageSites)

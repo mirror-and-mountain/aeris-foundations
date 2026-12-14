@@ -14,8 +14,10 @@ use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Organizations\Services\DomainDns;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\SiteEnvironment;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class CustomerEnvironmentDomainTest extends TestCase
@@ -39,13 +41,19 @@ class CustomerEnvironmentDomainTest extends TestCase
     }
 
     /**
-     * A customer can prepare, validate, connect, return and remove only their included environment's domain.
+     * An owner or assigned site administrator can prepare, validate, connect, return and remove only their included environment's domain.
      *
+     * @param  string  $role  Customer membership role.
      * @return void
      */
-    public function test_owner_connects_included_domain_and_returns_to_managed_address(): void
+    #[DataProvider('managerRoles')]
+    public function test_manager_connects_included_domain_and_returns_to_managed_address(string $role): void
     {
-        [$organization, $environment, $domain] = $this->hosting();
+        [$organization, $environment, $domain, $membership] = $this->hosting();
+        $membership->update(['role' => $role]);
+        if ($role === 'site_admin') {
+            $membership->sites()->attach($environment->site_id);
+        }
         $path = $this->path($environment);
         $ready = false;
         $lostResponse = false;
@@ -114,11 +122,21 @@ class CustomerEnvironmentDomainTest extends TestCase
     }
 
     /**
-     * Snapshot inclusion, active hosting, organization ownership and the owner role are mandatory.
+     * Customer roles that may manage custom domains on their sites.
+     *
+     * @return array<string, array{0: string}> Role cases.
+     */
+    public static function managerRoles(): array
+    {
+        return ['owner' => ['owner'], 'assigned site administrator' => ['site_admin']];
+    }
+
+    /**
+     * Snapshot inclusion, active hosting, organization boundaries and site assignment are mandatory.
      *
      * @return void
      */
-    public function test_domain_access_cannot_escape_hosting_plan_or_owner_boundaries(): void
+    public function test_domain_access_cannot_escape_hosting_plan_or_site_boundaries(): void
     {
         [$organization, $environment, $domain, $membership, $billing] = $this->hosting();
         $path = $this->path($environment);
@@ -130,9 +148,19 @@ class CustomerEnvironmentDomainTest extends TestCase
         $billing->update(['plan_snapshot' => $terms, 'billing_status' => 'payment_issue']);
         $this->post("$path/prepare", $data)->assertForbidden();
         $billing->update(['billing_status' => 'active']);
-        $membership->update(['role' => 'site_admin']);
+        $membership->update(['role' => 'reader']);
         $this->get($path)->assertForbidden();
         $this->post("$path/prepare", $data)->assertForbidden();
+        $this->delete("$path/{$domain->id}", ['confirmation' => 'example.com'])->assertForbidden();
+        $membership->update(['role' => 'site_admin']);
+        $this->get($path)->assertNotFound();
+        $this->post("$path/prepare", $data)->assertNotFound();
+        $this->delete("$path/{$domain->id}", ['confirmation' => 'example.com'])->assertNotFound();
+        $membership->sites()->attach($environment->site_id);
+        $this->get($path)->assertOk()->assertSee(Copy::text('pages.customer-portals.domain-owner-verifies'))
+            ->assertDontSee(route('customer.domains.index', $organization->id));
+        $this->get(route('customer.domains.index', $organization->id))->assertForbidden();
+        $membership->sites()->detach();
         $membership->update(['role' => 'owner']);
         $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
         $this->get(str_replace("/organizations/{$organization->id}/", "/organizations/{$other->id}/", $path))->assertNotFound();

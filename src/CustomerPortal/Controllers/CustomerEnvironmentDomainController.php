@@ -2,6 +2,7 @@
 
 namespace MM\Aeris\CustomerPortal\Controllers;
 
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
@@ -13,15 +14,16 @@ use MM\Aeris\Integrations\Cloudflare\Models\CloudflareHostname;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareHostnameManager;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Support\Models;
 use RuntimeException;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 class CustomerEnvironmentDomainController extends Controller
 {
     /**
-     * Show plan inclusion, verified choices and DNS instructions for one owned environment.
+     * Show plan inclusion, verified choices and DNS instructions for one managed environment.
      *
-     * @param  Request  $request  Authenticated owner.
+     * @param  Request  $request  Authenticated owner or assigned site administrator.
      * @param  int  $organization  Organization identifier.
      * @param  int  $site  Hosting plan's site.
      * @param  int  $environment  Exact environment identifier.
@@ -29,8 +31,10 @@ class CustomerEnvironmentDomainController extends Controller
      */
     public function show(Request $request, int $organization, int $site, int $environment): View
     {
-        $membership = app(CustomerAccess::class)->membership($request, $organization, true);
-        $record = $membership->organization->sites()->with('environments', 'rootEnvironment')->findOrFail($site);
+        $access = app(CustomerAccess::class);
+        $membership = $access->membership($request, $organization);
+        abort_unless($access->canManage($membership), 403);
+        $record = $access->sites($membership)->with('environments', 'rootEnvironment')->findOrFail($site);
         $instance = $record->environments()->findOrFail($environment);
         $billing = PortalSiteRequest::where('organization_id', $organization)->where('site_id', $site)->first();
         $included = $billing !== null && app(CustomerDomainEntitlements::class)->included($billing->plan_snapshot, $instance->name);
@@ -39,6 +43,7 @@ class CustomerEnvironmentDomainController extends Controller
 
         return view('aeris::customer.environment-domain', [
             'organization' => $membership->organization, 'site' => $record, 'environment' => $instance,
+            'isOwner' => $membership->role === 'owner',
             'included' => $included, 'billingActive' => $billing?->billing_status === 'active',
             'canChangeAddress' => $operations->canChangeAddress($record),
             'domains' => $operations->availableCustomDomains($record)->filter(fn ($domain) => $domain->cloudflareHostname === null
@@ -50,7 +55,7 @@ class CustomerEnvironmentDomainController extends Controller
     /**
      * Remove an unused prepared connection after returning to the managed address.
      *
-     * @param  Request  $request  Authenticated owner and hostname confirmation.
+     * @param  Request  $request  Authenticated owner or assigned site administrator and hostname confirmation.
      * @param  int  $organization  Organization identifier.
      * @param  int  $site  Owning site identifier.
      * @param  int  $environment  Exact environment identifier.
@@ -61,8 +66,11 @@ class CustomerEnvironmentDomainController extends Controller
     {
         $data = $request->validate(['confirmation' => ['required', 'string']]);
         $authorize = function () use ($request, $organization, $site, $environment, $domain) {
-            $org = app(CustomerAccess::class)->lockOwner($request, $organization);
-            $record = $org->sites()->findOrFail($site);
+            $access = app(CustomerAccess::class);
+            $org = Models::organization()::query()->lockForUpdate()->findOrFail($organization);
+            $membership = $access->membership($request, $organization);
+            abort_unless($access->canManage($membership), 403);
+            $record = $access->sites($membership)->findOrFail($site);
             $instance = $record->environments()->lockForUpdate()->findOrFail($environment);
             app(SiteEnvironmentOperations::class)->assertSyncIdle($record);
             app(SiteEnvironmentOperations::class)->assertIdle($instance);
@@ -75,7 +83,7 @@ class CustomerEnvironmentDomainController extends Controller
         };
         try {
             app(CloudflareHostnameManager::class)->delete($organization, $domain, $data['confirmation'], authorize: $authorize);
-        } catch (HttpExceptionInterface $exception) {
+        } catch (HttpExceptionInterface|ModelNotFoundException $exception) {
             throw $exception;
         } catch (RuntimeException $exception) {
             report($exception);

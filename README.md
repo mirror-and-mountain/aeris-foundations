@@ -146,7 +146,8 @@ with the request or purchase, so later catalogue edits do not change existing
 entitlements. Each included environment supports one custom domain.
 
 Organization owners add and verify exact domain names under Domains using a
-DNS TXT challenge. From a site's environment, **Manage custom domain** prepares
+DNS TXT challenge. Owners, and site administrators on their assigned sites, can
+then use **Manage custom domain** on a site's environment. It prepares
 an unused verified domain for that environment and displays the Cloudflare
 routing and certificate records. DNS and TLS must be confirmed before changing
 the WordPress address. The environment must belong to the same site and active

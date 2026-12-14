@@ -26,6 +26,7 @@ return [
         'domain-included' => 'One custom domain is included for this environment in your hosting plan.',
         'domain-not-included' => 'This environment does not include a custom domain in its recorded hosting plan. Contact support to change your plan.',
         'domain-billing-inactive' => 'Custom domain connections require an active hosting subscription. Resolve any billing issue before connecting.',
+        'domain-owner-verifies' => 'Organization owners verify domains. Once a domain is verified, you can connect it here.',
         'domain-current-address' => 'Current address',
         'domain-choose' => 'Verified domain',
         'domain-prepare' => 'Prepare connection',
