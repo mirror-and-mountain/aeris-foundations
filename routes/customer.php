@@ -6,6 +6,8 @@ use MM\Aeris\CustomerPortal\Controllers\CustomerAlertController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerAuthController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerBillingController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerCheckoutController;
+use MM\Aeris\CustomerPortal\Controllers\CustomerDomainController;
+use MM\Aeris\CustomerPortal\Controllers\CustomerEnvironmentDomainController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerInvitationController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerMfaChallengeController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerMfaController;
@@ -15,6 +17,7 @@ use MM\Aeris\CustomerPortal\Controllers\CustomerRequestController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerSshController;
 use MM\Aeris\CustomerPortal\Middleware\CustomerAuthenticated;
 use MM\Aeris\CustomerPortal\Middleware\CustomerPortalEnabled;
+use MM\Aeris\Sites\Controllers\SiteEnvironmentController;
 
 foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $name) {
     Route::middleware(CustomerPortalEnabled::class)->prefix($prefix)->name($name)->group(function (): void {
@@ -51,6 +54,9 @@ foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $n
             Route::post('/organizations', [CustomerOrganizationController::class, 'store'])->middleware('throttle:10,1')->name('organizations.store');
             Route::get('/organizations/{organization}', [CustomerOrganizationController::class, 'show'])->name('organizations.show');
             Route::get('/organizations/{organization}/requests', [CustomerOrganizationController::class, 'show'])->name('organizations.requests');
+            Route::get('/organizations/{organization}/requests/create', [CustomerRequestController::class, 'create'])->name('requests.create');
+            Route::get('/organizations/{organization}/orders', [CustomerOrganizationController::class, 'show'])->name('organizations.orders');
+            Route::get('/organizations/{organization}/orders/create', [CustomerCheckoutController::class, 'create'])->name('checkout.create');
             Route::get('/organizations/{organization}/users', [CustomerOrganizationController::class, 'show'])->name('organizations.users');
             Route::get('/organizations/{organization}/settings', [CustomerOrganizationController::class, 'show'])->name('organizations.settings');
             Route::put('/organizations/{organization}/ssh', [CustomerOrganizationController::class, 'updateCustomerSsh'])->name('organizations.ssh.update');
@@ -58,15 +64,33 @@ foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $n
             Route::get('/organizations/{organization}/alerts', [CustomerAlertController::class, 'show'])->name('alerts.show');
             Route::put('/organizations/{organization}/alerts', [CustomerAlertController::class, 'update'])->name('alerts.update');
             Route::get('/organizations/{organization}/billing', [CustomerBillingController::class, 'show'])->name('billing.show');
+            Route::get('/organizations/{organization}/domains', [CustomerDomainController::class, 'index'])->name('domains.index');
+            Route::post('/organizations/{organization}/domains', [CustomerDomainController::class, 'store'])->middleware('throttle:10,1')->name('domains.store');
+            Route::post('/organizations/{organization}/domains/{domain}/verify', [CustomerDomainController::class, 'verify'])->middleware('throttle:10,1')->name('domains.verify');
+            Route::delete('/organizations/{organization}/domains/{domain}', [CustomerDomainController::class, 'destroy'])->middleware('throttle:10,1')->name('domains.destroy');
             Route::post('/organizations/{organization}/billing/portal', [CustomerBillingController::class, 'portal'])->middleware('throttle:10,1')->name('billing.portal');
+            Route::post('/organizations/{organization}/billing/{siteRequest}/cancel', [CustomerBillingController::class, 'cancel'])
+                ->middleware('throttle:10,1')->name('billing.cancel');
             Route::post('/organizations/{organization}/invitations', [CustomerInvitationController::class, 'store'])->middleware('throttle:10,1')->name('invitations.store');
             Route::patch('/organizations/{organization}/members/{membership}', [CustomerOrganizationController::class, 'updateMember'])->name('members.update');
             Route::delete('/organizations/{organization}/members/{membership}', [CustomerOrganizationController::class, 'removeMember'])->name('members.destroy');
             Route::get('/organizations/{organization}/sites/{site}', [CustomerOrganizationController::class, 'site'])->name('sites.show');
+            Route::prefix('/organizations/{organization}/sites/{site}/environments/{environment}/domain')->name('environment-domain.')->group(function (): void {
+                Route::get('/', [CustomerEnvironmentDomainController::class, 'show'])->name('show');
+                Route::post('/prepare', [SiteEnvironmentController::class, 'prepareAddress'])->middleware('throttle:10,1')->name('prepare');
+                Route::put('/', [SiteEnvironmentController::class, 'changeAddress'])->middleware('throttle:10,1')->name('update');
+                Route::post('/reconcile', [SiteEnvironmentController::class, 'reconcileAddress'])->middleware('throttle:10,1')->name('reconcile');
+                Route::delete('/{domain}', [CustomerEnvironmentDomainController::class, 'destroy'])->middleware('throttle:10,1')->name('destroy');
+            });
             Route::put('/organizations/{organization}/sites/{site}/ssh', [CustomerSshController::class, 'update'])->middleware('throttle:10,1')->name('sites.ssh');
             Route::post('/organizations/{organization}/requests', [CustomerRequestController::class, 'store'])->middleware('throttle:10,1')->name('requests.store');
+            Route::post('/organizations/{organization}/requests/{siteRequest}/accept-terms', [CustomerRequestController::class, 'acceptTerms'])->name('requests.accept-terms');
+            Route::delete('/organizations/{organization}/requests/{siteRequest}', [CustomerRequestController::class, 'cancel'])->name('requests.cancel');
             Route::post('/organizations/{organization}/checkout', [CustomerCheckoutController::class, 'store'])->middleware('throttle:5,1')->name('checkout.store');
             Route::get('/organizations/{organization}/checkout/{purchase}', [CustomerCheckoutController::class, 'show'])->name('checkout.show');
+            Route::get('/organizations/{organization}/checkout/{purchase}/retry', [CustomerCheckoutController::class, 'retry'])->name('checkout.retry');
+            Route::get('/organizations/{organization}/checkout/{purchase}/setup', [CustomerCheckoutController::class, 'setup'])->name('checkout.setup');
+            Route::post('/organizations/{organization}/checkout/{purchase}/setup', [CustomerCheckoutController::class, 'completeSetup'])->middleware('throttle:5,1,customer-setup')->name('checkout.setup.store');
             Route::post('/organizations/{organization}/checkout/{purchase}/cancel', [CustomerCheckoutController::class, 'cancel'])->middleware('throttle:10,1')->name('checkout.cancel');
         });
     });

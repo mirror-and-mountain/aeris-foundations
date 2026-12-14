@@ -2,13 +2,17 @@
 
 namespace MM\Aeris\Organizations\Services;
 
+use Closure;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareHostnameManager;
+use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Organizations\Models\OrganizationDomain;
 use MM\Aeris\Sites\Models\Site;
+use MM\Aeris\Sites\Models\SiteAddressClaim;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Users\Models\User;
@@ -39,6 +43,33 @@ class RemoveOrganizationDomain
         try {
             Cache::lock('organization-domain:'.$domainId, 240)->block(5, function () use ($organizationId, $domainId, $actor, $confirmation): void {
                 $this->removeLocked($organizationId, $domainId, $actor, $confirmation);
+            });
+        } catch (LockTimeoutException) {
+            throw ValidationException::withMessages(['domain' => Copy::text('pages.organizations.domains.operation-in-progress')]);
+        }
+    }
+
+    /**
+     * Remove an unused claim that has no provider resource, with customer authorization.
+     *
+     * @param  int  $domainId  Organization-scoped claim identifier.
+     * @param  Closure(): Organization  $authorize  Lock and authorize the owning organization.
+     * @return void
+     */
+    public function removeUnprepared(int $domainId, Closure $authorize): void
+    {
+        try {
+            Cache::lock('organization-domain:'.$domainId, 240)->block(5, function () use ($domainId, $authorize): void {
+                DB::transaction(function () use ($domainId, $authorize): void {
+                    $claim = $authorize()->domains()->lockForUpdate()->findOrFail($domainId);
+                    $this->assertUnused($claim);
+                    if ($claim->cloudflareHostname()->lockForUpdate()->exists()
+                        || SiteAddressClaim::where('hostname', $claim->hostname)->lockForUpdate()->exists()
+                        || CloudflareRoute::where('hostname', $claim->hostname)->lockForUpdate()->exists()) {
+                        throw ValidationException::withMessages(['domain' => Copy::text('pages.organizations.domains.cleanup-unconfirmed')]);
+                    }
+                    $claim->deleteOrFail();
+                });
             });
         } catch (LockTimeoutException) {
             throw ValidationException::withMessages(['domain' => Copy::text('pages.organizations.domains.operation-in-progress')]);

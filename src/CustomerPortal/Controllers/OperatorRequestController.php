@@ -7,12 +7,18 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use MM\Aeris\CustomerPortal\Models\PortalPlan;
+use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
+use MM\Aeris\CustomerPortal\Services\CustomerFulfillment;
+use MM\Aeris\CustomerPortal\Services\CustomerSettings;
+use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Services\OrganizationSiteProvisioner;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Sites\Services\SiteProvisioningFailed;
+use MM\Aeris\Support\Models;
 
 class OperatorRequestController extends Controller
 {
@@ -23,21 +29,120 @@ class OperatorRequestController extends Controller
      */
     public function index(): View
     {
-        return view('aeris::customer.operator-requests', ['requests' => PortalSiteRequest::with('organization')->latest()->get()]);
+        return view('aeris::customer.operator-requests', ['requests' => PortalSiteRequest::with('organization')->whereDoesntHave('purchase')->latest()->get()]);
     }
 
     /**
      * Show requested terms and assigned workers for manual review.
      *
      * @param  int  $siteRequest  Request identifier.
-     * @return View
+     * @return View|RedirectResponse
      */
-    public function show(int $siteRequest): View
+    public function show(int $siteRequest): View|RedirectResponse
     {
         $record = PortalSiteRequest::with('organization')->findOrFail($siteRequest);
+        if ($record->purchase) {
+            return redirect()->route('customer-orders.show', $record->purchase->id);
+        }
 
         return view('aeris::customer.operator-request', ['siteRequest' => $record,
-            'workers' => $record->organization->workerAssignments()->with('workerConnection')->get()]);
+            'workers' => $record->organization->workerAssignments()->with('workerConnection')->get(),
+            'plans' => PortalPlan::where('enabled', true)->whereNull('archived_at')->orderBy('name')->get()]);
+    }
+
+    /**
+     * List purchases separately from manually reviewed requests.
+     *
+     * @return View
+     */
+    public function orders(): View
+    {
+        return view('aeris::customer.operator-orders', ['orders' => PortalPurchase::with(['organization', 'siteRequest'])->latest()->get()]);
+    }
+
+    /**
+     * Show a purchase and its durable payment and provisioning status.
+     *
+     * @param  int  $purchase  Purchase identifier.
+     * @return View
+     */
+    public function order(int $purchase): View
+    {
+        $order = PortalPurchase::with(['organization', 'siteRequest'])->findOrFail($purchase);
+
+        return view('aeris::customer.operator-request', ['siteRequest' => $order->siteRequest, 'order' => $order,
+            'workers' => collect(), 'plans' => collect()]);
+    }
+
+    /**
+     * Expire an unpaid order before releasing its capacity reservation.
+     *
+     * @param  int  $purchase  Purchase identifier.
+     * @param  CustomerFulfillment  $fulfillment  Durable checkout cancellation.
+     * @return RedirectResponse
+     */
+    public function cancelOrder(Request $request, int $purchase, CustomerFulfillment $fulfillment): RedirectResponse
+    {
+        $order = PortalPurchase::findOrFail($purchase);
+        abort_unless(in_array($order->state, ['checkout', 'checkout_uncertain', 'holding', 'release_pending', 'released', 'unavailable', 'cancelled'], true), 409);
+        $cancelled = $fulfillment->cancelOrder($order->id, function () use ($request): void {
+            $operator = Models::user()::whereKey($request->user('web')->id)->lockForUpdate()->firstOrFail();
+            abort_unless($operator->role === PortalRole::SuperAdmin, 403);
+        });
+        if (! $cancelled) {
+            return back()->withErrors(['checkout' => 'Cancellation or capacity release could not be confirmed. Check this order before retrying.']);
+        }
+
+        return back()->with('status', 'Order cancelled and held capacity released.');
+    }
+
+    /**
+     * Update a pending manual request's plan and billing period.
+     *
+     * @param  Request  $request  Selected plan and period.
+     * @param  int  $siteRequest  Request identifier.
+     * @return RedirectResponse
+     */
+    public function updatePlan(Request $request, int $siteRequest): RedirectResponse
+    {
+        $data = $request->validate(['plan' => ['required', 'integer', 'min:1'], 'period' => ['required', 'in:monthly,yearly']]);
+        DB::transaction(function () use ($siteRequest, $data): void {
+            $record = PortalSiteRequest::lockForUpdate()->findOrFail($siteRequest);
+            abort_unless($record->status === 'pending' && $record->site_id === null && ! $record->purchase()->exists(), 409);
+            $plan = PortalPlan::whereKey($data['plan'])->where('enabled', true)->whereNull('archived_at')->lockForUpdate()->firstOrFail();
+            $snapshot = $plan->snapshot();
+            $price = $snapshot[$data['period'].'_price'];
+            if ($price === null) {
+                throw ValidationException::withMessages(['period' => 'That billing period is not available for this plan.']);
+            }
+            $snapshot['period'] = $data['period'];
+            $snapshot['price'] = $price;
+            $changed = $record->plan_snapshot !== $snapshot;
+            $record->update(['portal_plan_id' => $plan->id, 'plan_snapshot' => $snapshot,
+                'terms_approval_required' => $record->terms_approval_required || $changed,
+                'terms_approved_by' => $changed ? null : $record->terms_approved_by,
+                'terms_approved_at' => $changed ? null : $record->terms_approved_at,
+                'approved_terms_token' => $changed ? null : $record->approved_terms_token]);
+        });
+
+        return back()->with('status', 'Request plan updated.');
+    }
+
+    /**
+     * Cancel a pending manual request without discarding its history.
+     *
+     * @param  int  $siteRequest  Request identifier.
+     * @return RedirectResponse
+     */
+    public function cancel(int $siteRequest): RedirectResponse
+    {
+        DB::transaction(function () use ($siteRequest): void {
+            $record = PortalSiteRequest::lockForUpdate()->findOrFail($siteRequest);
+            abort_unless($record->status === 'pending' && $record->site_id === null && ! $record->purchase()->exists(), 409);
+            $record->update(['status' => 'cancelled']);
+        });
+
+        return back()->with('status', 'Site request cancelled.');
     }
 
     /**
@@ -52,7 +157,7 @@ class OperatorRequestController extends Controller
         $data = $request->validate(['review_note' => ['nullable', 'string', 'max:2000']]);
         DB::transaction(function () use ($siteRequest, $data): void {
             $record = PortalSiteRequest::lockForUpdate()->findOrFail($siteRequest);
-            abort_unless($record->status === 'pending', 409);
+            abort_unless($record->status === 'pending' && $record->site_id === null && ! $record->purchase()->exists(), 409);
             $record->update(['status' => 'rejected', 'review_note' => $data['review_note'] ?? null]);
         });
 
@@ -78,7 +183,10 @@ class OperatorRequestController extends Controller
             throw ValidationException::withMessages(['password' => 'The password must be at most 256 bytes.']);
         }
         $record = PortalSiteRequest::with('organization')->findOrFail($siteRequest);
-        abort_unless($record->status === 'pending', 409);
+        abort_unless($record->status === 'pending' && $record->site_id === null && ! $record->purchase()->exists(), 409);
+        if ($record->terms_approval_required) {
+            throw ValidationException::withMessages(['plan' => 'The customer must approve the revised plan before provisioning.']);
+        }
         $terms = $record->plan_snapshot;
         $environments = $terms['environments'] ?? [];
         $plan = [];
@@ -100,9 +208,11 @@ class OperatorRequestController extends Controller
         }
         try {
             $site = $provisioner->create($record->organization, $input, $plan, $environments[$environment],
-                reserved: function (Site $site) use ($record): void {
+                reserved: function (Site $site) use ($record, $terms): void {
                     $current = PortalSiteRequest::whereKey($record->id)->lockForUpdate()->firstOrFail();
-                    abort_unless($current->status === 'pending' && $current->site_id === null, 409);
+                    abort_unless($current->status === 'pending' && $current->site_id === null
+                        && ! $current->terms_approval_required
+                        && $current->plan_snapshot === $terms && ! $current->purchase()->exists(), 409);
                     $current->update(['site_id' => $site->id, 'status' => 'provisioning']);
                 });
         } catch (SiteProvisioningFailed $exception) {
@@ -111,7 +221,9 @@ class OperatorRequestController extends Controller
 
             return back()->withErrors(['worker' => $exception->getMessage()]);
         }
-        PortalSiteRequest::whereKey($record->id)->update(['status' => 'submitted']);
+        $settings = app(CustomerSettings::class)->values();
+        PortalSiteRequest::whereKey($record->id)->update(['status' => 'submitted', 'billing_status' => 'setup_pending',
+            'invoice_due_days' => $settings['invoice_due_days'] ?? 14, 'billing_retry_at' => now()]);
 
         return redirect()->route('customer-requests.show', $record->id)
             ->with('status', 'Provisioning was accepted. Check the site status; it is not necessarily ready yet.');

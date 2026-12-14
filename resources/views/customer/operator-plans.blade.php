@@ -9,7 +9,7 @@
         <tbody>
         @forelse ($plans as $plan)
             <tr>
-                <td>{{ $plan->name }}</td>
+                <td><a href="{{ route('customer-plans.edit', $plan->id) }}">{{ $plan->name }}</a></td>
                 <td>@foreach ($plan->environments as $environment => $size) <div>{{ ucfirst($environment) }}: {{ $size }}</div> @endforeach</td>
                 <td>{{ $plan->currency }} @if ($plan->monthly_price !== null) {{ $plan->monthly_price }} / month @endif @if ($plan->yearly_price !== null) {{ $plan->yearly_price }} / year @endif</td>
                 <td>{{ $plan->archived_at ? 'Archived' : ($plan->enabled ? 'Enabled' : 'Disabled') }}</td>

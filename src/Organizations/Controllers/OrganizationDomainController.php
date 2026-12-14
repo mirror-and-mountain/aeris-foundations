@@ -3,29 +3,22 @@
 namespace MM\Aeris\Organizations\Controllers;
 
 use Illuminate\Database\Eloquent\ModelNotFoundException;
-use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Api\Support\ApiResources;
 use MM\Aeris\Http\Controllers\Controller;
-use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
-use MM\Aeris\Integrations\Cloudflare\Models\CloudflareSSHHostname;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareApi;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareHostnameManager;
-use MM\Aeris\Organizations\Models\OrganizationDomain;
 use MM\Aeris\Organizations\Services\DomainDns;
 use MM\Aeris\Organizations\Services\OrganizationAccess;
+use MM\Aeris\Organizations\Services\OrganizationDomainClaims;
 use MM\Aeris\Organizations\Services\RemoveOrganizationDomain;
-use MM\Aeris\Sites\Models\SiteAddressClaim;
-use MM\Aeris\Sites\Models\SiteEnvironment;
-use MM\Aeris\Sites\Services\EnvironmentHostnames;
 use MM\Aeris\Support\Copy;
 use RuntimeException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 class OrganizationDomainController extends Controller
 {
@@ -120,46 +113,14 @@ class OrganizationDomainController extends Controller
      * @param  Request  $request
      * @param  int  $organization
      * @param  OrganizationAccess  $access
-     * @param  EnvironmentHostnames  $hostnames
+     * @param  OrganizationDomainClaims  $claims
      * @return RedirectResponse|JsonResponse
      */
-    public function store(Request $request, int $organization, OrganizationAccess $access, EnvironmentHostnames $hostnames): RedirectResponse|JsonResponse
+    public function store(Request $request, int $organization, OrganizationAccess $access, OrganizationDomainClaims $claims): RedirectResponse|JsonResponse
     {
         $access->lockForManagement($organization, $access->actor($request));
         $data = $request->validate(['hostname' => ['required', 'string', 'max:233']]);
-        $hostname = strtolower(trim($data['hostname']));
-        if (! $hostnames->validBaseDomain($hostname)) {
-            throw ValidationException::withMessages(['hostname' => Copy::text('messages.domains.management.enter-a-valid-ascii-domain-name')]);
-        }
-        try {
-            $claim = DB::transaction(function () use ($request, $organization, $access, $hostname): OrganizationDomain {
-                $organization = $access->lockForManagement($organization, $access->actor($request));
-                if (! app(CloudflareApi::class)->automaticDomains()) {
-                    throw ValidationException::withMessages(['hostname' => Copy::text('messages.domains.management.custom-domains-require-a-connected-cloudflare-account')]);
-                }
-                if ($organization->domains()->where('hostname', $hostname)->exists()) {
-                    throw ValidationException::withMessages(['hostname' => Copy::text('messages.domains.management.this-organization-already-has-a-claim-for')]);
-                }
-                if (OrganizationDomain::where('verified_hostname', $hostname)->exists()
-                    || SiteAddressClaim::where('hostname', $hostname)->exists()
-                    || CloudflareRoute::where('hostname', $hostname)->exists()
-                    || CloudflareSSHHostname::where('hostname', $hostname)->exists()
-                    || SiteEnvironment::where('status', '!=', 'removed')->get(['url', 'pending_url'])
-                        ->contains(fn (SiteEnvironment $environment): bool => collect([$environment->url, $environment->pending_url])
-                            ->contains(fn ($url): bool => is_string($url) && strtolower(parse_url($url, PHP_URL_HOST) ?? '') === $hostname))) {
-                    throw ValidationException::withMessages(['hostname' => Copy::text('messages.domains.management.domain-already-in-use')]);
-                }
-
-                return $organization->domains()->create([
-                    'hostname' => $hostname,
-                    'verification_token' => bin2hex(random_bytes(32)),
-                ]);
-            });
-        } catch (UniqueConstraintViolationException $exception) {
-            report($exception);
-
-            throw ValidationException::withMessages(['hostname' => Copy::text('messages.domains.management.this-organization-already-has-a-claim-for')]);
-        }
+        $claim = $claims->create($data['hostname'], fn () => $access->lockForManagement($organization, $access->actor($request)));
 
         return $this->mutationSuccess($request, Copy::text('messages.domains.management.domain-added-publish-its-txt-challenge-to'),
             route('organizations.domains', $organization), ApiResources::domain($claim), 201);
@@ -173,24 +134,24 @@ class OrganizationDomainController extends Controller
      * @param  int  $domain
      * @param  OrganizationAccess  $access
      * @param  DomainDns  $dns
+     * @param  OrganizationDomainClaims  $claims
      * @return RedirectResponse|JsonResponse
      */
-    public function verify(Request $request, int $organization, int $domain, OrganizationAccess $access, DomainDns $dns): RedirectResponse|JsonResponse
+    public function verify(Request $request, int $organization, int $domain, OrganizationAccess $access, DomainDns $dns, OrganizationDomainClaims $claims): RedirectResponse|JsonResponse
     {
-        $claim = DB::transaction(function () use ($request, $organization, $domain, $access): OrganizationDomain {
-            $organization = $access->lockForManagement($organization, $access->actor($request));
-
-            return $organization->domains()->findOrFail($domain);
-        });
         try {
-            $records = $dns->txtRecords('_aeris-verification.'.$claim->hostname);
+            $result = $claims->verify($domain, fn () => $access->lockForManagement($organization, $access->actor($request)), $dns);
+        } catch (ModelNotFoundException $exception) {
+            throw $exception;
+        } catch (HttpExceptionInterface $exception) {
+            throw $exception;
         } catch (RuntimeException $exception) {
             report($exception);
 
             return $this->mutationError($request, ['domain' => $exception->getMessage()]);
         }
-        $expected = 'aeris-domain-verification='.$claim->verification_token;
-        if (! in_array($expected, $records, true)) {
+        $claim = $result['claim'];
+        if (! $result['matched']) {
             $message = Copy::text('pages.organizations.domains.ownership-check-pending', ['name' => '_aeris-verification.'.$claim->hostname]);
             if ($request->attributes->get(ApiToken::class) instanceof ApiToken) {
                 if ($claim->verified_at !== null) {
@@ -202,23 +163,6 @@ class OrganizationDomainController extends Controller
 
             return back()->withErrors(['domain' => $message]);
         }
-        try {
-            DB::transaction(function () use ($request, $organization, $domain, $access, $claim): void {
-                $organization = $access->lockForManagement($organization, $access->actor($request));
-                $current = $organization->domains()->lockForUpdate()->findOrFail($domain);
-                abort_unless($current->hostname === $claim->hostname
-                    && hash_equals($current->verification_token, $claim->verification_token), 409);
-                $current->verified_hostname = $current->hostname;
-                $current->verified_at = now();
-                $current->saveOrFail();
-            });
-        } catch (UniqueConstraintViolationException $exception) {
-            report($exception);
-
-            throw ValidationException::withMessages(['domain' => Copy::text('messages.domains.management.this-exact-domain-is-already-verified-by')]);
-        }
-
-        $claim->refresh();
         if ($request->attributes->get(ApiToken::class) instanceof ApiToken && $claim->cloudflareHostname?->state === 'recorded') {
             return $this->checkCloudflare($request, $organization, $domain, $access, app(CloudflareHostnameManager::class));
         }

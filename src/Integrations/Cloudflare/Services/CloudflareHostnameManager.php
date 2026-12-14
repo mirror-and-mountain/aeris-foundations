@@ -2,6 +2,7 @@
 
 namespace MM\Aeris\Integrations\Cloudflare\Services;
 
+use Closure;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -88,17 +89,18 @@ class CloudflareHostnameManager
      * @param  int  $domainId  The verified domain.
      * @param  int  $environmentId  The environment selected by the organization.
      * @param  User|null  $actor  The organization administrator, or an authorized operator.
+     * @param  Closure|null  $authorize  Recheck an independently authorized owner and return the locked organization.
      * @return void
      */
-    public function prepare(int $organizationId, int $domainId, int $environmentId, ?User $actor): void
+    public function prepare(int $organizationId, int $domainId, int $environmentId, ?User $actor, ?Closure $authorize = null): void
     {
         if (! $this->api->automaticDomains()) {
             throw ValidationException::withMessages(['domain' => Copy::text('messages.cloudflare.hostnames.management.enable-automatic-cloudflare-domains-before-preparing-a')]);
         }
         $zone = $this->api->identifier($this->api->setting('zone_id'), '/\A[a-f0-9]{32}\z/i');
         $this->api->token(true);
-        [$claim, $environment, $target] = DB::transaction(function () use ($organizationId, $domainId, $environmentId, $actor, $zone): array {
-            $organization = $this->access->lockForManagement($organizationId, $actor);
+        [$claim, $environment, $target] = DB::transaction(function () use ($organizationId, $domainId, $environmentId, $actor, $zone, $authorize): array {
+            $organization = $authorize ? $authorize() : $this->access->lockForManagement($organizationId, $actor);
             $domain = $organization->domains()->findOrFail($domainId);
             if ($domain->verified_at === null || $domain->verified_hostname !== $domain->hostname) {
                 throw ValidationException::withMessages(['domain' => Copy::text('messages.cloudflare.hostnames.management.verify-this-domain-before-preparing-its-cloudflare')]);
@@ -123,8 +125,8 @@ class CloudflareHostnameManager
         if (! in_array('aeris-domain-verification='.$claim->verification_token, $records, true)) {
             throw ValidationException::withMessages(['domain' => Copy::text('messages.cloudflare.hostnames.management.the-domain-ownership-txt-challenge-is-no')]);
         }
-        $record = DB::transaction(function () use ($organizationId, $domainId, $environmentId, $actor, $claim, $target, $zone): CloudflareHostname {
-            $organization = $this->access->lockForManagement($organizationId, $actor);
+        $record = DB::transaction(function () use ($organizationId, $domainId, $environmentId, $actor, $claim, $target, $zone, $authorize): CloudflareHostname {
+            $organization = $authorize ? $authorize() : $this->access->lockForManagement($organizationId, $actor);
             $domain = $organization->domains()->lockForUpdate()->findOrFail($domainId);
             $environment = SiteEnvironment::whereHas('site', fn ($query) => $query->where('organization_id', $organizationId))
                 ->lockForUpdate()->findOrFail($environmentId);
@@ -151,8 +153,8 @@ class CloudflareHostnameManager
         });
         $route = $this->routing->reserveCustomHost($environment->fresh(), $claim->hostname);
         $this->routing->reconcileCustomHost($route);
-        $claimed = DB::transaction(function () use ($organizationId, $domainId, $actor, $claim, $record): int {
-            $organization = $this->access->lockForManagement($organizationId, $actor);
+        $claimed = DB::transaction(function () use ($organizationId, $domainId, $actor, $claim, $record, $authorize): int {
+            $organization = $authorize ? $authorize() : $this->access->lockForManagement($organizationId, $actor);
             $domain = $organization->domains()->lockForUpdate()->findOrFail($domainId);
             if ($domain->verified_at === null || $domain->verified_hostname !== $claim->hostname
                 || $domain->hostname !== $claim->hostname || ! hash_equals($domain->verification_token, $claim->verification_token)) {
@@ -255,13 +257,14 @@ class CloudflareHostnameManager
      * @param  int  $domainId
      * @param  string  $confirmation
      * @param  User|null  $actor  The organization administrator, or an authorized operator.
+     * @param  Closure|null  $authorize  Recheck the authorized customer and exact environment association.
      * @return void
      */
-    public function delete(int $organizationId, int $domainId, string $confirmation, ?User $actor = null): void
+    public function delete(int $organizationId, int $domainId, string $confirmation, ?User $actor = null, ?Closure $authorize = null): void
     {
         $this->api->token(true);
-        $record = DB::transaction(function () use ($organizationId, $domainId, $confirmation, $actor): CloudflareHostname {
-            $organization = $this->access->lockForManagement($organizationId, $actor);
+        $record = DB::transaction(function () use ($organizationId, $domainId, $confirmation, $actor, $authorize): CloudflareHostname {
+            $organization = $authorize ? $authorize() : $this->access->lockForManagement($organizationId, $actor);
             $domain = $organization->domains()->lockForUpdate()->findOrFail($domainId);
             if ($domain->hostname !== $confirmation) {
                 throw ValidationException::withMessages(['confirmation' => Copy::text('messages.cloudflare.hostnames.management.enter-the-domain-name-to-confirm-the')]);
@@ -294,8 +297,8 @@ class CloudflareHostnameManager
                 ->where('hostname', $confirmation)->where('kind', 'custom')->firstOrFail();
             $this->routing->removeCustomHost($route);
         }
-        DB::transaction(function () use ($organizationId, $domainId, $record, $actor): void {
-            $organization = $this->access->lockForManagement($organizationId, $actor);
+        DB::transaction(function () use ($organizationId, $domainId, $record, $actor, $authorize): void {
+            $organization = $authorize ? $authorize() : $this->access->lockForManagement($organizationId, $actor);
             $domain = $organization->domains()->lockForUpdate()->findOrFail($domainId);
             $current = $domain->cloudflareHostname()->lockForUpdate()->first();
             if (! $current || $current->id !== $record->id || $current->state !== 'deleting') {

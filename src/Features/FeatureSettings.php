@@ -82,7 +82,11 @@ class FeatureSettings
             $values = $record->settings;
             foreach ($definitions as $key => $setting) {
                 if (array_key_exists($key, $data) && ! ($setting->secret && blank($data[$key]))) {
-                    $values[$key] = $setting->type === 'checkbox' ? (bool) $data[$key] : $data[$key];
+                    $values[$key] = match ($setting->type) {
+                        'checkbox' => (bool) $data[$key],
+                        'number' => (int) $data[$key],
+                        default => $data[$key],
+                    };
                 }
             }
             $record->settings = $values;

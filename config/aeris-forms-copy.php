@@ -15,6 +15,8 @@
 
 return [
     'alerts' => [
+        'recipients' => 'Email recipients',
+        'recipients-help' => 'Enter up to 20 email addresses, one per line. At least one address is required when alerts are selected.',
         'customer-sites' => 'Sites',
         'administration' => 'Aeris administration',
         'environments' => 'Environment events',

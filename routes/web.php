@@ -100,8 +100,13 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::get('/customer-plans/{plan}/edit', [CustomerPlanController::class, 'edit'])->name('customer-plans.edit');
                     Route::put('/customer-plans/{plan}', [CustomerPlanController::class, 'update'])->name('customer-plans.update');
                     Route::post('/customer-plans/{plan}/archive', [CustomerPlanController::class, 'archive'])->name('customer-plans.archive');
+                    Route::get('/customer-orders', [OperatorRequestController::class, 'orders'])->name('customer-orders.index');
+                    Route::get('/customer-orders/{purchase}', [OperatorRequestController::class, 'order'])->name('customer-orders.show');
+                    Route::post('/customer-orders/{purchase}/cancel', [OperatorRequestController::class, 'cancelOrder'])->name('customer-orders.cancel');
                     Route::get('/customer-requests', [OperatorRequestController::class, 'index'])->name('customer-requests.index');
                     Route::get('/customer-requests/{siteRequest}', [OperatorRequestController::class, 'show'])->name('customer-requests.show');
+                    Route::patch('/customer-requests/{siteRequest}/plan', [OperatorRequestController::class, 'updatePlan'])->name('customer-requests.plan');
+                    Route::delete('/customer-requests/{siteRequest}', [OperatorRequestController::class, 'cancel'])->name('customer-requests.cancel');
                     Route::post('/customer-requests/{siteRequest}/reject', [OperatorRequestController::class, 'reject'])->name('customer-requests.reject');
                     Route::post('/customer-requests/{siteRequest}/provision', [OperatorRequestController::class, 'provision'])->name('customer-requests.provision');
                 });
@@ -110,6 +115,8 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::get('/logs', [PortalLogsController::class, 'index'])->name('logs.index');
                 Route::get('/settings/logs', [PortalSettingsController::class, 'logs'])->name('settings.logs');
                 Route::put('/settings/logs', [PortalSettingsController::class, 'updateLogs'])->name('settings.logs.update');
+                Route::get('/settings/alerts', [AlertPreferencesController::class, 'portal'])->name('settings.alerts');
+                Route::put('/settings/alerts', [AlertPreferencesController::class, 'updatePortal'])->name('settings.alerts.update');
                 Route::get('/settings/api', [ApiTokenController::class, 'index'])->name('settings.api');
                 Route::post('/settings/api', [ApiTokenController::class, 'store'])->middleware('throttle:10,1')->name('settings.api.store');
                 Route::patch('/settings/api/{token}', [ApiTokenController::class, 'update'])->name('settings.api.update');
@@ -210,7 +217,6 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::get('/users/{user}/delete', [OperatorUserController::class, 'confirmDelete'])->name('management.users.delete');
                 Route::delete('/users/{user}', [OperatorUserController::class, 'destroy'])->name('management.users.destroy');
                 Route::put('/users/{user}', [OperatorUserController::class, 'update'])->name('management.users.update');
-                Route::put('/users/{user}/alerts', [AlertPreferencesController::class, 'updateUser'])->name('management.users.alerts');
                 Route::post('/users/{user}/organizations', [OperatorUserController::class, 'assign'])->name('management.users.assign');
                 Route::delete('/users/{user}/organizations/{assignment}', [OperatorUserController::class, 'unassign'])->name('management.users.unassign');
                 Route::get('/cloudflare', [CloudflareStatusController::class, 'show'])->name('settings.cloudflare');
@@ -400,7 +406,6 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::post('/workers/{worker}/cloudflare-tunnel/release', [CloudflareTunnelController::class, 'release'])
                     ->name('workers.cloudflare.release');
                 Route::get('/security', [ManagementSecurityController::class, 'show'])->name('management.security');
-                Route::put('/security/alerts', [AlertPreferencesController::class, 'updateAccount'])->name('management.security.alerts');
                 Route::put('/security/profile', [ManagementSecurityController::class, 'updateProfile'])
                     ->middleware('throttle:6,1')->name('management.security.profile');
                 Route::put('/security/password', [ManagementSecurityController::class, 'updatePassword'])

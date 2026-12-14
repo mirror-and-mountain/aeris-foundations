@@ -17,13 +17,18 @@ use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\CustomerPortal\Notifications\ResetPassword;
+use MM\Aeris\CustomerPortal\Services\CustomerRequestBilling;
 use MM\Aeris\Enums\PortalRole;
+use MM\Aeris\Features\Features;
+use MM\Aeris\Features\FeatureSettings;
 use MM\Aeris\Features\Models\FeatureConfiguration;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
+use MM\Aeris\Organizations\Services\DomainDns;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
+use MM\Aeris\Sites\Models\SiteAddressClaim;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Users\Models\User;
 use MM\Aeris\Workers\Models\WorkerConnection;
@@ -66,11 +71,21 @@ class CustomerPortalTest extends TestCase
         $this->put('/settings/features', ['organizations_enabled' => 'enabled', 'customer_portals_enabled' => 'enabled'])->assertSessionHasNoErrors();
         $this->get('/c/login')->assertOk();
         $this->get('/customer-plans')->assertOk();
-        $this->get('/settings/extensions/aeris.customer-portals')->assertOk()->assertSee('<select', false)->assertSee('Purchase');
-        $this->put('/settings/extensions/aeris.customer-portals', ['feature_settings' => ['self_registration' => '1', 'plan_mode' => 'invalid']])
+        $this->get('/settings/extensions/aeris.customer-portals')->assertOk()->assertSee('<select', false)->assertSee('Purchase')
+            ->assertSee('value="14"', false)->assertSee('value="30"', false);
+        $settings = ['self_registration' => '1', 'plan_mode' => 'invalid', 'invoice_due_days' => '14', 'retention_days' => '30'];
+        $this->put('/settings/extensions/aeris.customer-portals', ['feature_settings' => $settings])
             ->assertSessionHasErrors('feature_settings.plan_mode');
-        $this->put('/settings/extensions/aeris.customer-portals', ['feature_settings' => ['self_registration' => '1', 'plan_mode' => 'request']])
+        $settings['plan_mode'] = 'request';
+        $settings['invoice_due_days'] = '14.5';
+        $this->put('/settings/extensions/aeris.customer-portals', ['feature_settings' => $settings])
+            ->assertSessionHasErrors('feature_settings.invoice_due_days');
+        $settings['invoice_due_days'] = '14';
+        $this->put('/settings/extensions/aeris.customer-portals', ['feature_settings' => $settings])
             ->assertSessionHasNoErrors();
+        $values = app(FeatureSettings::class)->values(app(Features::class)->get('aeris.customer-portals'));
+        $this->assertSame(14, $values['invoice_due_days']);
+        $this->assertSame(30, $values['retention_days']);
         $this->get('/c/register')->assertOk();
     }
 
@@ -206,11 +221,12 @@ class CustomerPortalTest extends TestCase
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
         $site = $org->sites()->create(['title' => 'Example', 'slug' => 'example']);
         $this->signInCustomer($owner);
-        $this->post("/c/organizations/{$org->id}/invitations", ['email' => 'other@example.test', 'role' => 'site_admin'])
-            ->assertSessionHasErrors('site_ids');
+        $this->post("/c/organizations/{$org->id}/invitations", ['email' => 'unassigned@example.test', 'role' => 'site_admin'])
+            ->assertSessionHasNoErrors();
+        $this->assertSame([], PortalInvitation::where('email', 'unassigned@example.test')->firstOrFail()->site_ids);
         $this->post("/c/organizations/{$org->id}/invitations", ['email' => 'other@example.test', 'role' => 'site_admin', 'site_ids' => [$site->id]])
             ->assertSessionHasNoErrors();
-        $invitation = PortalInvitation::firstOrFail();
+        $invitation = PortalInvitation::where('email', 'other@example.test')->firstOrFail();
         $this->assertSame([$site->id], $invitation->site_ids);
         $this->assertSame(64, strlen($invitation->token_hash));
         $reader = $this->customer('reader@example.test');
@@ -538,28 +554,263 @@ class CustomerPortalTest extends TestCase
     public function test_plan_catalogue_and_immutable_request_terms(): void
     {
         $this->enable();
-        $this->signInManager();
+        $manager = $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $this->post('/customer-plans', ['name' => 'Launch', 'enabled' => '1', 'currency' => 'usd',
             'monthly_price' => 1200, 'yearly_price' => null, 'environments' => ['production' => 'basic']])->assertSessionHasNoErrors();
         $plan = PortalPlan::firstOrFail();
         $this->assertSame('USD', $plan->currency);
+        $this->get(route('customer-plans.index'))->assertOk()
+            ->assertSee('<a href="'.route('customer-plans.edit', $plan->id).'">Launch</a>', false);
         $customer = $this->customer('owner@example.test');
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
+        $this->enableStripeIntegration();
         $this->signInCustomer($customer);
         $this->post("/c/organizations/{$org->id}/requests", ['plan' => $plan->id, 'period' => 'monthly',
-            'title' => 'Example', 'slug' => 'example', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test'])->assertSessionHasNoErrors();
+            'title' => 'Example', 'slug' => 'example', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test'])
+            ->assertRedirect(route('customer.organizations.requests', $org->id))->assertSessionHasNoErrors();
         $record = PortalSiteRequest::firstOrFail();
         $this->assertSame(1200, $record->plan_snapshot['price']);
         $this->assertSame(['production'], array_keys($record->plan_snapshot['environments']));
         $this->assertSame('sent', $record->notification_status);
+        $this->actingAs($manager, 'web');
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->get(route('customer-requests.index'))->assertOk()
+            ->assertSee('<a href="'.route('organizations.show', $org->id).'">Alpha</a>', false)
+            ->assertSee('<a href="'.route('customer-requests.show', $record->id).'">Example</a>', false)
+            ->assertSee('<a href="'.route('customer-plans.edit', $plan->id).'">Launch</a>', false);
+        $this->signInCustomer($customer);
         $plan->update(['monthly_price' => 5000, 'name' => 'Changed']);
         $this->assertSame(1200, $record->fresh()->plan_snapshot['price']);
         $this->assertSame('Launch', $record->fresh()->plan_snapshot['name']);
         $this->settings(['self_registration' => false, 'plan_mode' => 'purchase']);
         $this->post("/c/organizations/{$org->id}/requests", [])->assertSessionHasErrors('plan');
         $this->assertDatabaseCount('portal_site_requests', 1);
+    }
+
+    /**
+     * Domain inclusion requires an offered environment and remains fixed in purchased terms.
+     *
+     * @return void
+     */
+    public function test_plan_domain_inclusions_are_validated_and_snapshotted(): void
+    {
+        $this->enable();
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $input = ['name' => 'Launch', 'enabled' => '1', 'currency' => 'USD',
+            'monthly_price' => 1200, 'yearly_price' => 12000, 'environments' => ['production' => 'basic'],
+            'domain_enabled' => ['production' => '1']];
+        $this->post('/customer-plans', $input)->assertSessionHasNoErrors();
+        $plan = PortalPlan::firstOrFail();
+        $this->get(route('customer-plans.edit', $plan->id))->assertOk()
+            ->assertSee('Price the plan accordingly.')
+            ->assertDontSee('name="domain_prices[production][yearly]"', false);
+        $snapshot = $plan->snapshot();
+        $this->assertSame(['production'], $snapshot['included_domains']);
+        $plan->update(['included_domains' => []]);
+        $this->assertSame(['production'], $snapshot['included_domains']);
+        $this->assertNotSame($plan->checkoutTermsToken($snapshot), $plan->checkoutTermsToken($plan->snapshot()));
+
+        $input['domain_enabled'] = ['staging' => '1'];
+        $this->post('/customer-plans', $input)->assertSessionHasErrors('domain_enabled.staging');
+        $this->assertDatabaseCount('portal_plans', 1);
+    }
+
+    /**
+     * Archived plans remain viewable from lookup links without offering edits.
+     *
+     * @return void
+     */
+    public function test_archived_plan_is_linked_and_read_only(): void
+    {
+        $this->enable();
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $plan = PortalPlan::create(['name' => 'Archived plan', 'enabled' => false, 'archived_at' => now(),
+            'currency' => 'USD', 'monthly_price' => 1000, 'environments' => ['production' => 'basic']]);
+        $this->get(route('customer-plans.index'))->assertOk()
+            ->assertSee('<a href="'.route('customer-plans.edit', $plan->id).'">Archived plan</a>', false);
+        $this->get(route('customer-plans.edit', $plan->id))->assertOk()
+            ->assertSee('This plan is archived and cannot be changed.')
+            ->assertSee('<fieldset disabled>', false)->assertDontSee('Save plan');
+    }
+
+    /**
+     * Organization owners can verify their domains without granting site routing access.
+     *
+     * @return void
+     */
+    public function test_customer_owner_can_claim_and_verify_an_organization_domain(): void
+    {
+        $this->enable();
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true,
+            'credentials' => ['token' => 'connected-test-token'],
+            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32), 'domains_enabled' => true]]);
+        $owner = $this->customer('owner@example.test');
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
+        $this->signInCustomer($owner);
+        $path = route('customer.domains.index', $org->id);
+        $this->post($path, ['hostname' => 'Example.COM'])->assertRedirect($path)->assertSessionHasNoErrors();
+        $claim = $org->domains()->firstOrFail();
+        $this->assertSame('example.com', $claim->hostname);
+        $this->get($path)->assertOk()->assertSee('_aeris-verification.example.com')
+            ->assertSee('aeris-domain-verification='.$claim->verification_token)
+            ->assertSee('whose hosting plan includes it');
+        $dns = Mockery::mock(DomainDns::class);
+        $dns->shouldReceive('txtRecords')->twice()->with('_aeris-verification.example.com')
+            ->andReturn(['wrong'], ['aeris-domain-verification='.$claim->verification_token]);
+        $this->app->instance(DomainDns::class, $dns);
+        $this->post(route('customer.domains.verify', [$org->id, $claim->id]))->assertSessionHasErrors('domain');
+        $this->assertNull($claim->fresh()->verified_at);
+        $this->post(route('customer.domains.verify', [$org->id, $claim->id]))->assertSessionHasNoErrors();
+        $this->assertNotNull($claim->fresh()->verified_at);
+        $this->assertNull($claim->cloudflareHostname);
+    }
+
+    /**
+     * Domain claims and challenges remain scoped to organization owners.
+     *
+     * @return void
+     */
+    public function test_customer_domains_reject_other_roles_and_foreign_claims(): void
+    {
+        $this->enable();
+        $owner = $this->customer('owner@example.test');
+        $admin = $this->customer('admin@example.test');
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
+        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
+        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $admin->id, 'role' => 'site_admin']);
+        $foreign = $other->domains()->create(['hostname' => 'foreign.example', 'verification_token' => str_repeat('a', 64)]);
+        $this->signInCustomer($admin);
+        $this->get(route('customer.domains.index', $org->id))->assertForbidden();
+        $this->post(route('customer.domains.store', $org->id), ['hostname' => 'example.com'])->assertForbidden();
+        $this->post(route('customer.domains.verify', [$org->id, $foreign->id]))->assertForbidden();
+        $this->signInCustomer($owner);
+        $this->get(route('customer.domains.index', $other->id))->assertNotFound();
+        $this->post(route('customer.domains.verify', [$org->id, $foreign->id]))->assertNotFound();
+        $this->assertNull($foreign->fresh()->verified_at);
+    }
+
+    /**
+     * Ownership is rechecked after DNS returns and before the claim is committed.
+     *
+     * @return void
+     */
+    public function test_domain_verification_rechecks_customer_ownership_after_dns(): void
+    {
+        $this->enable();
+        $owner = $this->customer('owner@example.test');
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $membership = PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
+        $domain = $org->domains()->create(['hostname' => 'example.com', 'verification_token' => str_repeat('a', 64)]);
+        $this->signInCustomer($owner);
+        $dns = Mockery::mock(DomainDns::class);
+        $dns->shouldReceive('txtRecords')->once()->andReturnUsing(function () use ($membership, $domain): array {
+            $membership->update(['role' => 'reader']);
+
+            return ['aeris-domain-verification='.$domain->verification_token];
+        });
+        $this->app->instance(DomainDns::class, $dns);
+        $this->post(route('customer.domains.verify', [$org->id, $domain->id]))->assertForbidden();
+        $this->assertNull($domain->fresh()->verified_at);
+    }
+
+    /**
+     * Customers can remove only unused claims without a provider resource.
+     *
+     * @return void
+     */
+    public function test_customer_cannot_remove_a_domain_in_use_or_with_a_provider_resource(): void
+    {
+        $this->enable();
+        $owner = $this->customer('owner@example.test');
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
+        $domain = $org->domains()->create(['hostname' => 'example.com', 'verification_token' => str_repeat('a', 64)]);
+        $site = $org->sites()->create(['title' => 'Example', 'slug' => 'example']);
+        $environment = $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'example',
+            'status' => 'ready', 'url' => 'https://example.com']);
+        $this->signInCustomer($owner);
+        $url = route('customer.domains.destroy', [$org->id, $domain->id]);
+        $this->delete($url)->assertSessionHasErrors('domain');
+        $this->assertDatabaseHas('organization_domains', ['id' => $domain->id]);
+        $environment->update(['url' => 'https://default.example.test']);
+        $resource = $domain->cloudflareHostname()->create(['zone_id' => str_repeat('a', 32),
+            'request_key' => '22222222-2222-4222-8222-222222222222', 'state' => 'preparing']);
+        $this->delete($url)->assertSessionHasErrors('domain');
+        $this->assertDatabaseHas('organization_domains', ['id' => $domain->id]);
+        $resource->delete();
+        $addressClaim = SiteAddressClaim::create(['hostname' => $domain->hostname, 'site_environment_id' => $environment->id]);
+        $this->delete($url)->assertSessionHasErrors('domain');
+        $this->assertDatabaseHas('organization_domains', ['id' => $domain->id]);
+        $addressClaim->delete();
+        $this->delete($url)->assertSessionHasNoErrors();
+        $this->assertDatabaseMissing('organization_domains', ['id' => $domain->id]);
+    }
+
+    /**
+     * Owners and operators can cancel only pending manual requests; operators can revise their terms.
+     *
+     * @return void
+     */
+    public function test_pending_manual_requests_can_be_revised_and_cancelled_by_authorized_actors(): void
+    {
+        $this->enable();
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $owner = $this->customer('owner@example.test');
+        $reader = $this->customer('reader@example.test');
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
+        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $reader->id, 'role' => 'reader']);
+        $first = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']]);
+        $second = PortalPlan::create(['name' => 'Growth', 'enabled' => true, 'currency' => 'USD', 'yearly_price' => 24000, 'environments' => ['production' => 'basic']]);
+        $record = PortalSiteRequest::create(['organization_id' => $org->id, 'portal_plan_id' => $first->id,
+            'title' => 'Example', 'slug' => 'example', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
+            'plan_snapshot' => $first->snapshot() + ['price' => 1200, 'period' => 'monthly']]);
+        $this->patch(route('customer-requests.plan', $record->id), ['plan' => $second->id, 'period' => 'monthly'])->assertSessionHasErrors('period');
+        $this->assertSame('Launch', $record->fresh()->plan_snapshot['name']);
+        $this->patch(route('customer-requests.plan', $record->id), ['plan' => $second->id, 'period' => 'yearly'])->assertSessionHasNoErrors();
+        $this->assertSame(24000, $record->fresh()->plan_snapshot['price']);
+        $this->assertSame('Growth', $record->fresh()->plan_snapshot['name']);
+        $this->assertTrue($record->fresh()->terms_approval_required);
+        $token = $record->fresh()->termsToken();
+        $this->post(route('customer-requests.provision', $record->id), [
+            'worker_connection_id' => 1, 'password' => 'example-password', 'password_confirmation' => 'example-password',
+        ])->assertSessionHasErrors('plan');
+        $this->signInCustomer($reader);
+        $this->post(route('customer.requests.accept-terms', [$org->id, $record->id]), ['terms_token' => $token])->assertForbidden();
+        $this->delete(route('customer.requests.cancel', [$org->id, $record->id]))->assertForbidden();
+        $this->signInCustomer($owner);
+        $this->get(route('customer.organizations.requests', $org->id))->assertOk()->assertSee('Growth')->assertSee($token);
+        $this->post(route('customer.requests.accept-terms', [$org->id + 1, $record->id]), ['terms_token' => $token])->assertNotFound();
+        $this->post(route('customer.requests.accept-terms', [$org->id, $record->id]), ['terms_token' => str_repeat('a', 64)])->assertSessionHasErrors('terms');
+        $this->assertTrue($record->fresh()->terms_approval_required);
+        $this->post(route('customer.requests.accept-terms', [$org->id, $record->id]), ['terms_token' => $token])->assertSessionHasNoErrors();
+        $this->assertFalse($record->fresh()->terms_approval_required);
+        $this->assertSame($owner->id, $record->fresh()->terms_approved_by);
+        $this->assertNotNull($record->fresh()->terms_approved_at);
+        $this->assertSame($token, $record->fresh()->approved_terms_token);
+        $this->post(route('customer.requests.accept-terms', [$org->id, $record->id]), ['terms_token' => $token])->assertStatus(409);
+        $this->patch(route('customer-requests.plan', $record->id), ['plan' => $first->id, 'period' => 'monthly'])->assertSessionHasNoErrors();
+        $this->assertTrue($record->fresh()->terms_approval_required);
+        $this->assertNull($record->fresh()->terms_approved_at);
+        $this->post(route('customer.requests.accept-terms', [$org->id, $record->id]), ['terms_token' => $token])->assertSessionHasErrors('terms');
+        $this->delete(route('customer.requests.cancel', [$org->id + 1, $record->id]))->assertNotFound();
+        $this->delete(route('customer.requests.cancel', [$org->id, $record->id]))->assertSessionHasNoErrors();
+        $this->assertSame('cancelled', $record->fresh()->status);
+        $this->delete(route('customer.requests.cancel', [$org->id, $record->id]))->assertStatus(409);
+        $this->patch(route('customer-requests.plan', $record->id), ['plan' => $first->id, 'period' => 'monthly'])->assertStatus(409);
+
+        $another = $record->replicate();
+        $another->status = 'pending';
+        $another->saveOrFail();
+        $this->delete(route('customer-requests.cancel', $another->id))->assertSessionHasNoErrors();
+        $this->assertSame('cancelled', $another->fresh()->status);
     }
 
     /**
@@ -664,12 +915,82 @@ class CustomerPortalTest extends TestCase
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
         $plan = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']]);
+        $this->enableStripeIntegration();
         $this->signInCustomer($owner);
         Mail::shouldReceive('raw')->once()->andThrow(new \RuntimeException('Mail failed.'));
         $this->post("/c/organizations/{$org->id}/requests", ['plan' => $plan->id, 'period' => 'monthly',
             'title' => 'Example', 'slug' => 'example', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test'])
             ->assertSessionHasErrors('notification');
         $this->assertDatabaseHas('portal_site_requests', ['organization_id' => $org->id, 'status' => 'pending', 'notification_status' => 'failed']);
+    }
+
+    /**
+     * Provisioned manual requests receive one recurring emailed-invoice subscription with recorded terms.
+     *
+     * @return void
+     */
+    public function test_request_billing_reconciles_an_unknown_subscription_creation_without_duplicate(): void
+    {
+        $owner = $this->customer('owner@example.test');
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $plan = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD',
+            'monthly_price' => 1200, 'yearly_price' => 12000, 'environments' => ['production' => 'basic']]);
+        $site = $org->sites()->create(['title' => 'Example', 'slug' => 'example']);
+        $record = PortalSiteRequest::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id,
+            'portal_plan_id' => $plan->id, 'site_id' => $site->id, 'title' => 'Example', 'slug' => 'example',
+            'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
+            'plan_snapshot' => $plan->snapshot() + ['price' => 1200, 'period' => 'monthly'],
+            'status' => 'submitted', 'billing_status' => 'setup_pending', 'invoice_due_days' => 14]);
+        $this->enableStripeIntegration();
+        $periodEnd = now()->addMonth()->timestamp;
+        $subscription = null;
+        $subscriptionPosts = 0;
+        $subscriptionPayload = [];
+        Http::fake(function ($request) use ($periodEnd, $record, $org, $site, &$subscription, &$subscriptionPosts, &$subscriptionPayload) {
+            if ($request->url() === 'https://api.stripe.com/v1/customers') {
+                return Http::response(['id' => 'cus_testrequest'], 200);
+            }
+            if (parse_url($request->url(), PHP_URL_PATH) === '/v1/subscriptions' && $request->method() === 'GET') {
+                return Http::response(['data' => $subscription === null ? [] : [$subscription], 'has_more' => false], 200);
+            }
+            if (parse_url($request->url(), PHP_URL_PATH) === '/v1/subscriptions' && $request->method() === 'POST') {
+                $subscriptionPosts++;
+                $data = $request->data();
+                $subscriptionPayload = $data;
+                $price = $data['items'][0]['price_data'];
+                $subscription = ['id' => 'sub_testrequest', 'customer' => 'cus_testrequest',
+                    'collection_method' => $data['collection_method'], 'days_until_due' => $data['days_until_due'],
+                    'status' => 'active', 'livemode' => false, 'metadata' => [
+                        'aeris_request_id' => (string) $record->id, 'aeris_organization_id' => (string) $org->id,
+                        'aeris_site_id' => (string) $site->id],
+                    'items' => ['data' => [['current_period_end' => $periodEnd, 'price' => [
+                        'unit_amount' => $price['unit_amount'], 'currency' => $price['currency'],
+                        'recurring' => ['interval' => $price['recurring']['interval']],
+                    ]]]]];
+
+                throw new ConnectionException('Stripe created the subscription but the response was lost.');
+            }
+
+            return Http::response([], 404);
+        });
+        app(CustomerRequestBilling::class)->ensureSubscription($record->id);
+
+        $record->refresh();
+        $this->assertSame('setup_uncertain', $record->billing_status);
+        $this->assertNull($record->stripe_subscription_id);
+        $record->update(['billing_retry_at' => now()->subMinute()]);
+        app(CustomerRequestBilling::class)->ensureSubscription($record->id);
+        $record->refresh();
+        $this->assertSame('sub_testrequest', $record->stripe_subscription_id);
+        $this->assertSame('active', $record->billing_status);
+        $this->assertSame(14, $record->invoice_due_days);
+        $this->assertSame($periodEnd, $record->billing_period_end->timestamp);
+        $this->assertSame('send_invoice', $subscriptionPayload['collection_method']);
+        $this->assertSame(14, (int) $subscriptionPayload['days_until_due']);
+        $this->assertSame(1200, (int) $subscriptionPayload['items'][0]['price_data']['unit_amount']);
+        $this->assertSame('month', $subscriptionPayload['items'][0]['price_data']['recurring']['interval']);
+        $this->assertSame('Alpha — Example', $subscriptionPayload['items'][0]['price_data']['product_data']['name']);
+        $this->assertSame(1, $subscriptionPosts);
     }
 
     /**
@@ -749,6 +1070,17 @@ class CustomerPortalTest extends TestCase
     private function settings(array $settings): void
     {
         FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator'], ['settings' => $settings]);
+    }
+
+    /**
+     * Configure valid test-only Stripe credentials for request-mode billing.
+     *
+     * @return void
+     */
+    private function enableStripeIntegration(): void
+    {
+        Integration::create(['provider' => 'stripe', 'enabled' => true,
+            'credentials' => ['secret_key' => 'sk_test_123', 'webhook_secret' => 'whsec_123'], 'settings' => []]);
     }
 
     /**

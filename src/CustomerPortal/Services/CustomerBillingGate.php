@@ -1,0 +1,32 @@
+<?php
+
+namespace MM\Aeris\CustomerPortal\Services;
+
+use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
+use MM\Aeris\Support\Copy;
+use Symfony\Component\HttpKernel\Exception\HttpException;
+
+class CustomerBillingGate
+{
+    /**
+     * Prevent a billing-stopped site from restarting before its issue is resolved.
+     *
+     * @param  int  $siteId  Site identifier.
+     * @return void
+     */
+    public function assertCanStart(int $siteId): void
+    {
+        $request = PortalSiteRequest::where('site_id', $siteId)->first();
+        if (! $request) {
+            return;
+        }
+        $blocked = in_array($request->billing_status, [
+            'payment_issue', 'stop_pending', 'stopped', 'restart_pending', 'deletion_pending',
+            'recovery_required', 'cancelled', 'deleted',
+        ], true) || ($request->billing_stop_reason === 'payment_issue' && $request->billing_stopped_environments !== null)
+            || ($request->cancellation_effective_at !== null && $request->cancellation_effective_at->isPast());
+        if ($blocked) {
+            throw new HttpException(409, Copy::text('pages.customer-portals.billing-start-blocked'));
+        }
+    }
+}

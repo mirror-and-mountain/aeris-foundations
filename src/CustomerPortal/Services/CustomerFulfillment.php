@@ -2,6 +2,7 @@
 
 namespace MM\Aeris\CustomerPortal\Services;
 
+use Closure;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
@@ -21,6 +22,72 @@ use Throwable;
 
 class CustomerFulfillment
 {
+    /**
+     * Save administrator credentials once, after rechecking ownership and payment.
+     *
+     * @param  int  $id  Confirmed purchase identifier.
+     * @param  array<string, string>  $data  Validated credentials, encrypted only while provisioning.
+     * @param  Closure  $authorize  Recheck organization ownership under transaction.
+     * @return void
+     */
+    public function completeSetup(int $id, #[\SensitiveParameter] array $data, Closure $authorize): void
+    {
+        app(CloudflareSettingsLock::class)->synchronized(function () use ($id, $data, $authorize): void {
+            DB::transaction(function () use ($id, $data, $authorize): void {
+                $authorize();
+                $purchase = PortalPurchase::whereKey($id)->lockForUpdate()->firstOrFail();
+                $siteRequest = $purchase->siteRequest()->lockForUpdate()->firstOrFail();
+                abort_unless($purchase->state === 'awaiting_setup' && $purchase->payment_confirmed_at !== null
+                    && $purchase->stripe_subscription_id !== null && $siteRequest->site_id === null
+                    && $siteRequest->billing_status === 'active'
+                    && ! $siteRequest->cancellation_effective_at?->isPast()
+                    && ! $purchase->lease_expires_at?->isFuture(), 409);
+                if (! $purchase->hold_expires_at?->isFuture() || $purchase->hold_release_pending) {
+                    $note = 'The paid order capacity reservation expired before administrator setup. Support must secure fresh capacity and recover the order or arrange a refund. Do not purchase again.';
+                    $purchase->update(['state' => 'refund_required', 'admin_password' => null,
+                        'recovery_note' => $note, 'hold_release_pending' => true]);
+                    $siteRequest->update(['status' => 'recovery_required', 'review_note' => $note]);
+
+                    return;
+                }
+                $siteRequest->update(['admin_user' => $data['admin_user'], 'admin_email' => strtolower($data['admin_email']),
+                    'status' => 'paid']);
+                $purchase->update(['admin_password' => $data['password'], 'setup_completed_at' => now(), 'state' => 'paid']);
+            });
+            $this->advanceLocked($id, false);
+        });
+    }
+
+    /**
+     * Cancel an unpaid order after releasing any checkout and worker reservation.
+     *
+     * @param  int  $id  Purchase identifier.
+     * @param  Closure  $authorize  Recheck the actor under the database transaction.
+     * @return bool Whether cancellation was confirmed.
+     */
+    public function cancelOrder(int $id, Closure $authorize): bool
+    {
+        return app(CloudflareSettingsLock::class)->synchronized(function () use ($id, $authorize): bool {
+            DB::transaction($authorize);
+            $this->advanceLocked($id, true);
+
+            return DB::transaction(function () use ($id, $authorize): bool {
+                $authorize();
+                $purchase = PortalPurchase::whereKey($id)->lockForUpdate()->firstOrFail();
+                if ($purchase->state === 'cancelled') {
+                    return true;
+                }
+                if (! in_array($purchase->state, ['released', 'unavailable'], true) || $purchase->hold_release_pending) {
+                    return false;
+                }
+                $purchase->update(['state' => 'cancelled']);
+                $purchase->siteRequest()->update(['status' => 'cancelled']);
+
+                return true;
+            });
+        });
+    }
+
     /**
      * Advance one paid order under a durable, expiring execution lease.
      *
@@ -153,6 +220,11 @@ class CustomerFulfillment
      */
     private function root(PortalPurchase $purchase): void
     {
+        if (! $purchase->hold_expires_at?->isFuture() || $purchase->hold_release_pending) {
+            $this->recover($purchase, 'The paid order capacity reservation expired before provisioning. Support must secure fresh capacity and recover the order or arrange a refund.');
+
+            return;
+        }
         $request = $purchase->siteRequest;
         $terms = $request->plan_snapshot;
         $environments = $terms['environments'];

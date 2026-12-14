@@ -8,10 +8,15 @@ use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\View\View;
 use MM\Aeris\CustomerPortal\Models\PortalBillingAccount;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
+use MM\Aeris\CustomerPortal\Models\PortalPurchase;
+use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Services\CustomerAccess;
+use MM\Aeris\CustomerPortal\Services\CustomerBillingCancellation;
+use MM\Aeris\CustomerPortal\Services\CustomerFailureLog;
 use MM\Aeris\CustomerPortal\Services\CustomerMfaPolicy;
 use MM\Aeris\CustomerPortal\Services\Stripe;
 use MM\Aeris\Http\Controllers\Controller;
+use MM\Aeris\Support\Copy;
 use RuntimeException;
 
 class CustomerBillingController extends Controller
@@ -45,8 +50,10 @@ class CustomerBillingController extends Controller
             }
 
             try {
-                foreach ($this->allCustomerInvoices($stripe, $account->stripe_customer_id) as $invoice) {
+                $subscriptionIds = $this->subscriptionIdsForOrganization($membership->organization_id);
+                foreach ($this->allCustomerInvoices($stripe, $account->stripe_customer_id, $subscriptionIds) as $invoice) {
                     $invoice['organization'] = $organization->name;
+                    $invoice['organization_id'] = $organization->id;
                     $invoices[] = $invoice;
                 }
             } catch (RuntimeException) {
@@ -81,8 +88,22 @@ class CustomerBillingController extends Controller
     {
         $member = $access->membership($request, $organization, true);
         $account = PortalBillingAccount::where('organization_id', $organization)->first();
+        $subscriptions = PortalSiteRequest::where('organization_id', $organization)
+            ->where(function ($query): void {
+                $query->whereNotNull('stripe_subscription_id')
+                    ->orWhereHas('purchase', fn ($purchase) => $purchase->whereNotNull('stripe_subscription_id'));
+            })->with('purchase')->orderBy('id')->get()->map(fn (PortalSiteRequest $record): array => [
+                'request_id' => $record->id, 'title' => $record->title,
+                'subscription_id' => $record->stripe_subscription_id ?? $record->purchase?->stripe_subscription_id,
+                'status' => $record->billing_status,
+                'cancel_at' => $record->cancellation_effective_at?->toDateString()
+                    ?? Copy::text('pages.customer-portals.billing-pending-confirmation'),
+                'cancellation_requested' => $record->cancellation_requested_at !== null,
+            ])->filter(fn (array $subscription): bool => $subscription['subscription_id'] !== null
+                && $subscription['status'] !== 'cancelled')->values();
         $invoices = [];
         $error = null;
+        $subscriptionIds = $this->subscriptionIdsForOrganization($organization);
         if ($account) {
             try {
                 $result = $stripe->request('GET', '/invoices', ['customer' => $account->stripe_customer_id, 'limit' => 100], requireEnabled: false);
@@ -94,13 +115,16 @@ class CustomerBillingController extends Controller
                         || ! is_int($invoice['amount_due'] ?? null) || ! is_string($invoice['currency'] ?? null)) {
                         throw new RuntimeException('Invalid invoice response.');
                     }
+                    if (! $this->belongsToOrganizationSubscription($invoice, $subscriptionIds)) {
+                        continue;
+                    }
                     $url = null;
                     if (is_string($invoice['hosted_invoice_url'] ?? null)) {
                         $url = $stripe->hostedUrl($invoice['hosted_invoice_url'], 'invoice.stripe.com');
                     }
                     $invoices[] = ['number' => $invoice['number'] ?? $invoice['id'] ?? 'Invoice',
                         'amount_due' => $invoice['amount_due'], 'currency' => strtoupper($invoice['currency']),
-                        'status' => $invoice['status'] ?? 'unknown', 'url' => $url];
+                        'status' => $invoice['status'] ?? 'unknown', 'overdue' => $this->isOverdue($invoice), 'url' => $url];
                 }
             } catch (RuntimeException) {
                 $error = 'Invoices could not be loaded. Try again later.';
@@ -108,8 +132,35 @@ class CustomerBillingController extends Controller
             }
         }
 
-        return view('aeris::customer.billing', ['organization' => $member->organization, 'account' => $account,
-            'invoices' => $invoices, 'error' => $error]);
+        return view('aeris::customer.billing', ['organization' => $member->organization, 'membership' => $member, 'account' => $account,
+            'invoices' => $invoices, 'subscriptions' => $subscriptions, 'error' => $error,
+            'sharedCustomer' => $account !== null && PortalBillingAccount::where('stripe_customer_id', $account->stripe_customer_id)
+                ->where('organization_id', '!=', $organization)->exists()]);
+    }
+
+    /**
+     * Schedule cancellation at the end of the current billing period.
+     *
+     * @param  Request  $request  Authenticated owner.
+     * @param  int  $organization  Organization identifier.
+     * @param  int  $siteRequest  Site request identifier.
+     * @param  CustomerAccess  $access  Membership boundary.
+     * @param  CustomerBillingCancellation  $cancellation  Stripe cancellation service.
+     * @return RedirectResponse
+     */
+    public function cancel(Request $request, int $organization, int $siteRequest, CustomerAccess $access,
+        CustomerBillingCancellation $cancellation): RedirectResponse
+    {
+        $access->membership($request, $organization, true);
+        try {
+            $cancellation->cancelAtPeriodEnd($organization, $siteRequest);
+        } catch (RuntimeException $exception) {
+            CustomerFailureLog::record('billing.cancel', $exception);
+
+            return back()->withErrors(['billing' => Copy::text('pages.customer-portals.billing-cancel-failed')]);
+        }
+
+        return back()->with('status', Copy::text('pages.customer-portals.billing-cancel-scheduled'));
     }
 
     /**
@@ -117,9 +168,10 @@ class CustomerBillingController extends Controller
      *
      * @param  Stripe  $stripe  Stripe API.
      * @param  string  $customer  Organization's Stripe customer ID.
+     * @param  array<int, string>  $subscriptionIds  This organization's subscriptions.
      * @return array<int, array<string, mixed>>
      */
-    private function allCustomerInvoices(Stripe $stripe, string $customer): array
+    private function allCustomerInvoices(Stripe $stripe, string $customer, array $subscriptionIds): array
     {
         $invoices = [];
         $seen = [];
@@ -142,6 +194,9 @@ class CustomerBillingController extends Controller
                     || ! is_int($invoice['amount_due'] ?? null) || ! is_string($invoice['currency'] ?? null)) {
                     throw new RuntimeException('Invalid invoice response.');
                 }
+                if (! $this->belongsToOrganizationSubscription($invoice, $subscriptionIds)) {
+                    continue;
+                }
                 $seen[$invoice['id']] = true;
                 $pageLastId = $invoice['id'];
                 $url = null;
@@ -153,6 +208,7 @@ class CustomerBillingController extends Controller
                     'amount_due' => $invoice['amount_due'],
                     'currency' => strtoupper($invoice['currency']),
                     'status' => is_string($invoice['status'] ?? null) ? $invoice['status'] : 'unknown',
+                    'overdue' => $this->isOverdue($invoice),
                     'url' => $url,
                     'created' => is_int($invoice['created'] ?? null) ? $invoice['created'] : 0,
                 ];
@@ -168,6 +224,49 @@ class CustomerBillingController extends Controller
     }
 
     /**
+     * Resolve subscriptions purchased or requested by one organization only.
+     *
+     * @param  int  $organizationId  Organization identifier.
+     * @return array<int, string>
+     */
+    private function subscriptionIdsForOrganization(int $organizationId): array
+    {
+        return PortalSiteRequest::where('organization_id', $organizationId)->whereNotNull('stripe_subscription_id')
+            ->pluck('stripe_subscription_id')->merge(
+                PortalPurchase::where('organization_id', $organizationId)->whereNotNull('stripe_subscription_id')
+                    ->pluck('stripe_subscription_id')
+            )->unique()->values()->all();
+    }
+
+    /**
+     * Filter shared-customer Stripe invoices using their owning subscription.
+     *
+     * @param  array<string, mixed>  $invoice  Stripe invoice.
+     * @param  array<int, string>  $subscriptionIds  Organization-owned subscriptions.
+     * @return bool Whether the invoice belongs to this organization.
+     */
+    private function belongsToOrganizationSubscription(array $invoice, array $subscriptionIds): bool
+    {
+        $subscription = $invoice['subscription'] ?? $invoice['parent']['subscription_details']['subscription'] ?? null;
+
+        return is_string($subscription) && in_array($subscription, $subscriptionIds, true);
+    }
+
+    /**
+     * Identify an unpaid, emailed invoice whose Stripe due date has passed.
+     *
+     * @param  array<string, mixed>  $invoice  Stripe invoice.
+     * @return bool Whether the invoice is overdue.
+     */
+    private function isOverdue(array $invoice): bool
+    {
+        return ($invoice['status'] ?? null) === 'open'
+            && ($invoice['collection_method'] ?? null) === 'send_invoice'
+            && is_int($invoice['due_date'] ?? null)
+            && $invoice['due_date'] < now()->timestamp;
+    }
+
+    /**
      * Open Stripe's organization-owned payment-method and subscription portal.
      *
      * @param  Request  $request  Authenticated owner.
@@ -180,6 +279,10 @@ class CustomerBillingController extends Controller
     {
         $access->membership($request, $organization, true);
         $account = PortalBillingAccount::where('organization_id', $organization)->firstOrFail();
+        if (PortalBillingAccount::where('stripe_customer_id', $account->stripe_customer_id)
+            ->where('organization_id', '!=', $organization)->exists()) {
+            return back()->withErrors(['billing' => 'This Stripe customer is shared by multiple organizations. Use the invoice links for this organization; the shared Stripe portal is unavailable to prevent access to other organizations’ billing.']);
+        }
         try {
             $session = $stripe->request('POST', '/billing_portal/sessions', ['customer' => $account->stripe_customer_id,
                 'return_url' => route('customer.billing.show', $organization)], requireEnabled: false);

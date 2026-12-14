@@ -1,18 +1,24 @@
 @extends('aeris::layouts.app')
-@section('title', 'Payment recovery')
+@section('title', \MM\Aeris\Support\Copy::text('pages.customer-portals.recovery-title'))
 @section('content')
-    <h1>Payment recovery</h1>
+    <h1>@copy('pages.customer-portals.recovery-title')</h1>
     <section class="card">
-        <p>Organization: {{ $purchase->organization->name }}</p>
-        <p>Site: {{ $purchase->siteRequest->title }} ({{ $purchase->siteRequest->slug }})</p>
-        <p>State: {{ $purchase->state }}</p>
         @if ($purchase->recovery_note)<p class="notice">{{ $purchase->recovery_note }}</p>@endif
-        <p>Stripe customer: {{ $purchase->stripe_customer_id ?? 'Not confirmed' }}</p>
-        <p>Stripe checkout: {{ $purchase->checkout_session_id ?? 'Not confirmed' }}</p>
-        <p>Stripe subscription: {{ $purchase->stripe_subscription_id ?? 'Not confirmed' }}</p>
-        <p>Capacity release: {{ $purchase->hold_release_pending ? 'Pending retry' : 'Not pending' }}</p>
-        <p>Operator notification: {{ $purchase->notification_status }}</p>
-        @if ($purchase->siteRequest->site_id)<p><a href="{{ route('organizations.sites.show', [$purchase->organization_id, $purchase->siteRequest->site_id]) }}">Inspect retained site</a></p>@endif
-        @if ($purchase->state === 'refund_required')<p>Refunds and subscription cancellation are manual actions in the Stripe dashboard. Inspect the payment and subscription, issue any appropriate refund, and address or cancel the subscription to prevent continued recurring charges. Provisioning is not reported as successful.</p>@endif
+        <div class="table-scroll">
+            <table class="data-table" aria-label="@copy('pages.customer-portals.recovery-title')">
+                <tbody>
+                    <tr><th scope="row">@copy('pages.customer-portals.request-organization')</th><td><a href="{{ route('organizations.show', $purchase->organization_id) }}">{{ $purchase->organization->name }}</a></td></tr>
+                    <tr><th scope="row">@copy('pages.customer-portals.site')</th><td>@if ($purchase->siteRequest->site_id)<a href="{{ route('organizations.sites.show', [$purchase->organization_id, $purchase->siteRequest->site_id]) }}">{{ $purchase->siteRequest->title }}</a>@else {{ $purchase->siteRequest->title }} @endif ({{ $purchase->siteRequest->slug }})</td></tr>
+                    <tr><th scope="row">@copy('pages.customer-portals.recovery-state')</th><td>{{ $purchase->state }}</td></tr>
+                    <tr><th scope="row">@copy('pages.customer-portals.recovery-stripe-customer')</th><td>{{ $purchase->stripe_customer_id ?? \MM\Aeris\Support\Copy::text('pages.customer-portals.recovery-not-confirmed') }}</td></tr>
+                    <tr><th scope="row">@copy('pages.customer-portals.recovery-stripe-checkout')</th><td>{{ $purchase->checkout_session_id ?? \MM\Aeris\Support\Copy::text('pages.customer-portals.recovery-not-confirmed') }}</td></tr>
+                    <tr><th scope="row">@copy('pages.customer-portals.recovery-stripe-subscription')</th><td>{{ $purchase->stripe_subscription_id ?? \MM\Aeris\Support\Copy::text('pages.customer-portals.recovery-not-confirmed') }}</td></tr>
+                    <tr><th scope="row">@copy('pages.customer-portals.recovery-capacity-release')</th><td>@copy($purchase->hold_release_pending ? 'pages.customer-portals.recovery-pending-retry' : 'pages.customer-portals.recovery-not-pending')</td></tr>
+                    <tr><th scope="row">@copy('pages.customer-portals.request-notification')</th><td>{{ $purchase->notification_status }}</td></tr>
+                </tbody>
+            </table>
+        </div>
+        @if ($purchase->siteRequest->site_id)<p><a href="{{ route('organizations.sites.show', [$purchase->organization_id, $purchase->siteRequest->site_id]) }}">@copy('pages.customer-portals.request-inspect-site')</a></p>@endif
+        @if ($purchase->state === 'refund_required')<p>@copy('pages.customer-portals.recovery-refund-help')</p>@endif
     </section>
 @endsection

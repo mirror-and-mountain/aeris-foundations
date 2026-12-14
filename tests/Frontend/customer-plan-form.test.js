@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {customerPlanForm, formatPlanPrice} from '../../resources/js/customer-plan-form.js';
+
+test('plan changes select an available billing period and update the summary', () => {
+    const form = customerPlanForm([
+        {id: 1, currency: 'GBP', monthly: 1000, yearly: null, environments: [{name: 'Production', size: 'Standard'}]},
+        {id: 2, currency: 'JPY', monthly: null, yearly: 500, environments: []},
+    ], '', '', '', '');
+    form.selected = '1';
+    form.choosePlan();
+    assert.equal(form.period, 'monthly');
+    assert.match(form.price, /10[.,]00/);
+    assert.equal(form.plan.environments[0].size, 'Standard');
+    form.selected = '2';
+    form.choosePlan();
+    assert.equal(form.period, 'yearly');
+    assert.match(form.price, /500/);
+    form.selected = '';
+    form.choosePlan();
+    assert.equal(form.period, '');
+    assert.equal(form.price, '');
+});
+
+test('price formatting uses Stripe charge minor units including special currencies', () => {
+    assert.match(formatPlanPrice(1000, 'GBP'), /10[.,]00/);
+    assert.match(formatPlanPrice(500, 'JPY'), /500/);
+    assert.match(formatPlanPrice(500, 'ISK'), /5[.,]00/);
+});
+
+test('short name follows the title until edited', () => {
+    const form = customerPlanForm([], '', '', '', '');
+    form.title = 'This Is A Site!';
+    form.formatShortName();
+    assert.equal(form.slug, 'this-is-a-site');
+    form.slugEdited = true;
+    form.slug = 'custom-name';
+    form.title = 'Changed title';
+    form.formatShortName();
+    assert.equal(form.slug, 'custom-name');
+});

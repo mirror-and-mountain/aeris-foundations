@@ -10,7 +10,6 @@
     @endif
     @unless ($enrollmentRequired)
         @include('aeris::auth.account-details', ['profileRoute' => route('management.security.profile'), 'userAccount' => false])
-        @include('aeris::alerts.preferences', ['alertUser' => $user, 'alertAction' => route('management.security.alerts')])
         <form class="card" method="post" action="{{ route('management.security.password') }}">
             @csrf @method('PUT')
             <h2>@copy('pages.auth.security.change-password') @include('aeris::guides.trigger', ['guide' => 'auth.security.change-password', 'title' => \MM\Aeris\Support\Copy::text('pages.auth.security.change-password')])</h2>

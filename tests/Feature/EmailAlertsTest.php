@@ -20,6 +20,7 @@ use MM\Aeris\Alerts\AlertType;
 use MM\Aeris\Alerts\Jobs\SendAlert;
 use MM\Aeris\Alerts\Mail\AlertMessage;
 use MM\Aeris\Alerts\Models\AlertDelivery;
+use MM\Aeris\Alerts\Models\AlertRecipientGroup;
 use MM\Aeris\Alerts\Models\AlertSubscription;
 use MM\Aeris\Alerts\Services\AlertDeliveries;
 use MM\Aeris\Alerts\Services\AlertSubscriptions;
@@ -90,11 +91,11 @@ class EmailAlertsTest extends TestCase
     }
 
     /**
-     * Verify personal forms, role restrictions, organisation boundaries and full opt-out.
+     * Verify operator role restrictions and organisation boundaries.
      *
      * @return void
      */
-    public function test_preferences_are_opt_in_and_scoped_to_the_current_account_and_access(): void
+    public function test_operator_recipient_settings_respect_organization_access(): void
     {
         $organization = Organization::create(['name' => 'Assigned', 'slug' => 'assigned']);
         $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
@@ -102,37 +103,57 @@ class EmailAlertsTest extends TestCase
             'password' => 'operator-password', 'role' => 'organization_manager']);
         $manager->organizationAssignments()->create(['organization_id' => $organization->id]);
         $this->actingAs($manager);
-        $this->get('/security')->assertOk()->assertSee('Email alerts')->assertDontSee('value="user.created"', false);
+        $this->get('/security')->assertOk()->assertDontSee('Email alerts');
         $this->get("/organizations/{$organization->id}/alerts")->assertOk()->assertSee('Email alerts');
         $this->get("/organizations/{$other->id}/alerts")->assertNotFound();
-        $this->putJson('/security/alerts', ['events' => ['user.created']])->assertUnprocessable();
-        $this->putJson('/security/alerts', ['events' => ['backup.failed'], 'user_id' => 1])->assertUnprocessable();
-        $this->put('/security/alerts', ['events' => ['backup.failed']])->assertRedirect()->assertSessionHasNoErrors();
-        $this->put("/organizations/{$organization->id}/alerts", ['events' => ['backup.succeeded']])->assertRedirect()->assertSessionHasNoErrors();
-        $this->put("/organizations/{$other->id}/alerts", ['events' => ['backup.failed']])->assertNotFound();
-        $this->put('/users/1/alerts', ['events' => ['user.created']])->assertForbidden();
-        $this->assertSame(2, AlertSubscription::count());
-        $this->put('/security/alerts', [])->assertRedirect()->assertSessionHasNoErrors();
-        $this->assertSame([], AlertSubscription::where('scope', 'portal')->sole()->events);
-        $this->assertSame(['backup.succeeded'], AlertSubscription::where('organization_id', $organization->id)->sole()->events);
-        $this->from('/security')->put('/security/alerts', ['events' => 'invalid'])->assertSessionHasErrors('events');
-        $this->get('/security')->assertOk()->assertSee('The events field must be an array.');
+        $this->putJson('/settings/alerts', ['events' => ['user.created']])->assertForbidden();
+        $this->putJson("/organizations/{$organization->id}/alerts", ['events' => ['backup.failed']])->assertUnprocessable();
+        $this->putJson("/organizations/{$organization->id}/alerts", ['events' => ['backup.failed'], 'recipients' => 'invalid'])->assertUnprocessable();
+        $this->put("/organizations/{$organization->id}/alerts", ['events' => ['backup.succeeded'], 'recipients' => 'ops@example.test'])->assertRedirect()->assertSessionHasNoErrors();
+        $this->put("/organizations/{$other->id}/alerts", ['events' => ['backup.failed'], 'recipients' => 'ops@example.test'])->assertNotFound();
+        $this->assertSame(['backup.succeeded'], AlertRecipientGroup::sole()->events);
+        $this->assertSame(['ops@example.test'], AlertRecipientGroup::sole()->recipients);
     }
 
     /**
-     * Allow read-only accounts to change personal emails, never infrastructure settings.
+     * Prevent view-only accounts from changing shared recipients or infrastructure.
      *
      * @return void
      */
-    public function test_view_only_users_can_opt_in_without_gaining_management_access(): void
+    public function test_view_only_users_cannot_change_shared_alert_recipients(): void
     {
         $organization = Organization::create(['name' => 'Visible', 'slug' => 'visible']);
         $user = User::create(['name' => 'Viewer', 'email' => 'viewer@example.test', 'password' => 'viewer-password', 'role' => 'view_only']);
         $this->actingAs($user);
         $this->get("/organizations/{$organization->id}")->assertSee('Email alerts');
-        $this->put("/organizations/{$organization->id}/alerts", ['events' => ['environment.down']])->assertRedirect()->assertSessionHasNoErrors();
+        $this->put("/organizations/{$organization->id}/alerts", ['events' => ['environment.down'], 'recipients' => 'viewer@example.test'])->assertForbidden();
         $this->put("/organizations/{$organization->id}/details", ['name' => 'Changed', 'slug' => 'changed'])->assertForbidden();
-        $this->putJson("/organizations/{$organization->id}/alerts", ['events' => ['user.created']])->assertUnprocessable();
+        $this->putJson("/organizations/{$organization->id}/alerts", ['events' => ['user.created']])->assertForbidden();
+    }
+
+    /**
+     * Deliver explicit operator addresses once across portal and organization scopes.
+     *
+     * @return void
+     */
+    public function test_explicit_operator_recipients_are_deduplicated_and_rechecked(): void
+    {
+        $organization = Organization::create(['name' => 'Team', 'slug' => 'team']);
+        $site = $organization->sites()->create(['title' => 'Site', 'slug' => 'site']);
+        $this->get('/settings/alerts')->assertOk()->assertSee('aria-current="page"', false)->assertSee('Email recipients');
+        $this->putJson('/settings/alerts', ['events' => ['environment.created']])->assertUnprocessable();
+        $this->put('/settings/alerts', ['events' => ['environment.created'], 'recipients' => "ops@example.test\nshared@example.test"])->assertSessionHasNoErrors();
+        $this->put("/organizations/{$organization->id}/alerts", ['events' => ['environment.created'], 'recipients' => 'shared@example.test'])->assertSessionHasNoErrors();
+        $site->environments()->create(['name' => 'production', 'status' => 'ready']);
+        $this->assertEqualsCanonicalizing(['ops@example.test', 'shared@example.test'], AlertDelivery::pluck('recipient')->all());
+        $sent = AlertDelivery::where('recipient', 'ops@example.test')->sole();
+        app(AlertDeliveries::class)->send($sent->id, $this->lease($sent));
+        $this->assertSame('sent', $sent->fresh()->state);
+        $pending = AlertDelivery::where('recipient', 'shared@example.test')->sole();
+        $this->put('/settings/alerts', [])->assertSessionHasNoErrors();
+        $this->put("/organizations/{$organization->id}/alerts", [])->assertSessionHasNoErrors();
+        app(AlertDeliveries::class)->send($pending->id, $this->lease($pending));
+        $this->assertSame('cancelled', $pending->fresh()->state);
     }
 
     /**
@@ -234,10 +255,10 @@ class EmailAlertsTest extends TestCase
     public function test_start_stop_alerts_follow_operations_not_polling(bool $organizationScoped): void
     {
         $types = ['start.succeeded', 'start.failed', 'stop.succeeded', 'stop.failed'];
-        $this->put('/security/alerts', ['events' => $types])->assertSessionHasNoErrors();
+        $this->put('/settings/alerts', ['events' => $types, 'recipients' => auth('web')->user()->email])->assertSessionHasNoErrors();
         $organization = $organizationScoped ? Organization::create(['name' => 'Team', 'slug' => 'team']) : null;
         if ($organization !== null) {
-            $this->subscribe(auth('web')->user(), $types, $organization);
+            $this->put("/organizations/{$organization->id}/alerts", ['events' => $types, 'recipients' => auth('web')->user()->email])->assertSessionHasNoErrors();
         }
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example.test', 'token' => str_repeat('w', 40)]);
         $organization?->workerAssignments()->create(['worker_connection_id' => $worker->id]);

@@ -15,7 +15,7 @@
             <tbody>
                 @forelse ($requests as $siteRequest)
                     <tr>
-                        <td>{{ $siteRequest->title }}</td>
+                        <td><a href="{{ $siteRequest->site && (int) $siteRequest->site->organization_id === (int) $siteRequest->organization_id ? route('customer.sites.show', [$siteRequest->organization_id, $siteRequest->site_id]) : route('customer.organizations.requests', $siteRequest->organization_id) }}">{{ $siteRequest->title }}</a></td>
                         <td><a href="{{ route('customer.organizations.show', $siteRequest->organization_id) }}">{{ $siteRequest->organization->name }}</a></td>
                         <td>{{ $siteRequest->plan_snapshot['name'] }}</td>
                         <td>{{ $siteRequest->status }}</td>

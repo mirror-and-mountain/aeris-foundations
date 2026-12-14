@@ -92,7 +92,7 @@ class AlertDeliveries
         if ($delivery === null) {
             return;
         }
-        $customerDelivery = $delivery->portal_user_id !== null;
+        $customerDelivery = $delivery->audience === 'customer' || $delivery->portal_user_id !== null;
         $user = $customerDelivery ? PortalUser::find($delivery->portal_user_id) : Models::user()::find($delivery->user_id);
         $monitoringActive = true;
         if (in_array($delivery->type, [AlertType::EnvironmentDown->value, AlertType::EnvironmentRecovered->value], true)) {
@@ -100,11 +100,14 @@ class AlertDeliveries
                 ->where('uptime_enabled', true)->where('uptime_token', $delivery->context['uptime_token'])
                 ->where('worker_connection_id', $delivery->context['worker_id'])->exists();
         }
-        $authorized = $user !== null && ($customerDelivery
-            ? app(CustomerAlertSubscriptions::class)->wants($user, AlertType::from($delivery->type),
+        $authorized = $delivery->audience !== null
+            ? app(AlertRecipientGroups::class)->wants($delivery->audience, $delivery->recipient, AlertType::from($delivery->type),
                 $delivery->organization_id, isset($delivery->context['site_id']) ? (int) $delivery->context['site_id'] : null)
-            : app(AlertSubscriptions::class)->wants($user, AlertType::from($delivery->type), $delivery->organization_id));
-        if ($user === null || $user->email !== $delivery->recipient || ! $monitoringActive || ! $authorized) {
+            : ($user !== null && $user->email === $delivery->recipient && ($customerDelivery
+                ? app(CustomerAlertSubscriptions::class)->wants($user, AlertType::from($delivery->type),
+                    $delivery->organization_id, isset($delivery->context['site_id']) ? (int) $delivery->context['site_id'] : null)
+                : app(AlertSubscriptions::class)->wants($user, AlertType::from($delivery->type), $delivery->organization_id)));
+        if (! $monitoringActive || ! $authorized) {
             $delivery->update(['state' => 'cancelled', 'lease' => null, 'leased_until' => null, 'next_attempt_at' => null,
                 'error' => 'Recipient, subscription or access changed before delivery.']);
             MailLog::record('cancelled', [$delivery->recipient], $id, (new AlertMessage($delivery))->envelope()->subject);

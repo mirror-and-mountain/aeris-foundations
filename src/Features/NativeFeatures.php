@@ -3,6 +3,7 @@
 namespace MM\Aeris\Features;
 
 use Illuminate\Http\Request;
+use MM\Aeris\CustomerPortal\Services\CustomerSettings;
 use MM\Aeris\Integrations\Models\Integration as IntegrationRecord;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Support\Copy;
@@ -25,6 +26,7 @@ class NativeFeatures
             'features' => ['settings.features', 'pages.settings.navigation.features'],
             'demo' => ['settings.demo', 'pages.settings.demo.title'],
             'logs' => ['settings.logs', 'pages.settings.logs.navigation'],
+            'alerts' => ['settings.alerts', 'pages.alerts.title'],
             'api' => ['settings.api', 'pages.settings.api.title'],
         ] as $id => [$route, $label]) {
             $pages[] = new Page($id, Copy::text($label), route: $route,
@@ -54,13 +56,20 @@ class NativeFeatures
         $features->register(new Feature('aeris.customer-portals', Copy::text('pages.customer-portals.feature-title'),
             pages: [
                 new Page('plans', Copy::text('pages.customer-portals.plans'), section: 'workspace', route: 'customer-plans.index'),
-                new Page('requests', Copy::text('pages.customer-portals.requests'), section: 'workspace', route: 'customer-requests.index'),
+                new Page('requests', Copy::text('pages.customer-portals.requests'), section: 'workspace', route: 'customer-requests.index',
+                    visible: fn (): bool => app(CustomerSettings::class)->values()['plan_mode'] === 'request'),
+                new Page('orders', Copy::text('pages.customer-portals.orders'), section: 'workspace', route: 'customer-orders.index',
+                    visible: fn (): bool => app(CustomerSettings::class)->values()['plan_mode'] === 'purchase'),
             ],
             settings: [
                 new Setting('self_registration', Copy::text('pages.customer-portals.self-registration'), ['boolean'], default: false, type: 'checkbox'),
                 new Setting('plan_mode', Copy::text('pages.customer-portals.plan-mode'), ['required'], default: 'request', type: 'select',
                     help: Copy::text('pages.customer-portals.plan-mode-help'),
                     options: ['request' => Copy::text('pages.customer-portals.request-mode'), 'purchase' => Copy::text('pages.customer-portals.purchase-mode')]),
+                new Setting('invoice_due_days', Copy::text('pages.customer-portals.invoice-due-days'), ['required', 'integer', 'min:1', 'max:90'],
+                    default: 14, type: 'number', help: Copy::text('pages.customer-portals.invoice-due-days-help')),
+                new Setting('retention_days', Copy::text('pages.customer-portals.retention-days'), ['required', 'integer', 'min:1', 'max:365'],
+                    default: 30, type: 'number', help: Copy::text('pages.customer-portals.retention-days-help')),
             ],
             integrations: [
                 new Integration('stripe', 'Stripe', 'aeris::customer.stripe-card',

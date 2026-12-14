@@ -8,6 +8,7 @@ use Illuminate\Support\Str;
 use MM\Aeris\Alerts\AlertType;
 use MM\Aeris\Alerts\Mail\AlertMessage;
 use MM\Aeris\Alerts\Models\AlertDelivery;
+use MM\Aeris\Alerts\Models\AlertRecipientGroup;
 use MM\Aeris\Alerts\Models\AlertSubscription;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\CustomerPortal\Models\CustomerAlertSubscription;
@@ -157,6 +158,26 @@ class AlertEvents
     private function record(AlertType $type, string $key, ?int $organizationId, array $context): void
     {
         DB::transaction(function () use ($type, $key, $organizationId, $context): void {
+            $eventKey = hash('sha256', $type->value.':'.$key);
+            $siteId = isset($context['site_id']) ? (int) $context['site_id'] : null;
+            foreach (AlertRecipientGroup::whereJsonContains('events', $type->value)->get() as $group) {
+                if (! app(AlertRecipientGroups::class)->allows($group, $type, $organizationId, $siteId)) {
+                    continue;
+                }
+                foreach ($group->recipients as $recipient) {
+                    $delivery = AlertDelivery::firstOrCreate([
+                        'delivery_key' => hash('sha256', $eventKey.':'.$group->audience.':'.$recipient),
+                    ], [
+                        'event_key' => $eventKey, 'audience' => $group->audience, 'organization_id' => $organizationId,
+                        'type' => $type->value, 'recipient' => $recipient,
+                        'context' => $context + ['occurred_at' => now()->toIso8601String()], 'next_attempt_at' => now(),
+                    ]);
+                    if ($delivery->wasRecentlyCreated) {
+                        DB::afterCommit(fn () => MailLog::record('queued', [$delivery->recipient], $delivery->id,
+                            (new AlertMessage($delivery))->envelope()->subject));
+                    }
+                }
+            }
             $subscriptions = AlertSubscription::with('user')->whereJsonContains('events', $type->value)
                 ->where(fn ($query) => $query->whereNull('organization_id')->when($organizationId !== null,
                     fn ($query) => $query->orWhere('organization_id', $organizationId)))->get()->unique('user_id');

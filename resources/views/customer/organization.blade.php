@@ -8,6 +8,8 @@
         @include('aeris::customer.organization.users')
     @elseif (request()->routeIs('customer.organizations.requests', 'customer.legacy.organizations.requests'))
         @include('aeris::customer.organization.purchasing')
+    @elseif (request()->routeIs('customer.organizations.orders', 'customer.legacy.organizations.orders'))
+        @include('aeris::customer.organization.orders')
     @elseif (request()->routeIs('customer.organizations.settings', 'customer.legacy.organizations.settings'))
         @include('aeris::customer.organization.settings')
     @else

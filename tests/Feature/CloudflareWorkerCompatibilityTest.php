@@ -52,6 +52,7 @@ class CloudflareWorkerCompatibilityTest extends TestCase
 
         $this->get('/integrations/cloudflare')->assertOk()
             ->assertSee('Cloudflare readiness')->assertSee('Setup or check needed')
+            ->assertSee('<a href="'.route('workers.show', $worker->id).'">'.$worker->name.'</a>', false)
             ->assertSee('not worker health')->assertSee('This does not mean the worker is down.')
             ->assertDontSee('Not operational');
         $this->assertSame('online', $worker->fresh()->connection_status);

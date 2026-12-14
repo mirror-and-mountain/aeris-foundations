@@ -5,8 +5,11 @@
 <form class="card" method="post" action="{{ route('customer.alerts.update', $organization->id) }}">
     @csrf @method('PUT')
     <h2>@copy('pages.alerts.title')</h2>
-    <p>@copy('pages.alerts.recipient-description', ['email' => $customer->email])</p>
-    <p class="muted">@copy('pages.alerts.customer-description')</p>
+    <p>@copy('pages.alerts.explicit-recipient-description')</p>
+    <p class="muted">{{ \MM\Aeris\Support\Copy::text($membership->role === 'owner' ? 'pages.alerts.customer-owner-description' : 'pages.alerts.customer-admin-description') }}</p>
+    <label for="alert-recipients">@copy('forms.alerts.recipients')</label>
+    <textarea id="alert-recipients" name="recipients" rows="3">{{ old('recipients', implode("\n", $recipients)) }}</textarea>
+    <p class="muted">@copy('forms.alerts.recipients-help')</p>
     <fieldset>
         <legend>@copy('forms.alerts.customer-sites')</legend>
         <div class="form-grid items-start">

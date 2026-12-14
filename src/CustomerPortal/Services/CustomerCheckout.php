@@ -7,7 +7,6 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
-use MM\Aeris\CustomerPortal\Models\PortalBillingAccount;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
@@ -32,14 +31,28 @@ class CustomerCheckout
     public function start(Request $request, int $organization, #[\SensitiveParameter] array $data): PortalPurchase
     {
         app(Stripe::class)->credentials();
+        $previous = isset($data['retry_of_purchase_id'])
+            ? $this->verifyRetry($organization, (int) $data['retry_of_purchase_id']) : null;
         try {
-            $purchase = DB::transaction(function () use ($request, $organization, $data): PortalPurchase {
+            $purchase = DB::transaction(function () use ($request, $organization, $data, $previous): PortalPurchase {
                 app(CustomerAccess::class)->lockOwner($request, $organization);
+                if ($previous !== null) {
+                    $current = PortalPurchase::where('organization_id', $organization)->lockForUpdate()->findOrFail($previous->id);
+                    if (! in_array($current->state, ['released', 'unavailable'], true) || $current->hold_release_pending
+                        || $current->lease_expires_at?->isFuture() || $current->checkout_session_id !== $previous->checkout_session_id
+                        || $current->stripe_customer_id !== $previous->stripe_customer_id || $current->siteRequest->site_id !== null
+                        || $current->siteRequest->title !== $data['title'] || $current->siteRequest->slug !== $data['slug']) {
+                        throw ValidationException::withMessages(['checkout' => 'This order changed. Refresh it before starting another checkout.']);
+                    }
+                }
                 $plan = PortalPlan::whereKey($data['plan'])->where('enabled', true)->whereNull('archived_at')->lockForUpdate()->firstOrFail();
                 try {
                     $terms = $plan->snapshot();
                 } catch (ValidationException) {
                     throw ValidationException::withMessages(['plan' => 'This plan is not available at the moment.']);
+                }
+                if ($previous !== null && ! hash_equals($plan->checkoutTermsToken($terms), $data['retry_terms_token'])) {
+                    throw ValidationException::withMessages(['plan' => 'The plan terms changed. Review the current price and sizes before continuing.']);
                 }
                 $price = $terms[$data['period'].'_price'];
                 if (! is_int($price) || $price < 1) {
@@ -50,9 +63,13 @@ class CustomerCheckout
                 }
                 $terms['period'] = $data['period'];
                 $terms['price'] = $price;
+                $description = implode(', ', array_map(
+                    fn ($name, $size) => ucfirst($name).': '.$size['name'],
+                    array_keys($terms['environments']), array_values($terms['environments'])
+                ));
                 $requestRecord = PortalSiteRequest::create(['organization_id' => $organization, 'portal_user_id' => $request->user('customer')->id,
                     'portal_plan_id' => $plan->id, 'slug' => $data['slug'], 'title' => $data['title'],
-                    'admin_user' => $data['admin_user'], 'admin_email' => strtolower($data['admin_email']), 'plan_snapshot' => $terms,
+                    'admin_user' => null, 'admin_email' => null, 'plan_snapshot' => $terms,
                     'status' => 'checkout']);
                 $root = collect(['development', 'production', 'staging'])->first(fn ($name) => isset($terms['environments'][$name]));
                 $environments = [];
@@ -62,10 +79,17 @@ class CustomerCheckout
                     }.'-'.Str::lower(Str::random(6)), 'resources' => $size['allocation']];
                 }
 
-                return PortalPurchase::create(['reference' => bin2hex(random_bytes(16)), 'hold_id' => bin2hex(random_bytes(16)),
+                $purchase = PortalPurchase::create(['reference' => bin2hex(random_bytes(16)), 'hold_id' => bin2hex(random_bytes(16)),
                     'organization_id' => $organization, 'portal_site_request_id' => $requestRecord->id,
-                    'reserved_slug' => $data['slug'], 'hold_environments' => $environments, 'admin_password' => $data['password'],
+                    'reserved_slug' => $data['slug'], 'hold_environments' => $environments,
+                    'checkout_description' => $description, 'retry_of_purchase_id' => $previous?->id,
                     'checkout_expires_at' => now()->addMinutes(30)]);
+                if ($previous !== null) {
+                    $current->update(['state' => 'superseded']);
+                    $current->siteRequest->update(['status' => 'superseded']);
+                }
+
+                return $purchase;
             });
         } catch (UniqueConstraintViolationException $exception) {
             if (PortalPurchase::where('reserved_slug', $data['slug'])->exists() || Site::where('slug', $data['slug'])->exists()) {
@@ -122,7 +146,8 @@ class CustomerCheckout
             $organization->workerAssignments()->firstOrCreate(['worker_connection_id' => $purchase->worker_connection_id]);
         });
         try {
-            $purchase->update(['stripe_customer_id' => $this->customer($purchase, $request->user('customer')->email)]);
+            $account = app(StripeCustomerForOrganization::class)->resolve($purchase->organization_id, $request->user('customer'));
+            $purchase->update(['stripe_customer_id' => $account->stripe_customer_id]);
             $this->openSession($purchase);
         } catch (Throwable $exception) {
             CustomerFailureLog::record('checkout.open_session', $exception, $purchase->id);
@@ -139,29 +164,37 @@ class CustomerCheckout
     }
 
     /**
-     * Resolve one Stripe customer per organization using a stable idempotency key.
+     * Confirm a previous checkout cannot still be paid before replacing it.
      *
-     * @param  PortalPurchase  $purchase  Organization-owned order.
-     * @param  string  $email  Initial billing contact.
-     * @return string Stripe customer identifier.
+     * @param  int  $organization  Owning organization.
+     * @param  int  $id  Previous purchase identifier.
+     * @return PortalPurchase Verified previous attempt.
      */
-    private function customer(PortalPurchase $purchase, string $email): string
+    private function verifyRetry(int $organization, int $id): PortalPurchase
     {
-        return DB::transaction(function () use ($purchase, $email): string {
-            $org = Models::organization()::whereKey($purchase->organization_id)->lockForUpdate()->firstOrFail();
-            $account = PortalBillingAccount::where('organization_id', $org->id)->first();
-            if ($account) {
-                return $account->stripe_customer_id;
+        $previous = PortalPurchase::where('organization_id', $organization)->with('siteRequest')->findOrFail($id);
+        if (! in_array($previous->state, ['released', 'unavailable'], true) || $previous->hold_release_pending
+            || $previous->lease_expires_at?->isFuture() || $previous->siteRequest->site_id !== null) {
+            throw ValidationException::withMessages(['checkout' => 'This order is not ready for a new checkout.']);
+        }
+        if ($previous->checkout_session_id === null) {
+            if ($previous->stripe_customer_id !== null) {
+                throw ValidationException::withMessages(['checkout' => 'The previous checkout could not be verified. Contact support before trying again.']);
             }
-            $key = 'aeris-customer-'.substr(hash_hmac('sha256', (string) $org->id, config('app.key')), 0, 32);
-            $result = app(Stripe::class)->request('POST', '/customers', ['name' => $org->name, 'email' => $email], $key);
-            if (! is_string($result['id'] ?? null) || ! preg_match('/\Acus_[A-Za-z0-9]+\z/', $result['id'])) {
-                throw new RuntimeException('Stripe returned an invalid customer.');
-            }
-            PortalBillingAccount::create(['organization_id' => $org->id, 'stripe_customer_id' => $result['id']]);
 
-            return $result['id'];
-        });
+            return $previous;
+        }
+        $session = app(Stripe::class)->request('GET', '/checkout/sessions/'.$previous->checkout_session_id, requireEnabled: false);
+        if (! is_string($previous->stripe_customer_id) || ($session['id'] ?? null) !== $previous->checkout_session_id
+            || ($session['client_reference_id'] ?? null) !== $previous->reference
+            || ($session['customer'] ?? null) !== $previous->stripe_customer_id
+            || ($session['mode'] ?? null) !== 'subscription'
+            || ($session['status'] ?? null) !== 'expired'
+            || ($session['payment_status'] ?? null) !== 'unpaid') {
+            throw ValidationException::withMessages(['checkout' => 'The previous checkout or payment could not be confirmed as expired. Contact support before trying again.']);
+        }
+
+        return $previous;
     }
 
     /**
@@ -174,14 +207,21 @@ class CustomerCheckout
     {
         $request = $purchase->siteRequest;
         $terms = $request->plan_snapshot;
+        $organization = $purchase->organization;
+        $product = ['name' => mb_substr($organization->name.' — '.$request->title, 0, 250)];
+        if ($purchase->checkout_description !== null) {
+            $product['description'] = $purchase->checkout_description;
+        }
         $result = app(Stripe::class)->request('POST', '/checkout/sessions', [
             'mode' => 'subscription', 'customer' => $purchase->stripe_customer_id, 'client_reference_id' => $purchase->reference,
-            'success_url' => route('customer.organizations.show', $purchase->organization_id).'?checkout=returned',
+            'success_url' => route('customer.organizations.orders', $purchase->organization_id).'?checkout=returned',
             'cancel_url' => route('customer.organizations.show', $purchase->organization_id).'?checkout=cancelled',
             'expires_at' => $purchase->stripe_session_expires_at->timestamp,
             'line_items' => [['quantity' => 1, 'price_data' => ['currency' => strtolower($terms['currency']),
                 'unit_amount' => $terms['price'], 'recurring' => ['interval' => $terms['period'] === 'yearly' ? 'year' : 'month'],
-                'product_data' => ['name' => $terms['name']]]]],
+                'product_data' => $product]]],
+            'subscription_data' => ['metadata' => ['aeris_request_id' => (string) $request->id,
+                'aeris_organization_id' => (string) $purchase->organization_id]],
         ], 'aeris-checkout-'.$purchase->reference);
         $live = str_starts_with(app(Stripe::class)->credentials()['secret_key'], 'sk_live_');
         if (! is_string($result['id'] ?? null) || ! preg_match('/\Acs_'.($live ? 'live' : 'test').'_[A-Za-z0-9]+\z/', $result['id'])

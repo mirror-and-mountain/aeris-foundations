@@ -7,7 +7,7 @@ use MM\Aeris\Sites\Services\EnvironmentSizes;
 
 class PortalPlan extends Model
 {
-    protected $fillable = ['name', 'enabled', 'archived_at', 'currency', 'monthly_price', 'yearly_price', 'environments'];
+    protected $fillable = ['name', 'enabled', 'archived_at', 'currency', 'monthly_price', 'yearly_price', 'environments', 'included_domains'];
 
     /**
      * Cast catalogue terms.
@@ -17,7 +17,7 @@ class PortalPlan extends Model
     protected function casts(): array
     {
         return ['enabled' => 'boolean', 'archived_at' => 'datetime', 'monthly_price' => 'integer',
-            'yearly_price' => 'integer', 'environments' => 'array'];
+            'yearly_price' => 'integer', 'environments' => 'array', 'included_domains' => 'array'];
     }
 
     /**
@@ -35,6 +35,18 @@ class PortalPlan extends Model
         }
 
         return ['name' => $this->name, 'currency' => $this->currency, 'monthly_price' => $this->monthly_price,
-            'yearly_price' => $this->yearly_price, 'environments' => $environments];
+            'yearly_price' => $this->yearly_price, 'environments' => $environments,
+            'included_domains' => array_values(array_intersect($this->included_domains ?? [], array_keys($environments)))];
+    }
+
+    /**
+     * Bind displayed checkout terms to this plan for an explicit retry review.
+     *
+     * @param  array<string, mixed>  $snapshot  Current plan terms.
+     * @return string
+     */
+    public function checkoutTermsToken(array $snapshot): string
+    {
+        return hash_hmac('sha256', json_encode([$this->id, $snapshot], JSON_THROW_ON_ERROR), config('app.key'));
     }
 }

@@ -1,16 +1,18 @@
 @php
     $alertOrganizationId = $alertOrganizationId ?? null;
-    $scope = \MM\Aeris\Alerts\Services\AlertSubscriptions::scope($alertOrganizationId);
-    $selection = \MM\Aeris\Alerts\Models\AlertSubscription::where('user_id', $alertUser->id)->where('scope', $scope)->first()?->events ?? [];
-    $selection = old('events', $selection);
-    $types = $alertOrganizationId === null && $alertUser->role === \MM\Aeris\Enums\PortalRole::SuperAdmin
-        ? \MM\Aeris\Alerts\AlertType::cases() : \MM\Aeris\Alerts\AlertType::environments();
+    $scope = $alertOrganizationId === null ? 'operator:portal' : 'operator:'.$alertOrganizationId;
+    $group = \MM\Aeris\Alerts\Models\AlertRecipientGroup::where('scope', $scope)->first();
+    $selection = old('events', $group?->events ?? []);
+    $types = $alertOrganizationId === null ? \MM\Aeris\Alerts\AlertType::cases() : \MM\Aeris\Alerts\AlertType::environments();
 @endphp
 <form class="card" method="post" action="{{ $alertAction }}">
     @csrf @method('PUT')
     <h2>@copy('pages.alerts.title')</h2>
-    <p>@copy('pages.alerts.recipient-description', ['email' => $alertUser->email])</p>
+    <p>@copy('pages.alerts.explicit-recipient-description')</p>
     <p class="muted">{{ \MM\Aeris\Support\Copy::text($alertOrganizationId === null ? 'pages.alerts.global-description' : 'pages.alerts.organization-description') }}</p>
+    <label for="alert-recipients">@copy('forms.alerts.recipients')</label>
+    <textarea id="alert-recipients" name="recipients" rows="3">{{ old('recipients', implode("\n", $group?->recipients ?? [])) }}</textarea>
+    <p class="muted">@copy('forms.alerts.recipients-help')</p>
     @foreach ([true, false] as $administration)
         @php($groupTypes = array_filter($types, fn ($type) => $type->administration() === $administration))
         @if (count($groupTypes))

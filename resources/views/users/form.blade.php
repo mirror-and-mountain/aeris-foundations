@@ -32,9 +32,6 @@
         @include('aeris::forms.fields', ['form' => 'user', 'operation' => $portalUser ? 'update' : 'create', 'record' => $portalUser])
         <button class="button" type="submit">{{ $portalUser ? \MM\Aeris\Support\Copy::text('forms.users.portal-account.save-changes') : \MM\Aeris\Support\Copy::text('forms.users.portal-account.create-portal-user') }}</button>
     </form>
-    @if ($portalUser)
-        @include('aeris::alerts.preferences', ['alertUser' => $portalUser, 'alertAction' => route('management.users.alerts', $portalUser->id)])
-    @endif
     @if ($portalUser?->role === \MM\Aeris\Enums\PortalRole::OrganizationManager)
         <section class="card">
             <h2>@copy('forms.users.portal-account.assigned-organizations')</h2>

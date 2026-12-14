@@ -9,11 +9,8 @@
     @include('aeris::organizations.navigation')
 
     @if (request()->routeIs('organizations.show'))
-    <div class="card-grid">
-        <section class="card stat-card"><div><h2>@copy('pages.organizations.show.sites')</h2><p>{{ $sites->count() }} {{ $sites->count() === 1 ? \MM\Aeris\Support\Copy::text('pages.organizations.show.site') : \MM\Aeris\Support\Copy::text('pages.organizations.show.sites-2') }}</p><a href="{{ route('organizations.sites.create', $organization) }}">@copy('pages.organizations.show.create-a-site')</a></div><svg class="nav-icon" aria-hidden="true"><use href="#icon-sites"></use></svg></section>
-        <section class="card stat-card"><div><h2>@copy('pages.organizations.show.domains')</h2><p>{{ $domains->count() }} {{ $domains->count() === 1 ? \MM\Aeris\Support\Copy::text('pages.organizations.show.domain') : \MM\Aeris\Support\Copy::text('pages.organizations.show.domains-2') }}</p><a href="{{ route('organizations.domains', $organization) }}">@copy('pages.organizations.show.manage-domains')</a></div><svg class="nav-icon" aria-hidden="true"><use href="#icon-open-site"></use></svg></section>
-    </div>
     <h2>@copy('pages.organizations.show.sites-and-environments')</h2>
+    <a class="button" href="{{ route('organizations.sites.create', $organization) }}">@copy('pages.organizations.show.create-a-site')</a>
     @include('aeris::sites.partials.organization-table', ['siteTableMode' => 'management'])
     <x-aeris::cards name="organization" :organization="$organization" />
     @endif

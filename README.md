@@ -59,7 +59,8 @@ Organization owners can invite customers, assign
 readers or site administrators to organization-owned sites, and request plans.
 From an organization's Users tab, operators can add an existing customer by
 email or send a one-time account invitation to a new customer, even when
-self-registration is disabled. Site administrators require site assignments.
+self-registration is disabled. Site administrators can view organization
+information and can only access sites assigned to them, if any.
 Invitations expire after seven days and stop working if their issuer loses
 authorization. Operators can cancel or resend pending invitations from the
 Users tab; resending creates a new one-time link and invalidates the old one.
@@ -67,29 +68,97 @@ At least one owner must remain, and owners cannot change their own role.
 Owners can require two-factor authentication for their organization's members.
 Members use an authenticator or recovery code; organizations requiring it are
 unavailable until enrollment is complete. Owners and assigned site
-administrators can subscribe to alerts for the sites they can access.
+administrators can configure alert recipients for the sites they can access.
 Operators manage the plan catalogue and review
 requests; an assigned worker and a one-time administrator password are required
 for manual provisioning. Requested prices, sizes and environment allocations
-are snapshotted. A retained request and site require inspection if a worker
+are snapshotted. An owner must approve revised plan terms before provisioning;
+existing pending requests also require approval because earlier revisions were
+not recorded. A retained request and site require inspection if a worker
 outcome is uncertain; notification failures are shown explicitly.
 
-In purchase mode configure Stripe under Settings → Integrations and register the
-displayed webhook URL for `checkout.session.completed`,
-`checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`
-and `checkout.session.expired`. Prices are minor currency units. Checkout uses
-a fresh authoritative worker capacity hold and encrypted, temporary site
-administrator credentials. Each purchase currently reserves all selected
-environments together on one worker; it does not combine spare capacity across
-workers. Fulfillment requires a verified paid webhook;
-worker failures retain the site and record a recovery/refund requirement.
-Refunds and subscription cancellation are manual actions in the Stripe
-dashboard. Operators must address the subscription as well as any refund to
-prevent continued recurring charges; Aeris does neither automatically.
-The scheduler retries hold releases and alerts operators. Stripe subscription,
-payment-method and invoice access belongs to organization owners. Billing
-records prevent organization deletion. Webhooks and pending fulfillment keep
-working when customer-facing features are disabled.
+Configure Stripe under Settings → Integrations and register the displayed
+webhook URL for `checkout.session.completed`,
+`checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`,
+`checkout.session.expired`, `customer.subscription.created`,
+`customer.subscription.updated`, `customer.subscription.deleted`, `invoice.created`,
+`invoice.finalized`, `invoice.finalization_failed`, `invoice.paid`,
+`invoice.payment_failed`, `invoice.voided` and
+`invoice.marked_uncollectible`. Prices are minor currency units. Purchase-mode
+checkout uses a fresh authoritative worker capacity hold without collecting
+administrator credentials. A verified paid webhook moves the order to
+`awaiting_setup`; an organization owner then chooses the administrator username,
+email and password from **Orders > Set up administrator** before provisioning
+can begin. Redirects alone never confirm payment. The password is encrypted
+temporarily and erased after submission to the worker or on failure. Waiting for
+setup does not trigger provisioning or a refund through the scheduler. Capacity
+holds last at most one hour: if setup is delayed beyond the hold, submitting setup
+requests explicit operator recovery or a refund without provisioning against
+expired capacity. Owners should not start a second purchase. Already in-flight
+orders with stored credentials retain their existing fulfillment path while
+their hold remains valid. Each purchase currently reserves all
+selected environments together on one worker; it does not combine spare
+capacity across workers. Fulfillment requires a verified paid webhook; worker
+failures retain the site and record a recovery/refund requirement. For recurring
+card subscriptions, configure Stripe's retry policy to mark an exhausted
+subscription `unpaid`.
+
+In request mode, Aeris creates a recurring Stripe subscription with emailed
+invoices after a requested site is provisioned. The default invoice due period
+is 14 days. Owners can schedule cancellation at the end of the billing period.
+Overdue emailed invoices and subscriptions Stripe marks `unpaid` stop the site's
+environments. Resolving payment automatically restarts only environments that
+Aeris had stopped. At the end of an effective cancellation, or after a payment
+issue remains unresolved for the retention period, Aeris removes worker
+environments and their owned routing resources, site backups and the site
+record. The invoice due period and retention duration are configurable in
+Customer Portals feature settings; retention defaults to 30 days. Run the
+Laravel scheduler continuously so reconciliation, stop/restart and cleanup
+policies run promptly. Stripe subscription, payment-method and invoice access
+belongs to organization owners. Billing records prevent organization deletion.
+Webhooks and scheduled billing reconciliation keep working when customer-facing
+features are disabled.
+
+Stripe customer identities are reused only when linked to the same verified
+Aeris person. New records use the purchasing owner's name and email and the
+first organization's business name; creating or purchasing for another
+organization does not overwrite that business name. Organization-specific
+subscription line items identify the organization. Stripe's combined billing
+portal is disabled for shared customers to prevent cross-organization invoice
+and subscription access.
+
+Owners can resume an open checkout or cancel an unpaid order; operators can
+also cancel it. After checkout expiry, owners can review current plan terms and
+start a new checkout after Aeris confirms the previous session expired unpaid.
+Each attempt remains recorded for late-payment recovery. If Stripe cannot
+confirm the previous outcome, the owner must contact support before retrying.
+Navigation follows the configured plan mode; direct links to earlier requests
+and orders remain available. Owners can start a purchase from the Orders page,
+and search orders by site or plan. All orders are shown by default and can be
+filtered by status. Superseded retry attempts remain hidden unless they require
+recovery. In request mode, owners can start a request from a separate form and
+search and filter request history by site, plan and status.
+
+Operators choose Yes or No for custom-domain inclusion separately for each
+offered environment. Domains are included in the hosting plan price, not sold
+as separate add-ons; price the plan accordingly. The selection is snapshotted
+with the request or purchase, so later catalogue edits do not change existing
+entitlements. Each included environment supports one custom domain.
+
+Organization owners add and verify exact domain names under Domains using a
+DNS TXT challenge. From a site's environment, **Manage custom domain** prepares
+an unused verified domain for that environment and displays the Cloudflare
+routing and certificate records. DNS and TLS must be confirmed before changing
+the WordPress address. The environment must belong to the same site and active
+hosting subscription that includes the domain; inclusion cannot be borrowed
+from another plan, site or environment. Return to the managed address before
+removing a prepared connection. Unconfirmed cutovers retain their reservation
+and offer a status check without repeating content changes. Uncertain provider
+cleanup requires operator inspection rather than silently freeing a hostname.
+Existing priced domain offers are converted to catalogue inclusions by the
+migration; review hosting prices before offering them. Immutable existing
+orders are not upgraded automatically: only legacy zero-price domains retain
+inclusion for their recorded billing period.
 
 Stripe requires a Checkout Session expiration at least 30 minutes after its
 creation. Aeris requests expiration with a one-minute network buffer and asks
@@ -441,24 +510,29 @@ immutable-runtime guarantee.
 
 ## Email alerts and mail log
 
-Apply the package migrations before deploying the new code, then restart
-long-lived queue consumers. Email subscriptions and environment monitoring are
-**off by default**.
+Pause alert producers and queue consumers while deploying the recipient-groups
+migration and code, then restart them. Email subscriptions and environment
+monitoring are **off by default**.
 
-- Users choose their own emails on **Account security**. Super administrators
-  can also manage the card on a user's edit page.
-- Each organisation has an **Email alerts** tab for the current user's
-  organisation-specific selections. These combine with account-wide selections;
-  overlapping selections produce one message. Clear an event in both places
-  to opt out completely.
-- Super administrators can subscribe to new accounts and explicit account
+- The recipient-groups migration discards old personal alert preferences and
+  cancels pending alerts. Configure recipients again after deploying.
+- Super administrators manage portal-wide recipients on **Settings > Email
+  alerts**. Operators with organisation access manage separate operator
+  recipients on that organisation's **Email alerts** tab.
+- Customer owners manage shared organisation recipients and site selections.
+  Site administrators manage separate settings for their assigned sites.
+  Enter explicit email addresses, including your own if desired. Clearing all
+  event selections disables that group.
+- Super administrators can select new account and explicit account
   password changes. Environment events cover creation/deletion, start, stop,
   provisioning, clone, sync, backup and restore success or failure, and
   down/recovery. Start/stop alerts describe requested operations, not ordinary
   status polling; an unconfirmed worker outcome is an attention/failure alert.
-- Delivery rechecks the recipient address, current subscription and current
-  access. Organisation managers receive only their assigned organisations'
-  events. View-only accounts can subscribe without gaining management rights.
+- Overlapping groups within the same operator or customer audience produce one
+  message per address and event. Delivery rechecks current selections and site
+  administrator access; revoking a site assignment stops its pending alerts.
+  Shared customer alerts require at least one verified owner who satisfies the
+  organisation's MFA policy.
 
 Alerts use the host's normal Laravel mail configuration. `MAIL_MAILER=log`
 is suitable for local testing; configure a sending transport for real email.

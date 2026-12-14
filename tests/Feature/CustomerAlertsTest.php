@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 use MM\Aeris\Alerts\AlertType;
 use MM\Aeris\Alerts\Models\AlertDelivery;
+use MM\Aeris\Alerts\Models\AlertRecipientGroup;
 use MM\Aeris\Alerts\Services\AlertDeliveries;
 use MM\Aeris\Alerts\Services\AlertEvents;
 use MM\Aeris\CustomerPortal\Controllers\CustomerAlertController;
@@ -104,13 +105,15 @@ class CustomerAlertsTest extends TestCase
         $this->get($url)->assertOk()->assertSee('Allowed')->assertDontSee('Hidden')->assertDontSee('Foreign');
         $this->get("/c/organizations/{$other->id}/alerts")->assertNotFound();
         foreach ([$hidden->id, $foreign->id] as $id) {
-            $this->putJson($url, ['events' => ['backup.failed'], 'site_ids' => [$id]])->assertUnprocessable();
+            $this->putJson($url, ['events' => ['backup.failed'], 'site_ids' => [$id], 'recipients' => 'admin@example.test'])->assertUnprocessable();
         }
         $this->putJson($url, ['events' => ['user.created'], 'site_ids' => [$allowed->id]])->assertUnprocessable();
         $this->putJson($url, ['events' => ['backup.failed'], 'site_ids' => [$allowed->id], 'portal_user_id' => 999])->assertUnprocessable();
-        $this->put($url, ['events' => ['backup.failed'], 'site_ids' => [$allowed->id]])->assertSessionHasNoErrors();
-        $subscription = CustomerAlertSubscription::sole();
+        $this->putJson($url, ['events' => ['backup.failed'], 'site_ids' => [$allowed->id]])->assertUnprocessable();
+        $this->put($url, ['events' => ['backup.failed'], 'site_ids' => [$allowed->id], 'recipients' => "shared@example.test\nadmin@example.test"])->assertSessionHasNoErrors();
+        $subscription = AlertRecipientGroup::sole();
         $this->assertSame(['backup.failed'], $subscription->events);
+        $this->assertSame(['shared@example.test', 'admin@example.test'], $subscription->recipients);
         $this->assertSame([$allowed->id], $subscription->sites()->pluck('sites.id')->all());
         $this->put($url, [])->assertSessionHasNoErrors();
         $this->assertSame([], $subscription->fresh()->events);
@@ -118,6 +121,50 @@ class CustomerAlertsTest extends TestCase
         $membership->update(['role' => 'reader']);
         $this->get($url)->assertForbidden();
         $this->put($url, [])->assertForbidden();
+    }
+
+    /**
+     * Share owner settings, isolate site administrators, and recheck recipients before sending.
+     *
+     * @return void
+     */
+    public function test_shared_owner_and_site_administrator_recipients_are_scoped_and_rechecked(): void
+    {
+        $org = Organization::create(['name' => 'Team', 'slug' => 'team']);
+        $site = $org->sites()->create(['title' => 'Site', 'slug' => 'site']);
+        $hidden = $org->sites()->create(['title' => 'Hidden', 'slug' => 'hidden']);
+        $owner = $this->customer('owner@example.test');
+        $secondOwner = $this->customer('owner2@example.test');
+        $admin = $this->customer('admin@example.test');
+        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
+        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $secondOwner->id, 'role' => 'owner']);
+        $membership = PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $admin->id, 'role' => 'site_admin']);
+        $membership->sites()->attach($site);
+        $url = "/c/organizations/{$org->id}/alerts";
+        $this->signIn($owner);
+        $this->put($url, ['events' => ['environment.created'], 'site_ids' => [$site->id], 'recipients' => "shared@example.test\nowner@example.test"])->assertSessionHasNoErrors();
+        $this->signIn($secondOwner);
+        $this->get($url)->assertOk()->assertSee('shared@example.test')->assertSee('owner@example.test');
+        $this->signIn($admin);
+        $this->get($url)->assertOk()->assertDontSee('shared@example.test');
+        $this->put($url, ['events' => ['environment.created'], 'site_ids' => [$site->id], 'recipients' => 'admin-alerts@example.test'])->assertSessionHasNoErrors();
+        $site->environments()->create(['name' => 'production', 'status' => 'ready']);
+        $hidden->environments()->create(['name' => 'production', 'status' => 'ready']);
+        $this->assertEqualsCanonicalizing(['shared@example.test', 'owner@example.test', 'admin-alerts@example.test'], AlertDelivery::pluck('recipient')->all());
+        $pending = AlertDelivery::where('recipient', 'admin-alerts@example.test')->sole();
+        $membership->sites()->detach($site);
+        $this->deliver($pending);
+        $this->assertSame('cancelled', $pending->fresh()->state);
+        $pending = AlertDelivery::where('recipient', 'shared@example.test')->sole();
+        $this->deliver($pending);
+        $this->assertSame('sent', $pending->fresh()->state);
+        $pending = AlertDelivery::where('recipient', 'owner@example.test')->sole();
+        $org->forceFill(['require_customer_mfa' => true])->save();
+        $this->deliver($pending);
+        $this->assertSame('cancelled', $pending->fresh()->state);
+        $owner->forceFill(['two_factor_secret' => 'test-secret', 'two_factor_confirmed_at' => now()])->save();
+        $site->environments()->create(['name' => 'staging', 'status' => 'ready']);
+        $this->assertSame(2, AlertDelivery::where('state', 'pending')->count());
     }
 
     /**
@@ -145,8 +192,8 @@ class CustomerAlertsTest extends TestCase
         $this->signIn($customer);
         $this->withSession(['customer_mfa_proof' => $customer->mfaSessionProof()]);
         $this->get($url)->assertOk()->assertSee('aria-current="page"', false);
-        $this->put($url, ['events' => ['backup.failed'], 'site_ids' => [$site->id]])->assertSessionHasNoErrors();
-        $this->assertDatabaseCount('customer_alert_subscriptions', 1);
+        $this->put($url, ['events' => ['backup.failed'], 'site_ids' => [$site->id], 'recipients' => 'admin@example.test'])->assertSessionHasNoErrors();
+        $this->assertDatabaseCount('alert_recipient_groups', 1);
         $this->withSession(['customer_mfa_proof' => 'stale'])->get($url)->assertRedirect(route('customer.mfa.challenge'));
     }
 

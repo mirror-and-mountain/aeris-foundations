@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\URL;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
+use MM\Aeris\Features\Models\FeatureConfiguration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
 use Tests\Concerns\UsesPortalAuthentication;
@@ -39,6 +40,26 @@ class CustomerNavigationTest extends TestCase
                 ->assertSee('href="'.route('customer.account.show').'"', false)
                 ->assertSee('id="icon-account"', false);
         }
+    }
+
+    /**
+     * Purchase mode hides global requests even when request history exists.
+     *
+     * @return void
+     */
+    public function test_purchase_mode_hides_requests_navigation_with_existing_history(): void
+    {
+        $this->enableCustomers();
+        $customer = $this->customer('owner@example.test');
+        $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
+        PortalMembership::create(['organization_id' => $organization->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
+        PortalSiteRequest::create(['organization_id' => $organization->id, 'title' => 'Old request', 'slug' => 'old-request',
+            'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'plan_snapshot' => ['name' => 'Standard']]);
+        FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator'], ['settings' => ['plan_mode' => 'purchase']]);
+        $this->signInCustomer($customer);
+
+        $this->get('/c')->assertOk()->assertDontSee('href="'.route('customer.requests.index').'"', false);
+        $this->get(route('customer.requests.index'))->assertOk()->assertSee('Old request');
     }
 
     /**

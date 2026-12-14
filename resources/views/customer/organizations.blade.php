@@ -9,7 +9,7 @@
         <thead><tr><th scope="col">Organization</th><th scope="col">@copy('pages.customer-portals.role')</th><th scope="col">@copy('pages.customer-portals.actions')</th></tr></thead>
         <tbody>
         @forelse ($memberships as $membership)
-            <tr><td>{{ $membership->organization->name }}</td><td>{{ \MM\Aeris\Support\Copy::text('pages.customer-portals.'.match ($membership->role) { 'owner' => 'owner', 'reader' => 'reader', 'site_admin' => 'site-administrator', default => 'role' }) }}</td>
+            <tr><td><a href="{{ route('customer.organizations.show', $membership->organization_id) }}">{{ $membership->organization->name }}</a></td><td>{{ \MM\Aeris\Support\Copy::text('pages.customer-portals.'.match ($membership->role) { 'owner' => 'owner', 'reader' => 'reader', 'site_admin' => 'site-administrator', default => 'role' }) }}</td>
                 <td class="py-0 align-middle"><a class="icon-action" href="{{ route('customer.organizations.show', $membership->organization_id) }}" title="Open {{ $membership->organization->name }}" aria-label="Open {{ $membership->organization->name }}"><svg class="action-icon" aria-hidden="true"><use href="#icon-edit"></use></svg></a></td></tr>
         @empty
             <tr><td colspan="3">@copy('pages.customer-portals.empty-organizations')</td></tr>

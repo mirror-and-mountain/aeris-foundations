@@ -1,5 +1,5 @@
 <nav class="section-nav" aria-label="@copy('pages.organizations.show.organization-sections')">
-    <a href="{{ route('organizations.show', $organization) }}" @if (request()->routeIs('organizations.show')) aria-current="page" @endif>@copy('pages.organizations.show.overview')</a>
+    <a href="{{ route('organizations.show', $organization) }}" @if (request()->routeIs('organizations.show')) aria-current="page" @endif>@copy('pages.organizations.show.services')</a>
     @if (auth('web')->user()->role !== \MM\Aeris\Enums\PortalRole::ViewOnly)
         <a href="{{ route('organizations.domains', $organization) }}" @if (request()->routeIs('organizations.domains')) aria-current="page" @endif>@copy('pages.organizations.show.domains')</a>
         @if (\MM\Aeris\Portal\Models\PortalSetting::current()->customer_portals_enabled)

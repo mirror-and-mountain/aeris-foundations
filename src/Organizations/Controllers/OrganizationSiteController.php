@@ -12,6 +12,7 @@ use Illuminate\View\View;
 use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Api\Support\ApiResources;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
+use MM\Aeris\CustomerPortal\Services\CustomerBillingGate;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Http\Controllers\Controller;
@@ -43,7 +44,8 @@ class OrganizationSiteController extends Controller
      * @param  OrganizationAccess  $access
      * @return RedirectResponse
      */
-    public function lifecycle(Request $request, int $organization, int $site, OrganizationAccess $access): RedirectResponse
+    public function lifecycle(Request $request, int $organization, int $site, OrganizationAccess $access,
+        CustomerBillingGate $billingGate): RedirectResponse
     {
         $data = $request->validate(['action' => ['required', 'in:start,stop,remove']]);
         $org = $access->lockForManagement($organization, $access->actor($request));
@@ -51,14 +53,17 @@ class OrganizationSiteController extends Controller
         $workerId = $candidate->rootEnvironment?->worker_connection_id;
         abort_unless($workerId !== null, 404);
 
-        [$connection, $environmentId, $revision, $slug, $url, $port, $previousStatus] = DB::connection()->transaction(function () use ($request, $data, $organization, $site, $workerId, $access): array {
+        [$connection, $environmentId, $revision, $slug, $url, $port, $previousStatus] = DB::connection()->transaction(function () use ($request, $data, $organization, $site, $workerId, $access, $billingGate): array {
             $connection = WorkerConnection::query()->lockForUpdate()->findOrFail($workerId);
 
-            return DB::transaction(function () use ($request, $data, $organization, $site, $workerId, $access, $connection): array {
+            return DB::transaction(function () use ($request, $data, $organization, $site, $workerId, $access, $connection, $billingGate): array {
                 $org = $access->lockForManagement($organization, $access->actor($request));
                 abort_unless($org->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
                 $current = $org->sites()->lockForUpdate()->findOrFail($site);
                 $environment = $current->rootEnvironment()->lockForUpdate()->firstOrFail();
+                if ($data['action'] === 'start') {
+                    $billingGate->assertCanStart($current->id);
+                }
                 abort_unless($environment->worker_claim_confirmed
                     && ! $environment->worker_deletion_pending && $environment->worker_action_pending === null
                     && $environment->worker_connection_id === $workerId && $environment->worker_site_slug === $current->slug

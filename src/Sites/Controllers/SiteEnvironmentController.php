@@ -21,11 +21,15 @@ use MM\Aeris\Applications\Meros\Exceptions\ThemeEditingOpen;
 use MM\Aeris\Applications\Meros\Services\SiteThemeSeeds;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Backups\Services\SiteBackups;
+use MM\Aeris\CustomerPortal\Services\CustomerAccess;
+use MM\Aeris\CustomerPortal\Services\CustomerBillingGate;
+use MM\Aeris\CustomerPortal\Services\CustomerDomainEntitlements;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
 use MM\Aeris\Demos\Models\DemoRequest;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareHostnameConflict;
+use MM\Aeris\Integrations\Cloudflare\Models\CloudflareHostname;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareSSHHostname;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareEditorAccess;
@@ -56,6 +60,7 @@ use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\AerisWorker;
 use RuntimeException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 class SiteEnvironmentController extends Controller
 {
@@ -856,7 +861,7 @@ class SiteEnvironmentController extends Controller
      * @param  SiteEnvironmentOperations  $operations  The worker operations service.
      * @return RedirectResponse|JsonResponse The operation result.
      */
-    public function lifecycle(Request $request, SiteEnvironmentOperations $operations): RedirectResponse|JsonResponse
+    public function lifecycle(Request $request, SiteEnvironmentOperations $operations, CustomerBillingGate $billingGate): RedirectResponse|JsonResponse
     {
         $environment = $this->environment($request);
         $operations->assertSyncIdle($environment->site);
@@ -869,9 +874,12 @@ class SiteEnvironmentController extends Controller
         };
         abort_unless(in_array($environment->status, $allowed, true), 409);
         $worker = $operations->workerForIndividual($environment);
-        $revision = DB::transaction(function () use ($environment, $operations, $data): int {
+        $revision = DB::transaction(function () use ($environment, $operations, $data, $billingGate): int {
             $current = SiteEnvironment::lockForUpdate()->findOrFail($environment->id);
             $operations->assertSnapshot($current, $environment);
+            if ($data['action'] === 'start') {
+                $billingGate->assertCanStart($current->site_id);
+            }
             $current->update(['worker_action_pending' => $data['action'], 'status_revision' => $current->status_revision + 1]);
 
             return $current->status_revision;
@@ -1433,15 +1441,30 @@ class SiteEnvironmentController extends Controller
         if ($domain === null) {
             throw ValidationException::withMessages(['public_url' => Copy::text('pages.sites.show.environment-card.address-picker.unavailable')]);
         }
-        $actor = app(OrganizationAccess::class)->actor($request);
+        $customer = $request->routeIs('customer.*');
+        $authorize = $customer ? function () use ($request, $environment, $domain) {
+            $organization = app(CustomerDomainEntitlements::class)->authorize($request, $environment);
+            abort_if(CloudflareHostname::where('site_environment_id', $environment->id)
+                ->where('organization_domain_id', '!=', $domain->id)->exists(), 409);
+
+            return $organization;
+        } : null;
+        if ($authorize !== null) {
+            DB::transaction($authorize);
+        }
+        $actor = $customer ? null : app(OrganizationAccess::class)->actor($request);
         try {
-            Cache::lock('organization-domain:'.$domain->id, 240)->block(5, function () use ($environment, $domain, $data, $operations, $hostnames, $actor): void {
+            Cache::lock('organization-domain:'.$domain->id, 240)->block(5, function () use ($environment, $domain, $data, $operations, $hostnames, $actor, $authorize, $customer): void {
                 $current = $environment->fresh();
                 $operations->assertSyncIdle($current->site);
                 $operations->assertIdle($current);
                 abort_unless($current->status === 'ready' && $current->url === $data['expected_url']
                     && $operations->canChangeAddress($current->site), 409);
                 $available = $operations->availableCustomDomains($current->site)->firstWhere('id', $domain->id);
+                if ($available === null && $domain->cloudflareHostname?->site_environment_id === $current->id
+                    && $current->url === 'https://'.$domain->hostname) {
+                    $available = $domain;
+                }
                 if ($available === null) {
                     throw ValidationException::withMessages(['public_url' => Copy::text('pages.sites.show.environment-card.address-picker.unavailable')]);
                 }
@@ -1451,14 +1474,18 @@ class SiteEnvironmentController extends Controller
                         throw ValidationException::withMessages(['public_url' => Copy::text('pages.sites.show.environment-card.address-picker.setup-mismatch')]);
                     }
                     if ($existing !== null) {
+                        abort_if($customer, 409);
                         if ((int) ($data['replace_setup'] ?? 0) !== $existing->id) {
                             throw ValidationException::withMessages(['replace_setup' => Copy::text('pages.sites.show.environment-card.address-picker.replace-required')]);
                         }
                         $hostnames->delete($current->site->organization_id, $domain->id, $domain->hostname, $actor);
                     }
-                    $hostnames->prepare($current->site->organization_id, $domain->id, $current->id, $actor);
+                    $hostnames->prepare($current->site->organization_id, $domain->id, $current->id, $actor, $authorize);
                 }
                 $hostnames->check($domain);
+                if ($authorize !== null) {
+                    DB::transaction($authorize);
+                }
             });
         } catch (LockTimeoutException $exception) {
             report($exception);
@@ -1469,6 +1496,9 @@ class SiteEnvironmentController extends Controller
 
             return back()->withErrors(['domain' => Copy::text('pages.sites.show.environment-card.address-picker.busy')]);
         } catch (RuntimeException $exception) {
+            if ($customer && $exception instanceof HttpExceptionInterface) {
+                throw $exception;
+            }
             report($exception);
 
             if ($request->expectsJson()) {
@@ -1539,6 +1569,9 @@ class SiteEnvironmentController extends Controller
             throw ValidationException::withMessages(['public_url' => Copy::text('messages.sites.environments.actions.choose-a-configured-address-for-this-environment')]);
         }
         if ($options[$data['public_url']] === 'custom') {
+            if ($request->routeIs('customer.*')) {
+                DB::transaction(fn () => app(CustomerDomainEntitlements::class)->authorize($request, $environment));
+            }
             if (! isset($operations->managedAddressOptions($environment, true)[$data['public_url']])) {
                 throw ValidationException::withMessages(['public_url' => Copy::text('pages.sites.show.environment-card.address-picker.not-ready')]);
             }
@@ -1568,8 +1601,11 @@ class SiteEnvironmentController extends Controller
         $operations->assertIdle($environment);
         $worker = $operations->workerFor($environment);
         $customAddress = $options[$url] === 'custom';
-        $revision = DB::transaction(function () use ($environment, $operations, $url, $customAddress): int {
+        $revision = DB::transaction(function () use ($request, $environment, $operations, $url, $customAddress): int {
             if ($customAddress) {
+                if ($request->routeIs('customer.*')) {
+                    app(CustomerDomainEntitlements::class)->authorize($request, $environment);
+                }
                 OrganizationDomain::where('organization_id', $environment->site->organization_id)
                     ->where('hostname', parse_url($url, PHP_URL_HOST))->lockForUpdate()->firstOrFail();
             }
@@ -1663,6 +1699,11 @@ class SiteEnvironmentController extends Controller
         }
         $organization = $request->route('organization');
         if ($organization !== null) {
+            if ($request->routeIs('customer.*')) {
+                $organization = app(CustomerAccess::class)->lockOwner($request, (int) $organization);
+
+                return $organization->sites()->with('environments', 'rootEnvironment')->findOrFail($request->route('site'));
+            }
             $access = app(OrganizationAccess::class);
             $organization = $access->lockForManagement((int) $organization, $access->actor($request));
 

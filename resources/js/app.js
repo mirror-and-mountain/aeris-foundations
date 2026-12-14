@@ -9,3 +9,4 @@ import './site-address.js';
 import './resource-plans.js';
 import './worker-usage.js';
 import './api-tokens.js';
+import './customer-plan-form.js';

@@ -101,6 +101,9 @@ class CustomerPlanController extends Controller
             'yearly_price' => ['nullable', 'integer', 'min:1', 'max:1000000000'],
             'environments' => ['required', 'array:development,staging,production'],
             'environments.*' => ['nullable', 'string', 'max:64'],
+            'domain_enabled' => ['sometimes', 'array:development,staging,production'],
+            'domain_enabled.*' => ['required', 'boolean'],
+            'domain_prices' => ['prohibited'],
         ]);
         if (blank($data['monthly_price'] ?? null) && blank($data['yearly_price'] ?? null)) {
             throw ValidationException::withMessages(['monthly_price' => 'Enter at least one monthly or yearly price in minor currency units.']);
@@ -112,7 +115,19 @@ class CustomerPlanController extends Controller
         foreach ($environments as $environment => $id) {
             EnvironmentSizes::find($environment, $id);
         }
+        $includedDomains = [];
+        foreach ($data['domain_enabled'] ?? [] as $environment => $enabled) {
+            if (! $enabled) {
+                continue;
+            }
+            if (! isset($environments[$environment])) {
+                throw ValidationException::withMessages(["domain_enabled.$environment" => 'Select an environment size before enabling a custom domain.']);
+            }
+            $includedDomains[] = $environment;
+        }
         $data['environments'] = $environments;
+        $data['included_domains'] = $includedDomains;
+        unset($data['domain_enabled']);
         $data['currency'] = strtoupper($data['currency']);
 
         return $data;

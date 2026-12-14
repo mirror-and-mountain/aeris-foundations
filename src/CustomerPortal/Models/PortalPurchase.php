@@ -13,7 +13,7 @@ class PortalPurchase extends Model
     protected $hidden = ['admin_password', 'checkout_url'];
 
     /**
-     * Encrypt temporary provisioning credentials and decode hold data.
+     * Encrypt temporary credentials and cast hold, payment and setup metadata.
      *
      * @return array<string, string>
      */
@@ -21,7 +21,8 @@ class PortalPurchase extends Model
     {
         return ['admin_password' => 'encrypted', 'checkout_url' => 'encrypted', 'hold_environments' => 'array',
             'checkout_expires_at' => 'datetime', 'stripe_session_expires_at' => 'datetime', 'hold_expires_at' => 'datetime',
-            'lease_expires_at' => 'datetime', 'hold_release_pending' => 'boolean'];
+            'lease_expires_at' => 'datetime', 'hold_release_pending' => 'boolean',
+            'payment_confirmed_at' => 'datetime', 'setup_completed_at' => 'datetime'];
     }
 
     /**

@@ -1,35 +1,71 @@
-        <h2>@copy('pages.customer-portals.site-requests')</h2>
-        <div class="card table-scroll"><table><thead><tr><th scope="col">Site</th><th scope="col">Plan</th><th scope="col">Status</th></tr></thead><tbody>
-            @forelse ($requests as $siteRequest)<tr><td>{{ $siteRequest->title }}</td><td>{{ $siteRequest->plan_snapshot['name'] }}</td><td>{{ $siteRequest->status }}</td></tr>
-            @empty <tr><td colspan="3">@copy('pages.customer-portals.empty-requests')</td></tr> @endforelse
-        </tbody></table></div>
-        @if (in_array($mode, ['request', 'purchase'], true))
-            <form class="card" method="post" action="{{ route($mode === 'request' ? 'customer.requests.store' : 'customer.checkout.store', $organization->id) }}">
-                @csrf
-                <h2>@copy($mode === 'request' ? 'pages.customer-portals.request-site' : 'pages.customer-portals.purchase-site')</h2>
-                <label for="plan">Plan</label><select id="plan" name="plan" required><option value="">Select a plan</option>
-                    @foreach ($plans as $plan)<option value="{{ $plan->id }}">{{ $plan->name }} ({{ $plan->currency }}, minor units:@if ($plan->monthly_price) {{ $plan->monthly_price }} / month @endif @if ($plan->yearly_price) {{ $plan->yearly_price }} / year @endif)</option>@endforeach
-                </select>
-                <label for="period">Billing period</label><select id="period" name="period"><option value="monthly">Monthly</option><option value="yearly">Yearly</option></select>
-                <label for="title">Site title</label><input id="title" name="title" maxlength="160" required>
-                <label for="slug">Site slug</label><input id="slug" name="slug" maxlength="41" pattern="[a-z0-9][a-z0-9_-]*" required>
-                <label for="admin_user">Administrator username</label><input id="admin_user" name="admin_user" maxlength="60" required>
-                <label for="admin_email">Administrator email</label><input id="admin_email" name="admin_email" type="email" maxlength="254" required>
-                @if ($mode === 'purchase')
-                    <label for="password">Site administrator password</label><input id="password" name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
-                    <label for="password_confirmation">Confirm administrator password</label><input id="password_confirmation" name="password_confirmation" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
-                    <p>Your password is encrypted temporarily for provisioning and removed afterward; it is never sent to Stripe.</p>
-                @else
-                    <p>No administrator password is collected with a request. An operator will arrange provisioning.</p>
-                @endif
-                <button type="submit" @disabled($plans->isEmpty())>@copy($mode === 'request' ? 'pages.customer-portals.request-site' : 'pages.customer-portals.continue-checkout')</button>
-            </form>
-        @endif
-        @foreach ($purchases as $purchase)
-            @if ($purchase->state === 'checkout' && $purchase->checkout_expires_at?->isFuture())
-                <p><a href="{{ route('customer.checkout.show', [$organization->id, $purchase->id]) }}">Resume checkout for {{ $purchase->siteRequest->title }}</a></p>
-                <form method="post" action="{{ route('customer.checkout.cancel', [$organization->id, $purchase->id]) }}">@csrf<button type="submit" class="button-secondary">Cancel checkout for {{ $purchase->siteRequest->title }}</button></form>
-            @elseif ($purchase->recovery_note)
-                <p class="notice">{{ $purchase->siteRequest->title }}: {{ $purchase->recovery_note }}</p>
-            @endif
-        @endforeach
+<h2>@copy('pages.customer-portals.site-requests')</h2>
+<p class="mb-5 text-fg-muted">@copy('pages.customer-portals.requests-description')</p>
+@if ($mode === 'request')
+    <a class="button" href="{{ route('customer.requests.create', $organization->id) }}">@copy('pages.customer-portals.requests-new')</a>
+@endif
+<form method="get" action="{{ route('customer.organizations.requests', $organization->id) }}" class="card filter-bar">
+    <div>
+        <label for="request-search">@copy('pages.customer-portals.requests-search')</label>
+        <input id="request-search" type="search" name="q" maxlength="100" value="{{ $requestSearch }}" placeholder="@copy('pages.customer-portals.orders-search-placeholder')">
+    </div>
+    <div>
+        <label for="request-status">@copy('pages.customer-portals.status')</label>
+        <select id="request-status" name="status">
+            <option value="all" @selected($requestStatus === 'all')>@copy('pages.customer-portals.requests-all')</option>
+            @foreach ($requestStatuses as $status)
+                <option value="{{ $status }}" @selected($requestStatus === $status)>@copy('pages.customer-portals.request-statuses.'.$status)</option>
+            @endforeach
+        </select>
+    </div>
+    <button type="submit">@copy('pages.customer-portals.requests-filter')</button>
+</form>
+<div class="card table-scroll">
+    <table class="data-table">
+        <thead><tr><th scope="col">@copy('pages.customer-portals.site')</th><th scope="col">@copy('pages.customer-portals.request-plan')</th><th scope="col">@copy('pages.customer-portals.status')</th><th scope="col">@copy('pages.customer-portals.actions')</th></tr></thead>
+        <tbody>
+            @forelse ($requests as $siteRequest)
+                <tr>
+                    <td>@if ($siteRequest->site_id && $sites->contains('id', $siteRequest->site_id))<a href="{{ route('customer.sites.show', [$organization->id, $siteRequest->site_id]) }}">{{ $siteRequest->title }}</a>@else {{ $siteRequest->title }} @endif</td>
+                    <td>
+                        {{ $siteRequest->plan_snapshot['name'] }}
+                        @if ($siteRequest->terms_approval_required && $siteRequest->status === 'pending')
+                            <p>@copy('pages.customer-portals.request-terms-review')</p>
+                            <p>{{ $siteRequest->plan_snapshot['currency'] }} {{ number_format($siteRequest->plan_snapshot['price']) }} @copy('pages.customer-portals.minor-units') / {{ $siteRequest->plan_snapshot['period'] }}</p>
+                            <ul>
+                                @foreach ($siteRequest->plan_snapshot['environments'] as $name => $size)
+                                    @php($totals = \MM\Aeris\Sites\Services\ResourcePlans::total([$size['allocation']]))
+                                    <li>{{ ucfirst($name) }}: {{ $size['name'] }} —
+                                        @copy('pages.infrastructure.cpu'): {{ $totals['cpu_millis'] }},
+                                        @copy('pages.infrastructure.memory'): {{ $totals['memory_mb'] }},
+                                        @copy('pages.infrastructure.storage'): {{ $size['allocation']['disk_mb'] ?: \MM\Aeris\Support\Copy::text('pages.infrastructure.no-disk-quota') }}
+                                        @if (app(\MM\Aeris\CustomerPortal\Services\CustomerDomainEntitlements::class)->included($siteRequest->plan_snapshot, $name))
+                                            — @copy('pages.customer-portals.plan-domain-summary')
+                                        @endif
+                                    </li>
+                                @endforeach
+                            </ul>
+                            <form method="post" action="{{ route('customer.requests.accept-terms', [$organization->id, $siteRequest->id]) }}">
+                                @csrf
+                                <input type="hidden" name="terms_token" value="{{ $siteRequest->termsToken() }}">
+                                <button type="submit">@copy('pages.customer-portals.request-terms-approve')</button>
+                            </form>
+                        @endif
+                    </td>
+                    <td><span class="status">{{ str_replace('_', ' ', $siteRequest->status) }}</span></td>
+                    <td class="py-1 align-middle">
+                        @if ($siteRequest->status === 'pending' && $siteRequest->site_id === null)
+                            @include('aeris::customer.partials.cancel-action', [
+                                'label' => \MM\Aeris\Support\Copy::text('pages.customer-portals.request-cancel'),
+                                'description' => \MM\Aeris\Support\Copy::text('pages.customer-portals.request-cancel-confirm'),
+                                'dialogId' => 'cancel-request-'.$siteRequest->id,
+                                'action' => route('customer.requests.cancel', [$organization->id, $siteRequest->id]), 'method' => 'DELETE',
+                            ])
+                        @endif
+                    </td>
+                </tr>
+            @empty
+                <tr><td colspan="4">@copy('pages.customer-portals.requests-filter-empty')</td></tr>
+            @endforelse
+        </tbody>
+    </table>
+</div>

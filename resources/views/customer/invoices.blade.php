@@ -33,10 +33,10 @@
                 <tbody>
                     @foreach ($invoices as $invoice)
                         <tr>
-                            <td>{{ $invoice['organization'] }}</td>
-                            <td>{{ $invoice['number'] }}</td>
+                            <td><a href="{{ route('customer.organizations.show', $invoice['organization_id']) }}">{{ $invoice['organization'] }}</a></td>
+                            <td>@if ($invoice['url'])<a href="{{ $invoice['url'] }}" target="_blank" rel="noopener noreferrer">{{ $invoice['number'] }}</a>@else {{ $invoice['number'] }} @endif</td>
                             <td>{{ $invoice['currency'] }} {{ $invoice['amount_due'] }}</td>
-                            <td>{{ $invoice['status'] }}</td>
+                            <td>@if ($invoice['overdue']) @copy('pages.customer-portals.invoices-overdue') @else {{ $invoice['status'] }} @endif</td>
                             <td>
                                 @if ($invoice['url'])
                                     <a class="icon-action" href="{{ $invoice['url'] }}" target="_blank" rel="noopener noreferrer"

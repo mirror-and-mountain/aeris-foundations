@@ -1,0 +1,51 @@
+<?php
+
+namespace MM\Aeris\CustomerPortal\Services;
+
+use Illuminate\Http\Request;
+use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
+use MM\Aeris\Organizations\Models\Organization;
+use MM\Aeris\Sites\Models\SiteEnvironment;
+
+class CustomerDomainEntitlements
+{
+    /**
+     * Read domain inclusion from immutable terms, without granting an unpurchased legacy add-on.
+     *
+     * @param  array<string, mixed>  $terms  Recorded hosting-plan terms.
+     * @param  string  $environment  Environment name.
+     * @return bool Whether one custom domain is included.
+     */
+    public function included(array $terms, string $environment): bool
+    {
+        if (! isset($terms['environments'][$environment])) {
+            return false;
+        }
+        if (array_key_exists('included_domains', $terms)) {
+            return is_array($terms['included_domains']) && in_array($environment, $terms['included_domains'], true);
+        }
+
+        return ($terms['domain_prices'][$environment][$terms['period'] ?? ''] ?? null) === 0;
+    }
+
+    /**
+     * Recheck owner, site and hosting entitlement under the organization's mutation lock.
+     *
+     * @param  Request  $request  Authenticated owner request.
+     * @param  SiteEnvironment  $environment  Exact environment being connected.
+     * @return Organization Locked organization.
+     */
+    public function authorize(Request $request, SiteEnvironment $environment): Organization
+    {
+        $organization = app(CustomerAccess::class)->lockOwner($request, (int) $request->route('organization'));
+        $site = $organization->sites()->findOrFail($request->route('site'));
+        $current = $site->environments()->findOrFail($environment->id);
+        $billing = PortalSiteRequest::where('organization_id', $organization->id)->where('site_id', $site->id)
+            ->lockForUpdate()->firstOrFail();
+        abort_unless($this->included($billing->plan_snapshot, $current->name)
+            && $billing->billing_status === 'active' && $billing->stripe_subscription_id !== null, 403);
+        app(CustomerBillingGate::class)->assertCanStart($site->id);
+
+        return $organization;
+    }
+}

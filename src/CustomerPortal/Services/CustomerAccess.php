@@ -74,11 +74,11 @@ class CustomerAccess
     {
         $ids = array_values(array_unique(array_map('intval', $siteIds)));
         if (! in_array($role, ['owner', 'reader', 'site_admin'], true)
-            || ($role === 'site_admin' && $ids === []) || ($role !== 'site_admin' && $ids !== [])
+            || ($role !== 'site_admin' && $ids !== [])
             || count($ids) !== $organization->sites()->whereIn('id', $ids)
                 ->whereDoesntHave('rootEnvironment', fn ($query) => $query->where('worker_deletion_pending', true)
                     ->orWhere('worker_action_pending', 'like', 'cleanup:%'))->count()) {
-            throw ValidationException::withMessages(['site_ids' => 'Site administrators require one or more sites belonging to this organization; other roles cannot have site assignments.']);
+            throw ValidationException::withMessages(['site_ids' => 'Site assignments must belong to this organization and are only available to site administrators.']);
         }
 
         return $ids;

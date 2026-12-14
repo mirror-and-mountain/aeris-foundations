@@ -212,7 +212,7 @@
                 $canSetUp = $connected && $zoneReady && ($integration?->settings['domains_enabled'] ?? $integration?->enabled);
             @endphp
             <tr>
-                <td>{{ $worker->name }}</td>
+                <td><a href="{{ route('workers.show', $worker->id) }}">{{ $worker->name }}</a></td>
                 <td>{{ \MM\Aeris\Support\Copy::text($worker->cloudflare_enabled ? 'pages.workers.routing.cloudflare-label' : 'pages.workers.routing.local-label') }}</td>
                 <td><span class="status status-{{ $capability['operational'] ? 'ready' : 'stopped' }}">{{ \MM\Aeris\Support\Copy::text('pages.workers.routing.states.'.($capability['mode'] === 'local' ? 'local' : ($capability['operational'] ? 'operational' : 'not-operational'))) }}</span><small>{{ $capability['routing_message'] }}</small><small>{{ $capability['message'] }}</small></td>
                 <td>

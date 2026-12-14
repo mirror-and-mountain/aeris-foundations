@@ -67,6 +67,8 @@ class OrganizationManagementTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()])
             ->get("/organizations/{$first->id}")->assertOk()
             ->assertSee('First site')->assertDontSee('Other site')->assertDontSee('>Local site</a>', false)
+            ->assertSee('>Services</a>', false)->assertDontSee('class="card stat-card"', false)
+            ->assertSee(route('organizations.sites.create', $first))->assertSee(route('organizations.domains', $first))
             ->assertSee('<table class="data-table organization-sites-table">', false)->assertSee('Search sites');
 
     }
