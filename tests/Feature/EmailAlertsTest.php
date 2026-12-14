@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
@@ -449,7 +450,14 @@ class EmailAlertsTest extends TestCase
         Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'credentials' => ['token' => 'synthetic-token'],
             'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32),
                 'customer_email_enabled' => true, 'customer_email_from' => 'customers@example.test']]);
-        Http::fake(['api.cloudflare.com/*' => Http::response(['success' => false], 500)]);
+        Log::spy();
+        $attempt = 0;
+        Http::fake(function () use (&$attempt) {
+            $attempt++;
+
+            return Http::response(['success' => false, 'errors' => [['message' => $attempt === 1
+                ? 'email.sending.error.email.sender_not_configured' : 'private diagnostic']]], 403);
+        });
         $organization = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $this->post("/organizations/{$organization->id}/users", ['email' => 'invited@example.test', 'role' => 'owner'])
             ->assertSessionHasErrors('email');
@@ -459,6 +467,13 @@ class EmailAlertsTest extends TestCase
         $this->post('/customer/forgot-password', ['email' => 'customer@example.test'])->assertSessionHasErrors('email');
         Http::assertSentCount(3);
         $this->assertCount(0, Mail::mailer()->getSymfonyTransport()->messages());
+        Log::shouldHaveReceived('warning')->with('Cloudflare email submission failed.', [
+            'http_status' => 403, 'reason' => 'email.sending.error.email.sender_not_configured',
+            'suppressed' => false, 'bounced' => false,
+        ])->once();
+        Log::shouldHaveReceived('warning')->with('Cloudflare email submission failed.', [
+            'http_status' => 403, 'reason' => 'unconfirmed', 'suppressed' => false, 'bounced' => false,
+        ])->twice();
     }
 
     /**

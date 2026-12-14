@@ -4,6 +4,7 @@ namespace MM\Aeris\Integrations\Cloudflare\Services;
 
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Symfony\Component\Mailer\Exception\TransportException;
 use Symfony\Component\Mailer\SentMessage;
 use Symfony\Component\Mailer\Transport\AbstractTransport;
@@ -39,6 +40,7 @@ class CloudflareEmailTransport extends AbstractTransport
                     'mime_message' => $message->toString()],
             );
         } catch (ConnectionException) {
+            Log::warning('Cloudflare email submission failed.', ['reason' => 'connection']);
             throw new TransportException('Cloudflare email submission could not be confirmed.');
         }
         $result = $response->json('result');
@@ -55,6 +57,28 @@ class CloudflareEmailTransport extends AbstractTransport
             || ! $validLists
             || $result['permanent_bounces'] !== [] || $result['suppressed_recipients'] !== []
             || array_diff($recipients, array_merge($result['delivered'], $result['queued'])) !== []) {
+            $reason = $response->json('errors.0.message');
+            $knownReasons = [
+                'email.sending.error.invalid_request_schema',
+                'email.sending.error.email.invalid',
+                'email.sending.error.email.no_content_length',
+                'email.sending.error.email.too_big',
+                'email.sending.error.email.recipient_suppressed',
+                'email.sending.error.email.sending_disabled',
+                'email.sending.error.email.sender_not_configured',
+                'email.sending.error.email.account_suspended',
+                'email.sending.error.email.recipient_plan_restricted',
+                'email.sending.error.email.sending_not_ready',
+                'email.sending.error.throttled',
+                'email.sending.error.internal_server',
+                'email.sending.error.authentication.upstream',
+            ];
+            Log::warning('Cloudflare email submission failed.', [
+                'http_status' => $response->status(),
+                'reason' => in_array($reason, $knownReasons, true) ? $reason : 'unconfirmed',
+                'suppressed' => $validLists && $result['suppressed_recipients'] !== [],
+                'bounced' => $validLists && $result['permanent_bounces'] !== [],
+            ]);
             throw new TransportException('Cloudflare did not confirm acceptance of the email recipient. Check Email Sending settings and delivery logs.');
         }
     }
