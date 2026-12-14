@@ -359,6 +359,8 @@ class EmailAlertsTest extends TestCase
         $this->assertStringContainsString('New environment created', $message->getSubject());
         $this->assertStringContainsString('Example', $message->getHtmlBody());
         $this->assertStringContainsString('production', $message->getTextBody());
+        $this->assertMatchesRegularExpression('/Site: Example\s*<\/p>\s*<p\b[^>]*>Environment: production\s*<\/p>\s*<p\b[^>]*>Occurred at:/', $message->getHtmlBody());
+        $this->assertMatchesRegularExpression('/Site: Example\s+Environment: production\s+Occurred at:/', $message->getTextBody());
         $this->get('/logs?view=mail&q='.$delivery->id)->assertOk()->assertSee($message->getSubject())
             ->assertSee('Email queued')->assertSee('Email triggered')->assertSee('Processed by mailer');
         (new SendAlert($delivery->id, $lease))->handle();
