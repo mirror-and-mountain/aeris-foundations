@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Mail\Message;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Notification;
@@ -328,6 +329,168 @@ class CustomerPortalTest extends TestCase
     }
 
     /**
+     * Resending replaces the token while preserving the role and site assignments.
+     *
+     * @return void
+     */
+    public function test_operator_resends_invitation_with_a_new_link(): void
+    {
+        $this->enable();
+        $operator = $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $site = $org->sites()->create(['title' => 'Example', 'slug' => 'example']);
+        $owner = $this->customer('owner@example.test');
+        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
+        $oldToken = str_repeat('a', 64);
+        $invite = PortalInvitation::create(['organization_id' => $org->id, 'invited_by' => $owner->id,
+            'email' => 'new@example.test', 'role' => 'site_admin', 'site_ids' => [$site->id],
+            'token_hash' => hash('sha256', $oldToken), 'expires_at' => now()->addHour()]);
+        $url = "/organizations/{$org->id}/users/invitations/{$invite->id}";
+        $this->get("/organizations/{$org->id}/users")->assertSee('Resend invitation to new@example.test')
+            ->assertSee('Cancel invitation to new@example.test');
+        $token = null;
+        Mail::shouldReceive('raw')->once()->andReturnUsing(function (string $body, callable $address) use (&$token): void {
+            $message = new Message(new Email);
+            $address($message);
+            $this->assertSame('new@example.test', $message->getSymfonyMessage()->getTo()[0]->getAddress());
+            $this->assertSame(1, preg_match('~/customer/invitations/([a-f0-9]{64})~', $body, $matches));
+            $token = $matches[1];
+        });
+        $this->post($url.'/resend')->assertSessionHasNoErrors()->assertSessionHas('status', 'Invitation resent.');
+        $invite->refresh();
+        $this->assertSame(hash('sha256', $token), $invite->token_hash);
+        $this->assertNotSame($oldToken, $token);
+        $this->assertSame('operator', $invite->issuer_type);
+        $this->assertSame($operator->id, $invite->operator_invited_by);
+        $this->assertNull($invite->invited_by);
+        $this->assertSame([$site->id], $invite->site_ids);
+        $this->assertTrue($invite->expires_at->gt(now()->addDays(6)));
+        $this->get("/customer/invitations/$oldToken")->assertNotFound();
+        $this->post("/customer/invitations/$token", ['name' => 'New', 'password' => 'customer-password',
+            'password_confirmation' => 'customer-password'])->assertRedirect("/customer/organizations/{$org->id}");
+        $member = PortalUser::where('email', 'new@example.test')->firstOrFail()->memberships()->firstOrFail();
+        $this->assertSame('site_admin', $member->role);
+        $this->assertSame([$site->id], $member->sites()->pluck('sites.id')->all());
+        $this->post($url.'/resend')->assertNotFound();
+    }
+
+    /**
+     * Cancellation invalidates only the scoped pending invitation.
+     *
+     * @return void
+     */
+    public function test_operator_cancels_pending_invitation_and_rejects_foreign_or_expired_records(): void
+    {
+        $this->enable();
+        $operator = $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
+        $operator->update(['role' => PortalRole::OrganizationManager]);
+        $operator->organizationAssignments()->create(['organization_id' => $org->id]);
+        $operator->organizationAssignments()->create(['organization_id' => $other->id]);
+        $token = str_repeat('a', 64);
+        $invite = PortalInvitation::create(['organization_id' => $org->id, 'email' => 'new@example.test', 'role' => 'reader',
+            'site_ids' => [], 'token_hash' => hash('sha256', $token), 'expires_at' => now()->addDay()]);
+        $url = "/organizations/{$org->id}/users/invitations/{$invite->id}";
+        $this->delete("/organizations/{$other->id}/users/invitations/{$invite->id}")->assertNotFound();
+        $this->post("/organizations/{$other->id}/users/invitations/{$invite->id}/resend")->assertNotFound();
+        $this->delete($url)->assertSessionHasNoErrors()->assertSessionHas('status', 'Invitation cancelled.');
+        $this->get("/customer/invitations/$token")->assertNotFound();
+        $this->get("/organizations/{$org->id}/users")->assertDontSee('new@example.test');
+        $this->delete($url)->assertNotFound();
+        $this->post($url.'/resend')->assertNotFound();
+        $this->assertNull($invite->fresh()->accepted_at);
+    }
+
+    /**
+     * A failed resend leaves a retryable invitation but never revives its old link.
+     *
+     * @return void
+     */
+    public function test_failed_resend_is_visible_and_can_be_retried(): void
+    {
+        $this->enable();
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $oldToken = str_repeat('a', 64);
+        $invite = PortalInvitation::create(['organization_id' => $org->id, 'email' => 'new@example.test', 'role' => 'reader',
+            'site_ids' => [], 'token_hash' => hash('sha256', $oldToken), 'expires_at' => now()->addDay()]);
+        $url = "/organizations/{$org->id}/users/invitations/{$invite->id}/resend";
+        $token = null;
+        Mail::shouldReceive('raw')->twice()->andReturnUsing(function (string $body) use (&$token): void {
+            if ($token === null) {
+                $token = '';
+                throw new \RuntimeException('mail unavailable');
+            }
+            $this->assertSame(1, preg_match('~/customer/invitations/([a-f0-9]{64})~', $body, $matches));
+            $token = $matches[1];
+        });
+        $this->post($url)->assertSessionHasErrors('invitation');
+        $this->get("/customer/invitations/$oldToken")->assertNotFound();
+        $this->get("/organizations/{$org->id}/users")->assertSee('new@example.test');
+        $failedHash = $invite->fresh()->token_hash;
+        $this->post($url)->assertSessionHasNoErrors();
+        $this->assertNotSame($failedHash, $invite->fresh()->token_hash);
+        $this->get("/customer/invitations/$token")->assertOk();
+    }
+
+    /**
+     * Resending must revalidate site assignments without invalidating the old link.
+     *
+     * @return void
+     */
+    public function test_resend_rejects_site_assignment_that_no_longer_exists(): void
+    {
+        $this->enable();
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $token = str_repeat('a', 64);
+        $invite = PortalInvitation::create(['organization_id' => $org->id, 'email' => 'new@example.test', 'role' => 'site_admin',
+            'site_ids' => [999], 'token_hash' => hash('sha256', $token), 'expires_at' => now()->addDay()]);
+        $this->post("/organizations/{$org->id}/users/invitations/{$invite->id}/resend")->assertSessionHasErrors('site_ids');
+        $this->assertSame(hash('sha256', $token), $invite->fresh()->token_hash);
+        $this->assertTrue($invite->fresh()->expires_at->isFuture());
+        Mail::assertNothingSent();
+    }
+
+    /**
+     * An already-read token cannot be consumed after it has been rotated.
+     *
+     * @return void
+     */
+    public function test_rotated_invitation_token_is_rechecked_under_lock(): void
+    {
+        $this->enable();
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $owner = $this->customer('owner@example.test');
+        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
+        $token = str_repeat('a', 64);
+        $invite = PortalInvitation::create(['organization_id' => $org->id, 'invited_by' => $owner->id,
+            'email' => 'new@example.test', 'role' => 'reader', 'site_ids' => [],
+            'token_hash' => hash('sha256', $token), 'expires_at' => now()->addDay()]);
+        $rotated = false;
+        PortalInvitation::retrieved(function (PortalInvitation $record) use ($invite, &$rotated): void {
+            if (! $rotated && $record->id === $invite->id) {
+                $rotated = true;
+                DB::table('portal_invitations')->where('id', $invite->id)->update(['token_hash' => hash('sha256', str_repeat('b', 64))]);
+            }
+        });
+        try {
+            $this->post("/customer/invitations/$token", ['name' => 'New', 'password' => 'customer-password',
+                'password_confirmation' => 'customer-password'])->assertNotFound();
+        } finally {
+            PortalInvitation::flushEventListeners();
+        }
+        $this->assertTrue($rotated);
+        $this->assertDatabaseMissing('portal_users', ['email' => 'new@example.test']);
+        $this->assertNull($invite->fresh()->accepted_at);
+    }
+
+    /**
      * Only authorized operators may add customer identities, and the feature is gated.
      *
      * @return void
@@ -341,17 +504,27 @@ class CustomerPortalTest extends TestCase
         $manager->organizationAssignments()->create(['organization_id' => $other->id]);
         $this->actingAs($manager, 'web')->withSession(['auth.password_confirmed_at' => time()]);
         $url = "/organizations/{$org->id}/users";
+        $invite = PortalInvitation::create(['organization_id' => $org->id, 'email' => 'pending@example.test', 'role' => 'reader',
+            'site_ids' => [], 'token_hash' => hash('sha256', str_repeat('d', 64)), 'expires_at' => now()->addDay()]);
+        $invitationUrl = "$url/invitations/{$invite->id}";
         $this->post($url, ['email' => 'new@example.test', 'role' => 'reader'])->assertNotFound();
+        $this->post($invitationUrl.'/resend')->assertNotFound();
+        $this->delete($invitationUrl)->assertNotFound();
         $manager->update(['role' => PortalRole::ViewOnly]);
         $this->get($url)->assertForbidden();
         $this->post($url, ['email' => 'new@example.test', 'role' => 'reader'])->assertForbidden();
+        $this->post($invitationUrl.'/resend')->assertForbidden();
+        $this->delete($invitationUrl)->assertForbidden();
         $manager->update(['role' => PortalRole::SuperAdmin]);
         $settings = PortalSetting::current();
         $settings->forceFill(['customer_portals_enabled' => false])->saveOrFail();
         $this->post($url, ['email' => 'new@example.test', 'role' => 'reader'])->assertNotFound();
+        $this->post($invitationUrl.'/resend')->assertNotFound();
+        $this->delete($invitationUrl)->assertNotFound();
         $this->get($url)->assertNotFound();
         $this->get("/organizations/{$org->id}")->assertDontSee('Add an organisation user');
-        $this->assertDatabaseCount('portal_invitations', 0);
+        $this->assertDatabaseCount('portal_invitations', 1);
+        $this->assertTrue($invite->fresh()->expires_at->isFuture());
     }
 
     /**

@@ -288,6 +288,10 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                         Route::get('/organizations/{organization}/users', [OrganizationManagementController::class, 'show'])->name('organizations.users');
                         Route::post('/organizations/{organization}/users', [OperatorCustomerController::class, 'store'])
                             ->middleware('throttle:10,1')->name('organizations.users.store');
+                        Route::post('/organizations/{organization}/users/invitations/{invitation}/resend', [OperatorCustomerController::class, 'resend'])
+                            ->middleware('throttle:10,1')->name('organizations.users.invitations.resend');
+                        Route::delete('/organizations/{organization}/users/invitations/{invitation}', [OperatorCustomerController::class, 'cancel'])
+                            ->name('organizations.users.invitations.cancel');
                     });
                     Route::get('/organizations/{organization}/settings', [OrganizationManagementController::class, 'show'])->name('organizations.settings');
                     Route::get('/organizations/{organization}/alerts', [AlertPreferencesController::class, 'organization'])->name('organizations.alerts');

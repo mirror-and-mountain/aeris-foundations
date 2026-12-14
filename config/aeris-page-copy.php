@@ -67,6 +67,8 @@ return [
         'operator-invitations' => 'Pending invitations',
         'operator-invitations-empty' => 'No pending invitations.',
         'operator-invitation-expires' => 'Expires',
+        'operator-invitation-resend' => 'Resend invitation to :email',
+        'operator-invitation-cancel' => 'Cancel invitation to :email',
         'site-requests' => 'Site requests',
         'plan' => 'Plan',
         'status' => 'Status',

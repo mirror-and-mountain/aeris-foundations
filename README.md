@@ -60,7 +60,8 @@ From an organization's Users tab, operators can add an existing customer by
 email or send a one-time account invitation to a new customer, even when
 self-registration is disabled. Site administrators require site assignments.
 Invitations expire after seven days and stop working if their issuer loses
-authorization.
+authorization. Operators can cancel or resend pending invitations from the
+Users tab; resending creates a new one-time link and invalidates the old one.
 At least one owner must remain. Operators manage the plan catalogue and review
 requests; an assigned worker and a one-time administrator password are required
 for manual provisioning. Requested prices, sizes and environment allocations

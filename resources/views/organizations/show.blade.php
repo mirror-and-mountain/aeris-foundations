@@ -29,11 +29,20 @@
         </table></div>
         <h2>@copy('pages.customer-portals.operator-invitations')</h2>
         <div class="card table-scroll"><table class="data-table">
-            <thead><tr><th scope="col">@copy('pages.customer-portals.email')</th><th scope="col">@copy('pages.customer-portals.role')</th><th scope="col">@copy('pages.customer-portals.operator-invitation-expires')</th></tr></thead>
+            <thead><tr><th scope="col">@copy('pages.customer-portals.email')</th><th scope="col">@copy('pages.customer-portals.role')</th><th scope="col">@copy('pages.customer-portals.operator-invitation-expires')</th><th scope="col">@copy('pages.customer-portals.actions')</th></tr></thead>
             <tbody>
                 @forelse ($customerInvitations as $invitation)
-                    <tr><td>{{ $invitation->email }}</td><td>{{ match ($invitation->role) { 'owner' => \MM\Aeris\Support\Copy::text('pages.customer-portals.owner'), 'site_admin' => \MM\Aeris\Support\Copy::text('pages.customer-portals.site-administrator'), default => \MM\Aeris\Support\Copy::text('pages.customer-portals.reader') } }}</td><td>{{ $invitation->expires_at->format('Y-m-d H:i') }}</td></tr>
-                @empty <tr><td colspan="3">@copy('pages.customer-portals.operator-invitations-empty')</td></tr> @endforelse
+                    <tr><td>{{ $invitation->email }}</td><td>{{ match ($invitation->role) { 'owner' => \MM\Aeris\Support\Copy::text('pages.customer-portals.owner'), 'site_admin' => \MM\Aeris\Support\Copy::text('pages.customer-portals.site-administrator'), default => \MM\Aeris\Support\Copy::text('pages.customer-portals.reader') } }}</td><td>{{ $invitation->expires_at->format('Y-m-d H:i') }}</td>
+                        <td><div class="action-bar">
+                            <form method="post" action="{{ route('organizations.users.invitations.resend', [$organization, $invitation->id]) }}">@csrf
+                                <x-aeris::icon-action icon="refresh" type="submit" :label="\MM\Aeris\Support\Copy::text('pages.customer-portals.operator-invitation-resend', ['email' => $invitation->email])" />
+                            </form>
+                            <form method="post" action="{{ route('organizations.users.invitations.cancel', [$organization, $invitation->id]) }}">@csrf @method('DELETE')
+                                <x-aeris::icon-action icon="delete" type="submit" :danger="true" :label="\MM\Aeris\Support\Copy::text('pages.customer-portals.operator-invitation-cancel', ['email' => $invitation->email])" />
+                            </form>
+                        </div></td>
+                    </tr>
+                @empty <tr><td colspan="4">@copy('pages.customer-portals.operator-invitations-empty')</td></tr> @endforelse
             </tbody>
         </table></div>
         <form class="card" method="post" action="{{ route('organizations.users.store', $organization) }}" x-data="{ role: @js(old('role', 'reader')) }">

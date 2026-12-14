@@ -91,12 +91,13 @@ class CustomerInvitationController extends Controller
             'name' => ['required', 'string', 'max:80'],
             'password' => ['required', 'string', 'min:12', 'max:256', 'confirmed'],
         ]) : [];
-        $user = DB::transaction(function () use ($invitation, $user, $data, $access): PortalUser {
+        $user = DB::transaction(function () use ($invitation, $user, $data, $access, $token): PortalUser {
             $operator = $invitation->issuer_type === 'operator' && $invitation->operator_invited_by !== null
                 ? Models::user()::whereKey($invitation->operator_invited_by)->lockForUpdate()->first() : null;
             $org = Models::organization()::query()->lockForUpdate()->findOrFail($invitation->organization_id);
             $current = PortalInvitation::whereKey($invitation->id)->lockForUpdate()->firstOrFail();
-            abort_if($current->accepted_at !== null || $current->expires_at->isPast(), 404);
+            abort_if($current->accepted_at !== null || $current->expires_at->isPast()
+                || ! hash_equals($current->token_hash, hash('sha256', $token)), 404);
             $authorized = match ($current->issuer_type) {
                 'customer' => $current->invited_by !== null && PortalMembership::where('organization_id', $org->id)
                     ->where('portal_user_id', $current->invited_by)->where('role', 'owner')->exists(),

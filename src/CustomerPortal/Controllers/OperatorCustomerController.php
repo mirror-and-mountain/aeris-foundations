@@ -62,4 +62,59 @@ class OperatorCustomerController extends Controller
 
         return back()->with('status', 'Invitation sent to the new user.');
     }
+
+    /**
+     * Replace the invitation token and resend using the current operator's authority.
+     *
+     * @param  Request  $request  Authenticated operator.
+     * @param  Organization  $organization  Authorized organization.
+     * @param  int  $invitation  Pending invitation identifier.
+     * @param  OrganizationAccess  $organizations  Operator authorization boundary.
+     * @param  CustomerAccess  $access  Current site assignment validation.
+     * @param  CustomerInvitations  $invitations  Invitation mail delivery.
+     * @return RedirectResponse Confirmation or delivery error.
+     */
+    public function resend(Request $request, Organization $organization, int $invitation, OrganizationAccess $organizations, CustomerAccess $access, CustomerInvitations $invitations): RedirectResponse
+    {
+        $token = bin2hex(random_bytes(32));
+        $record = DB::transaction(function () use ($request, $organization, $invitation, $organizations, $access, $token): PortalInvitation {
+            $org = $organizations->lockForManagement($organization->id, null);
+            $current = PortalInvitation::where('organization_id', $org->id)->whereNull('accepted_at')
+                ->where('expires_at', '>', now())->lockForUpdate()->findOrFail($invitation);
+            $access->validateSites($org, $current->role, $current->site_ids);
+            if (PortalMembership::where('organization_id', $org->id)
+                ->whereHas('user', fn ($query) => $query->where('email', $current->email))->exists()) {
+                throw ValidationException::withMessages(['invitation' => 'That user is already a member.']);
+            }
+            $current->update(['issuer_type' => 'operator', 'invited_by' => null, 'operator_invited_by' => $request->user('web')->id,
+                'token_hash' => hash('sha256', $token), 'expires_at' => now()->addDays(7)]);
+
+            return $current;
+        });
+        if (! $invitations->send($record, $token)) {
+            return back()->withErrors(['invitation' => 'The invitation was renewed, but email delivery failed. Resend it to retry.']);
+        }
+
+        return back()->with('status', 'Invitation resent.');
+    }
+
+    /**
+     * Cancel a pending invitation without deleting its audit record.
+     *
+     * @param  Organization  $organization  Authorized organization.
+     * @param  int  $invitation  Pending invitation identifier.
+     * @param  OrganizationAccess  $organizations  Operator authorization boundary.
+     * @return RedirectResponse Confirmation.
+     */
+    public function cancel(Organization $organization, int $invitation, OrganizationAccess $organizations): RedirectResponse
+    {
+        DB::transaction(function () use ($organization, $invitation, $organizations): void {
+            $org = $organizations->lockForManagement($organization->id, null);
+            $current = PortalInvitation::where('organization_id', $org->id)->whereNull('accepted_at')
+                ->where('expires_at', '>', now())->lockForUpdate()->findOrFail($invitation);
+            $current->update(['expires_at' => now()]);
+        });
+
+        return back()->with('status', 'Invitation cancelled.');
+    }
 }
