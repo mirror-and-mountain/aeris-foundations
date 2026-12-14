@@ -9,7 +9,7 @@
         @include('aeris::layouts.partials.theme-toggle')
     </div>
     <main class="auth-main">
-        <a class="auth-brand" href="{{ route('sites.index') }}">
+        <a class="auth-brand" href="@yield('auth-brand-url', route('sites.index'))">
             @if ($branding->logo_path)
                 <img src="{{ route('branding.logo') }}" alt="">
             @endif

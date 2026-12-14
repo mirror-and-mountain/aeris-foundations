@@ -42,10 +42,6 @@ class OrganizationSiteProvisioner
             throw ValidationException::withMessages(['resources' => Copy::text('messages.sites.environments.plan.initial-not-included')]);
         }
         abort_unless($organization->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
-        if ($organization->site_limit !== null && $organization->sites()->count()
-            + PortalPurchase::reservedSiteSlots($organization->id, $resourceHoldId)->count() >= $organization->site_limit) {
-            throw ValidationException::withMessages(['site' => Copy::text('messages.users.site-creation.this-organization-has-reached-its-site-limit')]);
-        }
         if (Site::where('slug', $data['slug'])->exists() || PortalPurchase::where('reserved_slug', $data['slug'])
             ->when($resourceHoldId !== null, fn ($query) => $query->where('hold_id', '!=', $resourceHoldId))->exists()) {
             throw ValidationException::withMessages(['site' => Copy::text('messages.users.site-creation.the-site-slug-or-domain-is-already')]);
@@ -74,7 +70,7 @@ class OrganizationSiteProvisioner
             throw ValidationException::withMessages(['domain_id' => $exception->getMessage()]);
         }
         try {
-            [$connection, $site] = app(CloudflareSettingsLock::class)->transaction(function () use ($organization, $data, $workerId, $environmentName, $routing, $publicUrl, $plan, $allocation, $size, $extensions, $reserved, $resourceHoldId): array {
+            [$connection, $site] = app(CloudflareSettingsLock::class)->transaction(function () use ($organization, $data, $workerId, $environmentName, $routing, $publicUrl, $plan, $allocation, $size, $extensions, $reserved): array {
                 $backupLocation = app(SiteBackupLocation::class)->forPersistence($data);
                 $connection = WorkerConnection::query()->lockForUpdate()->findOrFail($workerId);
                 if ($routing->siteUrl($data['slug'], $environmentName, $workerId) !== $publicUrl) {
@@ -82,10 +78,6 @@ class OrganizationSiteProvisioner
                 }
                 $org = Models::organization()::query()->lockForUpdate()->findOrFail($organization->id);
                 abort_unless($org->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
-                if ($org->site_limit !== null && $org->sites()->count()
-                    + PortalPurchase::reservedSiteSlots($org->id, $resourceHoldId)->count() >= $org->site_limit) {
-                    throw ValidationException::withMessages(['site' => Copy::text('messages.users.site-creation.this-organization-has-reached-its-site-limit')]);
-                }
                 $site = new Site(['slug' => $data['slug'], 'title' => $data['title'], 'resource_plan' => $plan, 'backup_location' => $backupLocation]);
                 $org->sites()->save($site);
                 if ($extensions !== []) {

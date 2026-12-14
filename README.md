@@ -53,8 +53,9 @@ environments, not for uncreated plan entries.
 
 Customer portals are disabled by default under Settings → Features. When
 enabled, Customer Portals settings control self-registration and plan mode.
-Customers use `/customer/login`, separate identities and password resets; email
-verification is required. Organization owners can invite customers, assign
+Customers use `/c/login`, separate identities and password resets; existing
+`/customer` links remain available and email verification is required.
+Organization owners can invite customers, assign
 readers or site administrators to organization-owned sites, and request plans.
 From an organization's Users tab, operators can add an existing customer by
 email or send a one-time account invitation to a new customer, even when
@@ -62,7 +63,12 @@ self-registration is disabled. Site administrators require site assignments.
 Invitations expire after seven days and stop working if their issuer loses
 authorization. Operators can cancel or resend pending invitations from the
 Users tab; resending creates a new one-time link and invalidates the old one.
-At least one owner must remain. Operators manage the plan catalogue and review
+At least one owner must remain, and owners cannot change their own role.
+Owners can require two-factor authentication for their organization's members.
+Members use an authenticator or recovery code; organizations requiring it are
+unavailable until enrollment is complete. Owners and assigned site
+administrators can subscribe to alerts for the sites they can access.
+Operators manage the plan catalogue and review
 requests; an assigned worker and a one-time administrator password are required
 for manual provisioning. Requested prices, sizes and environment allocations
 are snapshotted. A retained request and site require inspection if a worker
@@ -75,8 +81,7 @@ and `checkout.session.expired`. Prices are minor currency units. Checkout uses
 a fresh authoritative worker capacity hold and encrypted, temporary site
 administrator credentials. Each purchase currently reserves all selected
 environments together on one worker; it does not combine spare capacity across
-workers. Pending checkouts also reserve organization site slots; a retained
-site and its purchase count as one slot. Fulfillment requires a verified paid webhook;
+workers. Fulfillment requires a verified paid webhook;
 worker failures retain the site and record a recovery/refund requirement.
 Refunds and subscription cancellation are manual actions in the Stripe
 dashboard. Operators must address the subscription as well as any refund to
@@ -93,8 +98,8 @@ scheduler is down, Stripe's own expiration is the fallback; worker holds last
 at most one hour, and payments arriving after release require recovery/refund.
 Run the Laravel scheduler continuously and monitor pending recovery notices.
 
-Customer SSH is off by default for each organization and can only be enabled
-by an operator. Owners and assigned site administrators manage only their own
+Customer SSH is off by default for each organization and can be enabled by an
+operator or an organization owner. Owners and assigned site administrators manage only their own
 Development public keys. Operator and authorized customer keys are aggregated
 server-side. Changes and revocations are retried when workers cannot confirm
 them; a pending warning means access may still be active. Native SSH still

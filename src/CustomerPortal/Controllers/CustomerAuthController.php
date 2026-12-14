@@ -14,6 +14,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
+use MM\Aeris\CustomerPortal\Services\CustomerInvitationReturn;
 use MM\Aeris\CustomerPortal\Services\CustomerMail;
 use MM\Aeris\CustomerPortal\Services\CustomerSettings;
 use MM\Aeris\Http\Controllers\Controller;
@@ -41,13 +42,30 @@ class CustomerAuthController extends Controller
     {
         $data = $request->validate(['email' => ['required', 'email:rfc', 'max:254'], 'password' => ['required', 'string', 'max:256']]);
         $data['email'] = strtolower($data['email']);
-        if (! Auth::guard('customer')->attempt($data)) {
+        $guard = Auth::guard('customer');
+        $provider = $guard->getProvider();
+        $user = $provider->retrieveByCredentials($data);
+        if (! $user || ! $provider->validateCredentials($user, $data)) {
             return back()->withErrors(['email' => 'The supplied credentials could not be verified.'])->onlyInput('email');
         }
+        $guard->logout();
         $request->session()->regenerate();
+        $request->session()->forget(['customer_mfa_pending', 'customer_mfa_proof', 'customer_mfa_manage_until', 'customer_password_version']);
+        if ($user->hasEnabledTwoFactorAuthentication()) {
+            $request->session()->put('customer_mfa_pending', [
+                'id' => $user->getKey(),
+                'password_version' => hash_hmac('sha256', $user->password, config('app.key')),
+                'secret_proof' => $user->mfaSessionProof(),
+                'expires' => time() + 300,
+            ]);
+
+            return redirect()->route('customer.mfa.challenge');
+        }
+        $guard->login($user);
         $this->rememberPasswordVersion($request);
 
-        return redirect()->route('customer.organizations.index');
+        return app(CustomerInvitationReturn::class)->redirect($request, $user)
+            ?? redirect()->route('customer.organizations.index');
     }
 
     /**
@@ -59,7 +77,7 @@ class CustomerAuthController extends Controller
     public function logout(Request $request): RedirectResponse
     {
         Auth::guard('customer')->logout();
-        $request->session()->forget('customer_password_version');
+        $request->session()->forget(['customer_password_version', 'customer_mfa_pending', 'customer_mfa_proof', 'customer_mfa_manage_until']);
         $request->session()->regenerateToken();
 
         return redirect()->route('customer.login');

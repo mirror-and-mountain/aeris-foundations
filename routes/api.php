@@ -71,7 +71,6 @@ Route::prefix('api/v1')->name('api.v1.')->where(array_fill_keys(
             Route::post('/organizations', [PortalApiController::class, 'createOrganization'])->name('organizations.store');
             Route::put('/organizations/{organization}', [PortalApiController::class, 'updateOrganization'])->name('organizations.update');
             Route::delete('/organizations/{organization}', [PortalApiController::class, 'deleteOrganization'])->name('organizations.destroy');
-            Route::put('/organizations/{organization}/limits', [PortalApiController::class, 'organizationLimits'])->name('organizations.limits');
             Route::post('/organizations/{organization}/workers', [PortalApiController::class, 'assignWorker'])->name('organizations.workers.store');
             Route::delete('/organizations/{organization}/workers/{worker}', [PortalApiController::class, 'unassignWorker'])->name('organizations.workers.destroy');
         });

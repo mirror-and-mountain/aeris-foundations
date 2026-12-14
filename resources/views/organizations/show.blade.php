@@ -73,17 +73,6 @@
     </form>
 
     @if ($canManageInfrastructure)
-    <form class="card" method="post" action="{{ route('organizations.limits.update', $organization) }}">
-        @csrf @method('PUT')
-        <h2>@copy('pages.organizations.show.organization-limits') @include('aeris::guides.trigger', ['guide' => 'organizations.show.organization-limits', 'title' => \MM\Aeris\Support\Copy::text('pages.organizations.show.organization-limits')])</h2>
-        <label for="domain_limit">@copy('pages.organizations.show.maximum-domain-claims')</label>
-        <input id="domain_limit" name="domain_limit" type="number" min="0" max="100000" value="{{ old('domain_limit', $organization->domain_limit) }}">
-
-        <label for="site_limit">@copy('pages.organizations.show.maximum-organization-sites')</label>
-        <input id="site_limit" name="site_limit" type="number" min="0" max="100000" value="{{ old('site_limit', $organization->site_limit) }}">
-
-        <button class="button" type="submit">@copy('pages.organizations.show.save-limit')</button>
-    </form>
     @if (\MM\Aeris\Portal\Models\PortalSetting::current()->customer_portals_enabled)
     <form class="card" method="post" action="{{ route('organizations.customer-ssh.update', $organization) }}">
         @csrf @method('PUT')

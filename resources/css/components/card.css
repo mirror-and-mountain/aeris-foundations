@@ -16,7 +16,7 @@
         @apply mt-0;
     }
 
-    .card > :last-child {
+    .card > :last-child:not(:where(dialog)) {
         margin-bottom: 0;
     }
 

@@ -23,7 +23,7 @@
 @copy('messages.alerts.inspect')
 
 
-<x-mail::button :url="route('sites.index')">
+<x-mail::button :url="$portalUrl">
 @copy('messages.alerts.open-portal')
 </x-mail::button>
 

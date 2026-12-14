@@ -327,15 +327,12 @@ class UserSiteProvisioningTest extends TestCase
         $this->assertSame('Original', $site->fresh()->title);
     }
 
-    public function test_quota_and_unassigned_worker_are_enforced_before_worker_requests(): void
+    public function test_unassigned_worker_is_rejected_before_worker_requests(): void
     {
         [$user, $org, $domain, $worker] = $this->fixture();
-        $org->update(['site_limit' => 0]);
         Http::fake();
         $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
         $path = "/organizations/{$org->id}/sites";
-        $this->post($path, $this->input())->assertSessionHasErrors('site');
-        $org->update(['site_limit' => 1]);
         $org->workerAssignments()->delete();
         $this->post($path, $this->input())->assertNotFound();
         $this->assertDatabaseCount('sites', 0);
@@ -414,22 +411,22 @@ class UserSiteProvisioningTest extends TestCase
     }
 
     /**
-     * Enforce organization limits and global slug reservations in local-only mode.
+     * Ignore stored limits while preserving global slug reservations.
      *
      * @return void
      */
-    public function test_existing_site_counts_against_limit_and_slug_cannot_be_reused(): void
+    public function test_stored_site_limit_does_not_block_creation_or_allow_slug_reuse(): void
     {
         [$user, $org, $domain, $worker] = $this->fixture();
-        $org->update(['site_limit' => 1]);
+        $org->update(['site_limit' => 0]);
+        $org->sites()->create(['title' => 'Existing', 'slug' => 'existing']);
         Http::fake(['worker.example/*' => Http::response($this->workerSite(), 202)]);
         $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
         $path = "/organizations/{$org->id}/sites";
         $this->post($path, $this->input())->assertRedirect()->assertSessionHas('status');
-        $this->post($path, array_replace($this->input(), ['slug' => 'second']))->assertSessionHasErrors('site');
-        $org->update(['site_limit' => null]);
         $this->post($path, $this->input())->assertSessionHasErrors('site');
-        $this->assertSame(1, $org->sites()->count());
+        $this->assertSame(2, $org->sites()->count());
+        $this->assertSame(0, $org->fresh()->site_limit);
         Http::assertSentCount(2);
     }
 

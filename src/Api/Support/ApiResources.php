@@ -116,7 +116,7 @@ class ApiResources
      */
     public static function organization(Organization $organization): array
     {
-        return $organization->only(['id', 'name', 'slug', 'domain_limit', 'site_limit', 'created_at', 'updated_at'])
+        return $organization->only(['id', 'name', 'slug', 'created_at', 'updated_at'])
             + ['worker_ids' => $organization->workerAssignments()->orderBy('worker_connection_id')->pluck('worker_connection_id')->all()];
     }
 

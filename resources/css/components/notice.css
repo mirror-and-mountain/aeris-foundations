@@ -10,7 +10,7 @@
 
 @layer components {
     .configuration-notice {
-        @apply max-w-xl text-success [overflow-wrap:anywhere];
+        @apply max-w-xl text-fg [overflow-wrap:anywhere];
     }
 
     .notice {

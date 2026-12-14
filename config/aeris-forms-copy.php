@@ -15,6 +15,7 @@
 
 return [
     'alerts' => [
+        'customer-sites' => 'Sites',
         'administration' => 'Aeris administration',
         'environments' => 'Environment events',
         'save' => 'Save email preferences',

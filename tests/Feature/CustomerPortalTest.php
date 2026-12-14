@@ -57,21 +57,21 @@ class CustomerPortalTest extends TestCase
      */
     public function test_feature_is_off_by_default_and_gates_customer_and_plan_routes(): void
     {
-        $this->get('/customer/login')->assertNotFound();
+        $this->get('/c/login')->assertNotFound();
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $this->get('/customer-plans')->assertNotFound();
         $this->get('/settings/extensions/aeris.customer-portals')->assertNotFound();
         $this->get('/settings')->assertDontSee('href="'.route('customer-plans.index').'"', false);
         $this->put('/settings/features', ['organizations_enabled' => 'enabled', 'customer_portals_enabled' => 'enabled'])->assertSessionHasNoErrors();
-        $this->get('/customer/login')->assertOk();
+        $this->get('/c/login')->assertOk();
         $this->get('/customer-plans')->assertOk();
         $this->get('/settings/extensions/aeris.customer-portals')->assertOk()->assertSee('<select', false)->assertSee('Purchase');
         $this->put('/settings/extensions/aeris.customer-portals', ['feature_settings' => ['self_registration' => '1', 'plan_mode' => 'invalid']])
             ->assertSessionHasErrors('feature_settings.plan_mode');
         $this->put('/settings/extensions/aeris.customer-portals', ['feature_settings' => ['self_registration' => '1', 'plan_mode' => 'request']])
             ->assertSessionHasNoErrors();
-        $this->get('/customer/register')->assertOk();
+        $this->get('/c/register')->assertOk();
     }
 
     /**
@@ -84,24 +84,24 @@ class CustomerPortalTest extends TestCase
         $this->enable(['self_registration' => true, 'plan_mode' => 'request']);
         Notification::fake();
         $operator = $this->signInManager();
-        $this->post('/customer/register', ['name' => 'Customer', 'email' => 'CUSTOMER@example.test',
-            'password' => 'customer-password', 'password_confirmation' => 'customer-password'])->assertRedirect('/customer/verify-email');
+        $this->post('/c/register', ['name' => 'Customer', 'email' => 'CUSTOMER@example.test',
+            'password' => 'customer-password', 'password_confirmation' => 'customer-password'])->assertRedirect('/c/verify-email');
         $customer = PortalUser::where('email', 'customer@example.test')->firstOrFail();
         $this->assertAuthenticatedAs($operator, 'web');
-        $this->get('/customer')->assertRedirect('/customer/verify-email');
+        $this->get('/c')->assertRedirect('/c/verify-email');
         $url = URL::temporarySignedRoute('customer.verification.verify', now()->addHour(), ['user' => $customer->id, 'hash' => sha1($customer->email)]);
-        $this->get($url)->assertRedirect('/customer');
-        $this->get('/customer')->assertOk();
-        $this->post('/customer/forgot-password', ['email' => $customer->email])->assertSessionHasNoErrors();
+        $this->get($url)->assertRedirect('/c');
+        $this->get('/c')->assertOk();
+        $this->post('/c/forgot-password', ['email' => $customer->email])->assertSessionHasNoErrors();
         Notification::assertSentTo($customer, ResetPassword::class);
         $token = Password::broker('customers')->createToken($customer);
-        $this->post('/customer/reset-password', ['email' => $customer->email, 'token' => $token,
-            'password' => 'new-customer-password', 'password_confirmation' => 'new-customer-password'])->assertRedirect('/customer/login');
-        $this->get('/customer')->assertRedirect('/customer/login');
+        $this->post('/c/reset-password', ['email' => $customer->email, 'token' => $token,
+            'password' => 'new-customer-password', 'password_confirmation' => 'new-customer-password'])->assertRedirect('/c/login');
+        $this->get('/c')->assertRedirect('/c/login');
         $this->assertAuthenticatedAs($operator, 'web');
-        $this->post('/customer/login', ['email' => $customer->email, 'password' => 'customer-password'])->assertSessionHasErrors('email');
-        $this->post('/customer/login', ['email' => $customer->email, 'password' => 'new-customer-password'])->assertRedirect('/customer');
-        $this->post('/customer/logout')->assertRedirect('/customer/login');
+        $this->post('/c/login', ['email' => $customer->email, 'password' => 'customer-password'])->assertSessionHasErrors('email');
+        $this->post('/c/login', ['email' => $customer->email, 'password' => 'new-customer-password'])->assertRedirect('/c');
+        $this->post('/c/logout')->assertRedirect('/c/login');
         $this->assertAuthenticatedAs($operator, 'web');
     }
 
@@ -115,7 +115,7 @@ class CustomerPortalTest extends TestCase
         $this->enable();
         $owner = $this->customer('owner@example.test');
         $this->signInCustomer($owner);
-        $this->post('/customer/organizations', ['name' => 'Alpha'])->assertSessionHasNoErrors();
+        $this->post('/c/organizations', ['name' => 'Alpha'])->assertSessionHasNoErrors();
         $membership = $owner->memberships()->firstOrFail();
         $org = $membership->organization;
         $allowed = $org->sites()->create(['title' => 'Allowed site', 'slug' => 'allowed-site']);
@@ -125,14 +125,14 @@ class CustomerPortalTest extends TestCase
         $admin = $this->customer('admin@example.test');
         $adminMembership = PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $admin->id, 'role' => 'site_admin']);
         $adminMembership->sites()->attach($allowed);
-        $this->patch("/customer/organizations/{$org->id}/members/{$membership->id}", ['role' => 'reader'])->assertSessionHasErrors('role');
-        $this->delete("/customer/organizations/{$org->id}/members/{$membership->id}")->assertSessionHasErrors('role');
-        $this->patch("/customer/organizations/{$org->id}/members/{$adminMembership->id}", ['role' => 'site_admin', 'site_ids' => [$foreign->id]])->assertSessionHasErrors('site_ids');
+        $this->patch("/c/organizations/{$org->id}/members/{$membership->id}", ['role' => 'reader'])->assertSessionHasErrors('role');
+        $this->delete("/c/organizations/{$org->id}/members/{$membership->id}")->assertSessionHasErrors('role');
+        $this->patch("/c/organizations/{$org->id}/members/{$adminMembership->id}", ['role' => 'site_admin', 'site_ids' => [$foreign->id]])->assertSessionHasErrors('site_ids');
         $this->signInCustomer($admin);
-        $this->get("/customer/organizations/{$org->id}")->assertOk()->assertSee('Allowed site')->assertDontSee('Hidden site');
-        $this->get("/customer/organizations/{$org->id}/sites/{$hidden->id}")->assertNotFound();
-        $this->get("/customer/organizations/{$other->id}/sites/{$foreign->id}")->assertNotFound();
-        $this->post("/customer/organizations/{$org->id}/requests", [])->assertForbidden();
+        $this->get("/c/organizations/{$org->id}")->assertOk()->assertSee('Allowed site')->assertDontSee('Hidden site');
+        $this->get("/c/organizations/{$org->id}/sites/{$hidden->id}")->assertNotFound();
+        $this->get("/c/organizations/{$other->id}/sites/{$foreign->id}")->assertNotFound();
+        $this->post("/c/organizations/{$org->id}/requests", [])->assertForbidden();
     }
 
     /**
@@ -160,7 +160,7 @@ class CustomerPortalTest extends TestCase
         Http::assertNothingSent();
         $environment->update(['worker_action_pending' => 'cleanup:example']);
         $this->signInCustomer($owner);
-        $this->patch("/customer/organizations/{$org->id}/members/{$membership->id}", ['role' => 'site_admin', 'site_ids' => [$site->id]])
+        $this->patch("/c/organizations/{$org->id}/members/{$membership->id}", ['role' => 'site_admin', 'site_ids' => [$site->id]])
             ->assertSessionHasErrors('site_ids');
     }
 
@@ -178,17 +178,17 @@ class CustomerPortalTest extends TestCase
         $token = str_repeat('a', 64);
         $invitation = PortalInvitation::create(['organization_id' => $org->id, 'invited_by' => $owner->id,
             'email' => 'new@example.test', 'role' => 'reader', 'site_ids' => [], 'token_hash' => hash('sha256', $token), 'expires_at' => now()->addDay()]);
-        $this->get("/customer/invitations/$token")->assertOk()->assertHeader('Cache-Control', 'no-store, private');
-        $this->post("/customer/invitations/$token", ['name' => 'New customer', 'password' => 'customer-password',
-            'password_confirmation' => 'customer-password'])->assertRedirect("/customer/organizations/{$org->id}");
+        $this->get("/c/invitations/$token")->assertOk()->assertHeader('Cache-Control', 'no-store, private');
+        $this->post("/c/invitations/$token", ['name' => 'New customer', 'password' => 'customer-password',
+            'password_confirmation' => 'customer-password'])->assertRedirect("/c/organizations/{$org->id}");
         $this->assertNotNull($invitation->fresh()->accepted_at);
-        $this->get("/customer/invitations/$token")->assertNotFound();
+        $this->get("/c/invitations/$token")->assertNotFound();
         $second = str_repeat('b', 64);
         PortalInvitation::create(['organization_id' => $org->id, 'invited_by' => $owner->id,
             'email' => 'other@example.test', 'role' => 'reader', 'site_ids' => [], 'token_hash' => hash('sha256', $second), 'expires_at' => now()->addDay()]);
         $ownerMembership->update(['role' => 'reader']);
         auth('customer')->logout();
-        $this->post("/customer/invitations/$second", ['name' => 'Other', 'password' => 'customer-password',
+        $this->post("/c/invitations/$second", ['name' => 'Other', 'password' => 'customer-password',
             'password_confirmation' => 'customer-password'])->assertStatus(409);
         $this->assertDatabaseMissing('portal_users', ['email' => 'other@example.test']);
     }
@@ -206,9 +206,9 @@ class CustomerPortalTest extends TestCase
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
         $site = $org->sites()->create(['title' => 'Example', 'slug' => 'example']);
         $this->signInCustomer($owner);
-        $this->post("/customer/organizations/{$org->id}/invitations", ['email' => 'other@example.test', 'role' => 'site_admin'])
+        $this->post("/c/organizations/{$org->id}/invitations", ['email' => 'other@example.test', 'role' => 'site_admin'])
             ->assertSessionHasErrors('site_ids');
-        $this->post("/customer/organizations/{$org->id}/invitations", ['email' => 'other@example.test', 'role' => 'site_admin', 'site_ids' => [$site->id]])
+        $this->post("/c/organizations/{$org->id}/invitations", ['email' => 'other@example.test', 'role' => 'site_admin', 'site_ids' => [$site->id]])
             ->assertSessionHasNoErrors();
         $invitation = PortalInvitation::firstOrFail();
         $this->assertSame([$site->id], $invitation->site_ids);
@@ -216,7 +216,7 @@ class CustomerPortalTest extends TestCase
         $reader = $this->customer('reader@example.test');
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $reader->id, 'role' => 'reader']);
         $this->signInCustomer($reader);
-        $this->post("/customer/organizations/{$org->id}/invitations", ['email' => 'other@example.test', 'role' => 'reader'])
+        $this->post("/c/organizations/{$org->id}/invitations", ['email' => 'other@example.test', 'role' => 'reader'])
             ->assertForbidden();
     }
 
@@ -265,7 +265,7 @@ class CustomerPortalTest extends TestCase
             $message = new Message(new Email);
             $address($message);
             $this->assertSame('new@example.test', $message->getSymfonyMessage()->getTo()[0]->getAddress());
-            $this->assertSame(1, preg_match('~/customer/invitations/([a-f0-9]{64})~', $body, $matches));
+            $this->assertSame(1, preg_match('~/c/invitations/([a-f0-9]{64})~', $body, $matches));
             $token = $matches[1];
         });
         $this->post("/organizations/{$org->id}/users", ['email' => 'NEW@example.test', 'role' => 'owner'])->assertSessionHasNoErrors();
@@ -275,12 +275,12 @@ class CustomerPortalTest extends TestCase
         $this->assertSame(hash('sha256', $token), $invite->token_hash);
         $this->assertDatabaseMissing('portal_users', ['email' => 'new@example.test']);
         $this->get("/organizations/{$org->id}/users")->assertSee('new@example.test');
-        $this->post("/customer/invitations/$token", ['name' => 'New customer', 'password' => 'customer-password',
-            'password_confirmation' => 'customer-password'])->assertRedirect("/customer/organizations/{$org->id}");
+        $this->post("/c/invitations/$token", ['name' => 'New customer', 'password' => 'customer-password',
+            'password_confirmation' => 'customer-password'])->assertRedirect("/c/organizations/{$org->id}");
         $customer = PortalUser::where('email', 'new@example.test')->firstOrFail();
         $this->assertNotNull($customer->email_verified_at);
         $this->assertDatabaseHas('portal_memberships', ['organization_id' => $org->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
-        $this->get("/customer/invitations/$token")->assertNotFound();
+        $this->get("/c/invitations/$token")->assertNotFound();
     }
 
     /**
@@ -297,12 +297,12 @@ class CustomerPortalTest extends TestCase
         $this->actingAs($operator, 'web')->withSession(['auth.password_confirmed_at' => time()]);
         $token = null;
         Mail::shouldReceive('raw')->once()->andReturnUsing(function (string $body) use (&$token): void {
-            $this->assertSame(1, preg_match('~/customer/invitations/([a-f0-9]{64})~', $body, $matches));
+            $this->assertSame(1, preg_match('~/c/invitations/([a-f0-9]{64})~', $body, $matches));
             $token = $matches[1];
         });
         $this->post("/organizations/{$org->id}/users", ['email' => 'new@example.test', 'role' => 'reader'])->assertSessionHasNoErrors();
         $operator->organizationAssignments()->delete();
-        $this->post("/customer/invitations/$token", ['name' => 'New', 'password' => 'customer-password',
+        $this->post("/c/invitations/$token", ['name' => 'New', 'password' => 'customer-password',
             'password_confirmation' => 'customer-password'])->assertStatus(409);
         $this->assertDatabaseMissing('portal_users', ['email' => 'new@example.test']);
         $this->assertNull(PortalInvitation::firstOrFail()->accepted_at);
@@ -326,7 +326,7 @@ class CustomerPortalTest extends TestCase
         Mail::shouldReceive('raw')->once()->andThrow(new \RuntimeException('mail unavailable'));
         $this->post($url, ['email' => 'new@example.test', 'role' => 'owner'])->assertSessionHasErrors('email');
         $this->assertTrue($old->fresh()->expires_at->isPast());
-        $this->get("/customer/invitations/$oldToken")->assertNotFound();
+        $this->get("/c/invitations/$oldToken")->assertNotFound();
         $this->assertDatabaseCount('portal_invitations', 2);
         $this->assertDatabaseMissing('portal_users', ['email' => 'new@example.test']);
     }
@@ -357,7 +357,7 @@ class CustomerPortalTest extends TestCase
             $message = new Message(new Email);
             $address($message);
             $this->assertSame('new@example.test', $message->getSymfonyMessage()->getTo()[0]->getAddress());
-            $this->assertSame(1, preg_match('~/customer/invitations/([a-f0-9]{64})~', $body, $matches));
+            $this->assertSame(1, preg_match('~/c/invitations/([a-f0-9]{64})~', $body, $matches));
             $token = $matches[1];
         });
         $this->post($url.'/resend')->assertSessionHasNoErrors()->assertSessionHas('status', 'Invitation resent.');
@@ -369,9 +369,9 @@ class CustomerPortalTest extends TestCase
         $this->assertNull($invite->invited_by);
         $this->assertSame([$site->id], $invite->site_ids);
         $this->assertTrue($invite->expires_at->gt(now()->addDays(6)));
-        $this->get("/customer/invitations/$oldToken")->assertNotFound();
-        $this->post("/customer/invitations/$token", ['name' => 'New', 'password' => 'customer-password',
-            'password_confirmation' => 'customer-password'])->assertRedirect("/customer/organizations/{$org->id}");
+        $this->get("/c/invitations/$oldToken")->assertNotFound();
+        $this->post("/c/invitations/$token", ['name' => 'New', 'password' => 'customer-password',
+            'password_confirmation' => 'customer-password'])->assertRedirect("/c/organizations/{$org->id}");
         $member = PortalUser::where('email', 'new@example.test')->firstOrFail()->memberships()->firstOrFail();
         $this->assertSame('site_admin', $member->role);
         $this->assertSame([$site->id], $member->sites()->pluck('sites.id')->all());
@@ -400,7 +400,7 @@ class CustomerPortalTest extends TestCase
         $this->delete("/organizations/{$other->id}/users/invitations/{$invite->id}")->assertNotFound();
         $this->post("/organizations/{$other->id}/users/invitations/{$invite->id}/resend")->assertNotFound();
         $this->delete($url)->assertSessionHasNoErrors()->assertSessionHas('status', 'Invitation cancelled.');
-        $this->get("/customer/invitations/$token")->assertNotFound();
+        $this->get("/c/invitations/$token")->assertNotFound();
         $this->get("/organizations/{$org->id}/users")->assertDontSee('new@example.test');
         $this->delete($url)->assertNotFound();
         $this->post($url.'/resend')->assertNotFound();
@@ -428,16 +428,16 @@ class CustomerPortalTest extends TestCase
                 $token = '';
                 throw new \RuntimeException('mail unavailable');
             }
-            $this->assertSame(1, preg_match('~/customer/invitations/([a-f0-9]{64})~', $body, $matches));
+            $this->assertSame(1, preg_match('~/c/invitations/([a-f0-9]{64})~', $body, $matches));
             $token = $matches[1];
         });
         $this->post($url)->assertSessionHasErrors('invitation');
-        $this->get("/customer/invitations/$oldToken")->assertNotFound();
+        $this->get("/c/invitations/$oldToken")->assertNotFound();
         $this->get("/organizations/{$org->id}/users")->assertSee('new@example.test');
         $failedHash = $invite->fresh()->token_hash;
         $this->post($url)->assertSessionHasNoErrors();
         $this->assertNotSame($failedHash, $invite->fresh()->token_hash);
-        $this->get("/customer/invitations/$token")->assertOk();
+        $this->get("/c/invitations/$token")->assertOk();
     }
 
     /**
@@ -483,7 +483,7 @@ class CustomerPortalTest extends TestCase
             }
         });
         try {
-            $this->post("/customer/invitations/$token", ['name' => 'New', 'password' => 'customer-password',
+            $this->post("/c/invitations/$token", ['name' => 'New', 'password' => 'customer-password',
                 'password_confirmation' => 'customer-password'])->assertNotFound();
         } finally {
             PortalInvitation::flushEventListeners();
@@ -548,7 +548,7 @@ class CustomerPortalTest extends TestCase
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
         $this->signInCustomer($customer);
-        $this->post("/customer/organizations/{$org->id}/requests", ['plan' => $plan->id, 'period' => 'monthly',
+        $this->post("/c/organizations/{$org->id}/requests", ['plan' => $plan->id, 'period' => 'monthly',
             'title' => 'Example', 'slug' => 'example', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test'])->assertSessionHasNoErrors();
         $record = PortalSiteRequest::firstOrFail();
         $this->assertSame(1200, $record->plan_snapshot['price']);
@@ -558,7 +558,7 @@ class CustomerPortalTest extends TestCase
         $this->assertSame(1200, $record->fresh()->plan_snapshot['price']);
         $this->assertSame('Launch', $record->fresh()->plan_snapshot['name']);
         $this->settings(['self_registration' => false, 'plan_mode' => 'purchase']);
-        $this->post("/customer/organizations/{$org->id}/requests", [])->assertSessionHasErrors('plan');
+        $this->post("/c/organizations/{$org->id}/requests", [])->assertSessionHasErrors('plan');
         $this->assertDatabaseCount('portal_site_requests', 1);
     }
 
@@ -666,7 +666,7 @@ class CustomerPortalTest extends TestCase
         $plan = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']]);
         $this->signInCustomer($owner);
         Mail::shouldReceive('raw')->once()->andThrow(new \RuntimeException('Mail failed.'));
-        $this->post("/customer/organizations/{$org->id}/requests", ['plan' => $plan->id, 'period' => 'monthly',
+        $this->post("/c/organizations/{$org->id}/requests", ['plan' => $plan->id, 'period' => 'monthly',
             'title' => 'Example', 'slug' => 'example', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test'])
             ->assertSessionHasErrors('notification');
         $this->assertDatabaseHas('portal_site_requests', ['organization_id' => $org->id, 'status' => 'pending', 'notification_status' => 'failed']);
@@ -683,14 +683,14 @@ class CustomerPortalTest extends TestCase
         $customer = $this->customer('owner@example.test');
         $this->signInCustomer($customer);
         $this->get('/customer-plans')->assertRedirect('/login');
-        $this->get('/customer/account')->assertOk();
-        $this->put('/customer/account/password', ['current_password' => 'incorrect',
+        $this->get('/c/account')->assertOk();
+        $this->put('/c/account/password', ['current_password' => 'incorrect',
             'password' => 'new-customer-password', 'password_confirmation' => 'new-customer-password'])
             ->assertSessionHasErrors('current_password');
-        $this->put('/customer/account/password', ['current_password' => 'customer-password',
+        $this->put('/c/account/password', ['current_password' => 'customer-password',
             'password' => 'new-customer-password', 'password_confirmation' => 'new-customer-password'])
             ->assertSessionHasNoErrors();
-        $this->get('/customer/account')->assertOk();
+        $this->get('/c/account')->assertOk();
     }
 
     /**

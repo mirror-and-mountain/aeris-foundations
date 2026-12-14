@@ -2,6 +2,7 @@
 @section('title', 'Account')
 @section('content')
     <h1>@copy('pages.customer-portals.account')</h1>
+    <p><a href="{{ route('customer.mfa.show') }}">@copy('pages.customer-portals.organization-mfa-setup')</a></p>
     <form class="card" method="post" action="{{ route('customer.account.update') }}">
         @csrf @method('PUT')
         <label for="name">@copy('pages.customer-portals.name')</label><input id="name" name="name" maxlength="80" value="{{ old('name', $customer->name) }}" required>

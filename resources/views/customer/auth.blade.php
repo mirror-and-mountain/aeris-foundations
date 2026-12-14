@@ -1,16 +1,18 @@
-@extends('aeris::layouts.customer')
+@extends('aeris::layouts.auth')
 @section('title', 'Customer account')
+@section('auth-brand-url', route('customer.organizations.index'))
 @section('content')
     @if ($form === 'login')
-        <h1>@copy('pages.customer-portals.customer-sign-in')</h1>
         <form class="card" method="post" action="{{ route('customer.authenticate') }}">
             @csrf
             <label for="email">@copy('pages.customer-portals.email')</label><input id="email" name="email" type="email" maxlength="254" value="{{ old('email') }}" autocomplete="username" required>
             <label for="password">@copy('pages.customer-portals.password')</label><input id="password" name="password" type="password" autocomplete="current-password" required>
-            <button type="submit">@copy('pages.customer-portals.sign-in')</button>
+            <button class="button" type="submit">@copy('pages.customer-portals.sign-in')</button>
+            <div class="form-actions">
+                <a href="{{ route('customer.password.request') }}">@copy('pages.customer-portals.forgot-password')</a>
+                @if ($registration)<a href="{{ route('customer.register') }}">@copy('pages.customer-portals.create-account')</a>@endif
+            </div>
         </form>
-        <p><a href="{{ route('customer.password.request') }}">@copy('pages.customer-portals.forgot-password')</a></p>
-        @if ($registration)<p><a href="{{ route('customer.register') }}">@copy('pages.customer-portals.create-account')</a></p>@endif
     @elseif ($form === 'register')
         <h1>@copy('pages.customer-portals.create-customer-account')</h1>
         <form class="card" method="post" action="{{ route('customer.register.store') }}">

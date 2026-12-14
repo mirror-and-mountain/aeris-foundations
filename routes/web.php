@@ -314,7 +314,6 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::delete('/organizations/{organization}/sites/{site}', [OrganizationSiteController::class, 'destroy'])->name('organizations.sites.destroy');
                     Route::get('/organizations/{organization}/sites/{site}', [OrganizationManagementController::class, 'showSite'])->name('organizations.sites.show');
                     Route::put('/organizations/{organization}/details', [OrganizationManagementController::class, 'updateDetails'])->name('organizations.details.update');
-                    Route::put('/organizations/{organization}/limits', [OrganizationManagementController::class, 'updateLimits'])->name('organizations.limits.update');
                     Route::put('/organizations/{organization}/customer-ssh', [OrganizationManagementController::class, 'updateCustomerSsh'])->name('organizations.customer-ssh.update');
                     Route::delete('/organizations/{organization}/domains/{domain}', [OrganizationManagementController::class, 'removeDomain'])->name('organizations.domains.destroy');
                     Route::post('/organizations/{organization}/sites/{site}/release-reservation', [OrganizationSiteReservationController::class, 'destroy'])

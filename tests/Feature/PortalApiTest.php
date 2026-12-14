@@ -185,7 +185,7 @@ class PortalApiTest extends TestCase
         $this->putJson("/api/v1/organizations/{$other->id}", ['name' => 'Stolen', 'slug' => 'stolen'])->assertNotFound();
         $this->postJson("/api/v1/organizations/{$organization->id}/workers", ['worker_connection_id' => $worker->id])->assertForbidden();
         $this->deleteJson("/api/v1/organizations/{$organization->id}/workers/{$worker->id}", ['confirmation' => 1])->assertForbidden();
-        $this->putJson("/api/v1/organizations/{$organization->id}/limits", ['site_limit' => 100])->assertForbidden();
+        $this->putJson("/api/v1/organizations/{$organization->id}/limits", ['site_limit' => 100])->assertNotFound();
         $this->postJson('/api/v1/sites', ['organization_id' => $other->id])->assertNotFound();
         $this->getJson('/api/v1/users')->assertForbidden();
         Http::assertNothingSent();
@@ -196,8 +196,10 @@ class PortalApiTest extends TestCase
         $worker = $this->worker('Registered');
         $this->withToken(ApiToken::issue('Organizations', ['organizations:write'])['secret']);
         $id = $this->postJson('/api/v1/organizations', ['name' => 'Created', 'slug' => 'created'])->assertCreated()->json('data.id');
+        $this->putJson("/api/v1/organizations/{$id}/limits", ['domain_limit' => 1, 'site_limit' => 1])->assertNotFound();
         $this->postJson("/api/v1/organizations/{$id}/workers", ['worker_connection_id' => $worker->id])->assertOk();
-        $this->getJson("/api/v1/organizations/{$id}")->assertOk()->assertJsonPath('data.worker_ids.0', $worker->id);
+        $this->getJson("/api/v1/organizations/{$id}")->assertOk()->assertJsonPath('data.worker_ids.0', $worker->id)
+            ->assertJsonMissingPath('data.site_limit')->assertJsonMissingPath('data.domain_limit');
         $this->deleteJson("/api/v1/organizations/{$id}", ['confirmation' => 'created'])->assertUnprocessable();
         $this->deleteJson("/api/v1/organizations/{$id}/workers/{$worker->id}", ['confirmation' => 1])->assertOk();
         $this->deleteJson("/api/v1/organizations/{$id}", ['confirmation' => 'created'])->assertOk();

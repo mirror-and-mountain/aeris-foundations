@@ -308,8 +308,6 @@ return [
             'start-with-a-name-you-can-add' => 'Start with a name. You can add people, sites and domains afterwards.',
         ],
         'detail' => [
-            'leave-blank-for-unlimited-pending-and-verified' => 'Leave blank for unlimited. Pending and verified claims count; reducing this limit does not remove existing claims. This is not a site limit.',
-            'leave-blank-for-unlimited-all-site-records' => 'Leave blank for unlimited. All site records, including unconfirmed reservations, count. Reducing the limit does not remove existing sites.',
             'assign-workers-available-for-this-organization-s' => 'Assign workers available for this organization\'s sites. Choose a worker when creating a site; all its environments stay on that worker.',
         ],
         'domains' => [

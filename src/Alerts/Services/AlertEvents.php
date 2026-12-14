@@ -10,6 +10,8 @@ use MM\Aeris\Alerts\Mail\AlertMessage;
 use MM\Aeris\Alerts\Models\AlertDelivery;
 use MM\Aeris\Alerts\Models\AlertSubscription;
 use MM\Aeris\Backups\Models\SiteBackup;
+use MM\Aeris\CustomerPortal\Models\CustomerAlertSubscription;
+use MM\Aeris\CustomerPortal\Services\CustomerAlertSubscriptions;
 use MM\Aeris\Portal\Services\MailLog;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteEnvironment;
@@ -165,6 +167,27 @@ class AlertEvents
                 }
                 $delivery = AlertDelivery::firstOrCreate(['user_id' => $user->id, 'event_key' => hash('sha256', $type->value.':'.$key)],
                     ['organization_id' => $organizationId, 'type' => $type->value, 'recipient' => $user->email,
+                        'context' => $context + ['occurred_at' => now()->toIso8601String()], 'next_attempt_at' => now()]);
+                if ($delivery->wasRecentlyCreated) {
+                    DB::afterCommit(fn () => MailLog::record('queued', [$delivery->recipient], $delivery->id,
+                        (new AlertMessage($delivery))->envelope()->subject));
+                }
+            }
+            if ($organizationId === null || $type->administration() || empty($context['site_id'])) {
+                return;
+            }
+            $siteId = (int) $context['site_id'];
+            $customerSubscriptions = CustomerAlertSubscription::with('membership.user')
+                ->whereJsonContains('events', $type->value)
+                ->whereHas('membership', fn ($query) => $query->where('organization_id', $organizationId))
+                ->whereHas('sites', fn ($query) => $query->where('sites.id', $siteId))->get();
+            foreach ($customerSubscriptions as $subscription) {
+                $customer = $subscription->membership?->user;
+                if ($customer === null || ! app(CustomerAlertSubscriptions::class)->wants($customer, $type, $organizationId, $siteId)) {
+                    continue;
+                }
+                $delivery = AlertDelivery::firstOrCreate(['portal_user_id' => $customer->id, 'event_key' => hash('sha256', $type->value.':'.$key)],
+                    ['organization_id' => $organizationId, 'type' => $type->value, 'recipient' => $customer->email,
                         'context' => $context + ['occurred_at' => now()->toIso8601String()], 'next_attempt_at' => now()]);
                 if ($delivery->wasRecentlyCreated) {
                     DB::afterCommit(fn () => MailLog::record('queued', [$delivery->recipient], $delivery->id,

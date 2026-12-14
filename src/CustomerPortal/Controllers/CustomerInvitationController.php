@@ -12,7 +12,9 @@ use MM\Aeris\CustomerPortal\Models\PortalInvitation;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\CustomerPortal\Services\CustomerAccess;
+use MM\Aeris\CustomerPortal\Services\CustomerInvitationReturn;
 use MM\Aeris\CustomerPortal\Services\CustomerInvitations;
+use MM\Aeris\CustomerPortal\Services\CustomerMfaPolicy;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Support\Models;
@@ -55,16 +57,21 @@ class CustomerInvitationController extends Controller
     /**
      * Show an invitation without exposing its token through referrers or caches.
      *
+     * @param  Request  $request  Browser session.
      * @param  string  $token  Raw one-time invitation token.
      * @return Response
      */
-    public function show(string $token): Response
+    public function show(Request $request, string $token): Response
     {
         $invitation = $this->invitation($token);
+        $existing = PortalUser::where('email', $invitation->email)->exists();
+        if ($existing) {
+            app(CustomerInvitationReturn::class)->remember($request, $invitation, $token);
+        }
 
         return response()->view('aeris::customer.invitation', [
             'invitation' => $invitation, 'token' => $token,
-            'existing' => PortalUser::where('email', $invitation->email)->exists(),
+            'existing' => $existing,
         ])->header('Cache-Control', 'no-store')->header('Referrer-Policy', 'no-referrer');
     }
 
@@ -85,19 +92,31 @@ class CustomerInvitationController extends Controller
         }
         $existing = PortalUser::where('email', $invitation->email)->first();
         if ($existing !== null && $user === null) {
+            app(CustomerInvitationReturn::class)->remember($request, $invitation, $token);
+
             return redirect()->route('customer.login')->withErrors(['email' => 'Sign in with the invited account, then open the invitation again.']);
         }
         $data = $user === null ? $request->validate([
             'name' => ['required', 'string', 'max:80'],
             'password' => ['required', 'string', 'min:12', 'max:256', 'confirmed'],
         ]) : [];
-        $user = DB::transaction(function () use ($invitation, $user, $data, $access, $token): PortalUser {
+        $result = DB::transaction(function () use ($request, $invitation, $user, $data, $access, $token): array {
             $operator = $invitation->issuer_type === 'operator' && $invitation->operator_invited_by !== null
                 ? Models::user()::whereKey($invitation->operator_invited_by)->lockForUpdate()->first() : null;
             $org = Models::organization()::query()->lockForUpdate()->findOrFail($invitation->organization_id);
             $current = PortalInvitation::whereKey($invitation->id)->lockForUpdate()->firstOrFail();
             abort_if($current->accepted_at !== null || $current->expires_at->isPast()
                 || ! hash_equals($current->token_hash, hash('sha256', $token)), 404);
+            if ($user !== null) {
+                $user = PortalUser::whereKey($user->getKey())->lockForUpdate()->first();
+                if (! $user || ! hash_equals(hash_hmac('sha256', $user->password, config('app.key')),
+                    (string) $request->session()->get('customer_password_version'))) {
+                    return ['action' => 'login'];
+                }
+                if ($user->hasEnabledTwoFactorAuthentication() && ! app(CustomerMfaPolicy::class)->hasProofFor($request, $user)) {
+                    return ['action' => 'challenge', 'user' => $user];
+                }
+            }
             $authorized = match ($current->issuer_type) {
                 'customer' => $current->invited_by !== null && PortalMembership::where('organization_id', $org->id)
                     ->where('portal_user_id', $current->invited_by)->where('role', 'owner')->exists(),
@@ -118,11 +137,23 @@ class CustomerInvitationController extends Controller
             $customer->forceFill(['email_verified_at' => $customer->email_verified_at ?? now()])->saveOrFail();
             $current->update(['accepted_at' => now()]);
 
-            return $customer;
+            return ['action' => 'accepted', 'user' => $customer];
         });
+        if ($result['action'] !== 'accepted') {
+            app(CustomerInvitationReturn::class)->remember($request, $invitation, $token);
+            if ($result['action'] === 'challenge') {
+                return app(CustomerMfaPolicy::class)->challenge($request, $result['user']);
+            }
+            Auth::guard('customer')->logout();
+            $request->session()->forget(['customer_password_version', 'customer_mfa_proof']);
+
+            return redirect()->route('customer.login');
+        }
+        $user = $result['user'];
         Auth::guard('customer')->login($user);
         $request->session()->regenerate();
         $request->session()->put('customer_password_version', hash_hmac('sha256', $user->password, config('app.key')));
+        $request->session()->forget('customer_invitation_return');
 
         return redirect()->route('customer.organizations.show', $invitation->organization_id)->with('status', 'Invitation accepted.');
     }

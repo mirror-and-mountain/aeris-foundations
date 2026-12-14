@@ -38,7 +38,7 @@
         <section class="card">
         <h2>@copy('pages.integrations.cloudflare.text-cloudflare-account') @include('aeris::guides.trigger', ['guide' => 'integrations.cloudflare.account', 'title' => \MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.text-cloudflare-account')])</h2>
         @if ($connected)
-        <p class="notice" role="status">@copy('pages.integrations.cloudflare.p-connected')</p>
+        <p class="configuration-notice" style="margin-top:-0.5rem" role="status">@copy('pages.integrations.cloudflare.p-connected')</p>
         @if ($integration?->settings['cleanup_pending'] ?? false)<p class="notice" role="alert">@copy('pages.integrations.cloudflare.cleanup-pending')</p>@endif
         <label for="account_id">@copy('pages.integrations.cloudflare.label-account-id')</label>
         <input id="account_id" value="{{ $integration->settings['account_id'] }}" readonly>

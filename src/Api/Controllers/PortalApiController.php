@@ -10,7 +10,6 @@ use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Api\Support\ApiResources;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Http\Controllers\Controller;
-use MM\Aeris\Organizations\Controllers\OrganizationManagementController;
 use MM\Aeris\Organizations\Controllers\OrganizationSiteController;
 use MM\Aeris\Organizations\Controllers\OrganizationWorkerController;
 use MM\Aeris\Organizations\Services\OrganizationAccess;
@@ -326,21 +325,6 @@ class PortalApiController extends Controller
         $current = $this->token($request)->organizationsQuery()->findOrFail($organization);
 
         return app(OrganizationWorkerController::class)->destroy($request, $current, $worker, app(OrganizationAccess::class), app(WorkerUsage::class));
-    }
-
-    /**
-     * Change operator-defined organization limits only with a portal-wide credential.
-     *
-     * @param  Request  $request  The portal-wide organizations-write request.
-     * @param  int  $organization  The organization identifier.
-     * @return JsonResponse
-     */
-    public function organizationLimits(Request $request, int $organization): JsonResponse
-    {
-        abort_unless($this->token($request)->organization_id === null, 403);
-        $current = $this->token($request)->organizationsQuery()->findOrFail($organization);
-
-        return app(OrganizationManagementController::class)->updateLimits($request, $current, app(OrganizationAccess::class));
     }
 
     /**

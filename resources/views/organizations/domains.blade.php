@@ -10,9 +10,6 @@
     @if (! $automaticDomains)
         <p class="notice">@copy('pages.organizations.domains.custom-domains-require-a-connected-cloudflare-account')</p>
     @endif
-    @if ($organization->domain_limit !== null)
-        <p>@copy('pages.organizations.domains.domain-claims') {{ $domains->count() }} @copy('pages.organizations.domains.of') {{ $organization->domain_limit }}.</p>
-    @endif
     @if ($automaticDomains)
     <form class="card" method="post" action="{{ route($domainRoutePrefix.'.domains.store', $organization->id) }}">
         @csrf

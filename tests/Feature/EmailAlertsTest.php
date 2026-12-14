@@ -424,9 +424,9 @@ class EmailAlertsTest extends TestCase
         $this->post("/organizations/{$organization->id}/users", ['email' => 'invited@example.test', 'role' => 'owner'])->assertRedirect()->assertSessionHasNoErrors();
         $invitation = PortalInvitation::firstOrFail();
         $this->post("/organizations/{$organization->id}/users/invitations/{$invitation->id}/resend")->assertSessionHasNoErrors();
-        $this->post('/customer/register', ['name' => 'Customer', 'email' => 'customer@example.test',
-            'password' => 'customer-password', 'password_confirmation' => 'customer-password'])->assertRedirect('/customer/verify-email')->assertSessionHasNoErrors();
-        $this->post('/customer/forgot-password', ['email' => 'customer@example.test'])->assertRedirect()->assertSessionHasNoErrors();
+        $this->post('/c/register', ['name' => 'Customer', 'email' => 'customer@example.test',
+            'password' => 'customer-password', 'password_confirmation' => 'customer-password'])->assertRedirect('/c/verify-email')->assertSessionHasNoErrors();
+        $this->post('/c/forgot-password', ['email' => 'customer@example.test'])->assertRedirect()->assertSessionHasNoErrors();
 
         Http::assertSentCount(4);
         foreach (['Customer organization invitation', 'Verify your customer account', 'Reset your customer portal password'] as $subject) {
@@ -463,10 +463,10 @@ class EmailAlertsTest extends TestCase
         $organization = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $this->post("/organizations/{$organization->id}/users", ['email' => 'invited@example.test', 'role' => 'owner'])
             ->assertSessionHasErrors('email');
-        $this->post('/customer/register', ['name' => 'Customer', 'email' => 'customer@example.test',
+        $this->post('/c/register', ['name' => 'Customer', 'email' => 'customer@example.test',
             'password' => 'customer-password', 'password_confirmation' => 'customer-password'])
             ->assertSessionHasErrors('email');
-        $this->post('/customer/forgot-password', ['email' => 'customer@example.test'])->assertSessionHasErrors('email');
+        $this->post('/c/forgot-password', ['email' => 'customer@example.test'])->assertSessionHasErrors('email');
         Http::assertSentCount(3);
         $this->assertCount(0, Mail::mailer()->getSymfonyTransport()->messages());
     }
@@ -488,10 +488,10 @@ class EmailAlertsTest extends TestCase
         $organization = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $this->post("/organizations/{$organization->id}/users", ['email' => 'invited@example.test', 'role' => 'owner'])
             ->assertRedirect()->assertSessionHasNoErrors();
-        $this->post('/customer/register', ['name' => 'Customer', 'email' => 'customer@example.test',
+        $this->post('/c/register', ['name' => 'Customer', 'email' => 'customer@example.test',
             'password' => 'customer-password', 'password_confirmation' => 'customer-password'])
-            ->assertRedirect('/customer/verify-email')->assertSessionHasNoErrors();
-        $this->post('/customer/forgot-password', ['email' => 'customer@example.test'])->assertRedirect()->assertSessionHasNoErrors();
+            ->assertRedirect('/c/verify-email')->assertSessionHasNoErrors();
+        $this->post('/c/forgot-password', ['email' => 'customer@example.test'])->assertRedirect()->assertSessionHasNoErrors();
         $this->assertCount(3, Mail::mailer()->getSymfonyTransport()->messages());
         Http::assertNothingSent();
     }

@@ -46,11 +46,15 @@ class AlertMessage extends Mailable
             }
         }
 
+        $customer = $this->delivery->portal_user_id !== null;
+
         return new Content(markdown: 'aeris::alerts.email', with: [
             'heading' => AlertType::from($this->delivery->type)->label(),
             'context' => $context,
-            'preferencesUrl' => $this->delivery->organization_id === null
-                ? route('management.security') : route('organizations.alerts', $this->delivery->organization_id),
+            'portalUrl' => $customer ? route('customer.organizations.show', $this->delivery->organization_id) : route('sites.index'),
+            'preferencesUrl' => $customer ? route('customer.alerts.show', $this->delivery->organization_id)
+                : ($this->delivery->organization_id === null
+                    ? route('management.security') : route('organizations.alerts', $this->delivery->organization_id)),
         ]);
     }
 

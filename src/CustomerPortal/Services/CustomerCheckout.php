@@ -34,10 +34,7 @@ class CustomerCheckout
         app(Stripe::class)->credentials();
         try {
             $purchase = DB::transaction(function () use ($request, $organization, $data): PortalPurchase {
-                $org = app(CustomerAccess::class)->lockOwner($request, $organization);
-                if ($org->site_limit !== null && $org->sites()->count() + PortalPurchase::reservedSiteSlots($organization)->count() >= $org->site_limit) {
-                    throw ValidationException::withMessages(['site' => 'This organization has reached its site limit.']);
-                }
+                app(CustomerAccess::class)->lockOwner($request, $organization);
                 $plan = PortalPlan::whereKey($data['plan'])->where('enabled', true)->whereNull('archived_at')->lockForUpdate()->firstOrFail();
                 try {
                     $terms = $plan->snapshot();

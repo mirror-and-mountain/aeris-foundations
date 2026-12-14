@@ -269,7 +269,7 @@ class PortalUserAccessTest extends TestCase
         $this->get("/organizations/{$second->id}/sites/{$secondSite->id}")->assertNotFound();
         $this->get("/sites/{$firstSite->id}")->assertForbidden();
         $this->put("/organizations/{$second->id}/details", ['name' => 'Changed', 'slug' => 'changed'])->assertNotFound();
-        $this->put("/organizations/{$first->id}/limits", ['site_limit' => 99])->assertForbidden();
+        $this->put("/organizations/{$first->id}/limits", ['site_limit' => 99])->assertNotFound();
         $this->get('/workers')->assertForbidden();
         $this->get('/users')->assertForbidden();
         $this->get('/users/create')->assertForbidden();

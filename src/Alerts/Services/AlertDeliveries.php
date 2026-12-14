@@ -13,6 +13,8 @@ use MM\Aeris\Alerts\AlertType;
 use MM\Aeris\Alerts\Jobs\SendAlert;
 use MM\Aeris\Alerts\Mail\AlertMessage;
 use MM\Aeris\Alerts\Models\AlertDelivery;
+use MM\Aeris\CustomerPortal\Models\PortalUser;
+use MM\Aeris\CustomerPortal\Services\CustomerAlertSubscriptions;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareEmail;
 use MM\Aeris\Portal\Services\MailLog;
 use MM\Aeris\Sites\Models\SiteEnvironment;
@@ -90,16 +92,19 @@ class AlertDeliveries
         if ($delivery === null) {
             return;
         }
-        $user = Models::user()::find($delivery->user_id);
+        $customerDelivery = $delivery->portal_user_id !== null;
+        $user = $customerDelivery ? PortalUser::find($delivery->portal_user_id) : Models::user()::find($delivery->user_id);
         $monitoringActive = true;
         if (in_array($delivery->type, [AlertType::EnvironmentDown->value, AlertType::EnvironmentRecovered->value], true)) {
             $monitoringActive = SiteEnvironment::whereKey($delivery->context['environment_id'])
                 ->where('uptime_enabled', true)->where('uptime_token', $delivery->context['uptime_token'])
                 ->where('worker_connection_id', $delivery->context['worker_id'])->exists();
         }
-        if ($user === null || $user->email !== $delivery->recipient
-            || ! $monitoringActive
-            || ! app(AlertSubscriptions::class)->wants($user, AlertType::from($delivery->type), $delivery->organization_id)) {
+        $authorized = $user !== null && ($customerDelivery
+            ? app(CustomerAlertSubscriptions::class)->wants($user, AlertType::from($delivery->type),
+                $delivery->organization_id, isset($delivery->context['site_id']) ? (int) $delivery->context['site_id'] : null)
+            : app(AlertSubscriptions::class)->wants($user, AlertType::from($delivery->type), $delivery->organization_id));
+        if ($user === null || $user->email !== $delivery->recipient || ! $monitoringActive || ! $authorized) {
             $delivery->update(['state' => 'cancelled', 'lease' => null, 'leased_until' => null, 'next_attempt_at' => null,
                 'error' => 'Recipient, subscription or access changed before delivery.']);
             MailLog::record('cancelled', [$delivery->recipient], $id, (new AlertMessage($delivery))->envelope()->subject);
@@ -107,7 +112,8 @@ class AlertDeliveries
             return;
         }
         try {
-            $mailer = app(CloudflareEmail::class)->mailer() ?? Mail::mailer();
+            $cloudflare = app(CloudflareEmail::class);
+            $mailer = ($customerDelivery ? $cloudflare->customerMailer() : $cloudflare->mailer()) ?? Mail::mailer();
             $sent = $mailer->to($delivery->recipient)->send(new AlertMessage($delivery));
         } catch (TransportExceptionInterface) {
             $this->failed($id, $lease);

@@ -15,6 +15,7 @@
 
 return [
     'alerts' => [
+        'customer-invalid-sites' => 'Select only sites you are authorized to access.',
         'preferences-saved' => 'Email preferences saved.',
         'subject' => '[:portal] :event',
         'account' => 'Account: :name (:email)',
@@ -755,7 +756,6 @@ return [
             'this-organization-slug-is-already-in-use' => 'This organization slug is already in use.',
         ],
         'management' => [
-            'organization-limits-updated-existing-domains-were-retained' => 'Organization limits updated. Existing domains were retained.',
             'organization-updated' => 'Organization updated.',
         ],
         'workers' => [
@@ -813,7 +813,6 @@ return [
             'the-request-failed-or-its-outcome-is-unknown-the-reservation-was-retained-do-not-retry-until-the-outcome-is-known' => 'Aeris could not confirm whether the request succeeded. The reservation is still in place. Check the operation status; do not retry until the outcome is confirmed.',
             'the-worker-returned-a-site-with-an' => 'The worker reported a site address or port that does not match the request. Check the worker before retrying.',
             'the-worker-returned-an-unexpected-lifecycle-status' => 'The worker reported a site status Aeris did not expect. Refresh the worker status before trying again.',
-            'this-organization-has-reached-its-site-limit' => 'This organization has reached its site limit.',
             'worker-operation-completed-public-dns-tls-and' => 'Worker operation completed. Public DNS, TLS and routing were not checked.',
             'worker-status-refreshed-public-dns-tls-and' => 'Worker status refreshed. Public DNS, TLS and routing were not checked.',
         ],
@@ -840,7 +839,6 @@ return [
             'this-exact-domain-is-already-verified-by' => 'This exact domain is already verified by another organization.',
             'domain-already-in-use' => 'This domain is already in use. Choose another domain.',
             'this-organization-already-has-a-claim-for' => 'This organization already has a claim for that domain.',
-            'this-organization-has-reached-its-domain-limit' => 'This organization has reached its domain limit.',
         ],
     ],
     'integrations' => [

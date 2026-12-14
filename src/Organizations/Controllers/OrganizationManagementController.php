@@ -2,12 +2,10 @@
 
 namespace MM\Aeris\Organizations\Controllers;
 
-use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
-use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\CustomerPortal\Models\PortalInvitation;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
@@ -82,33 +80,6 @@ class OrganizationManagementController extends Controller
         $lifecycle->update($organization->id, null, $lifecycle->details($request, $organization->id));
 
         return back()->with('status', Copy::text('messages.organizations.management.organization-updated'));
-    }
-
-    /**
-     * Set an operator-defined domain claim limit without deleting existing claims.
-     *
-     * @param  Request  $request
-     * @param  Organization  $organization
-     * @param  OrganizationAccess  $access
-     * @return RedirectResponse|JsonResponse
-     */
-    public function updateLimits(Request $request, Organization $organization, OrganizationAccess $access): RedirectResponse|JsonResponse
-    {
-        $token = $request->attributes->get(ApiToken::class);
-        abort_if($token instanceof ApiToken && $token->organization_id !== null, 403);
-        $data = $request->validate([
-            'domain_limit' => ['nullable', 'integer', 'between:0,100000'],
-            'site_limit' => ['sometimes', 'nullable', 'integer', 'between:0,100000'],
-        ]);
-        DB::transaction(function () use ($organization, $data, $access): void {
-            $values = ['domain_limit' => $data['domain_limit'] ?? null];
-            if (array_key_exists('site_limit', $data)) {
-                $values['site_limit'] = $data['site_limit'];
-            }
-            $access->lockForManagement($organization->id, null)->update($values);
-        });
-
-        return $this->mutationSuccess($request, Copy::text('messages.organizations.management.organization-limits-updated-existing-domains-were-retained'));
     }
 
     /**

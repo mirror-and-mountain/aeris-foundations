@@ -165,11 +165,11 @@ class UserDomainsTest extends TestCase
     }
 
     /**
-     * Explain duplicate pending claims even when the organization's quota is full.
+     * Explain duplicate pending claims despite a previously stored limit.
      *
      * @return void
      */
-    public function test_duplicate_pending_domain_is_reported_before_the_domain_limit(): void
+    public function test_duplicate_pending_domain_is_still_rejected(): void
     {
         [$user, $organization] = $this->organization('owner');
         $organization->update(['domain_limit' => 1]);
@@ -195,19 +195,17 @@ class UserDomainsTest extends TestCase
         $this->assertDatabaseHas('organization_domains', ['id' => $claim->id]);
     }
 
-    public function test_domain_limit_counts_pending_claims_and_is_enforced_per_organization(): void
+    public function test_stored_domain_limit_does_not_block_claims(): void
     {
         [$user, $organization] = $this->organization('owner');
-        $organization->update(['domain_limit' => 1]);
+        $organization->update(['domain_limit' => 0]);
         $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
         $path = "/organizations/{$organization->id}/domains";
         $this->post($path, ['hostname' => 'first.example.com'])->assertRedirect();
-        $first = $organization->domains()->firstOrFail();
-        $this->get($path)->assertSee('Domain claims: 1 of 1');
-        $this->post($path, ['hostname' => 'second.example.com'])->assertSessionHasErrors('hostname');
-        $this->assertSame(1, $organization->domains()->count());
-        $this->delete("$path/{$first->id}", ['confirmation' => $first->hostname])->assertRedirect();
+        $this->get($path)->assertDontSee('Domain claims:');
         $this->post($path, ['hostname' => 'second.example.com'])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame(2, $organization->domains()->count());
+        $this->assertSame(0, $organization->fresh()->domain_limit);
         $this->assertDatabaseHas('organization_domains', ['organization_id' => $organization->id, 'hostname' => 'second.example.com']);
     }
 

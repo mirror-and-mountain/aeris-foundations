@@ -4,6 +4,8 @@ namespace MM\Aeris\CustomerPortal\Middleware;
 
 use Closure;
 use Illuminate\Http\Request;
+use MM\Aeris\CustomerPortal\Models\PortalMembership;
+use MM\Aeris\CustomerPortal\Services\CustomerMfaPolicy;
 use Symfony\Component\HttpFoundation\Response;
 
 class CustomerAuthenticated
@@ -29,6 +31,21 @@ class CustomerAuthenticated
         }
         if (! $request->user('customer')->email_verified_at) {
             return redirect()->route('customer.verification.notice');
+        }
+
+        $user = $request->user('customer');
+        $policy = app(CustomerMfaPolicy::class);
+        if ($user->hasEnabledTwoFactorAuthentication() && ! $policy->hasProof($request)) {
+            return $policy->challenge($request, $user);
+        }
+
+        $organization = $request->route('organization');
+        if ($organization !== null) {
+            $id = is_object($organization) ? $organization->getKey() : $organization;
+            if (PortalMembership::where('portal_user_id', $user->getKey())->where('organization_id', $id)->exists()
+                && ! $policy->organizationAllowed($request, (int) $id)) {
+                return redirect()->route('customer.mfa.show')->with('status', 'This organization requires two-factor authentication.');
+            }
         }
 
         return $next($request);

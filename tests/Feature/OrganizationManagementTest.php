@@ -253,35 +253,19 @@ class OrganizationManagementTest extends TestCase
         $this->assertDatabaseMissing('portal_organization_assignments', ['organization_id' => $organization->id]);
     }
 
-    public function test_manager_can_set_and_clear_domain_limit_without_removing_existing_domains(): void
+    public function test_organization_limits_are_not_exposed_or_changeable(): void
     {
         config(['aeris.organizations_enabled' => true]);
-        $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
+        $organization = Organization::create(['name' => 'Example', 'slug' => 'example', 'domain_limit' => 1, 'site_limit' => 0]);
         $organization->domains()->create(['hostname' => 'example.com', 'verification_token' => str_repeat('a', 64)]);
-        $this->withSession(['auth.password_confirmed_at' => time()]);
-        $path = "/organizations/{$organization->id}/limits";
-        $this->put($path, ['domain_limit' => -1])->assertSessionHasErrors('domain_limit');
-        $this->put($path, ['domain_limit' => 0])->assertRedirect();
-        $this->assertSame(0, $organization->fresh()->domain_limit);
-        $this->assertSame(1, $organization->domains()->count());
-        $this->put($path, ['domain_limit' => ''])->assertRedirect();
-        $this->assertNull($organization->fresh()->domain_limit);
-    }
-
-    public function test_manager_can_change_site_limit_without_removing_sites(): void
-    {
-        config(['aeris.organizations_enabled' => true]);
-        $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
         $organization->sites()->create(['title' => 'Existing', 'slug' => 'existing']);
-        $this->withSession(['auth.password_confirmed_at' => time()]);
-        $path = "/organizations/{$organization->id}/limits";
-        $this->put($path, ['domain_limit' => '', 'site_limit' => -1])->assertSessionHasErrors('site_limit');
-        $this->put($path, ['domain_limit' => '', 'site_limit' => 0])->assertRedirect();
+        $this->withSession(['auth.password_confirmed_at' => time()])
+            ->get("/organizations/{$organization->id}/settings")
+            ->assertOk()->assertDontSee('Maximum domain claims')->assertDontSee('Maximum organization sites');
+        $this->put("/organizations/{$organization->id}/limits", ['domain_limit' => 10, 'site_limit' => 10])->assertNotFound();
+        $this->assertSame(1, $organization->fresh()->domain_limit);
         $this->assertSame(0, $organization->fresh()->site_limit);
-        $this->put($path, ['domain_limit' => 2])->assertRedirect();
-        $this->assertSame(0, $organization->fresh()->site_limit);
-        $this->put($path, ['domain_limit' => 2, 'site_limit' => ''])->assertRedirect();
-        $this->assertNull($organization->fresh()->site_limit);
+        $this->assertSame(1, $organization->domains()->count());
         $this->assertSame(1, $organization->sites()->count());
     }
 

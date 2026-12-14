@@ -6,12 +6,14 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSshKey;
 use MM\Aeris\CustomerPortal\Services\CustomerAccess;
+use MM\Aeris\CustomerPortal\Services\CustomerMfaPolicy;
 use MM\Aeris\CustomerPortal\Services\CustomerSettings;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
 use MM\Aeris\Http\Controllers\Controller;
@@ -30,7 +32,8 @@ class CustomerOrganizationController extends Controller
      */
     public function index(Request $request): View
     {
-        return view('aeris::customer.organizations', ['memberships' => $request->user('customer')->memberships()->with('organization')->get()]);
+        return view('aeris::customer.organizations', ['memberships' => $request->user('customer')->memberships()
+            ->whereIn('organization_id', app(CustomerMfaPolicy::class)->accessibleOrganizationIds($request))->with('organization')->get()]);
     }
 
     /**
@@ -54,16 +57,24 @@ class CustomerOrganizationController extends Controller
     }
 
     /**
-     * Show authorized sites and, for owners, members and available plans.
+     * Show the authorized organization tab and its scoped data.
      *
      * @param  Request  $request  Customer session.
      * @param  int  $organization  Organization identifier.
      * @param  CustomerAccess  $access  Membership boundary.
-     * @return View
+     * @return View|RedirectResponse
      */
-    public function show(Request $request, int $organization, CustomerAccess $access): View
+    public function show(Request $request, int $organization, CustomerAccess $access): View|RedirectResponse
     {
-        $membership = $access->membership($request, $organization);
+        $membership = $access->membership($request, $organization, $request->routeIs(
+            'customer.organizations.users', 'customer.organizations.settings', 'customer.organizations.requests',
+            'customer.legacy.organizations.users', 'customer.legacy.organizations.settings', 'customer.legacy.organizations.requests'
+        ));
+        if ($membership->role === 'owner'
+            && $request->routeIs('customer.organizations.show', 'customer.legacy.organizations.show')
+            && in_array($request->query('checkout'), ['returned', 'cancelled'], true)) {
+            return redirect()->route('customer.organizations.requests', ['organization' => $organization, 'checkout' => $request->query('checkout')]);
+        }
         $org = $membership->organization;
         $sites = $access->sites($membership)->with('environments')->orderBy('title')->get();
 
@@ -72,8 +83,9 @@ class CustomerOrganizationController extends Controller
             'members' => $membership->role === 'owner' ? PortalMembership::where('organization_id', $organization)->with(['user', 'sites'])->get() : collect(),
             'plans' => $membership->role === 'owner' ? PortalPlan::where('enabled', true)->whereNull('archived_at')->orderBy('name')->get() : collect(),
             'requests' => $membership->role === 'owner' ? $org->customerRequests()->latest()->get() : collect(),
-            'purchases' => $membership->role === 'owner' ? PortalPurchase::where('organization_id', $organization)->latest()->get() : collect(),
+            'purchases' => $membership->role === 'owner' ? PortalPurchase::where('organization_id', $organization)->with('siteRequest')->latest()->get() : collect(),
             'mode' => app(CustomerSettings::class)->values()['plan_mode'],
+            'ownerCount' => $membership->role === 'owner' ? PortalMembership::where('organization_id', $organization)->where('role', 'owner')->count() : 0,
         ]);
     }
 
@@ -126,6 +138,9 @@ class CustomerOrganizationController extends Controller
         $ids = DB::transaction(function () use ($request, $organization, $membership, $access, $data, $ssh): array {
             $org = $access->lockOwner($request, $organization);
             $member = PortalMembership::where('organization_id', $organization)->lockForUpdate()->findOrFail($membership);
+            if ((int) $member->portal_user_id === (int) $request->user('customer')->id && $member->role !== $data['role']) {
+                throw ValidationException::withMessages(['role' => 'You cannot change your own role.']);
+            }
             $ids = $access->validateSites($org, $data['role'], $data['site_ids'] ?? []);
             $access->assertOwnerRemains($member, $data['role']);
             $environments = $ssh->markOrganization($organization);
@@ -144,6 +159,36 @@ class CustomerOrganizationController extends Controller
         }
 
         return back()->with('status', 'Membership updated.');
+    }
+
+    /**
+     * Save the organization SSH policy and reconcile affected worker access.
+     *
+     * @param  Request  $request  Policy choice.
+     * @param  int  $organization  Organization identifier.
+     * @param  CustomerAccess  $access  Membership boundary.
+     * @param  CustomerSsh  $ssh  Reconciliation service.
+     * @return RedirectResponse Confirmation or pending reconciliation warning.
+     */
+    public function updateCustomerSsh(Request $request, int $organization, CustomerAccess $access, CustomerSsh $ssh): RedirectResponse
+    {
+        $data = $request->validate(['allow_customer_ssh' => ['required', 'boolean']]);
+        $ids = DB::transaction(function () use ($request, $organization, $access, $ssh, $data): array {
+            $org = $access->lockOwner($request, $organization);
+            $ids = $ssh->markOrganization($organization);
+            $org->forceFill(['allow_customer_ssh' => (bool) $data['allow_customer_ssh']])->saveOrFail();
+
+            return $ids;
+        });
+        $failed = false;
+        foreach ($ids as $id) {
+            $failed = ! $ssh->reconcile($id) || $failed;
+        }
+        if ($failed) {
+            return back()->withErrors(['ssh' => 'The policy was saved, but SSH access could not be reconciled on every worker. Access may still be active; retry is pending.']);
+        }
+
+        return back()->with('status', 'Customer SSH policy updated.');
     }
 
     /**

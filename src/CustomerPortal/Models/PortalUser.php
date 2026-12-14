@@ -5,15 +5,26 @@ namespace MM\Aeris\CustomerPortal\Models;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
+use Laravel\Fortify\TwoFactorAuthenticatable;
 use MM\Aeris\CustomerPortal\Notifications\ResetPassword;
 
 class PortalUser extends Authenticatable
 {
-    use Notifiable;
+    use Notifiable, TwoFactorAuthenticatable;
 
     protected $fillable = ['name', 'email', 'password'];
 
-    protected $hidden = ['password', 'remember_token'];
+    protected $hidden = ['password', 'remember_token', 'two_factor_secret', 'two_factor_recovery_codes'];
+
+    /**
+     * Bind session proof to this customer's current enrolled secret.
+     *
+     * @return string
+     */
+    public function mfaSessionProof(): string
+    {
+        return hash_hmac('sha256', $this->getAuthIdentifier().':'.$this->two_factor_secret, config('app.key'));
+    }
 
     /**
      * Cast secrets and verification state.

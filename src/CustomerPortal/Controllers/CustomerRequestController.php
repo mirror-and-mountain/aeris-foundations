@@ -8,9 +8,11 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\ValidationException;
+use Illuminate\View\View;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Services\CustomerAccess;
+use MM\Aeris\CustomerPortal\Services\CustomerMfaPolicy;
 use MM\Aeris\CustomerPortal\Services\CustomerSettings;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Sites\Models\Site;
@@ -19,6 +21,23 @@ use Throwable;
 
 class CustomerRequestController extends Controller
 {
+    /**
+     * List requests for organizations the customer owns.
+     *
+     * @param  Request  $request  Authenticated customer.
+     * @return View
+     */
+    public function index(Request $request): View
+    {
+        $organizations = $request->user('customer')->memberships()->where('role', 'owner')
+            ->whereIn('organization_id', app(CustomerMfaPolicy::class)->accessibleOrganizationIds($request))
+            ->pluck('organization_id');
+        $requests = PortalSiteRequest::whereIn('organization_id', $organizations)
+            ->with('organization')->latest()->get();
+
+        return view('aeris::customer.requests', ['requests' => $requests]);
+    }
+
     /**
      * Record a site request with immutable commercial terms and no password.
      *

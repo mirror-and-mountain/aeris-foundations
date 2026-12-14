@@ -149,9 +149,6 @@ class OrganizationDomainController extends Controller
                             ->contains(fn ($url): bool => is_string($url) && strtolower(parse_url($url, PHP_URL_HOST) ?? '') === $hostname))) {
                     throw ValidationException::withMessages(['hostname' => Copy::text('messages.domains.management.domain-already-in-use')]);
                 }
-                if ($organization->domain_limit !== null && $organization->domains()->count() >= $organization->domain_limit) {
-                    throw ValidationException::withMessages(['hostname' => Copy::text('messages.domains.management.this-organization-has-reached-its-domain-limit')]);
-                }
 
                 return $organization->domains()->create([
                     'hostname' => $hostname,

@@ -94,14 +94,14 @@ class CustomerPurchaseTest extends TestCase
     }
 
     /**
-     * A retained site's purchase must not consume a second organization slot.
+     * A stored organization limit must not block a checkout.
      *
      * @return void
      */
-    public function test_provisioning_purchase_does_not_double_count_site_limit(): void
+    public function test_stored_site_limit_does_not_block_checkout(): void
     {
         [$org, $plan] = $this->setupPurchase();
-        $org->update(['site_limit' => 2]);
+        $org->update(['site_limit' => 0]);
         $site = $org->sites()->create(['slug' => 'existing', 'title' => 'Existing']);
         $this->reserveSiteSlot($org, $plan, $site->id);
         $this->fakeFailedCheckout(false);
@@ -114,14 +114,14 @@ class CustomerPurchaseTest extends TestCase
     }
 
     /**
-     * Operator provisioning must not take a site slot promised to a checkout.
+     * Operator provisioning must not reuse a slug promised to a checkout.
      *
      * @return void
      */
-    public function test_operator_provisioning_preserves_reserved_customer_site_slot(): void
+    public function test_operator_provisioning_preserves_reserved_customer_slug(): void
     {
         [$org, $plan] = $this->setupPurchase();
-        $org->update(['site_limit' => 1]);
+        $org->update(['site_limit' => 0]);
         $worker = WorkerConnection::firstOrFail();
         $org->workerAssignments()->create(['worker_connection_id' => $worker->id]);
         $this->reserveSiteSlot($org, $plan);
@@ -130,11 +130,11 @@ class CustomerPurchaseTest extends TestCase
 
         try {
             app(OrganizationSiteProvisioner::class)->create($org, [
-                'slug' => 'operator-site', 'title' => 'Operator site', 'environment' => 'production',
+                'slug' => 'existing', 'title' => 'Operator site', 'environment' => 'production',
                 'worker_connection_id' => $worker->id, 'admin_user' => 'admin',
                 'admin_email' => 'admin@example.test', 'password' => 'example-password',
             ], ['production' => $size['allocation']], $size);
-            $this->fail('Provisioning must preserve the reserved site slot.');
+            $this->fail('Provisioning must preserve the reserved slug.');
         } catch (ValidationException $exception) {
             $this->assertArrayHasKey('site', $exception->errors());
         }
@@ -263,6 +263,7 @@ class CustomerPurchaseTest extends TestCase
         $setting = PortalSetting::current();
         $setting->customer_portals_enabled = false;
         $setting->saveOrFail();
+        $org->update(['site_limit' => 0]);
         $this->webhook($event)->assertOk();
         $this->webhook($event)->assertOk();
         $purchase->refresh();
@@ -473,6 +474,93 @@ class CustomerPurchaseTest extends TestCase
     }
 
     /**
+     * Global invoices follow Stripe pagination and include only accessible owner organizations.
+     *
+     * @return void
+     */
+    public function test_global_invoices_paginate_all_owned_organizations_without_leaking_others(): void
+    {
+        [$firstOrganization] = $this->setupPurchase();
+        $customer = auth('customer')->user();
+        $secondOrganization = Organization::create(['name' => 'Beta', 'slug' => 'beta']);
+        PortalMembership::create(['organization_id' => $secondOrganization->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
+        $readerOrganization = Organization::create(['name' => 'Reader organization', 'slug' => 'reader-organization']);
+        PortalMembership::create(['organization_id' => $readerOrganization->id, 'portal_user_id' => $customer->id, 'role' => 'reader']);
+        $restrictedOrganization = Organization::create(['name' => 'Restricted organization', 'slug' => 'restricted-organization']);
+        $restrictedOrganization->forceFill(['require_customer_mfa' => true])->saveOrFail();
+        PortalMembership::create(['organization_id' => $restrictedOrganization->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
+        PortalBillingAccount::create(['organization_id' => $firstOrganization->id, 'stripe_customer_id' => 'cus_alpha']);
+        PortalBillingAccount::create(['organization_id' => $secondOrganization->id, 'stripe_customer_id' => 'cus_beta']);
+        PortalBillingAccount::create(['organization_id' => $readerOrganization->id, 'stripe_customer_id' => 'cus_reader']);
+        PortalBillingAccount::create(['organization_id' => $restrictedOrganization->id, 'stripe_customer_id' => 'cus_restricted']);
+        Http::fake(function (ClientRequest $request) {
+            $customerId = $request['customer'];
+            if ($customerId === 'cus_alpha') {
+                if (($request['starting_after'] ?? null) === 'in_100') {
+                    return Http::response(['data' => [[
+                        'id' => 'in_101', 'number' => 'INV-101', 'customer' => 'cus_alpha', 'amount_due' => 1010,
+                        'currency' => 'usd', 'status' => 'paid', 'created' => 101,
+                    ]], 'has_more' => false]);
+                }
+
+                $data = [];
+                for ($i = 1; $i <= 100; $i++) {
+                    $data[] = ['id' => "in_$i", 'number' => "INV-$i", 'customer' => 'cus_alpha',
+                        'amount_due' => $i * 10, 'currency' => 'usd', 'status' => 'paid', 'created' => $i];
+                }
+
+                return Http::response(['data' => $data, 'has_more' => true]);
+            }
+            if ($customerId === 'cus_beta') {
+                return Http::response(['data' => [[
+                    'id' => 'in_beta', 'number' => 'INV-BETA', 'customer' => 'cus_beta', 'amount_due' => 900,
+                    'currency' => 'usd', 'status' => 'open', 'created' => 0,
+                ]], 'has_more' => false]);
+            }
+
+            return Http::response(['data' => [], 'has_more' => false]);
+        });
+        $this->setGlobalInvoiceCopy();
+
+        $this->get(route('customer.invoices.index', ['page' => 1]))->assertOk()->assertSee('INV-101')
+            ->assertDontSee('Reader organization')->assertDontSee('Restricted organization');
+        $this->get(route('customer.invoices.index', ['page' => 5]))->assertOk()->assertSee('INV-BETA')->assertSee('INV-1')->assertSee('Beta');
+        Http::assertSentCount(6);
+        Http::assertNotSent(fn (ClientRequest $request) => in_array($request['customer'], ['cus_reader', 'cus_restricted'], true));
+    }
+
+    /**
+     * A failed organization's invoices do not hide successful organizations or expose provider errors.
+     *
+     * @return void
+     */
+    public function test_global_invoice_errors_are_isolated_per_organization(): void
+    {
+        [$failedOrganization] = $this->setupPurchase();
+        $customer = auth('customer')->user();
+        $workingOrganization = Organization::create(['name' => 'Working organization', 'slug' => 'working-organization']);
+        PortalMembership::create(['organization_id' => $workingOrganization->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
+        PortalBillingAccount::create(['organization_id' => $failedOrganization->id, 'stripe_customer_id' => 'cus_failed']);
+        PortalBillingAccount::create(['organization_id' => $workingOrganization->id, 'stripe_customer_id' => 'cus_working']);
+        Http::fake(function (ClientRequest $request) {
+            if ($request['customer'] === 'cus_failed') {
+                return Http::response(['error' => ['message' => 'secret provider details']], 503);
+            }
+
+            return Http::response(['data' => [[
+                'id' => 'in_working', 'number' => 'INV-WORKING', 'customer' => 'cus_working',
+                'amount_due' => 0, 'currency' => 'usd', 'status' => 'paid', 'created' => 1,
+            ]], 'has_more' => false]);
+        });
+        $this->setGlobalInvoiceCopy();
+
+        $this->get(route('customer.invoices.index'))->assertOk()->assertSee('Some invoices could not be loaded.')
+            ->assertSee('Alpha')->assertSee('Invoices could not be loaded. Try again later.')->assertSee('Working organization')
+            ->assertSee('INV-WORKING')->assertDontSee('secret provider details');
+        Http::assertSentCount(2);
+    }
+
+    /**
      * A new key may rotate only after confirming an existing Stripe customer.
      *
      * @return void
@@ -610,6 +698,35 @@ class CustomerPurchaseTest extends TestCase
      *
      * @return array{Organization, PortalPlan}
      */
+    /**
+     * Configure localized invoice copy for rendering in focused feature tests.
+     *
+     * @return void
+     */
+    private function setGlobalInvoiceCopy(): void
+    {
+        config([
+            'aeris-copy.pages.customer-portals.invoices-title' => 'Invoices',
+            'aeris-copy.pages.customer-portals.invoices-breadcrumb-label' => 'Breadcrumb',
+            'aeris-copy.pages.customer-portals.invoices-back-to-organizations' => 'Organizations',
+            'aeris-copy.pages.customer-portals.invoices-description' => 'Invoices across your organizations.',
+            'aeris-copy.pages.customer-portals.invoices-load-errors' => 'Some invoices could not be loaded.',
+            'aeris-copy.pages.customer-portals.invoices-organization-error' => 'Invoices could not be loaded. Try again later.',
+            'aeris-copy.pages.customer-portals.invoices-organization' => 'Organization',
+            'aeris-copy.pages.customer-portals.invoices-number' => 'Invoice',
+            'aeris-copy.pages.customer-portals.invoices-amount-due' => 'Amount due',
+            'aeris-copy.pages.customer-portals.invoices-status' => 'Status',
+            'aeris-copy.pages.customer-portals.invoices-actions' => 'Actions',
+            'aeris-copy.pages.customer-portals.invoices-open-link' => 'Open invoice :number',
+            'aeris-copy.pages.customer-portals.invoices-link-unavailable' => 'No invoice link',
+            'aeris-copy.pages.customer-portals.invoices-pagination-label' => 'Invoice pages',
+            'aeris-copy.pages.customer-portals.invoices-pagination-summary' => 'Page :current of :last — :total invoices',
+            'aeris-copy.pages.customer-portals.invoices-previous' => 'Previous',
+            'aeris-copy.pages.customer-portals.invoices-next' => 'Next',
+            'aeris-copy.pages.customer-portals.invoices-empty' => 'No invoices available.',
+        ]);
+    }
+
     private function setupPurchase(): array
     {
         config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true]);
