@@ -306,7 +306,14 @@
     <h2>@copy('pages.integrations.cloudflare.text-worker-tunnel-status') @include('aeris::guides.trigger', ['guide' => 'integrations.cloudflare.tunnels', 'title' => \MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.text-worker-tunnel-status')])</h2>
     @forelse ($deployments as $deployment)
         <div class="card">
+            @php($health = $tunnelHealth[$deployment->id] ?? null)
             <strong>{{ $workers->firstWhere('id', $deployment->worker_connection_id)?->name ?? $deployment->worker_key }}</strong> · {{ $deployment->state }}
+            @if ($health) · @copy('pages.integrations.cloudflare.tunnel-health.'.$health) @endif
+            @if ($health === 'missing')
+                <p class="notice warning">@copy('pages.integrations.cloudflare.tunnel-missing-help')</p>
+            @elseif ($deployment->error)
+                <p class="notice warning">{{ $deployment->error }}</p>
+            @endif
         </div>
     @empty
         <p>@copy('pages.integrations.cloudflare.p-no-managed-tunnels-yet-they-are-created')</p>

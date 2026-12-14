@@ -26,12 +26,15 @@ use MM\Aeris\CustomerPortal\Services\CustomerCheckout;
 use MM\Aeris\CustomerPortal\Services\CustomerFulfillment;
 use MM\Aeris\CustomerPortal\Services\CustomerSiteLifecycle;
 use MM\Aeris\Features\Models\FeatureConfiguration;
+use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Services\OrganizationSiteProvisioner;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use Mockery;
 use Symfony\Component\HttpKernel\Exception\HttpException;
@@ -657,6 +660,67 @@ class CustomerPurchaseTest extends TestCase
     }
 
     /**
+     * A managed address that Cloudflare cannot publish delays invoicing instead of failing a provisioned order.
+     *
+     * @return void
+     */
+    public function test_invoice_order_retries_an_unpublished_address_before_invoicing(): void
+    {
+        [$org, $plan] = $this->setupPurchase();
+        $this->allowPaymentMethods(['allow_pay_by_subscription' => false, 'allow_pay_by_invoice' => true]);
+        $sites = $this->fakeInvoiceOrderWorker();
+        $routing = Mockery::mock(CloudflareRouting::class);
+        $routing->shouldReceive('siteUrl')->andReturn('https://example.example.dev');
+        $routing->shouldReceive('ensureWorkerTunnel');
+        $published = false;
+        $routing->shouldReceive('publishSite')->andReturnUsing(function () use (&$published): void {
+            if (! $published) {
+                throw new CloudflareOperationException('Cloudflare could not return the resource. HTTP 404; Cloudflare error codes: 1055.');
+            }
+        });
+        $this->app->instance(CloudflareRouting::class, $routing);
+
+        $purchase = $this->placeInvoiceOrder($org, $plan);
+        $this->post(route('customer.checkout.setup.store', [$org->id, $purchase->id]), $this->credentials())
+            ->assertRedirect(route('customer.organizations.orders', $org->id))
+            ->assertSessionHas('status', Copy::text('pages.customer-portals.order-setup-saved'));
+
+        $purchase->refresh();
+        $this->assertCount(1, $sites());
+        $this->assertNotSame('refund_required', $purchase->state);
+        $this->assertNotSame('ready', $purchase->state);
+        $this->assertSame('not_configured', $purchase->siteRequest->billing_status ?? 'not_configured');
+        $site = Site::findOrFail($purchase->siteRequest->site_id);
+        $this->get(route('customer.organizations.orders', $org->id))->assertOk()
+            ->assertDontSee('Inspect the worker')->assertDontSee(Copy::text('pages.customer-portals.order-attention-invoice'), false);
+        $this->get(route('customer.sites.show', [$org->id, $site->id]))->assertOk()->assertSee('Not started');
+
+        $published = true;
+        app(CustomerFulfillment::class)->runPending();
+        $purchase->refresh();
+        $this->assertSame('ready', $purchase->state);
+        $this->assertSame('setup_pending', $purchase->siteRequest->billing_status);
+    }
+
+    /**
+     * Customers see support guidance instead of operator recovery notes.
+     *
+     * @return void
+     */
+    public function test_customer_orders_hide_operator_recovery_notes(): void
+    {
+        [$org, $plan] = $this->setupPurchase();
+        $this->allowPaymentMethods(['allow_pay_by_subscription' => false, 'allow_pay_by_invoice' => true]);
+        $this->fakeInvoiceOrderWorker();
+        $purchase = $this->placeInvoiceOrder($org, $plan);
+        $purchase->update(['state' => 'refund_required', 'recovery_note' => 'Inspect the worker and recover or cancel this invoice order.']);
+
+        $this->get(route('customer.organizations.orders', $org->id))->assertOk()
+            ->assertDontSee('Inspect the worker')
+            ->assertSee(Copy::text('pages.customer-portals.order-attention-invoice'), false);
+    }
+
+    /**
      * An invoice order that is not set up in time releases its capacity instead of provisioning.
      *
      * @return void
@@ -738,7 +802,7 @@ class CustomerPurchaseTest extends TestCase
                 return Http::response(['id' => 'cus_123']);
             }
             if (str_ends_with($url, '/v1/sites') && $request->method() === 'POST') {
-                $site = ['slug' => $request['slug'], 'title' => 'Example', 'port' => 45678, 'url' => 'http://localhost:45678',
+                $site = ['slug' => $request['slug'], 'title' => 'Example', 'port' => 45678, 'url' => $request['public_url'] ?? 'http://localhost:45678',
                     'status' => 'ready', 'environment' => $request['environment'], 'resources' => $request['resources']];
                 $sites[$site['slug']] = $site;
 

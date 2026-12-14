@@ -10,6 +10,7 @@ use Illuminate\Validation\ValidationException;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Support\Models;
@@ -117,6 +118,7 @@ class CustomerCheckout
                     continue;
                 }
                 ResourcePlans::assertCapacity($status, $plan);
+                $this->assertRoutable($purchase, $data['slug'], $connection->id);
                 $attempted = true;
                 $hold = $worker->createResourceHold($purchase->hold_id, $data['slug'], $purchase->hold_environments);
                 $purchase->update(['hold_expires_at' => $hold['expires_at']]);
@@ -170,6 +172,23 @@ class CustomerCheckout
         }
 
         return $purchase->fresh();
+    }
+
+    /**
+     * Skip workers whose managed tunnel cannot publish the order's root address.
+     *
+     * @param  PortalPurchase  $purchase  Order selecting a worker.
+     * @param  string  $slug  Root environment slug.
+     * @param  int  $workerId  Candidate worker.
+     * @return void
+     */
+    private function assertRoutable(PortalPurchase $purchase, string $slug, int $workerId): void
+    {
+        $root = collect($purchase->hold_environments)->search(fn (array $held): bool => $held['slug'] === $slug);
+        $routing = app(CloudflareRouting::class);
+        if (is_string($root) && $routing->siteUrl($slug, $root, $workerId) !== null) {
+            $routing->ensureWorkerTunnel($workerId);
+        }
     }
 
     /**

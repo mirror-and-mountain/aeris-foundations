@@ -28,7 +28,7 @@
                 <tbody>
                     <tr><th scope="row">@copy('pages.sites.show.plan-details.plan')</th><td>{{ $planTerms['name'] ?? '—' }}</td></tr>
                     <tr><th scope="row">@copy('pages.sites.show.plan-details.price')</th><td>{{ $planPrice ?? '—' }}</td></tr>
-                    <tr><th scope="row">@copy('pages.sites.show.plan-details.status')</th><td>{{ $planStatus ? \MM\Aeris\Support\Copy::text('pages.sites.show.plan-details.statuses.'.$planStatus) : '—' }}</td></tr>
+                    <tr><th scope="row">@copy('pages.sites.show.plan-details.status')</th><td>{{ $planStatus && is_string(config('aeris-copy.pages.sites.show.plan-details.statuses.'.$planStatus)) ? \MM\Aeris\Support\Copy::text('pages.sites.show.plan-details.statuses.'.$planStatus) : '—' }}</td></tr>
                     @if ($planRequest->cancellation_requested_at)
                         <tr><th scope="row">@copy('pages.sites.show.plan-details.ends')</th><td>{{ $planRequest->cancellation_effective_at?->toFormattedDateString() ?? \MM\Aeris\Support\Copy::text('pages.sites.show.plan-details.cancellation-pending') }}</td></tr>
                     @elseif ($planRequest->billing_period_end)

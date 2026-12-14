@@ -65,7 +65,7 @@ class CloudflareStatus
      *
      * @param  string  $id
      * @param  string|null  $accountId
-     * @return array{name: string, status: string}
+     * @return array{name: string, status: string, deleted: bool}
      */
     public function tunnel(string $id, ?string $accountId = null): array
     {
@@ -76,6 +76,6 @@ class CloudflareStatus
             throw new RuntimeException(Copy::text('messages.cloudflare.status.cloudflare-returned-an-invalid-tunnel-response'));
         }
 
-        return ['name' => $result['name'], 'status' => $result['status']];
+        return ['name' => $result['name'], 'status' => $result['status'], 'deleted' => ! empty($result['deleted_at'])];
     }
 }

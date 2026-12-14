@@ -407,8 +407,25 @@ class CloudflareRouting
         if ($status['running'] && $status['tunnel_id'] !== $deployment->tunnel_id) {
             throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.the-worker-did-not-identify-its-running'));
         }
+        $this->assertTunnelExists($deployment);
         if (! $status['running']) {
             $this->start($deployment);
+        }
+    }
+
+    /**
+     * Confirm the recorded tunnel still exists in Cloudflare before routes depend on it.
+     *
+     * @param  CloudflareDeployment  $deployment  The worker's recorded tunnel.
+     * @return void
+     */
+    private function assertTunnelExists(CloudflareDeployment $deployment): void
+    {
+        $tunnel = $this->api->request('GET', "/accounts/{$deployment->account_id}/cfd_tunnel/{$deployment->tunnel_id}");
+        if (! empty($tunnel['deleted_at'])) {
+            $message = Copy::text('messages.cloudflare.routing.service.the-worker-tunnel-is-missing-in-cloudflare');
+            CloudflareDeployment::whereKey($deployment->id)->update(['error' => $message]);
+            throw new CloudflareOperationException($message);
         }
     }
 

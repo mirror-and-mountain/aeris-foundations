@@ -1118,7 +1118,7 @@ class IntegrationTest extends TestCase
                 return Http::response(['success' => true, 'result' => str_repeat('t', 32)]);
             }
 
-            return Http::response(['success' => true, 'result' => ['id' => $id, 'name' => $request['name']]]);
+            return Http::response(['success' => true, 'result' => ['id' => $id, 'name' => $request['name'] ?? 'aeris']]);
         });
         $this->put("/integrations/cloudflare/workers/{$worker->id}", ['mode' => 'cloudflare'])->assertSessionHasNoErrors();
         $deployment = CloudflareDeployment::where('worker_connection_id', $worker->id)->firstOrFail();
@@ -1332,6 +1332,37 @@ class IntegrationTest extends TestCase
             'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32),
                 'domains_enabled' => false, 'zone_verified' => false, 'storage_enabled' => false],
         ]);
+    }
+
+    public function test_deleted_worker_tunnel_blocks_provisioning_and_is_flagged(): void
+    {
+        $this->integration();
+        $integration = Integration::firstOrFail();
+        $integration->update(['settings' => $integration->settings + ['automatic_domains' => true]]);
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
+        $deployment = $this->deployment();
+        $deployment->update(['worker_key' => 'worker:'.$worker->id, 'worker_connection_id' => $worker->id, 'state' => 'running']);
+        Http::fake(function ($request) use ($deployment) {
+            if (str_ends_with($request->url(), '/v1/cloudflare/connector')) {
+                return Http::response(['available' => true, 'running' => true, 'tunnel_id' => $deployment->tunnel_id]);
+            }
+
+            return Http::response(['success' => true, 'result' => ['id' => $deployment->tunnel_id, 'name' => 'aeris-test',
+                'status' => 'down', 'deleted_at' => '2026-12-14T22:25:38Z']]);
+        });
+
+        try {
+            app(CloudflareRouting::class)->ensureWorkerTunnel($worker->id);
+            $this->fail('A deleted tunnel must block provisioning.');
+        } catch (CloudflareOperationException $exception) {
+            $this->assertSame(Copy::text('messages.cloudflare.routing.service.the-worker-tunnel-is-missing-in-cloudflare'), $exception->getMessage());
+        }
+        Http::assertNotSent(fn ($request) => $request->method() === 'PUT');
+        $this->assertNotNull($deployment->fresh()->error);
+
+        $this->get('/integrations/cloudflare')->assertOk()
+            ->assertSee(Copy::text('pages.integrations.cloudflare.tunnel-health.missing'))
+            ->assertSee(Copy::text('pages.integrations.cloudflare.tunnel-missing-help'));
     }
 
     private function integration(): void

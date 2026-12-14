@@ -5,6 +5,7 @@ namespace MM\Aeris\Integrations\Controllers;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -23,6 +24,7 @@ use MM\Aeris\Integrations\Cloudflare\Services\CloudflareEmail;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareSettingsLock;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareStatus;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerCompatibility;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Sites\Models\SiteEnvironment;
@@ -68,11 +70,38 @@ class IntegrationController extends Controller
             'zoneLocked' => $this->cloudflareZoneLocked($integration),
             'r2Locations' => $integration ? app(CloudflareR2Storage::class)->verifiedLocations($integration) : [],
             'r2Default' => is_string($selection) ? $selection : 'invalid',
-            'deployments' => CloudflareDeployment::with('routes')->get(),
+            'deployments' => $deployments = CloudflareDeployment::with('routes')->get(),
+            'tunnelHealth' => $this->cloudflareTunnelHealth($deployments),
             'workers' => WorkerConnection::orderBy('name')->get(),
             'workerEnvironmentCounts' => SiteEnvironment::selectRaw('worker_connection_id, COUNT(*) AS total')
                 ->groupBy('worker_connection_id')->pluck('total', 'worker_connection_id'),
         ]);
+    }
+
+    /**
+     * Read each recorded tunnel's provider state so deleted or disconnected tunnels are visible.
+     *
+     * @param  Collection<int, CloudflareDeployment>  $deployments  Recorded worker tunnels.
+     * @return array<int, string> Health keyed by deployment ID: missing, connected, down, degraded, inactive or unknown.
+     */
+    private function cloudflareTunnelHealth(Collection $deployments): array
+    {
+        $health = [];
+        foreach ($deployments as $deployment) {
+            if ($deployment->tunnel_id === null || ! in_array($deployment->state, ['configured', 'running'], true)) {
+                continue;
+            }
+            try {
+                $tunnel = app(CloudflareStatus::class)->tunnel($deployment->tunnel_id, $deployment->account_id);
+                $health[$deployment->id] = $tunnel['deleted'] ? 'missing'
+                    : (in_array($tunnel['status'], ['healthy', 'down', 'degraded', 'inactive'], true) ? ($tunnel['status'] === 'healthy' ? 'connected' : $tunnel['status']) : 'unknown');
+            } catch (RuntimeException $exception) {
+                report($exception);
+                $health[$deployment->id] = str_contains($exception->getMessage(), 'HTTP 404') ? 'missing' : 'unknown';
+            }
+        }
+
+        return $health;
     }
 
     /**

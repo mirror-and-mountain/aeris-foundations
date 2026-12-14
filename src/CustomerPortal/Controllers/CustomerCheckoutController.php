@@ -150,9 +150,9 @@ class CustomerCheckoutController extends Controller
         }
 
         return redirect()->route('customer.organizations.orders', $organization)
-            ->with('status', $state === 'refund_required'
-                ? 'This paid order needs support recovery or a refund. Check the order details. Do not purchase again.'
-                : 'Administrator setup saved. Site provisioning is being processed.');
+            ->with('status', Copy::text($state === 'refund_required'
+                ? ($order->siteRequest->paysByInvoice() ? 'pages.customer-portals.order-attention-invoice' : 'pages.customer-portals.order-attention')
+                : 'pages.customer-portals.order-setup-saved'));
     }
 
     /**

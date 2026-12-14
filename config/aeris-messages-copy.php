@@ -695,6 +695,7 @@ return [
                 'the-tunnel-reservation-changed-during-recovery-inspect' => 'The tunnel reservation changed during recovery. Do not continue until its state is confirmed.',
                 'the-tunnel-reservation-changed-during-the-operation' => 'The tunnel reservation changed during the operation. Do not continue until its state is confirmed.',
                 'the-worker-already-has-a-managed-connector' => 'The worker already has a managed connector. Do not create another tunnel until its state is confirmed.',
+                'the-worker-tunnel-is-missing-in-cloudflare' => 'The worker’s Cloudflare tunnel no longer exists in Cloudflare. Restore or replace it before provisioning sites on this worker.',
                 'the-worker-connector-belongs-to-a-different' => 'The worker connector belongs to a different tunnel. Provisioning cannot continue until this is resolved.',
                 'the-worker-did-not-identify-its-running' => 'The worker did not identify its running managed tunnel.',
                 'the-worker-reports-a-different-connector-inspect' => 'The worker reports a different connector. Recovery cannot continue until this is resolved.',

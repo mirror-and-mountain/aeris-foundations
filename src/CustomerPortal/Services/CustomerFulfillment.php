@@ -7,6 +7,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
+use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
+use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareSettingsLock;
 use MM\Aeris\Sites\Models\Site;
@@ -14,6 +16,7 @@ use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Services\OrganizationSiteProvisioner;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
+use MM\Aeris\Sites\Services\SiteProvisioningFailed;
 use MM\Aeris\Support\Models;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\AerisWorker;
@@ -249,19 +252,41 @@ class CustomerFulfillment
             throw new RuntimeException('Invalid paid provisioning terms.');
         }
         $purchase->update(['state' => 'provisioning']);
-        $site = app(OrganizationSiteProvisioner::class)->create($purchase->organization, [
+        try {
+            $this->provisionRoot($purchase, $request, $root, $plan, $environments[$root]);
+        } catch (SiteProvisioningFailed $exception) {
+            if (! $exception->routing) {
+                throw $exception;
+            }
+            // The worker confirmed the site; its public route is retried while the order is observed.
+            CustomerFailureLog::record('fulfillment.route', $exception, $purchase->id, $exception->site->rootEnvironment?->id);
+        }
+        $purchase->update(['state' => 'waiting_root']);
+    }
+
+    /**
+     * Create the root site against the order's worker hold.
+     *
+     * @param  PortalPurchase  $purchase  Paid leased order.
+     * @param  PortalSiteRequest  $request  Order terms.
+     * @param  string  $root  Root environment name.
+     * @param  array<string, array<string, int>>  $plan  Environment allocations.
+     * @param  array<string, mixed>  $size  Root environment size terms.
+     * @return void
+     */
+    private function provisionRoot(PortalPurchase $purchase, PortalSiteRequest $request, string $root, array $plan, array $size): void
+    {
+        app(OrganizationSiteProvisioner::class)->create($purchase->organization, [
             'slug' => $request->slug, 'title' => $request->title, 'environment' => $root,
             'worker_connection_id' => $purchase->worker_connection_id, 'admin_user' => $request->admin_user,
             'admin_email' => $request->admin_email, 'password' => $purchase->admin_password,
-        ], $plan, $environments[$root], reserved: function (Site $site) use ($purchase): void {
+        ], $plan, $size, reserved: function (Site $site) use ($purchase): void {
             $request = $purchase->siteRequest()->lockForUpdate()->firstOrFail();
             if ($request->site_id !== null) {
                 throw new RuntimeException('Purchase already has a site.');
             }
             $request->update(['site_id' => $site->id, 'status' => 'provisioning']);
         }, resourceHoldId: $purchase->hold_id);
-        $purchase->update(['state' => 'waiting_root']);
-        $site->refresh();
     }
 
     /**
@@ -291,8 +316,7 @@ class CustomerFulfillment
             $environment = $site->environments()->where('name', $name)->first();
             if ($environment?->worker_claim_confirmed) {
                 if ($environment->pending_url) {
-                    app(CloudflareRouting::class)->publishSite($environment);
-                    $environment->forceFill(['pending_url' => null])->saveOrFail();
+                    $this->publish($purchase, $environment);
                 }
 
                 continue;
@@ -303,8 +327,7 @@ class CustomerFulfillment
                     $pendingUrl = $environment->pending_url;
                     $this->confirmEnvironment($environment, $existing, $held, $root->worker_site_slug, true);
                     if ($pendingUrl) {
-                        app(CloudflareRouting::class)->publishSite($environment->fresh());
-                        $environment->forceFill(['pending_url' => null])->saveOrFail();
+                        $this->publish($purchase, $environment->fresh());
                     }
 
                     continue;
@@ -327,8 +350,7 @@ class CustomerFulfillment
             $result = $worker->createSite($payload);
             $this->confirmEnvironment($environment, $result, $held, $root->worker_site_slug, true);
             if ($pendingUrl) {
-                app(CloudflareRouting::class)->publishSite($environment->fresh());
-                $environment->forceFill(['pending_url' => null])->saveOrFail();
+                $this->publish($purchase, $environment->fresh());
             }
         }
         $purchase->update(['state' => 'submitted', 'admin_password' => null, 'hold_release_pending' => true]);
@@ -411,7 +433,8 @@ class CustomerFulfillment
             if ($status['status'] === 'failed') {
                 throw new RuntimeException('An environment failed.');
             }
-            $ready = $ready && $status['status'] === 'ready';
+            $ready = $ready && $status['status'] === 'ready'
+                && (! $this->needsRoute($environment->fresh()) || $this->publish($purchase, $environment->fresh()));
         }
         if ($ready && $site->environments->count() === count($purchase->hold_environments)) {
             $purchase->update(['state' => 'ready', 'reserved_slug' => null]);
@@ -421,6 +444,39 @@ class CustomerFulfillment
                 'invoice_due_days' => $request->invoice_due_days ?? $this->invoiceDueDays(),
             ] : []));
         }
+    }
+
+    /**
+     * Publish an environment's managed address, leaving a visible route issue when Cloudflare cannot confirm it.
+     *
+     * @param  PortalPurchase  $purchase  Order being fulfilled.
+     * @param  SiteEnvironment  $environment  Worker-confirmed environment.
+     * @return bool Whether the address was published.
+     */
+    private function publish(PortalPurchase $purchase, SiteEnvironment $environment): bool
+    {
+        try {
+            app(CloudflareRouting::class)->publishSite($environment);
+            $environment->forceFill(['pending_url' => null])->saveOrFail();
+
+            return true;
+        } catch (RuntimeException $exception) {
+            CustomerFailureLog::record('fulfillment.route', $exception, $purchase->id, $environment->id);
+
+            return false;
+        }
+    }
+
+    /**
+     * Determine whether a managed address still needs publishing.
+     *
+     * @param  SiteEnvironment  $environment  Worker-confirmed environment.
+     * @return bool Whether publishing must be attempted.
+     */
+    private function needsRoute(SiteEnvironment $environment): bool
+    {
+        return $environment->pending_url !== null || (str_starts_with($environment->url ?? '', 'https://')
+            && ! CloudflareRoute::where('site_environment_id', $environment->id)->where('kind', 'site')->where('state', 'configured')->exists());
     }
 
     /**
