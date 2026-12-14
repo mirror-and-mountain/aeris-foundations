@@ -8,13 +8,13 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
+use MM\Aeris\CustomerPortal\Services\CustomerMail;
 use MM\Aeris\CustomerPortal\Services\CustomerSettings;
 use MM\Aeris\Http\Controllers\Controller;
 use Throwable;
@@ -243,7 +243,7 @@ class CustomerAuthController extends Controller
     {
         $url = URL::temporarySignedRoute('customer.verification.verify', now()->addHour(), ['user' => $user->id, 'hash' => sha1($user->email)]);
         try {
-            Mail::raw("Verify your customer account:\n\n".$url, fn ($message) => $message->to($user->email)->subject('Verify your customer account'));
+            app(CustomerMail::class)->raw("Verify your customer account:\n\n".$url, fn ($message) => $message->to($user->email)->subject('Verify your customer account'));
 
             return true;
         } catch (Throwable) {

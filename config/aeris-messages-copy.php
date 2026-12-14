@@ -846,8 +846,8 @@ return [
     'integrations' => [
         'management' => [
             'cloudflare-email-check-failed' => 'Cloudflare email authentication could not be verified. Check Email Sending: Edit permission, token status and network access. Settings were not changed.',
-            'cloudflare-email-incomplete' => 'Cloudflare alert email settings are incomplete or unavailable. Check the Cloudflare integration.',
-            'cloudflare-email-select' => 'Select whether Cloudflare alert emails are enabled.',
+            'cloudflare-email-incomplete' => 'Cloudflare email settings are incomplete or unavailable. Check the Cloudflare integration.',
+            'cloudflare-email-select' => 'Select whether Cloudflare emails are enabled.',
             'cloudflare-email-saved' => 'Cloudflare email settings saved. Other Laravel mail settings were not changed.',
             'another-administrator-is-updating-cloudflare-please-refresh' => 'Another administrator is updating Cloudflare. Please refresh this page before trying again.',
             'choose-aeris-storage-driver-before-disabling-r2' => 'Choose Aeris Storage Driver before disabling R2 storage.',

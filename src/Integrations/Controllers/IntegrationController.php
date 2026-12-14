@@ -314,13 +314,13 @@ class IntegrationController extends Controller
      * @param  Request  $request  The management request.
      * @param  CloudflareApi  $api  The Cloudflare API client.
      * @param  CloudflareR2Storage  $storage  Native private backup storage configuration.
-     * @param  CloudflareEmail  $email  Optional alert email service.
+     * @param  CloudflareEmail  $email  Optional email service.
      * @return RedirectResponse The result notice.
      */
     public function saveCloudflare(Request $request, CloudflareApi $api, CloudflareR2Storage $storage, CloudflareEmail $email): RedirectResponse
     {
         $data = $request->validate([
-            'service' => ['sometimes', 'in:domains,storage,email'],
+            'service' => ['sometimes', 'in:domains,storage,email,customer_email'],
             'operation' => ['sometimes', 'in:test,save'],
             'enabled' => ['sometimes', 'boolean'],
             'token' => ['nullable', 'string', 'max:4096', 'not_regex:/[\x00-\x20\x7f]/'],
@@ -338,6 +338,8 @@ class IntegrationController extends Controller
             'r2_secret_access_key' => ['nullable', 'string', 'max:4096', 'not_regex:/[\x00-\x20\x7f]/'],
             'email_enabled' => ['sometimes', 'boolean'],
             'email_from' => ['nullable', 'string', 'email', 'max:254', 'required_if:email_enabled,1'],
+            'customer_email_enabled' => ['sometimes', 'boolean'],
+            'customer_email_from' => ['nullable', 'string', 'email', 'max:254', 'required_if:customer_email_enabled,1'],
         ]);
         try {
             return Cache::lock('cloudflare-integration-settings', 120)->block(5, function () use ($request, $data, $api, $storage, $email): RedirectResponse {
@@ -363,25 +365,32 @@ class IntegrationController extends Controller
                 }
                 $testing = ($data['operation'] ?? 'save') === 'test';
                 $service = $data['service'] ?? (array_key_exists('storage_enabled', $data) ? 'storage' : 'domains');
-                if ($service === 'email') {
-                    if (! array_key_exists('email_enabled', $data)) {
-                        throw ValidationException::withMessages(['email_enabled' => Copy::text('messages.integrations.management.cloudflare-email-select')]);
+                if ($service === 'email' || $service === 'customer_email') {
+                    $enabledKey = $service === 'email' ? 'email_enabled' : 'customer_email_enabled';
+                    $fromKey = $service === 'email' ? 'email_from' : 'customer_email_from';
+                    if ($service === 'customer_email' && ! app(Features::class)->enabled('aeris.customer-portals')) {
+                        abort(404);
                     }
-                    $enabled = $request->boolean('email_enabled');
+                    if (! array_key_exists($enabledKey, $data)) {
+                        throw ValidationException::withMessages([$enabledKey => Copy::text('messages.integrations.management.cloudflare-email-select')]);
+                    }
+                    $enabled = $request->boolean($enabledKey);
                     if ($enabled) {
                         try {
                             $email->verify($integration);
                         } catch (TransportExceptionInterface $exception) {
-                            throw ValidationException::withMessages(['email_enabled' => $exception->getMessage()]);
+                            throw ValidationException::withMessages([$enabledKey => $exception->getMessage()]);
                         }
                     }
                     $domainsEnabled = (bool) ($settings['domains_enabled'] ?? $integration->enabled);
                     $integration->settings = array_replace($settings, [
                         'domains_enabled' => $domainsEnabled,
-                        'email_enabled' => $enabled,
-                        'email_from' => $data['email_from'] ?? null,
+                        $enabledKey => $enabled,
+                        $fromKey => $data[$fromKey] ?? null,
                     ]);
-                    $integration->enabled = $domainsEnabled || (bool) ($settings['storage_enabled'] ?? false) || $enabled;
+                    $integration->enabled = $domainsEnabled || (bool) ($settings['storage_enabled'] ?? false)
+                        || (bool) ($integration->settings['email_enabled'] ?? false)
+                        || (bool) ($integration->settings['customer_email_enabled'] ?? false);
                     $integration->saveOrFail();
 
                     return back()->with('status', Copy::text('messages.integrations.management.cloudflare-email-saved'));
@@ -437,7 +446,8 @@ class IntegrationController extends Controller
                 }
                 $storageEnabled = $settings['storage_enabled'] ?? false;
                 $integration->fill([
-                    'enabled' => $request->boolean('enabled') || $storageEnabled || (bool) ($settings['email_enabled'] ?? false),
+                    'enabled' => $request->boolean('enabled') || $storageEnabled || (bool) ($settings['email_enabled'] ?? false)
+                        || (bool) ($settings['customer_email_enabled'] ?? false),
                     'credentials' => $credentials,
                     'settings' => array_replace($settings, [
                         'domains_enabled' => $request->boolean('enabled'),
@@ -501,7 +511,8 @@ class IntegrationController extends Controller
             }
             $integration->settings = array_replace($settings, ['storage_enabled' => $enabled, 'backup_storage' => $selection]);
         }
-        $integration->enabled = $domainsEnabled || $enabled || (bool) ($settings['email_enabled'] ?? false);
+        $integration->enabled = $domainsEnabled || $enabled || (bool) ($settings['email_enabled'] ?? false)
+            || (bool) ($settings['customer_email_enabled'] ?? false);
     }
 
     /**

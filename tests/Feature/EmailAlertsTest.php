@@ -24,6 +24,8 @@ use MM\Aeris\Alerts\Services\AlertDeliveries;
 use MM\Aeris\Alerts\Services\AlertSubscriptions;
 use MM\Aeris\Backups\Jobs\RunSiteBackup;
 use MM\Aeris\Backups\Models\SiteBackup;
+use MM\Aeris\CustomerPortal\Models\PortalInvitation;
+use MM\Aeris\Features\Models\FeatureConfiguration;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
@@ -396,6 +398,90 @@ class EmailAlertsTest extends TestCase
         });
         $this->assertCount(0, Mail::mailer()->getSymfonyTransport()->messages());
         $this->get('/logs?view=mail&q='.$delivery->id)->assertOk()->assertSee('Email triggered')->assertSee('Processed by mailer');
+    }
+
+    /**
+     * Route customer-facing messages through the independent Cloudflare sender.
+     *
+     * @return void
+     */
+    public function test_cloudflare_customer_sender_delivers_invites_verification_and_password_resets(): void
+    {
+        PortalSetting::create(['portal_name' => 'Branded portal'])->forceFill(['customer_portals_enabled' => true])->saveOrFail();
+        FeatureConfiguration::create(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator',
+            'settings' => ['self_registration' => true, 'plan_mode' => 'request']]);
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'credentials' => ['token' => 'synthetic-token'],
+            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32), 'email_enabled' => false,
+                'customer_email_enabled' => true, 'customer_email_from' => 'customers@example.test']]);
+        Http::fake(fn ($request) => Http::response(['success' => true, 'result' => [
+            'message_id' => '<example@example.test>', 'delivered' => [], 'queued' => $request['recipients'],
+            'permanent_bounces' => [], 'suppressed_recipients' => [],
+        ]]));
+        $organization = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $this->post("/organizations/{$organization->id}/users", ['email' => 'invited@example.test', 'role' => 'owner'])->assertRedirect()->assertSessionHasNoErrors();
+        $invitation = PortalInvitation::firstOrFail();
+        $this->post("/organizations/{$organization->id}/users/invitations/{$invitation->id}/resend")->assertSessionHasNoErrors();
+        $this->post('/customer/register', ['name' => 'Customer', 'email' => 'customer@example.test',
+            'password' => 'customer-password', 'password_confirmation' => 'customer-password'])->assertRedirect('/customer/verify-email')->assertSessionHasNoErrors();
+        $this->post('/customer/forgot-password', ['email' => 'customer@example.test'])->assertRedirect()->assertSessionHasNoErrors();
+
+        Http::assertSentCount(4);
+        foreach (['Customer organization invitation', 'Verify your customer account', 'Reset your customer portal password'] as $subject) {
+            Http::assertSent(fn ($request) => $request['from'] === 'customers@example.test'
+                && preg_match('/^From: "?Branded portal"? <customers@example\.test>/m', $request['mime_message']) === 1
+                && str_contains($request['mime_message'], $subject));
+        }
+        $this->assertCount(0, Mail::mailer()->getSymfonyTransport()->messages());
+    }
+
+    /**
+     * Surface customer transport failures without falling back to Laravel's mailer.
+     *
+     * @return void
+     */
+    public function test_cloudflare_customer_failures_do_not_fall_back(): void
+    {
+        PortalSetting::create(['portal_name' => 'Aeris'])->forceFill(['customer_portals_enabled' => true])->saveOrFail();
+        FeatureConfiguration::create(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator',
+            'settings' => ['self_registration' => true, 'plan_mode' => 'request']]);
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'credentials' => ['token' => 'synthetic-token'],
+            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32),
+                'customer_email_enabled' => true, 'customer_email_from' => 'customers@example.test']]);
+        Http::fake(['api.cloudflare.com/*' => Http::response(['success' => false], 500)]);
+        $organization = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $this->post("/organizations/{$organization->id}/users", ['email' => 'invited@example.test', 'role' => 'owner'])
+            ->assertSessionHasErrors('email');
+        $this->post('/customer/register', ['name' => 'Customer', 'email' => 'customer@example.test',
+            'password' => 'customer-password', 'password_confirmation' => 'customer-password'])
+            ->assertSessionHasErrors('email');
+        $this->post('/customer/forgot-password', ['email' => 'customer@example.test'])->assertSessionHasErrors('email');
+        Http::assertSentCount(3);
+        $this->assertCount(0, Mail::mailer()->getSymfonyTransport()->messages());
+    }
+
+    /**
+     * Keep customer mail on the configured Laravel driver when only alerts use Cloudflare.
+     *
+     * @return void
+     */
+    public function test_customer_mail_uses_default_driver_when_cloudflare_customer_sending_is_disabled(): void
+    {
+        PortalSetting::create(['portal_name' => 'Aeris'])->forceFill(['customer_portals_enabled' => true])->saveOrFail();
+        FeatureConfiguration::create(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator',
+            'settings' => ['self_registration' => true, 'plan_mode' => 'request']]);
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'credentials' => ['token' => 'synthetic-token'],
+            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32), 'email_enabled' => true,
+                'email_from' => 'alerts@example.test', 'customer_email_enabled' => false]]);
+        Http::preventStrayRequests();
+        $organization = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $this->post("/organizations/{$organization->id}/users", ['email' => 'invited@example.test', 'role' => 'owner'])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->post('/customer/register', ['name' => 'Customer', 'email' => 'customer@example.test',
+            'password' => 'customer-password', 'password_confirmation' => 'customer-password'])
+            ->assertRedirect('/customer/verify-email')->assertSessionHasNoErrors();
+        $this->post('/customer/forgot-password', ['email' => 'customer@example.test'])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertCount(3, Mail::mailer()->getSymfonyTransport()->messages());
+        Http::assertNothingSent();
     }
 
     /**

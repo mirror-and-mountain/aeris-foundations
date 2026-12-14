@@ -11,7 +11,7 @@ use Symfony\Component\Mailer\Transport\AbstractTransport;
 class CloudflareEmailTransport extends AbstractTransport
 {
     /**
-     * Configure the account and credential used for one alert mailer.
+     * Configure the account and credential used for one Cloudflare mailer.
      *
      * @param  string  $account  Cloudflare account identifier.
      * @param  string  $token  Cloudflare API token.
@@ -25,7 +25,7 @@ class CloudflareEmailTransport extends AbstractTransport
     /**
      * Submit a rendered MIME message and require Cloudflare to accept its recipient.
      *
-     * @param  SentMessage  $message  Prepared alert and SMTP envelope.
+     * @param  SentMessage  $message  Prepared message and SMTP envelope.
      * @return void
      */
     protected function doSend(SentMessage $message): void
@@ -55,7 +55,7 @@ class CloudflareEmailTransport extends AbstractTransport
             || ! $validLists
             || $result['permanent_bounces'] !== [] || $result['suppressed_recipients'] !== []
             || array_diff($recipients, array_merge($result['delivered'], $result['queued'])) !== []) {
-            throw new TransportException('Cloudflare did not confirm acceptance of the alert recipient. Check Email Sending settings and delivery logs.');
+            throw new TransportException('Cloudflare did not confirm acceptance of the email recipient. Check Email Sending settings and delivery logs.');
         }
     }
 

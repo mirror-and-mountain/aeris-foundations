@@ -26,7 +26,7 @@ return [
                 'p-enable-r2-on-the-account-first-scope' => 'Enable R2 on the account first. Scope the API token to your account and selected zone, with these permissions:',
                 'li-account-cloudflare-tunnel-edit-or-cloudflare-one' => 'Account → Cloudflare Tunnel → Edit (or Cloudflare One Connector: cloudflared → Edit).',
                 'li-account-workers-r2-storage-edit' => 'Account → Workers R2 Storage → Edit.',
-                'li-account-email-sending-edit' => 'For alert emails: Account → Email Sending → Edit.',
+                'li-account-email-sending-edit' => 'For alert or customer emails: Account → Email Sending → Edit.',
                 'li-zone-zone-read-and-zone-dns-edit' => 'Zone → Zone → Read and Zone → DNS → Edit.',
                 'li-for-customer-owned-domains-zone-ssl-and' => 'For customer-owned domains: Zone → SSL and Certificates → Edit.',
                 'p-the-connection-test-checks-tunnel-and-r2' => 'The connection test checks tunnel and R2 account access without changing Cloudflare. Zone access is checked when saving a Zone ID; tunnel and DNS write permissions are checked when those operations run.',
@@ -48,8 +48,8 @@ return [
                 'help' => 'Enabling checks the saved API token using Cloudflare SMTP authentication without sending a message. The token needs Email Sending: Edit. Onboard the sender domain in Cloudflare Email Sending for this account; authentication alone does not verify the domain or recipient eligibility. Cloudflare plan limits apply.',
             ],
             'overview' => [
-                'p-use-cloudflare-for-site-domains-backup-storage' => 'Use Cloudflare for site domains, backup storage, and alert emails. These features can be enabled independently.',
-                'p-test-the-account-connection-first-then-test' => 'Test the account connection first, then configure each service. Enabling alert emails checks token authentication without sending a message; the sender domain must also be set up in Cloudflare.',
+                'p-use-cloudflare-for-site-domains-backup-storage' => 'Use Cloudflare for site domains, backup storage, alert emails and customer notifications. These features can be enabled independently.',
+                'p-test-the-account-connection-first-then-test' => 'Test the account connection first, then configure each service. Enabling email checks token authentication without sending a message; each sender domain must also be set up in Cloudflare.',
             ],
             'storage' => [
                 'p-choose-where-new-backups-are-stored-for' => 'Choose where Aeris stores new backups. Existing backups stay in their original location.',

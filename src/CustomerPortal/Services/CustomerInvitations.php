@@ -3,7 +3,6 @@
 namespace MM\Aeris\CustomerPortal\Services;
 
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Mail;
 use MM\Aeris\CustomerPortal\Models\PortalInvitation;
 use Throwable;
 
@@ -20,7 +19,7 @@ class CustomerInvitations
     {
         $url = route('customer.invitations.show', $token);
         try {
-            Mail::raw("You have been invited to a customer organization. Open this one-time link within seven days:\n\n".$url,
+            app(CustomerMail::class)->raw("You have been invited to a customer organization. Open this one-time link within seven days:\n\n".$url,
                 fn ($message) => $message->to($invitation->email)->subject('Customer organization invitation'));
         } catch (Throwable) {
             Log::warning('Customer invitation email could not be sent.');

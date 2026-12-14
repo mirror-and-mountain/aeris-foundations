@@ -24,7 +24,7 @@ class ResetPassword extends Notification
      */
     public function via(PortalUser $notifiable): array
     {
-        return ['mail'];
+        return [CustomerMailChannel::class];
     }
 
     /**

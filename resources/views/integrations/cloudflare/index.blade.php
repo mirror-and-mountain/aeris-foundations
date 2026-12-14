@@ -138,6 +138,24 @@
             <div class="form-actions"><button type="submit" :disabled="busy">@copy('pages.integrations.cloudflare.email-save')</button></div>
         </fieldset>
         </form>
+        @if (app(\MM\Aeris\Features\Features::class)->enabled('aeris.customer-portals'))
+        <form class="card cloudflare-settings-card" method="post" action="{{ route('integrations.cloudflare.save') }}" x-data="{busy:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
+        @csrf @method('PUT')
+        <input type="hidden" name="service" value="customer_email">
+        <fieldset class="mt-0" @disabled(! $connected)>
+            <legend><h2>@copy('pages.integrations.cloudflare.customer-email-title') @include('aeris::guides.trigger', ['guide' => 'integrations.cloudflare.email', 'title' => \MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.email-title')])</h2></legend>
+            <p>@copy('pages.integrations.cloudflare.customer-email-description')</p>
+            <label for="customer_email_enabled">@copy('pages.integrations.cloudflare.customer-email-enabled')</label>
+            <select id="customer_email_enabled" name="customer_email_enabled">
+                <option value="0" @selected(! old('customer_email_enabled', $integration?->settings['customer_email_enabled'] ?? false))>@copy('pages.integrations.cloudflare.option-disabled')</option>
+                <option value="1" @selected(old('customer_email_enabled', $integration?->settings['customer_email_enabled'] ?? false))>@copy('pages.integrations.cloudflare.option-enabled')</option>
+            </select>
+            <label for="customer_email_from">@copy('pages.integrations.cloudflare.customer-email-from')</label>
+            <input id="customer_email_from" name="customer_email_from" type="email" maxlength="254" value="{{ old('customer_email_from', $integration?->settings['customer_email_from'] ?? '') }}">
+            <div class="form-actions"><button type="submit" :disabled="busy">@copy('pages.integrations.cloudflare.email-save')</button></div>
+        </fieldset>
+        </form>
+        @endif
         </div>
     <h2>@copy('pages.integrations.cloudflare.text-workers-and-domain-readiness') @include('aeris::guides.trigger', ['guide' => 'integrations.cloudflare.workers', 'title' => \MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.text-workers-and-domain-readiness')])</h2>
     <p class="muted">@copy('pages.workers.routing.readiness-note')</p>

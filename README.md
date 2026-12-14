@@ -488,17 +488,19 @@ no bodies or shared logging context and uses the portal's log-retention setting.
 Laravel's separate log mail transport still writes the complete email
 to its configured normal log channel.
 
-### Cloudflare alert email
+### Cloudflare email
 
-The Cloudflare integration can optionally send **alert emails only** through
-Cloudflare Email Sending. Enable it and provide a From address on the integration
-page. Aeris checks the connected token using Cloudflare SMTP authentication
-without sending a test email; it requires **Email Sending: Edit**. Onboard the
+The Cloudflare integration can send alert emails and customer notifications
+independently through Cloudflare Email Sending. With customer portals enabled,
+configure a separate customer From address for invitations, verification and
+password reset emails. Aeris checks the connected token using Cloudflare SMTP
+authentication without sending a test email; it requires **Email Sending: Edit**. Onboard the
 sender's domain in Cloudflare Email Sending for the selected account first.
 Authentication does not verify domain ownership or recipient eligibility, and
 Cloudflare's plan limits apply. Other Laravel emails continue to use the
-application's configured mail driver. Delivery failures remain in the alert
-outbox for retry; no fallback to another driver occurs while Cloudflare is enabled.
+application's configured mail driver. Alert delivery failures remain in the
+outbox for retry; customer email failures are reported to the user. Neither
+falls back to another driver when its Cloudflare setting is enabled.
 
 ## Environment down detection
 

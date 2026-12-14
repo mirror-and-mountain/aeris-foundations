@@ -17,6 +17,7 @@ use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareSmtpCheck;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
+use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Users\Models\User;
@@ -110,6 +111,45 @@ class IntegrationTest extends TestCase
         $this->put('/integrations/cloudflare', ['service' => 'email', 'email_enabled' => '0'])->assertSessionHasNoErrors();
         $this->assertFalse($integration->fresh()->enabled);
         Http::assertNothingSent();
+    }
+
+    /**
+     * Configure customer sending independently, only while customer portals are enabled.
+     *
+     * @return void
+     */
+    public function test_cloudflare_customer_email_settings_are_feature_gated_and_independent(): void
+    {
+        $integration = $this->connectedAccount();
+        $data = ['service' => 'customer_email', 'customer_email_enabled' => '1', 'customer_email_from' => 'customers@example.test'];
+        $this->get('/integrations/cloudflare')->assertDontSee('Enable Cloudflare Customer Notifications');
+        $this->put('/integrations/cloudflare', $data)->assertNotFound();
+
+        $portal = PortalSetting::current();
+        $portal->forceFill(['id' => 1, 'customer_portals_enabled' => true])->saveOrFail();
+        $this->get('/integrations/cloudflare')->assertOk()->assertSee('Enable Cloudflare Customer Notifications');
+        $this->put('/integrations/cloudflare', ['service' => 'customer_email', 'customer_email_enabled' => '1'])
+            ->assertSessionHasErrors('customer_email_from');
+
+        $email = Mockery::mock(CloudflareEmail::class);
+        $email->shouldReceive('verify')->once()->andThrow(new TransportException('Authentication failed.'));
+        $this->app->instance(CloudflareEmail::class, $email);
+        $this->put('/integrations/cloudflare', $data)->assertSessionHasErrors('customer_email_enabled');
+        $this->assertArrayNotHasKey('customer_email_enabled', $integration->fresh()->settings);
+
+        $email = Mockery::mock(CloudflareEmail::class);
+        $email->shouldReceive('verify')->once()->andReturnNull();
+        $this->app->instance(CloudflareEmail::class, $email);
+        $this->put('/integrations/cloudflare', $data)->assertSessionHasNoErrors();
+        $this->assertTrue($integration->fresh()->enabled);
+        $this->assertSame('customers@example.test', $integration->fresh()->settings['customer_email_from']);
+        $this->put('/integrations/cloudflare', ['service' => 'email', 'email_enabled' => '0'])->assertSessionHasNoErrors();
+        $this->put('/integrations/cloudflare', ['service' => 'domains', 'enabled' => '0'])->assertSessionHasNoErrors();
+        $this->put('/integrations/cloudflare', ['service' => 'storage', 'storage_enabled' => '0'])->assertSessionHasNoErrors();
+        $this->assertTrue($integration->fresh()->enabled);
+        $this->assertTrue($integration->fresh()->settings['customer_email_enabled']);
+        $this->put('/integrations/cloudflare', ['service' => 'customer_email', 'customer_email_enabled' => '0'])->assertSessionHasNoErrors();
+        $this->assertFalse($integration->fresh()->enabled);
     }
 
     /**
