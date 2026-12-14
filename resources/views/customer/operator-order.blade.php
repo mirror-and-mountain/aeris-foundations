@@ -10,7 +10,7 @@
             <h1 class="mb-1">{{ $siteRequest->title }}</h1>
             <p class="text-fg-muted">{{ $siteRequest->organization->name }} · {{ $siteRequest->slug }}</p>
         </div>
-        <span class="status">@if (in_array($order->state, ['checkout', 'released'], true) && ! $siteRequest->paysByInvoice()) @copy('pages.customer-portals.order-awaiting-payment') @else {{ str_replace('_', ' ', $order->state) }} @endif</span>
+        <span class="status">@if (in_array($order->state, ['checkout', 'released'], true) && ! $siteRequest->paysByInvoice()) @copy('pages.customer-portals.order-awaiting-payment') @elseif ($order->state === 'refund_required' && $siteRequest->paysByInvoice()) @copy('pages.customer-portals.order-needs-attention') @else {{ str_replace('_', ' ', $order->state) }} @endif</span>
     </div>
     <div class="grid gap-5 lg:grid-cols-2">
         <section class="card" aria-labelledby="request-site-details">
@@ -35,6 +35,13 @@
     @endif
     <div class="card flex flex-wrap items-center justify-between gap-4">
         <a href="{{ route('billing-recovery.show', $order->id) }}">@copy('pages.customer-portals.order-recovery')</a>
+        @if ($resumable)
+            <form method="post" action="{{ route('customer-orders.resume', $order->id) }}" x-data="{busy:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
+                @csrf
+                <p class="text-fg-muted">@copy('pages.customer-portals.operator-order-resume-help') @if ($siteRequest->paysByInvoice()) @copy('pages.customer-portals.operator-order-resume-invoice-help') @endif</p>
+                <button type="submit" class="button" :disabled="busy">@copy('pages.customer-portals.operator-order-resume')</button>
+            </form>
+        @endif
         @if (in_array($order->state, ['checkout', 'checkout_uncertain', 'holding', 'release_pending', 'released', 'unavailable'], true)
             || ($order->state === 'awaiting_setup' && $order->payment_confirmed_at === null))
             @include('aeris::customer.partials.cancel-action', [

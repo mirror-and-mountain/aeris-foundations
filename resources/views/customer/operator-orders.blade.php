@@ -13,7 +13,7 @@
                         <td><a href="{{ route('customer-orders.show', $order->id) }}">{{ $order->siteRequest->title }}</a></td>
                         <td>@if ($order->siteRequest->portal_plan_id)<a href="{{ route('customer-plans.edit', $order->siteRequest->portal_plan_id) }}">{{ $order->siteRequest->plan_snapshot['name'] }}</a>@else {{ $order->siteRequest->plan_snapshot['name'] }} @endif</td>
                         <td>@copy('pages.customer-portals.payment-methods.'.$order->siteRequest->payment_method)</td>
-                        <td><span class="status">@if (in_array($order->state, ['checkout', 'released'], true) && ! $order->siteRequest->paysByInvoice()) @copy('pages.customer-portals.order-awaiting-payment') @else {{ str_replace('_', ' ', $order->state) }} @endif</span></td>
+                        <td><span class="status">@if (in_array($order->state, ['checkout', 'released'], true) && ! $order->siteRequest->paysByInvoice()) @copy('pages.customer-portals.order-awaiting-payment') @elseif ($order->state === 'refund_required' && $order->siteRequest->paysByInvoice()) @copy('pages.customer-portals.order-needs-attention') @else {{ str_replace('_', ' ', $order->state) }} @endif</span></td>
                         <td class="py-0 align-middle"><a class="icon-action" href="{{ route('customer-orders.show', $order->id) }}" aria-label="@copy('pages.customer-portals.order-review'): {{ $order->siteRequest->title }}" title="@copy('pages.customer-portals.order-review')"><svg class="action-icon" aria-hidden="true"><use href="#icon-edit"></use></svg></a></td>
                     </tr>
                 @empty

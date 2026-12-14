@@ -104,6 +104,52 @@ class CustomerFulfillment
     }
 
     /**
+     * Return a recovery order to provisioning once every held environment exists on its worker.
+     *
+     * Fulfilment then re-observes the environments, publishes any missing addresses and marks the
+     * order ready, starting invoice billing where applicable. Orders missing environments cannot resume
+     * because their capacity reservation has been released.
+     *
+     * @param  int  $id  Purchase identifier.
+     * @param  Closure  $authorize  Recheck the operator under the database transaction.
+     * @return string The order state after one fulfilment pass.
+     */
+    public function resumeOrder(int $id, Closure $authorize): string
+    {
+        return app(CloudflareSettingsLock::class)->synchronized(function () use ($id, $authorize): string {
+            DB::transaction(function () use ($id, $authorize): void {
+                $authorize();
+                $purchase = PortalPurchase::whereKey($id)->lockForUpdate()->firstOrFail();
+                $request = $purchase->siteRequest()->lockForUpdate()->firstOrFail();
+                abort_unless($this->resumable($purchase), 409);
+                $purchase->update(['state' => 'submitted', 'recovery_note' => null, 'lease_token' => null, 'lease_expires_at' => null]);
+                $request->update(['status' => 'provisioning', 'review_note' => null]);
+            });
+            $this->advanceLocked($id, false);
+
+            return PortalPurchase::whereKey($id)->value('state');
+        });
+    }
+
+    /**
+     * Determine whether a recovery order already has every held environment confirmed on its worker.
+     *
+     * @param  PortalPurchase  $purchase  Order in recovery.
+     * @return bool Whether provisioning can resume without new capacity.
+     */
+    public function resumable(PortalPurchase $purchase): bool
+    {
+        $request = $purchase->siteRequest;
+        if ($purchase->state !== 'refund_required' || $request?->site_id === null || ! is_array($purchase->hold_environments)
+            || (! $request->paysByInvoice() && $purchase->payment_confirmed_at === null)) {
+            return false;
+        }
+        $confirmed = SiteEnvironment::where('site_id', $request->site_id)->where('worker_claim_confirmed', true)->pluck('name')->all();
+
+        return array_diff(array_keys($purchase->hold_environments), $confirmed) === [];
+    }
+
+    /**
      * Advance one paid order under a durable, expiring execution lease.
      *
      * @param  int  $id  Purchase identifier.
@@ -538,8 +584,11 @@ class CustomerFulfillment
                 throw new RuntimeException('No operator recipients.');
             }
             $url = route('billing-recovery.show', $purchase->id);
-            Mail::raw("A paid customer order requires recovery or refund:\n\n".$url,
-                fn ($message) => $message->to($recipients)->subject('Customer payment recovery required'));
+            $invoice = $purchase->siteRequest?->paysByInvoice() === true;
+            $body = $invoice ? "A customer invoice order needs attention. No invoice has been issued; resume or cancel it once the issue is fixed:\n\n"
+                : "A paid customer order requires recovery or refund:\n\n";
+            Mail::raw($body.$url, fn ($message) => $message->to($recipients)
+                ->subject($invoice ? 'Customer order needs attention' : 'Customer payment recovery required'));
             $purchase->update(['notification_status' => 'sent']);
         } catch (Throwable $exception) {
             CustomerFailureLog::record('fulfillment.notify_recovery', $exception, $purchase->id);

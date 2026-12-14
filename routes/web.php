@@ -102,6 +102,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::post('/customer-plans/{plan}/archive', [CustomerPlanController::class, 'archive'])->name('customer-plans.archive');
                     Route::get('/customer-orders', [OperatorOrderController::class, 'orders'])->name('customer-orders.index');
                     Route::get('/customer-orders/{purchase}', [OperatorOrderController::class, 'order'])->name('customer-orders.show');
+                    Route::post('/customer-orders/{purchase}/resume', [OperatorOrderController::class, 'resumeOrder'])->name('customer-orders.resume');
                     Route::post('/customer-orders/{purchase}/cancel', [OperatorOrderController::class, 'cancelOrder'])->name('customer-orders.cancel');
                 });
                 Route::get('/settings/extensions/{feature}', [FeatureController::class, 'edit'])->name('settings.extensions.edit');

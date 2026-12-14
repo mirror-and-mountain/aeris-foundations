@@ -19,6 +19,6 @@
             </table>
         </div>
         @if ($purchase->siteRequest->site_id)<p><a href="{{ route('organizations.sites.show', [$purchase->organization_id, $purchase->siteRequest->site_id]) }}">@copy('pages.customer-portals.request-inspect-site')</a></p>@endif
-        @if ($purchase->state === 'refund_required')<p>@copy('pages.customer-portals.recovery-refund-help')</p>@endif
+        @if ($purchase->state === 'refund_required')<p>@copy($purchase->siteRequest->paysByInvoice() ? 'pages.customer-portals.recovery-invoice-help' : 'pages.customer-portals.recovery-refund-help')</p>@endif
     </section>
 @endsection

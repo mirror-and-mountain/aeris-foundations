@@ -703,6 +703,38 @@ class CustomerPurchaseTest extends TestCase
     }
 
     /**
+     * Operators can resume an invoice order stuck in recovery once its site exists, completing it and starting billing.
+     *
+     * @return void
+     */
+    public function test_operator_resumes_a_recovered_invoice_order(): void
+    {
+        [$org, $plan] = $this->setupPurchase();
+        $this->allowPaymentMethods(['allow_pay_by_subscription' => false, 'allow_pay_by_invoice' => true]);
+        $this->fakeInvoiceOrderWorker();
+        $purchase = $this->placeInvoiceOrder($org, $plan);
+        $this->post(route('customer.checkout.setup.store', [$org->id, $purchase->id]), $this->credentials())->assertRedirect();
+        $note = 'Provisioning could not be completed. Inspect the worker and recover or cancel this invoice order; no invoice has been issued.';
+        $purchase->refresh()->update(['state' => 'refund_required', 'recovery_note' => $note, 'admin_password' => null]);
+        $purchase->siteRequest->update(['status' => 'recovery_required', 'review_note' => $note, 'billing_status' => 'not_configured']);
+
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->get(route('customer-orders.index'))->assertOk()->assertSee(Copy::text('pages.customer-portals.order-needs-attention'));
+        $this->get(route('customer-orders.show', $purchase->id))->assertOk()->assertSee(route('customer-orders.resume', $purchase->id));
+        $this->post(route('customer-orders.resume', $purchase->id))->assertRedirect()->assertSessionHasNoErrors()
+            ->assertSessionHas('status', Copy::text('pages.customer-portals.operator-order-resumed'));
+
+        $purchase->refresh();
+        $this->assertSame('ready', $purchase->state);
+        $this->assertNull($purchase->recovery_note);
+        $this->assertSame('ready', $purchase->siteRequest->status);
+        $this->assertNull($purchase->siteRequest->review_note);
+        $this->assertSame('setup_pending', $purchase->siteRequest->billing_status);
+        $this->post(route('customer-orders.resume', $purchase->id))->assertStatus(409);
+    }
+
+    /**
      * Customers see support guidance instead of operator recovery notes.
      *
      * @return void

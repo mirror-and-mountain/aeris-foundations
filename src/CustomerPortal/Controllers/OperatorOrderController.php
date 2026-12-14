@@ -9,6 +9,7 @@ use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Services\CustomerFulfillment;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 
 class OperatorOrderController extends Controller
@@ -34,7 +35,29 @@ class OperatorOrderController extends Controller
     {
         $order = PortalPurchase::with(['organization', 'siteRequest'])->findOrFail($purchase);
 
-        return view('aeris::customer.operator-order', ['siteRequest' => $order->siteRequest, 'order' => $order]);
+        return view('aeris::customer.operator-order', ['siteRequest' => $order->siteRequest, 'order' => $order,
+            'resumable' => app(CustomerFulfillment::class)->resumable($order)]);
+    }
+
+    /**
+     * Resume a recovery order whose environments all exist on its worker.
+     *
+     * @param  Request  $request  Authenticated operator.
+     * @param  int  $purchase  Purchase identifier.
+     * @param  CustomerFulfillment  $fulfillment  Durable order fulfilment.
+     * @return RedirectResponse
+     */
+    public function resumeOrder(Request $request, int $purchase, CustomerFulfillment $fulfillment): RedirectResponse
+    {
+        $state = $fulfillment->resumeOrder($purchase, function () use ($request): void {
+            $operator = Models::user()::whereKey($request->user('web')->id)->lockForUpdate()->firstOrFail();
+            abort_unless($operator->role === PortalRole::SuperAdmin, 403);
+        });
+        if ($state === 'refund_required') {
+            return back()->withErrors(['order' => Copy::text('pages.customer-portals.operator-order-resume-failed')]);
+        }
+
+        return back()->with('status', Copy::text($state === 'ready' ? 'pages.customer-portals.operator-order-resumed' : 'pages.customer-portals.operator-order-resume-pending'));
     }
 
     /**
