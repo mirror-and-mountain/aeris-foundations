@@ -2990,6 +2990,7 @@ class SiteEnvironmentsTest extends TestCase
         $rows = (new \DOMXPath($page))->query('//*[@data-site-issues]//tr[contains(@class, "site-issue")]');
         $this->assertSame(1, $rows->length);
         $this->assertStringContainsString('The theme volume is missing.', $rows->item(0)->textContent);
+        $this->assertSame(1, (new \DOMXPath($page))->query('//*[@data-site-issues]//form[contains(@action, "/lifecycle")][input[@name="action" and @value="start"]]')->length);
     }
 
     /**

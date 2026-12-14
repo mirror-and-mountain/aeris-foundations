@@ -429,8 +429,10 @@ class CustomerOrganizationTabsTest extends TestCase
         $fail = false;
         app(CustomerSsh::class)->retryPending();
         $this->assertTrue($environment->fresh()->ssh_reconcile_pending, 'Retries wait for the backoff delay.');
-        $this->travel(6)->minutes();
-        app(CustomerSsh::class)->retryPending();
+        $retry = route('customer.sites.environments.retry', [$org->id, $site->id, $environment->id]);
+        $this->get(route('customer.sites.show', [$org->id, $site->id]))->assertOk()->assertSee($retry);
+        $this->post($retry)->assertRedirect()->assertSessionHasNoErrors()
+            ->assertSessionHas('status', Copy::text('pages.shared.issues.retry-ssh'));
         $this->assertFalse($environment->fresh()->ssh_reconcile_pending);
         $this->put(route('customer.organizations.ssh.update', $org->id), ['allow_customer_ssh' => '1'])->assertSessionHasNoErrors();
         $this->assertTrue((bool) $org->fresh()->allow_customer_ssh);
@@ -472,6 +474,50 @@ class CustomerOrganizationTabsTest extends TestCase
         $this->assertNull($environment->fresh()->worker_action_pending);
         $this->assertSame('ready', $environment->fresh()->status);
         $this->get(route('customer.sites.show', [$org->id, $site->id]))->assertOk()->assertDontSee($check);
+    }
+
+    /**
+     * Customers see the worker's plain reason for a refused start and can safely try it again.
+     *
+     * @return void
+     */
+    public function test_customer_try_again_repeats_a_refused_start_with_its_reason(): void
+    {
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
+        $site = $org->sites()->create(['title' => 'Site', 'slug' => 'site']);
+        $environment = $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'site',
+            'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'stopped',
+            'port' => 18090, 'url' => 'https://site.example.test']);
+        $environment->forceFill(['issue_action' => 'start', 'issue_reason' => 'The theme volume is missing.',
+            'issue_definite' => true, 'issue_at' => now()])->saveOrFail();
+        $owner = $this->customer('owner@example.test');
+        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
+        $reader = $this->customer('reader@example.test');
+        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $reader->id, 'role' => 'reader']);
+        $retry = route('customer.sites.environments.retry', [$org->id, $site->id, $environment->id]);
+        $check = route('customer.sites.environments.check', [$org->id, $site->id, $environment->id]);
+
+        $this->signIn($reader);
+        $this->get(route('customer.sites.show', [$org->id, $site->id]))->assertOk()
+            ->assertSee('The theme volume is missing.')->assertDontSee($retry);
+        $this->post($retry)->assertForbidden();
+
+        $this->signIn($owner);
+        $this->get(route('customer.sites.show', [$org->id, $site->id]))->assertOk()
+            ->assertSee('The theme volume is missing.')->assertSee($retry)->assertSee($check)
+            ->assertSee(Copy::text('pages.shared.issues.actions.retry'));
+        Http::fake(['*/v1/sites/site/start' => Http::response(['slug' => 'site', 'title' => 'Site', 'port' => 18090,
+            'url' => 'https://site.example.test', 'status' => 'ready', 'error' => null])]);
+        $this->post($retry)->assertRedirect()->assertSessionHasNoErrors()
+            ->assertSessionHas('status', Copy::text('pages.shared.issues.retry-started', ['environment' => 'Production']));
+        $environment->refresh();
+        $this->assertSame('ready', $environment->status);
+        $this->assertNull($environment->worker_action_pending);
+        $this->assertNull($environment->issue_action);
+        $this->get(route('customer.sites.show', [$org->id, $site->id]))->assertOk()->assertDontSee($retry);
+        $this->post($retry)->assertRedirect()->assertSessionHasErrors('environment');
+        Http::assertSentCount(1);
     }
 
     /**

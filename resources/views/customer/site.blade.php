@@ -15,10 +15,19 @@
                             <td><span class="status status-failed site-issue-scope">{{ $issue['scope'] }}</span></td>
                             <td class="site-issue-body"><strong class="site-issue-title">{{ $issue['title'] }}</strong><p class="site-issue-reason">{{ $issue['reason'] }}</p></td>
                             <td>
-                                @if ($issue['action'] === 'check' && $issue['environment'] && in_array($membership->role, ['owner', 'site_admin'], true))
-                                    <form class="action-bar" x-data="{ busy: false }" method="post" action="{{ route('customer.sites.environments.check', [$organization->id, $site->id, $issue['environment']->id]) }}" x-on:submit="if (busy) $event.preventDefault(); else busy = true">
-                                        @csrf<button type="submit" class="icon-action" title="{{ \MM\Aeris\Support\Copy::text('pages.shared.issues.actions.check-customer') }}" aria-label="{{ \MM\Aeris\Support\Copy::text('pages.shared.issues.actions.check-customer') }}" :disabled="busy"><svg class="action-icon" aria-hidden="true"><use href="#icon-refresh"></use></svg></button>
-                                    </form>
+                                @if ($issue['environment'] && in_array($membership->role, ['owner', 'site_admin'], true))
+                                    <div class="action-bar" x-data="{ busy: false }">
+                                        @if ($issue['retry'])
+                                            <form method="post" action="{{ route('customer.sites.environments.retry', [$organization->id, $site->id, $issue['environment']->id]) }}" x-on:submit="if (busy) $event.preventDefault(); else busy = true">
+                                                @csrf<button type="submit" class="icon-action" title="{{ \MM\Aeris\Support\Copy::text('pages.shared.issues.actions.retry') }}" aria-label="{{ \MM\Aeris\Support\Copy::text('pages.shared.issues.actions.retry') }}" :disabled="busy"><svg class="action-icon" aria-hidden="true"><use href="#icon-restore"></use></svg></button>
+                                            </form>
+                                        @endif
+                                        @if ($issue['action'] === 'check')
+                                            <form method="post" action="{{ route('customer.sites.environments.check', [$organization->id, $site->id, $issue['environment']->id]) }}" x-on:submit="if (busy) $event.preventDefault(); else busy = true">
+                                                @csrf<button type="submit" class="icon-action" title="{{ \MM\Aeris\Support\Copy::text('pages.shared.issues.actions.check-customer') }}" aria-label="{{ \MM\Aeris\Support\Copy::text('pages.shared.issues.actions.check-customer') }}" :disabled="busy"><svg class="action-icon" aria-hidden="true"><use href="#icon-refresh"></use></svg></button>
+                                            </form>
+                                        @endif
+                                    </div>
                                 @endif
                             </td>
                         </tr>

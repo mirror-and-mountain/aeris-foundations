@@ -174,6 +174,30 @@ class EnvironmentIssues
     }
 
     /**
+     * Report the safe repeat action for an environment issue, if repeating it cannot hide an unknown outcome.
+     *
+     * @param  SiteEnvironment  $environment  Environment with the issue.
+     * @param  string  $kind  Issue category.
+     * @return string|null 'start' to repeat a refused start, 'ssh' to retry SSH access now, or null.
+     */
+    public static function retryable(SiteEnvironment $environment, string $kind): ?string
+    {
+        if ($environment->worker_action_pending || $environment->worker_deletion_pending || ! $environment->worker_claim_confirmed
+            || $environment->site?->emergency_stop_requested_at !== null) {
+            return null;
+        }
+        if ($kind === 'rejected' && $environment->issue_definite && $environment->issue_action === 'start'
+            && in_array($environment->status, ['stopped', 'removed'], true)) {
+            return 'start';
+        }
+        if ($kind === 'ssh' && $environment->ssh_reconcile_pending && $environment->name === 'development') {
+            return 'ssh';
+        }
+
+        return null;
+    }
+
+    /**
      * List every problem on a site in display order, each tied to one environment or the whole site.
      *
      * @param  Site  $site  Site with environments loaded.
@@ -266,7 +290,7 @@ class EnvironmentIssues
                 $root = $environment->id === $site->rootEnvironment?->id && $site->environments->count() === 1;
                 $issues[] = $this->issue('environment-'.$environment->id.'-placement', $environment, 'placement',
                     Copy::text('pages.shared.issues.titles.placement', ['environment' => $name]),
-                    $customer ? Copy::text('pages.shared.issues.reasons.customer-generic') : ($environment->error ?: Copy::text('pages.shared.issues.reasons.placement')),
+                    $customer ? Copy::text('pages.shared.issues.reasons.customer-placement') : ($environment->error ?: Copy::text('pages.shared.issues.reasons.placement')),
                     null, $environment->updated_at, $customer ? null : ($root ? 'reservation' : 'check'));
             }
 
@@ -291,12 +315,12 @@ class EnvironmentIssues
             $issues[] = $this->issue('environment-'.$environment->id.'-rejected', $environment, 'rejected',
                 Copy::text('pages.shared.issues.titles.'.$titleKey, ['environment' => $name]),
                 $environment->issue_reason ?? Copy::text('pages.shared.issues.reasons.rejected-generic'),
-                null, $environment->issue_at, 'check');
+                null, $environment->issue_at, 'check', retry: self::retryable($environment, 'rejected'));
         }
         if (! $pending && ! $environment->worker_deletion_pending && $environment->status === 'failed' && $environment->error) {
             $issues[] = $this->issue('environment-'.$environment->id.'-error', $environment, 'error',
                 Copy::text('pages.shared.issues.titles.error', ['environment' => $name]),
-                $customer ? Copy::text('pages.shared.issues.reasons.customer-generic') : $environment->error,
+                $customer ? Copy::text('pages.shared.issues.reasons.customer-error') : $environment->error,
                 null, $environment->status_checked_at ?? $environment->updated_at, 'check');
         } elseif ($environment->status_check_error) {
             $issues[] = $this->issue('environment-'.$environment->id.'-status-check', $environment, 'status-check',
@@ -309,7 +333,7 @@ class EnvironmentIssues
                 Copy::text('pages.shared.issues.titles.ssh', ['environment' => $name]),
                 $customer ? Copy::text('pages.shared.issues.reasons.customer-ssh') : ($environment->ssh_reconcile_error ?? Copy::text('pages.shared.issues.reasons.customer-ssh')),
                 $environment->ssh_reconcile_retry_at ? Copy::text('pages.shared.issues.ssh-retry', ['time' => $environment->ssh_reconcile_retry_at->timezone(config('app.timezone'))->format('g:i A T')]) : null,
-                $environment->updated_at, 'check');
+                $environment->updated_at, 'check', retry: self::retryable($environment, 'ssh'));
         }
 
         return $issues;
@@ -561,15 +585,16 @@ class EnvironmentIssues
      * @param  Carbon|null  $at  When it started.
      * @param  string|null  $action  Primary action.
      * @param  string|null  $target  Action target such as an anchor.
+     * @param  string|null  $retry  Safe repeat action offered alongside the primary action.
      * @return array<string, mixed> Issue.
      */
     private function issue(string $key, ?SiteEnvironment $environment, string $kind, string $title, string $reason,
-        ?string $detail, ?Carbon $at, ?string $action, ?string $target = null): array
+        ?string $detail, ?Carbon $at, ?string $action, ?string $target = null, ?string $retry = null): array
     {
         return ['key' => $key, 'environment' => $environment,
             'scope' => $environment ? $this->name($environment->name) : Copy::text('pages.shared.issues.site-wide'),
             'kind' => $kind, 'title' => $title, 'reason' => $reason, 'detail' => $detail !== $reason ? $detail : null,
-            'at' => $at, 'action' => $action, 'target' => $target];
+            'at' => $at, 'action' => $action, 'target' => $target, 'retry' => $retry];
     }
 
     /**

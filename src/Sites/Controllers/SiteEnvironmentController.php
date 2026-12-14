@@ -866,8 +866,66 @@ class SiteEnvironmentController extends Controller
     public function lifecycle(Request $request, SiteEnvironmentOperations $operations, CustomerBillingGate $billingGate): RedirectResponse|JsonResponse
     {
         $environment = $this->environment($request);
-        $operations->assertSyncIdle($environment->site);
         $data = $request->validate(['action' => ['required', 'in:start,stop,remove']]);
+
+        return $this->runLifecycle($request, $environment, $data['action'], $operations, $billingGate);
+    }
+
+    /**
+     * Repeat a safe customer-visible failed action: a refused start, or SSH access that could not be updated.
+     *
+     * @param  Request  $request  Authenticated customer owner or site administrator.
+     * @param  int  $organization  Organization identifier.
+     * @param  int  $site  Site identifier.
+     * @param  int  $environment  Environment identifier.
+     * @param  SiteEnvironmentOperations  $operations  The worker operations service.
+     * @param  CustomerBillingGate  $billingGate  Billing restart guard.
+     * @return RedirectResponse The confirmed outcome or a plain explanation.
+     */
+    public function retryIssue(Request $request, int $organization, int $site, int $environment, SiteEnvironmentOperations $operations, CustomerBillingGate $billingGate): RedirectResponse
+    {
+        $access = app(CustomerAccess::class);
+        $membership = $access->membership($request, $organization);
+        abort_unless(in_array($membership->role, ['owner', 'site_admin'], true), 403);
+        $record = $access->sites($membership)->with('environments', 'rootEnvironment')->findOrFail($site);
+        $instance = $record->environments()->findOrFail($environment);
+        $issue = app(EnvironmentIssues::class)->forSite($record, customer: true)
+            ->first(fn (array $issue) => $issue['environment']?->id === $instance->id && $issue['retry'] !== null);
+        if ($issue === null) {
+            return back()->withErrors(['environment' => Copy::text('pages.shared.issues.retry-unavailable')]);
+        }
+        if ($issue['retry'] === 'ssh') {
+            $instance->forceFill(['ssh_reconcile_retry_at' => null])->saveOrFail();
+
+            return app(CustomerSsh::class)->reconcile($instance->id)
+                ? back()->with('status', Copy::text('pages.shared.issues.retry-ssh'))
+                : back()->withErrors(['environment' => Copy::text('pages.shared.issues.retry-ssh-failed')]);
+        }
+        try {
+            $response = $this->runLifecycle($request, $instance, 'start', $operations, $billingGate);
+        } catch (HttpExceptionInterface $exception) {
+            return back()->withErrors(['environment' => $exception->getMessage() !== '' ? $exception->getMessage() : Copy::text('pages.shared.issues.retry-unavailable')]);
+        }
+
+        return $instance->fresh()?->status === 'ready'
+            ? back()->with('status', Copy::text('pages.shared.issues.retry-started', ['environment' => $issue['scope']]))
+            : $response;
+    }
+
+    /**
+     * Run a lifecycle operation on an authorized environment, keeping a durable reservation for uncertain results.
+     *
+     * @param  Request  $request  The browser or API request.
+     * @param  SiteEnvironment  $environment  Authorized environment.
+     * @param  string  $action  One of start, stop or remove.
+     * @param  SiteEnvironmentOperations  $operations  The worker operations service.
+     * @param  CustomerBillingGate  $billingGate  Billing restart guard.
+     * @return RedirectResponse|JsonResponse The operation result.
+     */
+    private function runLifecycle(Request $request, SiteEnvironment $environment, string $action, SiteEnvironmentOperations $operations, CustomerBillingGate $billingGate): RedirectResponse|JsonResponse
+    {
+        $data = ['action' => $action];
+        $operations->assertSyncIdle($environment->site);
         $operations->assertIdle($environment);
         $allowed = match ($data['action']) {
             'start' => ['stopped', 'removed'],

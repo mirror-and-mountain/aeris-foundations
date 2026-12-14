@@ -53,6 +53,11 @@
                             <td class="site-issue-since">@if ($issue['at'])<time datetime="{{ $issue['at']->toIso8601String() }}">{{ $issue['at']->timezone(config('app.timezone'))->format('M j, g:i A T') }}</time>@else — @endif</td>
                             <td>
                                 <div class="action-bar" x-data="{ busy: false }">
+                                    @if ($issue['retry'] === 'start' && $canManageSites && $environmentParameters)
+                                        <form method="post" action="{{ route($routePrefix.'.lifecycle', $environmentParameters) }}" x-on:submit="if (busy) $event.preventDefault(); else busy = true">
+                                            @csrf<input type="hidden" name="action" value="start"><button type="submit" class="icon-action" title="{{ \MM\Aeris\Support\Copy::text('pages.shared.issues.actions.retry') }}" aria-label="{{ \MM\Aeris\Support\Copy::text('pages.shared.issues.actions.retry') }}" :disabled="busy"><svg class="action-icon" aria-hidden="true"><use href="#icon-restore"></use></svg></button>
+                                        </form>
+                                    @endif
                                     @if ($issue['action'] === 'check' && $canManageSites && $environmentParameters)
                                         <form method="post" action="{{ route($routePrefix.'.recover', $environmentParameters) }}" x-on:submit="if (busy) $event.preventDefault(); else busy = true">
                                             @csrf<button type="submit" class="icon-action" title="{{ \MM\Aeris\Support\Copy::text('pages.shared.issues.actions.check') }}" aria-label="{{ \MM\Aeris\Support\Copy::text('pages.shared.issues.actions.check') }}" :disabled="busy"><svg class="action-icon" aria-hidden="true"><use href="#icon-refresh"></use></svg></button>

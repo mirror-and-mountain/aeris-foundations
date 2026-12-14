@@ -83,6 +83,7 @@ foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $n
                 Route::delete('/{domain}', [CustomerEnvironmentDomainController::class, 'destroy'])->middleware('throttle:10,1')->name('destroy');
             });
             Route::post('/organizations/{organization}/sites/{site}/environments/{environment}/check', [CustomerOrganizationController::class, 'checkEnvironment'])->middleware('throttle:10,1')->name('sites.environments.check');
+            Route::post('/organizations/{organization}/sites/{site}/environments/{environment}/retry', [SiteEnvironmentController::class, 'retryIssue'])->middleware('throttle:10,1')->name('sites.environments.retry');
             Route::put('/organizations/{organization}/sites/{site}/ssh', [CustomerSshController::class, 'update'])->middleware('throttle:10,1')->name('sites.ssh');
             Route::post('/organizations/{organization}/requests', [CustomerRequestController::class, 'store'])->middleware('throttle:10,1')->name('requests.store');
             Route::post('/organizations/{organization}/requests/{siteRequest}/accept-terms', [CustomerRequestController::class, 'acceptTerms'])->name('requests.accept-terms');
