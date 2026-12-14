@@ -198,6 +198,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::post('/cloudflare/tunnels/{deployment}/stop', [CloudflareRoutingController::class, 'stop'])->name('cloudflare.tunnels.stop');
                     Route::post('/cloudflare/tunnels/{deployment}/recover', [CloudflareRoutingController::class, 'recover'])->name('cloudflare.tunnels.recover');
                     Route::post('/cloudflare/tunnels/{deployment}/recover-connector', [CloudflareRoutingController::class, 'recoverConnector'])->name('cloudflare.tunnels.recover-connector');
+                    Route::post('/cloudflare/tunnels/{deployment}/repair', [CloudflareRoutingController::class, 'repair'])->middleware('throttle:10,1')->name('cloudflare.tunnels.repair');
                     Route::post('/cloudflare/tunnels/{deployment}/recover-deletion', [CloudflareRoutingController::class, 'recoverDeletion'])->name('cloudflare.tunnels.recover-deletion');
                     Route::delete('/cloudflare/tunnels/{deployment}', [CloudflareRoutingController::class, 'destroy'])->name('cloudflare.tunnels.destroy');
                     Route::post('/cloudflare/tunnels/{deployment}/routes', [CloudflareRoutingController::class, 'route'])->name('cloudflare.routes.store');

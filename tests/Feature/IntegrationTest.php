@@ -1362,7 +1362,85 @@ class IntegrationTest extends TestCase
 
         $this->get('/integrations/cloudflare')->assertOk()
             ->assertSee(Copy::text('pages.integrations.cloudflare.tunnel-health.missing'))
-            ->assertSee(Copy::text('pages.integrations.cloudflare.tunnel-missing-help'));
+            ->assertSee(Copy::text('pages.integrations.cloudflare.tunnel-missing-help'))
+            ->assertSee(route('integrations.cloudflare.tunnels.repair', $deployment), false)
+            ->assertSee(Copy::text('pages.integrations.cloudflare.action-replace-tunnel'));
+    }
+
+    public function test_missing_tunnel_is_replaced_and_routes_repointed(): void
+    {
+        $this->integration();
+        $integration = Integration::firstOrFail();
+        $integration->update(['settings' => $integration->settings + ['automatic_domains' => true]]);
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
+        $deployment = $this->deployment();
+        $deployment->update(['worker_key' => 'worker:'.$worker->id, 'worker_connection_id' => $worker->id, 'state' => 'running']);
+        $old = $deployment->tunnel_id;
+        $new = '87654321-4321-4321-4321-cba987654321';
+        $route = $deployment->routes()->create(['kind' => 'site', 'hostname' => 'example-dev.example.com',
+            'origin' => 'http://localhost:45678', 'state' => 'error', 'error' => 'Tunnel missing']);
+        $marker = 'aeris:instance:route:'.$route->id;
+        $connector = ['available' => true, 'running' => false, 'enabled' => true, 'tunnel_id' => $old];
+        $dns = ['id' => str_repeat('d', 32), 'type' => 'CNAME', 'name' => 'example-dev.example.com', 'proxied' => true,
+            'comment' => $marker, 'content' => $old.'.cfargotunnel.com'];
+        $ingress = null;
+        Http::fake(function ($request) use (&$connector, &$dns, &$ingress, $old, $new) {
+            $url = $request->url();
+            if (str_ends_with($url, '/v1/cloudflare/connector')) {
+                $connector = match ($request->method()) {
+                    'DELETE' => ['running' => false, 'enabled' => false] + $connector,
+                    'POST' => ['available' => true, 'running' => false, 'enabled' => false, 'tunnel_id' => null],
+                    'PUT' => ['available' => true, 'running' => true, 'enabled' => true, 'tunnel_id' => $request['tunnel_id']],
+                    default => $connector,
+                };
+
+                return Http::response(array_filter($connector, fn ($value) => $value !== null));
+            }
+            if (str_contains($url, "/cfd_tunnel/$old")) {
+                return Http::response(['success' => false, 'errors' => [['code' => 1055]]], 404);
+            }
+            if (str_ends_with($url, '/cfd_tunnel') && $request->method() === 'POST') {
+                return Http::response(['success' => true, 'result' => ['id' => $new, 'name' => $request['name']]]);
+            }
+            if (str_ends_with($url, "/cfd_tunnel/$new/token")) {
+                return Http::response(['success' => true, 'result' => str_repeat('t', 32)]);
+            }
+            if (str_ends_with($url, "/cfd_tunnel/$new/configurations")) {
+                if ($request->method() === 'PUT') {
+                    $ingress = $request['config']['ingress'];
+
+                    return Http::response(['success' => true, 'result' => $request->data()]);
+                }
+
+                return Http::response(['success' => true, 'result' => $ingress === null
+                    ? ['tunnel_id' => $new, 'version' => 0, 'source' => 'cloudflare', 'config' => null]
+                    : ['config' => ['ingress' => $ingress]]]);
+            }
+            if (str_contains($url, '/dns_records')) {
+                if ($request->method() === 'PATCH') {
+                    $dns['content'] = $request['content'];
+                }
+
+                return Http::response(['success' => true, 'result' => $request->method() === 'GET' ? [$dns] : $dns]);
+            }
+
+            return Http::response(['success' => true, 'result' => ['id' => $new, 'name' => 'aeris', 'status' => 'healthy']]);
+        });
+
+        $this->post("/integrations/cloudflare/tunnels/{$deployment->id}/repair")->assertRedirect()->assertSessionHasNoErrors()
+            ->assertSessionHas('status', Copy::text('messages.cloudflare.routing.actions.tunnel-replaced', ['restored' => 1]));
+
+        $deployment->refresh();
+        $this->assertSame($new, $deployment->tunnel_id);
+        $this->assertSame('running', $deployment->state);
+        $this->assertNull($deployment->error);
+        $this->assertNotSame('aeris-test', $deployment->name);
+        $this->assertSame($new, $connector['tunnel_id']);
+        $this->assertSame($new.'.cfargotunnel.com', $dns['content']);
+        $this->assertSame(['hostname' => 'example-dev.example.com', 'service' => 'http://localhost:45678'], $ingress[0]);
+        $this->assertSame('configured', $route->fresh()->state);
+        Http::assertSent(fn ($request) => $request->method() === 'POST' && str_ends_with($request->url(), '/v1/cloudflare/connector')
+            && $request['tunnel_id'] === $old);
     }
 
     private function integration(): void

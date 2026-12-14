@@ -309,10 +309,20 @@
             @php($health = $tunnelHealth[$deployment->id] ?? null)
             <strong>{{ $workers->firstWhere('id', $deployment->worker_connection_id)?->name ?? $deployment->worker_key }}</strong> · {{ $deployment->state }}
             @if ($health) · @copy('pages.integrations.cloudflare.tunnel-health.'.$health) @endif
+            @php($erroredRoutes = $deployment->routes->where('state', 'error')->count())
             @if ($health === 'missing')
                 <p class="notice warning">@copy('pages.integrations.cloudflare.tunnel-missing-help')</p>
+                <p>@copy('pages.integrations.cloudflare.tunnel-replace-help')</p>
             @elseif ($deployment->error)
                 <p class="notice warning">{{ $deployment->error }}</p>
+            @elseif ($erroredRoutes > 0)
+                <p class="notice warning">@copy('pages.integrations.cloudflare.routes-need-attention', ['count' => $erroredRoutes])</p>
+            @endif
+            @if ($health === 'missing' || (in_array($deployment->state, ['configured', 'running'], true) && ($deployment->error || $erroredRoutes > 0 || $health === 'down')))
+                <form method="post" action="{{ route('integrations.cloudflare.tunnels.repair', $deployment) }}" x-data="{busy:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
+                    @csrf
+                    <button type="submit" class="button" :disabled="busy" x-text="busy ? @js(\MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.action-repairing-tunnel')) : @js(\MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.action-'.($health === 'missing' ? 'replace' : 'repair').'-tunnel'))">@copy('pages.integrations.cloudflare.action-'.($health === 'missing' ? 'replace' : 'repair').'-tunnel')</button>
+                </form>
             @endif
         </div>
     @empty

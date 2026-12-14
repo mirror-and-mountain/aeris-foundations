@@ -280,19 +280,137 @@ class CloudflareRouting
                 'name' => 'aeris-'.Str::uuid(), 'state' => 'creating',
             ]);
         });
+
+        return $this->createRemote($record);
+    }
+
+    /**
+     * Create the provider tunnel for a reservation in the creating state, leaving it uncertain on failure.
+     *
+     * @param  CloudflareDeployment  $record  The reservation with its unique name.
+     * @return CloudflareDeployment The configured reservation.
+     */
+    private function createRemote(CloudflareDeployment $record): CloudflareDeployment
+    {
         try {
-            $result = $this->api->request('POST', "/accounts/$account/cfd_tunnel", ['name' => $record->name, 'config_src' => 'cloudflare'], true);
+            $result = $this->api->request('POST', "/accounts/{$record->account_id}/cfd_tunnel", ['name' => $record->name, 'config_src' => 'cloudflare'], true);
             $id = $this->api->identifier($result['id'] ?? null, '/\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/i');
             if (($result['name'] ?? null) !== $record->name) {
                 throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.cloudflare-returned-a-different-tunnel-inspect-the'));
             }
             $record->update(['tunnel_id' => $id, 'state' => 'configured', 'error' => null]);
-        } catch (CloudflareOperationException $exception) {
+        } catch (RuntimeException $exception) {
             $record->update(['state' => 'uncertain', 'error' => $exception->getMessage()]);
             throw $exception;
         }
 
         return $record;
+    }
+
+    /**
+     * Restore a worker's routing: replace a tunnel deleted outside Aeris, restart its connector, rebuild ingress and repoint owned DNS.
+     *
+     * Each step is idempotent, so an interrupted repair can be run again to finish.
+     *
+     * @param  CloudflareDeployment  $deployment  The worker's recorded tunnel.
+     * @return array{replaced: bool, restored: int, failed: int} Whether a new tunnel was created and the route outcomes.
+     */
+    public function repair(CloudflareDeployment $deployment): array
+    {
+        $this->api->token(true);
+        $deployment = CloudflareDeployment::findOrFail($deployment->id);
+        if ($deployment->tunnel_id === null || ! in_array($deployment->state, ['configured', 'running'], true)) {
+            throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.resolve-the-current-tunnel-operation-before-changing-its-connector'));
+        }
+        if ($deployment->account_id !== $this->api->identifier($this->api->setting('account_id'), '/\A[a-f0-9]{32}\z/i')
+            || $deployment->zone_id !== $this->api->identifier($this->api->setting('zone_id'), '/\A[a-f0-9]{32}\z/i')) {
+            throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.the-worker-tunnel-belongs-to-a-different'));
+        }
+        $replaced = $this->api->tunnelPresence($deployment->account_id, $deployment->tunnel_id) !== 'active';
+        if ($replaced) {
+            $deployment = $this->replaceTunnel($deployment);
+        }
+        $status = $this->worker($deployment)->connectorStatus();
+        if ($status['tunnel_id'] !== null && $status['tunnel_id'] !== $deployment->tunnel_id) {
+            throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.the-worker-reports-a-different-connector-inspect'));
+        }
+        if (! $status['running']) {
+            $this->start($deployment);
+        }
+        $deployment = $deployment->fresh();
+        $this->ingress($deployment);
+        $restored = $failed = 0;
+        foreach ($deployment->routes()->whereNotIn('state', ['deleting', 'cleanup_deleting'])->get() as $route) {
+            try {
+                if ($route->kind === 'custom') {
+                    $this->reconcileCustomHost($route);
+                } else {
+                    $this->repointDns($route, $deployment);
+                    $this->reconcile($route);
+                }
+                $restored++;
+            } catch (RuntimeException $exception) {
+                report($exception);
+                $failed++;
+            }
+        }
+        if ($failed === 0) {
+            CloudflareDeployment::whereKey($deployment->id)->where('tunnel_id', $deployment->tunnel_id)->update(['error' => null]);
+        }
+
+        return ['replaced' => $replaced, 'restored' => $restored, 'failed' => $failed];
+    }
+
+    /**
+     * Release the worker's connector for a missing tunnel and create a fresh portal-owned tunnel in its place.
+     *
+     * @param  CloudflareDeployment  $deployment  The reservation whose provider tunnel is gone.
+     * @return CloudflareDeployment The reservation pointing at the new tunnel.
+     */
+    private function replaceTunnel(CloudflareDeployment $deployment): CloudflareDeployment
+    {
+        $old = $deployment->tunnel_id;
+        $worker = $this->worker($deployment);
+        $status = $worker->connectorStatus();
+        if ($status['tunnel_id'] !== null && $status['tunnel_id'] !== $old) {
+            throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.the-worker-reports-a-different-connector-inspect'));
+        }
+        if ($status['tunnel_id'] === $old) {
+            if ($status['running'] || $status['enabled'] !== false) {
+                $worker->stopConnector($old);
+            }
+            $worker->forgetConnector($old);
+        }
+        $name = 'aeris-'.Str::uuid();
+        $updated = CloudflareDeployment::whereKey($deployment->id)->where('tunnel_id', $old)->whereIn('state', ['configured', 'running'])
+            ->update(['tunnel_id' => null, 'name' => $name, 'state' => 'creating', 'error' => null]);
+        if ($updated !== 1) {
+            throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.the-tunnel-reservation-changed-during-the-operation'));
+        }
+
+        return $this->createRemote($deployment->fresh());
+    }
+
+    /**
+     * Point this route's own DNS record at the current tunnel after a replacement.
+     *
+     * @param  CloudflareRoute  $route  The managed route.
+     * @param  CloudflareDeployment  $deployment  The route's current tunnel.
+     * @return void
+     */
+    private function repointDns(CloudflareRoute $route, CloudflareDeployment $deployment): void
+    {
+        $marker = 'aeris:'.$this->api->setting('instance_id').':route:'.$route->id;
+        $target = $deployment->tunnel_id.'.cfargotunnel.com';
+        foreach ($this->api->request('GET', "/zones/{$deployment->zone_id}/dns_records", ['name' => $route->hostname]) as $record) {
+            if (! is_array($record) || ($record['name'] ?? null) !== $route->hostname || ($record['comment'] ?? null) !== $marker
+                || ($record['type'] ?? null) !== 'CNAME' || ! is_string($record['content'] ?? null)
+                || $record['content'] === $target || ! str_ends_with($record['content'], '.cfargotunnel.com')) {
+                continue;
+            }
+            $id = $this->api->identifier($record['id'] ?? null, '/\A[a-f0-9]{32}\z/i');
+            $this->api->request('PATCH', "/zones/{$deployment->zone_id}/dns_records/$id", ['content' => $target], true);
+        }
     }
 
     /**
@@ -421,8 +539,7 @@ class CloudflareRouting
      */
     private function assertTunnelExists(CloudflareDeployment $deployment): void
     {
-        $tunnel = $this->api->request('GET', "/accounts/{$deployment->account_id}/cfd_tunnel/{$deployment->tunnel_id}");
-        if (! empty($tunnel['deleted_at'])) {
+        if ($this->api->tunnelPresence($deployment->account_id, $deployment->tunnel_id) !== 'active') {
             $message = Copy::text('messages.cloudflare.routing.service.the-worker-tunnel-is-missing-in-cloudflare');
             CloudflareDeployment::whereKey($deployment->id)->update(['error' => $message]);
             throw new CloudflareOperationException($message);

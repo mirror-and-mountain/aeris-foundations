@@ -146,6 +146,26 @@ class CloudflareApi
     }
 
     /**
+     * Report whether an account tunnel is active, deleted or absent without treating absence as a failure.
+     *
+     * @param  string  $account  The Cloudflare account ID.
+     * @param  string  $tunnelId  The recorded tunnel ID.
+     * @return string One of active, deleted or absent.
+     */
+    public function tunnelPresence(string $account, string $tunnelId): string
+    {
+        $response = $this->send('GET', "/accounts/$account/cfd_tunnel/$tunnelId", [], false);
+        if ($response->status() === 404) {
+            return 'absent';
+        }
+        if (! $response->successful() || $response->json('success') !== true || ! is_array($response->json('result'))) {
+            throw new CloudflareOperationException(Copy::text('messages.shared.runtime.cloudflare-read-failed').$this->failureDiagnostic($response));
+        }
+
+        return empty($response->json('result.deleted_at')) ? 'active' : 'deleted';
+    }
+
+    /**
      * Check both account services without creating or changing provider resources.
      *
      * @param  string  $account  Account being connected.
@@ -407,6 +427,7 @@ class CloudflareApi
                 'GET' => $request->get($url, $data),
                 'POST' => $request->post($url, $data),
                 'PUT' => $request->put($url, $data),
+                'PATCH' => $request->patch($url, $data),
                 'DELETE' => $request->delete($url),
                 default => throw new CloudflareOperationException(Copy::text('messages.cloudflare.api.unsupported-cloudflare-request-method')),
             };

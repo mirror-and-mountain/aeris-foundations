@@ -197,6 +197,30 @@ class CloudflareRoutingController extends Controller
     }
 
     /**
+     * Replace a tunnel deleted outside Aeris, or finish an interrupted replacement, and reconnect its routes.
+     *
+     * @param  CloudflareDeployment  $deployment  The worker's recorded tunnel.
+     * @param  CloudflareRouting  $routing  The resource manager.
+     * @return RedirectResponse The repair result.
+     */
+    public function repair(CloudflareDeployment $deployment, CloudflareRouting $routing): RedirectResponse
+    {
+        try {
+            $result = $routing->repair($deployment);
+        } catch (RuntimeException $exception) {
+            report($exception);
+
+            return back()->withErrors(['integration' => $exception->getMessage()]);
+        }
+        $status = Copy::text('messages.cloudflare.routing.actions.'.($result['replaced'] ? 'tunnel-replaced' : 'tunnel-repaired'), ['restored' => $result['restored']]);
+        if ($result['failed'] > 0) {
+            return back()->with('status', $status)->withErrors(['integration' => Copy::text('messages.cloudflare.routing.actions.tunnel-repair-partial', ['failed' => $result['failed']])]);
+        }
+
+        return back()->with('status', $status);
+    }
+
+    /**
      * Reconcile an inspected connector operation without repeating the mutation.
      *
      * @param  Request  $request  The operator's inspection confirmation.
