@@ -1,17 +1,19 @@
 @php
-    $routePrefix = $localSite ? 'sites.environments' : 'organizations.sites.environments';
+    $customerView ??= false;
+    $routePrefix = $customerView ? 'customer.sites.environments' : ($localSite ? 'sites.environments' : 'organizations.sites.environments');
     $routeParameters = $localSite ? ['site' => $site->id] : ['organization' => $organization->id, 'site' => $site->id];
-    $canManageSites = $localSite || in_array(auth('web')->user()->role, [\MM\Aeris\Enums\PortalRole::SuperAdmin, \MM\Aeris\Enums\PortalRole::OrganizationManager], true);
+    $canManageSites = $customerView ? ($canManageSites ?? false)
+        : $localSite || in_array(auth('web')->user()->role, [\MM\Aeris\Enums\PortalRole::SuperAdmin, \MM\Aeris\Enums\PortalRole::OrganizationManager], true);
     $syncActive = $syncRuns->contains(fn ($run) => in_array($run->state, ['queued', 'running', 'unknown'], true)
         || ($run->selection !== null && $run->state === 'failed' && $site->environments->contains('worker_action_pending', 'sync:'.$run->id)));
     $recoveryActive = $siteRecoveries->contains(fn ($run) => in_array($run->state, ['queued', 'running', 'unknown', 'failed'], true));
     $siteRoutePrefix = str_replace('.environments', '', $routePrefix);
-    $canRecover = $canManageSites;
+    $canRecover = $canManageSites && ! $customerView;
     $activeRuntimeRuns = $runtimeRuns->filter(fn ($run) => $site->environments->contains('worker_action_pending', 'runtime:'.$run->id));
     $siteIssues = app(\MM\Aeris\Sites\Services\EnvironmentIssues::class)->forSite($site, [
         'recoveries' => $siteRecoveries, 'syncRuns' => $syncRuns, 'backups' => $siteBackups,
         'runtimeRuns' => $activeRuntimeRuns, 'routes' => $managedRoutes->flatten(1),
-    ]);
+    ], $customerView);
 @endphp
 <div data-environment-list x-data="{
     timer: null, checking: false, dirty: false, changed: false, unavailable: false,
@@ -69,17 +71,21 @@
 }" x-on:input="dirty = true" x-on:change="dirty = true" x-on:submit="dirty = true">
 <nav class="breadcrumb" aria-label="@copy('pages.sites.show.content.breadcrumb')"><a href="{{ $backUrl }}">{{ $localSite ? \MM\Aeris\Support\Copy::text('pages.sites.show.content.sites') : $organization->name }}</a> / <span aria-current="page">{{ $site->title }}</span></nav>
 @include('aeris::sites.partials.operation-notices')
-@include('aeris::sites.partials.queue-health')
+@unless ($customerView)
+    @include('aeris::sites.partials.queue-health')
+@endunless
 <div class="site-record-header">
     <div><h1>{{ $site->title }}</h1></div>
 </div>
-@include('aeris::sites.partials.issues')
+@include($customerView ? 'aeris::customer.partials.site-issues' : 'aeris::sites.partials.issues')
 @include('aeris::sites.partials.jobs')
-@include('aeris::sites.partials.runtime-status')
+@unless ($customerView)
+    @include('aeris::sites.partials.runtime-status')
+@endunless
 @include('aeris::sites.partials.recovery-status')
 <div class="environments-heading">
     <h2>@copy('pages.sites.show.content.environments') @include('aeris::guides.trigger', ['guide' => 'sites.partials.record-content.environments', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.overview.environments.heading')])</h2>
-    @if ($canManageSites && ! $syncActive && ! $recoveryActive && collect($site->entitledEnvironments())->diff($site->environments->pluck('name'))->isNotEmpty())
+    @if ($canManageSites && ! $customerView && ! $syncActive && ! $recoveryActive && collect($site->entitledEnvironments())->diff($site->environments->pluck('name'))->isNotEmpty())
         <a class="button" href="{{ route($routePrefix.'.create', $routeParameters) }}">@copy('pages.sites.show.content.create-an-environment')</a>
     @endif
 </div>
@@ -93,7 +99,7 @@
 <section class="card" id="backups">
     <div class="card-header">
         <h2>@copy('pages.sites.show.content.backups')</h2>
-        @if ($canManageSites)
+        @if ($canManageSites && ! $customerView)
             <div x-data="{ busy: false }" x-init="@if ($errors->has('backup_location')) $nextTick(() => $refs.backupLocation.showModal()) @endif">
                 <button type="button" class="button-secondary" x-on:click="$refs.backupLocation.showModal()">@copy('forms.sites.backup-location.open')</button>
                 <x-aeris::modal class="dialog-sm" x-ref="backupLocation" aria-labelledby="backup-location-heading" x-on:keydown.escape.capture.stop.prevent="if (!busy) $refs.backupLocation.close()">
@@ -115,12 +121,14 @@
         'deleteRoute' => str_replace('.environments', '', $routePrefix).'.backups.destroy',
         'deleteParameters' => $routeParameters,
         'restoreRoute' => $siteRoutePrefix.'.backups.restore',
-        'cancelTransferRoute' => auth('web')->user()?->role === \MM\Aeris\Enums\PortalRole::SuperAdmin
+        'customerTable' => $customerView,
+        'cancelTransferRoute' => ! $customerView && auth('web')->user()?->role === \MM\Aeris\Enums\PortalRole::SuperAdmin
             && \MM\Aeris\Sites\Services\EnvironmentIssues::transferCancellationAvailable() ? $siteRoutePrefix.'.backups.cancel-transfer' : null,
         'restoreEnvironments' => $site->environments->filter(fn ($target) => $target->status === 'ready' && $target->worker_claim_confirmed && ! $target->worker_action_pending && ! $target->worker_deletion_pending),
     ])
 </section>
-@if ($site->environments->isNotEmpty())
+@include('aeris::sites.partials.plan-details')
+@if ($site->environments->isNotEmpty() && ! $customerView)
     <section class="card">
         <h2 id="hosting-details-heading">@copy('pages.sites.show.content.hosting-details') @include('aeris::guides.trigger', ['guide' => 'sites.partials.record-content.hosting', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.overview.hosting.heading')])</h2>
         <div class="table-scroll">

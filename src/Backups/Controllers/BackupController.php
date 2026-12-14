@@ -8,6 +8,7 @@ use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Backups\Services\SiteBackups;
+use MM\Aeris\CustomerPortal\Services\CustomerAccess;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Organizations\Services\OrganizationAccess;
@@ -82,7 +83,10 @@ class BackupController extends Controller
     public function destroyForSite(Request $request, SiteBackups $backups, OrganizationAccess $access): RedirectResponse
     {
         $organizationId = $request->route('organization');
-        if ($organizationId !== null) {
+        $customer = $request->routeIs('customer.*');
+        if ($customer) {
+            $site = app(CustomerAccess::class)->managedSite($request, (int) $organizationId, $request->route('site'));
+        } elseif ($organizationId !== null) {
             $organization = $access->lockForManagement((int) $organizationId, $access->actor($request));
             $site = $organization->sites()->findOrFail($request->route('site'));
         } else {
@@ -92,7 +96,7 @@ class BackupController extends Controller
         $backup = SiteBackup::where('site_id', $site->id)->where('organization_id', $site->organization_id)
             ->findOrFail($request->route('backup'));
         $route = $organizationId === null ? 'sites.show'
-            : 'organizations.sites.show';
+            : ($customer ? 'customer.sites.show' : 'organizations.sites.show');
         $parameters = $organizationId === null ? ['site' => $site->id]
             : ['organization' => $organizationId, 'site' => $site->id];
 

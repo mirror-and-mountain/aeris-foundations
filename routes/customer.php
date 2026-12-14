@@ -1,6 +1,7 @@
 <?php
 
 use Illuminate\Support\Facades\Route;
+use MM\Aeris\Backups\Controllers\BackupController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerAccountController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerAlertController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerAuthController;
@@ -18,6 +19,7 @@ use MM\Aeris\CustomerPortal\Controllers\CustomerSshController;
 use MM\Aeris\CustomerPortal\Middleware\CustomerAuthenticated;
 use MM\Aeris\CustomerPortal\Middleware\CustomerPortalEnabled;
 use MM\Aeris\Sites\Controllers\SiteEnvironmentController;
+use MM\Aeris\Sites\Controllers\SiteRecoveryController;
 
 foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $name) {
     Route::middleware(CustomerPortalEnabled::class)->prefix($prefix)->name($name)->group(function (): void {
@@ -60,6 +62,7 @@ foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $n
             Route::get('/organizations/{organization}/users', [CustomerOrganizationController::class, 'show'])->name('organizations.users');
             Route::get('/organizations/{organization}/settings', [CustomerOrganizationController::class, 'show'])->name('organizations.settings');
             Route::put('/organizations/{organization}/ssh', [CustomerOrganizationController::class, 'updateCustomerSsh'])->name('organizations.ssh.update');
+            Route::put('/organizations/{organization}/vscode', [CustomerOrganizationController::class, 'updateCustomerVscode'])->name('organizations.vscode.update');
             Route::patch('/organizations/{organization}/mfa', [CustomerMfaPolicyController::class, 'update'])->name('organizations.mfa.update');
             Route::get('/organizations/{organization}/alerts', [CustomerAlertController::class, 'show'])->name('alerts.show');
             Route::put('/organizations/{organization}/alerts', [CustomerAlertController::class, 'update'])->name('alerts.update');
@@ -85,6 +88,25 @@ foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $n
             Route::post('/organizations/{organization}/sites/{site}/environments/{environment}/check', [CustomerOrganizationController::class, 'checkEnvironment'])->middleware('throttle:10,1')->name('sites.environments.check');
             Route::post('/organizations/{organization}/sites/{site}/environments/{environment}/retry', [SiteEnvironmentController::class, 'retryIssue'])->middleware('throttle:10,1')->name('sites.environments.retry');
             Route::put('/organizations/{organization}/sites/{site}/ssh', [CustomerSshController::class, 'update'])->middleware('throttle:10,1')->name('sites.ssh');
+            Route::delete('/organizations/{organization}/sites/{site}/backups/{backup}', [BackupController::class, 'destroyForSite'])->middleware('throttle:10,1')->name('sites.backups.destroy');
+            Route::post('/organizations/{organization}/sites/{site}/backups/{backup}/restore', [SiteRecoveryController::class, 'restore'])->middleware('throttle:10,1')->name('sites.backups.restore');
+            Route::post('/organizations/{organization}/sites/{site}/clone', [SiteRecoveryController::class, 'clone'])->middleware('throttle:10,1')->name('sites.clone');
+            Route::prefix('/organizations/{organization}/sites/{site}/environments')->name('sites.environments.')->group(function (): void {
+                Route::post('/{environment}/lifecycle', [SiteEnvironmentController::class, 'lifecycle'])->middleware('throttle:30,1')->name('lifecycle');
+                Route::post('/{environment}/refresh', [SiteEnvironmentController::class, 'refresh'])->middleware('throttle:30,1')->name('refresh');
+                Route::post('/{environment}/information', [SiteEnvironmentController::class, 'information'])->middleware('throttle:10,1')->name('information');
+                Route::post('/{environment}/backup', [SiteEnvironmentController::class, 'backup'])->middleware('throttle:10,1')->name('backup');
+                Route::post('/sync/run', [SiteEnvironmentController::class, 'syncRun'])->middleware('throttle:10,1')->name('sync.run');
+                Route::get('/sync/tables/{environment}', [SiteEnvironmentController::class, 'syncTables'])->middleware('throttle:30,1')->name('sync.tables');
+                Route::post('/sync/{run}/reconcile', [SiteEnvironmentController::class, 'reconcileSync'])->middleware('throttle:10,1')->name('sync.reconcile');
+                Route::delete('/sync/history', [SiteEnvironmentController::class, 'clearSyncHistory'])->middleware('throttle:10,1')->name('sync.history.clear');
+                Route::get('/{environment}/theme', [SiteEnvironmentController::class, 'editTheme'])->name('theme.edit');
+                Route::get('/{environment}/theme/status', [SiteEnvironmentController::class, 'themeEditorStatus'])->middleware('throttle:60,1')->name('theme.status');
+                Route::post('/{environment}/theme/browser', [SiteEnvironmentController::class, 'openThemeBrowser'])->middleware('throttle:10,1')->name('theme.browser');
+                Route::delete('/{environment}/theme', [SiteEnvironmentController::class, 'stopThemeEditor'])->middleware('throttle:10,1')->name('theme.stop');
+                Route::get('/{environment}/wordpress-administrators/create', [SiteEnvironmentController::class, 'createWordPressAdministrator'])->name('wordpress-administrators.create');
+                Route::post('/{environment}/wordpress-administrators', [SiteEnvironmentController::class, 'storeWordPressAdministrator'])->middleware('throttle:10,1')->name('wordpress-administrators.store');
+            });
             Route::post('/organizations/{organization}/requests', [CustomerRequestController::class, 'store'])->middleware('throttle:10,1')->name('requests.store');
             Route::post('/organizations/{organization}/requests/{siteRequest}/accept-terms', [CustomerRequestController::class, 'acceptTerms'])->name('requests.accept-terms');
             Route::delete('/organizations/{organization}/requests/{siteRequest}', [CustomerRequestController::class, 'cancel'])->name('requests.cancel');

@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use MM\Aeris\Applications\Meros\Services\SiteThemeSeeds;
 use MM\Aeris\Backups\Models\SiteBackup;
+use MM\Aeris\CustomerPortal\Services\CustomerAccess;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Organizations\Services\OrganizationAccess;
@@ -71,6 +72,9 @@ class SiteRecoveryController extends Controller
             'confirmation' => ['required', 'in:overwrite'], 'worker_connection_id' => ['prohibited'], 'site_id' => ['prohibited']]);
 
         return $this->operate($request, function (Site $site) use ($request, $recoveries, $data): void {
+            if ($request->routeIs('customer.*')) {
+                abort_unless($site->environments()->where('name', $data['destination'])->exists(), 404);
+            }
             $backup = SiteBackup::where('site_id', $site->id)->where('organization_id', $site->organization_id)
                 ->findOrFail($request->route('backup'));
             $recoveries->restore($site, $backup, $data['destination']);
@@ -88,9 +92,13 @@ class SiteRecoveryController extends Controller
     {
         $data = $request->validate(['source' => ['required', 'in:development,staging,production'],
             'destination' => ['required', 'in:development,staging,production', 'different:source'],
-            'confirmation' => ['required', 'in:overwrite'], 'worker_connection_id' => ['nullable', 'integer'], 'site_id' => ['prohibited']]);
+            'confirmation' => ['required', 'in:overwrite'], 'site_id' => ['prohibited'],
+            'worker_connection_id' => $request->routeIs('customer.*') ? ['prohibited'] : ['nullable', 'integer']]);
 
-        return $this->operate($request, function (Site $site) use ($recoveries, $data): void {
+        return $this->operate($request, function (Site $site) use ($request, $recoveries, $data): void {
+            if ($request->routeIs('customer.*')) {
+                abort_unless($site->environments()->where('name', $data['destination'])->exists(), 404);
+            }
             if (isset($data['worker_connection_id'])) {
                 $recoveries->clone($site, $data['source'], $data['destination'], (int) $data['worker_connection_id']);
             } else {
@@ -155,6 +163,9 @@ class SiteRecoveryController extends Controller
     private function authorizedSite(Request $request): Site
     {
         $organizationId = $request->route('organization');
+        if ($organizationId !== null && $request->routeIs('customer.*')) {
+            return app(CustomerAccess::class)->managedSite($request, (int) $organizationId, $request->route('site'));
+        }
         if ($organizationId !== null) {
             $access = app(OrganizationAccess::class);
             $organization = $access->lockForManagement((int) $organizationId, $access->actor($request));

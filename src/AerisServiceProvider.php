@@ -27,6 +27,7 @@ use MM\Aeris\CustomerPortal\Controllers\StripeWebhookController;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\CustomerPortal\Services\CustomerBillingLifecycle;
 use MM\Aeris\CustomerPortal\Services\CustomerFulfillment;
+use MM\Aeris\CustomerPortal\Services\CustomerPlanEnvironments;
 use MM\Aeris\CustomerPortal\Services\CustomerRequestBilling;
 use MM\Aeris\CustomerPortal\Services\CustomerSiteLifecycle;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
@@ -239,6 +240,8 @@ class AerisServiceProvider extends ServiceProvider
                 ->name('aeris-customer-billing-reconcile')->everyMinute()->withoutOverlapping(1);
             $schedule->call(fn () => app(CustomerSiteLifecycle::class)->run())
                 ->name('aeris-customer-site-lifecycle')->everyMinute()->withoutOverlapping(1);
+            $schedule->call(fn () => app(CustomerPlanEnvironments::class)->runPending())
+                ->name('aeris-customer-plan-environments')->everyMinute()->withoutOverlapping(1);
             $schedule->call(fn () => app(DemoCredentials::class)->purgeExpired())
                 ->name('aeris-demo-credentials-purge')->everyMinute()->withoutOverlapping(1);
             $schedule->call(fn () => app(DemoCleanup::class)->dispatchDue())

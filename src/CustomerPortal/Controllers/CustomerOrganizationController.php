@@ -142,12 +142,14 @@ class CustomerOrganizationController extends Controller
     public function site(Request $request, int $organization, int $site, CustomerAccess $access): View
     {
         $membership = $access->membership($request, $organization);
-        $record = $access->sites($membership)->with('environments')->findOrFail($site);
+        $record = $access->sites($membership)->findOrFail($site);
+        $data = app(SiteEnvironmentOperations::class)->recordData($record, true);
+        $canManage = $access->canManage($membership);
 
         $development = $record->environments->firstWhere('name', 'development');
         $sshStatus = null;
         $sshHost = null;
-        if ($development && $membership->organization->allow_customer_ssh && in_array($membership->role, ['owner', 'site_admin'], true)) {
+        if ($development && $membership->organization->allow_customer_ssh && $canManage) {
             try {
                 $sshStatus = app(SiteEnvironmentOperations::class)->workerForIndividual($development)->developmentSSH($development->worker_site_slug);
                 $sshHost = CloudflareSSHHostname::where('site_environment_id', $development->id)->where('state', 'configured')->value('hostname');
@@ -156,9 +158,10 @@ class CustomerOrganizationController extends Controller
             }
         }
 
-        return view('aeris::customer.site', ['site' => $record, 'organization' => $membership->organization,
+        return view('aeris::customer.site', $data + ['organization' => $membership->organization,
             'membership' => $membership, 'development' => $development, 'sshStatus' => $sshStatus, 'sshHost' => $sshHost,
-            'issues' => app(EnvironmentIssues::class)->forSite($record, customer: true),
+            'customerView' => true, 'customerOwner' => $membership->role === 'owner', 'canManageSites' => $canManage,
+            'localSite' => false, 'siteTableMode' => 'management', 'backUrl' => route('customer.organizations.show', $organization),
             'sshKeys' => $development ? PortalSshKey::where('site_environment_id', $development->id)
                 ->where('portal_user_id', $request->user('customer')->id)->first()?->public_keys ?? [] : []]);
     }
@@ -255,6 +258,23 @@ class CustomerOrganizationController extends Controller
         }
 
         return back()->with('status', 'Customer SSH policy updated.');
+    }
+
+    /**
+     * Save whether owners and site administrators may open VS Code editing on Development.
+     *
+     * @param  Request  $request  Policy choice.
+     * @param  int  $organization  Organization identifier.
+     * @param  CustomerAccess  $access  Membership boundary.
+     * @return RedirectResponse Confirmation.
+     */
+    public function updateCustomerVscode(Request $request, int $organization, CustomerAccess $access): RedirectResponse
+    {
+        $data = $request->validate(['allow_customer_vscode' => ['required', 'boolean']]);
+        DB::transaction(fn () => $access->lockOwner($request, $organization)
+            ->forceFill(['allow_customer_vscode' => (bool) $data['allow_customer_vscode']])->saveOrFail());
+
+        return back()->with('status', Copy::text('pages.customer-portals.customer-vscode-saved'));
     }
 
     /**

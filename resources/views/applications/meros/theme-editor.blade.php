@@ -1,4 +1,4 @@
-@extends('aeris::layouts.app')
+@extends($layout ?? 'aeris::layouts.app')
 @section('title', \MM\Aeris\Support\Copy::text('pages.sites.environments.theme-editor.title', ['site' => $site->title]))
 @section('content')
     @php
@@ -13,7 +13,7 @@
 
     @include('aeris::components.notice-source', ['noticeSource' => 'theme-editor', 'modelMessages' => array_filter([
         $editorError,
-        $sshError,
+        ($customerView ?? false) ? null : $sshError,
         ! $cloudflareEnabled ? \MM\Aeris\Support\Copy::text('pages.sites.environments.theme-editor.cloudflare-required') : null,
         ! empty($editor['error']) ? $editor['error'] : null,
     ])])
@@ -49,6 +49,7 @@
                 <p class="notice">@copy('pages.sites.environments.theme-editor.save-your-changes-before-closing-open-editors-will-be-disconnected')</p>
             </section>
         @endif
+        @unless ($customerView ?? false)
         <section class="card theme-editor-card"
             @if ($sshInitial) x-data="themeEditorIdle(@js(route($routePrefix.'.ssh.status', $parameters)), @js($sshInitial), @js(config('aeris-copy.pages.sites.environments.theme-editor.ssh-runtime')))"
                 x-effect="if (error) window.aerisNotify({source:'ssh-status',message:error}); else window.aerisNotify({source:'ssh-status',type:'clear'}); if(message) window.aerisNotify({source:'ssh-idle',message:message}); else window.aerisNotify({source:'ssh-idle',type:'clear'})"
@@ -106,5 +107,6 @@
                 </div>
             @endif
         </section>
+        @endunless
     <p><a href="{{ $recordUrl }}#environment-{{ $environment->id }}">@copy('pages.sites.environments.theme-editor.back-to-value', ['value' => $site->title])</a></p>
 @endsection

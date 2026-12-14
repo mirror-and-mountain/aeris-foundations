@@ -45,6 +45,35 @@ class CustomerAccess
     }
 
     /**
+     * Lock the organization and resolve a site the customer may operate.
+     *
+     * @param  Request  $request  Authenticated customer.
+     * @param  int  $organization  Organization identifier.
+     * @param  int|string  $site  Site identifier.
+     * @param  bool  $owner  Require the owner role instead of owner or site administrator.
+     * @return Site
+     */
+    public function managedSite(Request $request, int $organization, int|string $site, bool $owner = false): Site
+    {
+        Models::organization()::query()->lockForUpdate()->findOrFail($organization);
+        $membership = $this->membership($request, $organization, $owner);
+        abort_unless($this->canManage($membership), 403);
+
+        return $this->sites($membership)->whereKey((int) $site)->lockForUpdate()->firstOrFail();
+    }
+
+    /**
+     * Report whether a membership may operate sites rather than only view them.
+     *
+     * @param  PortalMembership  $membership  Customer membership.
+     * @return bool
+     */
+    public function canManage(PortalMembership $membership): bool
+    {
+        return in_array($membership->role, ['owner', 'site_admin'], true);
+    }
+
+    /**
      * Restrict site queries to the membership's own organization and assignments.
      *
      * @param  PortalMembership  $membership  Customer membership.

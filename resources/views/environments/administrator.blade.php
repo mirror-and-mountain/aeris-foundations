@@ -1,4 +1,4 @@
-@extends('aeris::layouts.app')
+@extends($layout ?? 'aeris::layouts.app')
 @section('title', \MM\Aeris\Support\Copy::text('pages.sites.environments.administrator.title', ['site' => $site->title]))
 @section('content')
     <nav aria-label="@copy('pages.sites.environments.administrator.breadcrumb')"><a href="{{ $recordUrl }}">{{ $site->title }}</a> / <a href="{{ $recordUrl }}#environment-{{ $environment->id }}">{{ config('aeris-copy.pages.sites.environments.administrator.environment-names.'.$environment->name, ucfirst($environment->name)) }}</a> / <span aria-current="page">@copy('pages.sites.environments.administrator.add-wordpress-administrator-2')</span></nav>

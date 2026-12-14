@@ -20,7 +20,7 @@ class Organization extends Model
      */
     protected function casts(): array
     {
-        return ['domain_limit' => 'integer', 'site_limit' => 'integer', 'allow_customer_ssh' => 'boolean'];
+        return ['domain_limit' => 'integer', 'site_limit' => 'integer', 'allow_customer_ssh' => 'boolean', 'allow_customer_vscode' => 'boolean'];
     }
 
     /**

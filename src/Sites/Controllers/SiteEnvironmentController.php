@@ -325,6 +325,7 @@ class SiteEnvironmentController extends Controller
     {
         $environment = $this->environment($request);
         abort_unless($environment->name === 'development', 404);
+        abort_if($request->routeIs('customer.*') && ! $environment->site->organization?->allow_customer_vscode, 403);
         if ($opening) {
             $operations = app(SiteEnvironmentOperations::class);
             $operations->assertSyncIdle($environment->site);
@@ -1710,9 +1711,10 @@ class SiteEnvironmentController extends Controller
         $organization = $request->route('organization');
         if ($organization !== null) {
             if ($request->routeIs('customer.*')) {
-                $organization = app(CustomerAccess::class)->lockOwner($request, (int) $organization);
+                $owner = $request->routeIs('customer.environment-domain.*', 'customer.legacy.environment-domain.*');
 
-                return $organization->sites()->with('environments', 'rootEnvironment')->findOrFail($request->route('site'));
+                return app(CustomerAccess::class)->managedSite($request, (int) $organization, $request->route('site'), $owner)
+                    ->load('environments', 'rootEnvironment');
             }
             $access = app(OrganizationAccess::class);
             $organization = $access->lockForManagement((int) $organization, $access->actor($request));
@@ -1778,6 +1780,10 @@ class SiteEnvironmentController extends Controller
      */
     private function prefix(Request $request): string
     {
+        if ($request->routeIs('customer.*')) {
+            return 'customer.sites.environments';
+        }
+
         return $request->route('organization') !== null ? 'organizations.sites.environments' : 'sites.environments';
     }
 
@@ -1809,6 +1815,8 @@ class SiteEnvironmentController extends Controller
 
         return ['site' => $site->load('environments.workerConnection', 'rootEnvironment'),
             'routePrefix' => $prefix, 'routeParameters' => $parameters,
-            'recordUrl' => route(str_replace('.environments', '', $prefix).'.show', $parameters)];
+            'recordUrl' => route(str_replace('.environments', '', $prefix).'.show', $parameters),
+            'customerView' => $request->routeIs('customer.*'),
+            'layout' => $request->routeIs('customer.*') ? 'aeris::layouts.customer' : 'aeris::layouts.app'];
     }
 }

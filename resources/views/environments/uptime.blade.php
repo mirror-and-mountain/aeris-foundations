@@ -5,7 +5,7 @@
     @if ($environment->uptime_enabled && ($environment->uptime_status['checked_at'] ?? null))
         <p class="muted">@copy('pages.alerts.uptime.last-check', ['time' => $environment->uptime_status['checked_at']])</p>
     @endif
-    @if ($canManageSites && ($idle || $environment->uptime_enabled))
+    @if ($canManageSites && ! ($customerView ?? false) && ($idle || $environment->uptime_enabled))
         <form method="post" action="{{ route($routePrefix.'.uptime', $parameters) }}">
             @csrf @method('PUT')
             <input type="hidden" name="enabled" value="0">

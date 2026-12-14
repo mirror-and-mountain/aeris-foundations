@@ -3,6 +3,7 @@
 <head>
     @include('aeris::layouts.partials.head')
     <meta name="referrer" content="no-referrer">
+    @stack('styles')
 </head>
 <body x-data="portalShell()" x-on:keydown.escape.window="closeMobileNavigation()">
     @php
@@ -17,10 +18,17 @@
             @include('aeris::layouts.partials.sidebar')
         @endif
         <main class="app-main">
-            @include('aeris::components.page-notices')
+            @php($pageNotices = $__env->yieldPushContent('page-notices'))
+            @if ($pageNotices !== '')
+                {!! $pageNotices !!}
+            @else
+                @include('aeris::components.page-notices')
+            @endif
             @yield('content')
         </main>
     </div>
+    @include('aeris::guides.drawer')
     @livewireScripts
+    @stack('scripts')
 </body>
 </html>

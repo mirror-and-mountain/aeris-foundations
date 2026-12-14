@@ -17,7 +17,8 @@ class PortalSiteRequest extends Model
         'stripe_subscription_id', 'stripe_subscription_status', 'billing_status', 'invoice_due_days', 'billing_issue_at',
         'billing_period_end', 'cancellation_requested_at', 'cancellation_effective_at', 'billing_deletion_at',
         'billing_operation_started_at', 'billing_lease_token', 'billing_lease_expires_at', 'billing_retry_at',
-        'billing_stopped_at', 'billing_stop_reason', 'billing_stopped_environments', 'billing_recovery_note'];
+        'billing_stopped_at', 'billing_stop_reason', 'billing_stopped_environments', 'billing_recovery_note',
+        'plan_environments_completed_at', 'plan_environments_retry_at'];
 
     /**
      * Cast the immutable requested terms.
@@ -30,7 +31,8 @@ class PortalSiteRequest extends Model
             'billing_issue_at' => 'datetime', 'billing_period_end' => 'datetime', 'cancellation_requested_at' => 'datetime',
             'cancellation_effective_at' => 'datetime', 'billing_deletion_at' => 'datetime',
             'billing_operation_started_at' => 'datetime', 'billing_lease_expires_at' => 'datetime',
-            'billing_retry_at' => 'datetime', 'billing_stopped_at' => 'datetime', 'billing_stopped_environments' => 'array'];
+            'billing_retry_at' => 'datetime', 'billing_stopped_at' => 'datetime', 'billing_stopped_environments' => 'array',
+            'plan_environments_completed_at' => 'datetime', 'plan_environments_retry_at' => 'datetime'];
     }
 
     /**

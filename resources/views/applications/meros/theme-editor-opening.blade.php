@@ -1,4 +1,4 @@
-@extends('aeris::layouts.app')
+@extends($layout ?? 'aeris::layouts.app')
 @section('title', \MM\Aeris\Support\Copy::text('pages.sites.environments.theme-editor-opening.opening-your-theme'))
 @section('content')
     @php($parameters = $routeParameters + ['environment' => $environment->id])

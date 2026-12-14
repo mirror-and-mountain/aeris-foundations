@@ -79,6 +79,14 @@
         <select id="allow_customer_ssh" name="allow_customer_ssh"><option value="0" @selected(! $organization->allow_customer_ssh)>Off</option><option value="1" @selected($organization->allow_customer_ssh)>On</option></select>
         <button type="submit">@copy('pages.customer-portals.customer-ssh-save-policy')</button>
     </form>
+    <form class="card" method="post" action="{{ route('organizations.customer-vscode.update', $organization) }}">
+        @csrf @method('PUT')
+        <h2>@copy('pages.customer-portals.customer-vscode-policy')</h2>
+        <p>@copy('pages.customer-portals.customer-vscode-policy-help')</p>
+        <label for="allow_customer_vscode">@copy('pages.customer-portals.customer-vscode-allow')</label>
+        <select id="allow_customer_vscode" name="allow_customer_vscode"><option value="0" @selected(! $organization->allow_customer_vscode)>@copy('pages.settings.edit.off')</option><option value="1" @selected($organization->allow_customer_vscode)>@copy('pages.settings.edit.on')</option></select>
+        <button type="submit">@copy('pages.customer-portals.customer-vscode-save-policy')</button>
+    </form>
     @endif
     @if ($sshPending->isNotEmpty())
         <section class="card"><h2>SSH reconciliation pending</h2>

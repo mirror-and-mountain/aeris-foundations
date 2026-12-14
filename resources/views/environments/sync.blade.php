@@ -129,7 +129,7 @@
                         </form>
                     @endif
                 @endif
-                @if ($canManageSites && $run->selection !== null && in_array($run->state, ['failed', 'unknown'], true))
+                @if ($canManageSites && ! ($customerView ?? false) && $run->selection !== null && in_array($run->state, ['failed', 'unknown'], true))
                     <div x-data="{busy:false}">
                         <button class="button-secondary" type="button" x-on:click="$refs.releaseSync.showModal()">@copy('pages.sites.environments.sync.release-after-inspection')</button>
                         <x-aeris::modal class="dialog-sm" x-ref="releaseSync" aria-labelledby="sync-release-{{ $run->id }}" x-on:keydown.escape.capture.stop.prevent="if(!busy) $refs.releaseSync.close()">

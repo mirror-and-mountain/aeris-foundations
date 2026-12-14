@@ -113,6 +113,23 @@ class OrganizationManagementController extends Controller
     }
 
     /**
+     * Set whether customer owners and site administrators may open VS Code editing on Development.
+     *
+     * @param  Request  $request  Policy choice.
+     * @param  Organization  $organization  Managed organization.
+     * @param  OrganizationAccess  $access  Operator authorization boundary.
+     * @return RedirectResponse Confirmation.
+     */
+    public function updateCustomerVscode(Request $request, Organization $organization, OrganizationAccess $access): RedirectResponse
+    {
+        $data = $request->validate(['allow_customer_vscode' => ['required', 'boolean']]);
+        DB::transaction(fn () => $access->lockForManagement($organization->id, null)
+            ->forceFill(['allow_customer_vscode' => (bool) $data['allow_customer_vscode']])->saveOrFail());
+
+        return back()->with('status', Copy::text('pages.customer-portals.customer-vscode-saved'));
+    }
+
+    /**
      * Remove an unused domain after confirmed managed-hostname cleanup.
      *
      * @param  Request  $request

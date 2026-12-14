@@ -225,6 +225,21 @@ class EnvironmentIssues
             }
         }
         if ($customer) {
+            foreach ($recoveries as $recovery) {
+                if (in_array($recovery->state, ['unknown', 'failed'], true)) {
+                    $ids = array_column($recovery->environments ?? [], 'environment_id');
+                    $issues->push($this->issue('recovery-'.$recovery->id, count($ids) === 1 ? $site->environments->firstWhere('id', $ids[0]) : null,
+                        'recovery', Copy::text('pages.shared.issues.titles.recovery'), Copy::text('pages.shared.issues.reasons.customer-operation'),
+                        null, $recovery->updated_at, null));
+                }
+            }
+            foreach ($syncRuns as $run) {
+                if ($run->state === 'unknown' || ($run->state === 'failed' && $site->environments->contains('worker_action_pending', 'sync:'.$run->id))) {
+                    $issues->push($this->issue('sync-'.$run->id, null, 'sync', Copy::text('pages.shared.issues.titles.sync'),
+                        Copy::text('pages.shared.issues.reasons.customer-operation'), null, $run->updated_at, null));
+                }
+            }
+
             return $issues->values();
         }
         foreach ($recoveries as $recovery) {

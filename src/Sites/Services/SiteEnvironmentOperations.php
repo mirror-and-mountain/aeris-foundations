@@ -81,17 +81,21 @@ class SiteEnvironmentOperations
      * Load shared collection data without contacting each environment's SSH service.
      *
      * @param  Site  $site  The authorized logical site.
+     * @param  bool  $customer  Whether to skip operator-only worker placement and migration data.
      * @return array<string, mixed> The collection's cards, backups, policies and recent sync results.
      */
-    public function recordData(Site $site): array
+    public function recordData(Site $site, bool $customer = false): array
     {
-        $site->load('environments.workerConnection', 'rootEnvironment');
+        $site->load('environments.workerConnection', 'rootEnvironment', 'customerRequest');
+        if ($customer) {
+            $site->load('organization');
+        }
         $workers = WorkerConnection::query();
         if ($site->organization_id !== null) {
             $workers->whereIn('id', $site->organization->workerAssignments()->select('worker_connection_id'));
         }
         $cloneWorkers = $workers->orderBy('name')->get(['id', 'name']);
-        $migrationWorkers = $cloneWorkers->where('id', '!=', $site->rootEnvironment?->worker_connection_id)->values();
+        $migrationWorkers = $customer ? collect() : $cloneWorkers->where('id', '!=', $site->rootEnvironment?->worker_connection_id)->values();
         $migrationPlans = $migrationWorkers->mapWithKeys(function (WorkerConnection $worker) use ($site): array {
             try {
                 return [$worker->id => app(SiteRecoveries::class)->migrationPlan($site, $worker->id) + ['error' => null]];

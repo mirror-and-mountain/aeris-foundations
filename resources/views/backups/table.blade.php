@@ -46,13 +46,13 @@
                         && ($backup->organization_id === null || $organizationsEnabled)
                         ? ($backup->organization_id === null
                             ? route('sites.show', $backup->site_id)
-                            : route('organizations.sites.show', [$backup->organization_id, $backup->site_id]))
+                            : route(($customerTable ?? false) ? 'customer.sites.show' : 'organizations.sites.show', [$backup->organization_id, $backup->site_id]))
                         : null;
                 @endphp
                 <tr data-backup-row data-search="{{ mb_strtolower($backup->site_slug.' '.$backup->environment.' '.($backup->organization?->name ?? \MM\Aeris\Support\Copy::text('pages.backups.table.text-local-site'))) }}" data-environment="{{ $backup->environment }}" data-state="{{ $backup->state }}" x-show="matches($el.dataset)">
                     <td>@if ($siteUrl)<a href="{{ $siteUrl }}">{{ $backup->site_slug }}</a>@else{{ $backup->site_slug }}@endif @if (! $backup->site_id)<span class="site-meta">@copy('pages.backups.table.span-site-removed')</span>@endif</td>
                     <td>@if ($siteUrl && $backup->site_environment_id)<a href="{{ $siteUrl }}#environment-{{ $backup->site_environment_id }}">{{ $environmentLabel }}</a>@else{{ $environmentLabel }}@endif @if (! $backup->site_environment_id)<span class="site-meta">@copy('pages.backups.table.span-environment-removed')</span>@endif <span class="site-meta">{{ \MM\Aeris\Support\Copy::text('pages.settings.backups.'.(in_array($backup->provenance, ['scheduled', 'sync', 'recovery', 'runtime'], true) ? $backup->provenance : 'manual')) }}</span></td>
-                    <td>@if ($backup->organization && $organizationsEnabled)<a href="{{ route('organizations.show', $backup->organization_id) }}">{{ $backup->organization->name }}</a>@else{{ $backup->organization?->name ?? \MM\Aeris\Support\Copy::text('pages.backups.table.text-local-site') }}@endif</td>
+                    <td>@if ($backup->organization && $organizationsEnabled)<a href="{{ route(($customerTable ?? false) ? 'customer.organizations.show' : 'organizations.show', $backup->organization_id) }}">{{ $backup->organization->name }}</a>@else{{ $backup->organization?->name ?? \MM\Aeris\Support\Copy::text('pages.backups.table.text-local-site') }}@endif</td>
                     <td>
                         <span class="status status-{{ $backup->state }}">{{ match ($backup->state) {
                             'queued' => \MM\Aeris\Support\Copy::text('pages.backups.table.text-waiting'), 'running' => \MM\Aeris\Support\Copy::text('pages.backups.table.text-creating'), 'transferring' => \MM\Aeris\Support\Copy::text('pages.backups.table.text-saving'),

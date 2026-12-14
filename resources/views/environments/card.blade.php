@@ -1,5 +1,12 @@
 @php
     $parameters = $routeParameters + ['environment' => $environment->id];
+    $customerView = $customerView ?? false;
+    $operatorControls = $canManageSites && ! $customerView;
+    $cloneTargets = collect(['development', 'staging', 'production'])->filter(function ($name) use ($site, $environment, $customerView) {
+        $target = $site->environments->firstWhere('name', $name);
+
+        return $name !== $environment->name && ($target ? $target->status === 'ready' && ! $target->worker_action_pending && $target->worker_claim_confirmed : ! $customerView);
+    });
     $idle = $environment->worker_claim_confirmed && ! $environment->worker_action_pending && ! $environment->worker_deletion_pending;
     $currentBackup = $siteBackups->firstWhere('site_environment_id', $environment->id);
     $isRootEnvironment = $environment->id === $site->rootEnvironment?->id;
@@ -7,7 +14,7 @@
         str_starts_with($environment->error ?? '', 'Provisioning failed;')
         || str_starts_with($environment->error ?? '', 'Worker stopped during provisioning;')
     );
-    $canDeleteEnvironment = $canManageSites && $idle && ! $syncActive
+    $canDeleteEnvironment = $operatorControls && $idle && ! $syncActive
         && in_array($environment->status, ['ready', 'failed', 'stopped', 'removed', 'purge_failed'], true)
         && (! $isRootEnvironment || $site->environments->count() === 1);
     $deleteLabel = $isRootEnvironment ? \MM\Aeris\Support\Copy::text('pages.sites.show.environment-card.delete-site') : \MM\Aeris\Support\Copy::text('pages.sites.show.environment-card.delete-environment');
@@ -53,11 +60,13 @@
                         </form>
                     @endif
                     @if ($environment->status === 'ready')
-                        @if ($environment->name === 'development')
+                        @if ($environment->name === 'development' && (! $customerView || $site->organization?->allow_customer_vscode))
                             <a class="icon-action" href="{{ route($routePrefix.'.theme.edit', $parameters) }}" title="@copy('pages.sites.show.environment-card.edit-theme')" aria-label="@copy('pages.sites.show.environment-card.edit-theme-value', ['value' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-code"></use></svg></a>
                         @endif
                         <button class="icon-action" type="button" x-cloak :disabled="busy !== null" x-on:click="$refs.confirmBackup.showModal()" title="@copy('pages.sites.show.environment-card.create-backup')" aria-label="@copy('pages.sites.show.environment-card.create-backup-value', ['value' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-backup"></use></svg></button>
+                        @if ($cloneTargets->isNotEmpty())
                         <button class="icon-action" type="button" x-cloak :disabled="busy !== null" x-on:click="$refs.confirmClone.showModal()" title="@copy('pages.sites.show.environment-card.clone-environment')" aria-label="@copy('pages.sites.show.environment-card.clone-environment-value', ['value' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-clone"></use></svg></button>
+                        @endif
                         <form method="post" action="{{ route($routePrefix.'.information', $parameters) }}" x-on:submit="if (busy) $event.preventDefault(); else busy = 'information'">
                             @csrf<button class="icon-action" type="submit" :disabled="busy !== null" title="@copy('pages.sites.show.environment-card.update-site-information')" aria-label="@copy('pages.sites.show.environment-card.update-site-information-value', ['value' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])">
                                 <svg class="action-icon" aria-hidden="true" x-show="busy !== 'information'"><use href="#icon-information"></use></svg>
@@ -72,14 +81,19 @@
                         </button>
                     </form>
                 @endif
+                @if ($customerView && ($customerOwner ?? false) && $environment->status === 'ready')
+                    <a class="icon-action" href="{{ route('customer.environment-domain.show', $parameters) }}" title="@copy('pages.customer-portals.domain-manage')" aria-label="@copy('pages.sites.show.environment-card.action-label', ['action' => \MM\Aeris\Support\Copy::text('pages.customer-portals.domain-manage'), 'environment' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-domain"></use></svg></a>
+                @endif
                 @if ($canManageSites)
-                    @if (($idle && $environment->status === 'ready') || str_starts_with($environment->worker_action_pending ?? '', 'runtime:'))
+                    @if ($operatorControls && (($idle && $environment->status === 'ready') || str_starts_with($environment->worker_action_pending ?? '', 'runtime:')))
                         <a class="icon-action" href="{{ route($routePrefix.'.runtime.show', $parameters) }}" title="@copy('pages.environment-runtime.title')" aria-label="@copy('pages.environment-runtime.title')"><svg class="action-icon" aria-hidden="true"><use href="#icon-settings"></use></svg></a>
                     @endif
                     @if ($idle && ! $syncActive && $environment->status === 'ready')
                         <a class="icon-action" href="{{ route($routePrefix.'.wordpress-administrators.create', $parameters) }}" title="@copy('pages.sites.show.environment-card.add-wordpress-administrator')" aria-label="@copy('pages.sites.show.environment-card.add-wordpress-administrator-value', ['value' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-users"></use></svg></a>
                     @endif
-                    @if (! $canDeleteEnvironment)
+                    @if ($customerView)
+                        {{-- Plan environments can only be removed by cancelling the plan. --}}
+                    @elseif (! $canDeleteEnvironment)
                         <button class="icon-action danger" type="button" disabled title="{{ $isRootEnvironment && $site->environments->count() > 1 ? \MM\Aeris\Support\Copy::text('pages.sites.show.environment-card.remove-other-environments-first') : \MM\Aeris\Support\Copy::text('pages.sites.show.environment-card.deletion-is-not-available-for-this-environment-yet') }}" aria-label="@copy('pages.sites.show.environment-card.action-label', ['action' => $deleteLabel, 'environment' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-delete"></use></svg></button>
                     @elseif ($localSite && $isRootEnvironment)
                         <a class="icon-action danger" href="{{ route('sites.delete', $site) }}" title="{{ $deleteLabel }}" aria-label="@copy('pages.sites.show.environment-card.action-label', ['action' => $deleteLabel, 'environment' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])" x-on:click="if (busy !== null) $event.preventDefault()" :aria-disabled="busy !== null"><svg class="action-icon" aria-hidden="true"><use href="#icon-delete"></use></svg></a>
@@ -125,14 +139,12 @@
                         <input type="hidden" name="confirmation" value="overwrite">
                         <label>@copy('pages.sites.show.environment-card.destination')<select name="destination" x-model="cloneDestination" required>
                             <option value="">@copy('pages.sites.show.environment-card.choose-an-environment')</option>
-                            @foreach (['development', 'staging', 'production'] as $name)
+                            @foreach ($cloneTargets as $name)
                                 @php($target = $site->environments->firstWhere('name', $name))
-                                @if ($name !== $environment->name && ($target ? $target->status === 'ready' && ! $target->worker_action_pending && $target->worker_claim_confirmed : true))
                                     <option value="{{ $name }}">{{ config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$name, ucfirst($name)) }} — {{ $target ? \MM\Aeris\Support\Copy::text('pages.sites.show.environment-card.overwrite-existing') : \MM\Aeris\Support\Copy::text('pages.sites.show.environment-card.create-new') }}</option>
-                                @endif
                             @endforeach
                         </select></label>
-                        @if ($site->organization_id !== null)
+                        @if ($site->organization_id !== null && ! $customerView)
                             <div x-cloak x-show="cloneDestination && !existingDestinations.includes(cloneDestination)">
                                 <label>@copy('pages.sites.show.environment-card.clone-worker')<select name="worker_connection_id" required :disabled="!cloneDestination || existingDestinations.includes(cloneDestination)">
                                     <option value="" disabled @selected(! $cloneWorkers->contains('id', $site->rootEnvironment?->worker_connection_id))>@copy('pages.sites.show.recovery-status.choose-a-worker')</option>
@@ -156,7 +168,7 @@
         @if ($environment->url)<dt>@copy('pages.sites.show.environment-card.site-address')</dt><dd>{{ $environment->url }}</dd>@endif
         <dt>@copy('pages.sites.show.environment-card.runtime-version')</dt><dd>{{ $environment->runtime_version ?? \MM\Aeris\Support\Copy::text('pages.sites.show.environment-card.runtime-unavailable') }}</dd>
     </dl>
-    @if ($canManageSites && $provisioningFailed && $environment->worker_claim_confirmed)
+    @if ($operatorControls && $provisioningFailed && $environment->worker_claim_confirmed)
         <div class="notice">
             <p><strong>@copy('pages.sites.show.environment-card.provisioning-recovery-heading')</strong></p>
             <ol>
@@ -172,7 +184,7 @@
     @if (($siteIssues ?? collect())->contains(fn ($issue) => $issue['environment']?->id === $environment->id))
         <p class="environment-issue-link"><a href="#site-issues">@copy('pages.shared.issues.card-link')</a></p>
     @endif
-    @if ($canManageSites)
+    @if ($operatorControls)
         @if ($canChangeAddress && $addressChoices !== [])
             <details id="change-site-address-{{ $environment->id }}" @if (session('address_setup_environment') === $environment->id) open @endif
                 x-data="siteAddress(@js([
@@ -280,7 +292,7 @@
         <details x-data="{ resourceEnvironment: @js($environment->name) }">
             <summary>Environment size: {{ $totalCpu }} millicores, {{ $totalMemory }} MiB</summary>
             <p>Disk: {{ ($limits['disk_mb'] ?? 0) > 0 ? $limits['disk_mb'].' MiB' : 'unlimited' }}.</p>
-            @if ($canManageSites && $idle && ! $syncActive && ! $recoveryActive && $environment->status === 'stopped')
+            @if ($operatorControls && $idle && ! $syncActive && ! $recoveryActive && $environment->status === 'stopped')
                 <form method="post" action="{{ route($routePrefix.'.resources', $parameters) }}"
                     x-data="{ resourceReady: false }" x-on:resource-allocation-status="resourceReady = $event.detail.ready">
                     @csrf @method('PUT')
@@ -288,7 +300,7 @@
                         'resourceProfileName' => $environment->name, 'resourceCapacityEndpoint' => route($routePrefix.'.resources.capacity', $parameters)])
                     <button type="submit" :disabled="!resourceReady">@copy('forms.sites.environment-resources.update')</button>
                 </form>
-            @else
+            @elseif ($operatorControls)
                 <p>@copy('forms.sites.environment-resources.stop')</p>
             @endif
         </details>
