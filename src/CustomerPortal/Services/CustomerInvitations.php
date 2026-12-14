@@ -4,6 +4,7 @@ namespace MM\Aeris\CustomerPortal\Services;
 
 use Illuminate\Support\Facades\Log;
 use MM\Aeris\CustomerPortal\Models\PortalInvitation;
+use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
 use Throwable;
 
 class CustomerInvitations
@@ -21,8 +22,11 @@ class CustomerInvitations
         try {
             app(CustomerMail::class)->raw("You have been invited to a customer organization. Open this one-time link within seven days:\n\n".$url,
                 fn ($message) => $message->to($invitation->email)->subject('Customer organization invitation'));
-        } catch (Throwable) {
-            Log::warning('Customer invitation email could not be sent.');
+        } catch (Throwable $exception) {
+            Log::warning('Customer invitation email could not be sent.', [
+                'exception' => $exception instanceof TransportExceptionInterface ? 'transport' : 'unexpected',
+                'code' => (int) $exception->getCode(),
+            ]);
 
             return false;
         }

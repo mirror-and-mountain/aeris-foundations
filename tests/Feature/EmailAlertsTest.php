@@ -434,6 +434,12 @@ class EmailAlertsTest extends TestCase
                 && preg_match('/^From: "?Branded portal"? <customers@example\.test>/m', $request['mime_message']) === 1
                 && str_contains($request['mime_message'], $subject));
         }
+        Http::assertSent(fn ($request) => $request['recipients'] === ['invited@example.test']
+            && preg_match('/^To: invited@example\.test/m', $request['mime_message']) === 1
+            && str_contains($request['mime_message'], 'Customer organization invitation'));
+        Http::assertSent(fn ($request) => $request['recipients'] === ['customer@example.test']
+            && preg_match('/^To: customer@example\.test/m', $request['mime_message']) === 1
+            && str_contains($request['mime_message'], 'Reset your customer portal password'));
         $this->assertCount(0, Mail::mailer()->getSymfonyTransport()->messages());
     }
 
@@ -450,14 +456,10 @@ class EmailAlertsTest extends TestCase
         Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'credentials' => ['token' => 'synthetic-token'],
             'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32),
                 'customer_email_enabled' => true, 'customer_email_from' => 'customers@example.test']]);
-        Log::spy();
-        $attempt = 0;
-        Http::fake(function () use (&$attempt) {
-            $attempt++;
-
-            return Http::response(['success' => false, 'errors' => [['message' => $attempt === 1
-                ? 'email.sending.error.email.sender_not_configured' : 'private diagnostic']]], 403);
-        });
+        Http::fake(['api.cloudflare.com/*' => Http::response(['success' => true, 'result' => [
+            'message_id' => '<example@example.test>', 'delivered' => [], 'queued' => [],
+            'permanent_bounces' => [], 'suppressed_recipients' => [],
+        ]])]);
         $organization = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $this->post("/organizations/{$organization->id}/users", ['email' => 'invited@example.test', 'role' => 'owner'])
             ->assertSessionHasErrors('email');
@@ -467,13 +469,6 @@ class EmailAlertsTest extends TestCase
         $this->post('/customer/forgot-password', ['email' => 'customer@example.test'])->assertSessionHasErrors('email');
         Http::assertSentCount(3);
         $this->assertCount(0, Mail::mailer()->getSymfonyTransport()->messages());
-        Log::shouldHaveReceived('warning')->with('Cloudflare email submission failed.', [
-            'http_status' => 403, 'reason' => 'email.sending.error.email.sender_not_configured',
-            'suppressed' => false, 'bounced' => false,
-        ])->once();
-        Log::shouldHaveReceived('warning')->with('Cloudflare email submission failed.', [
-            'http_status' => 403, 'reason' => 'unconfirmed', 'suppressed' => false, 'bounced' => false,
-        ])->twice();
     }
 
     /**
@@ -534,6 +529,7 @@ class EmailAlertsTest extends TestCase
     public function test_cloudflare_alert_failures_are_retried_without_falling_back(): void
     {
         Http::preventStrayRequests();
+        Log::spy();
         Integration::create(['provider' => 'cloudflare', 'enabled' => true,
             'credentials' => ['token' => 'synthetic-token'],
             'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32), 'email_enabled' => true,
@@ -542,7 +538,7 @@ class EmailAlertsTest extends TestCase
         Site::create(['slug' => 'example', 'title' => 'Example'])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
         $delivery = AlertDelivery::sole();
         $responses = [
-            ['success' => false, 'result' => null],
+            ['success' => false, 'result' => null, 'errors' => [['message' => 'email.sending.error.email.sender_not_configured']]],
             ['success' => true, 'result' => ['message_id' => 'id', 'delivered' => [], 'queued' => [],
                 'permanent_bounces' => [], 'suppressed_recipients' => ['manager@example.test']]],
             ['success' => true, 'result' => ['message_id' => 'id', 'delivered' => [[]], 'queued' => [],
@@ -565,6 +561,10 @@ class EmailAlertsTest extends TestCase
         $this->assertSame(4, $requestCount);
         $this->assertSame(4, $delivery->fresh()->attempts);
         $this->assertStringNotContainsString('synthetic private diagnostic', $delivery->fresh()->error);
+        Log::shouldHaveReceived('warning')->with('Cloudflare email submission failed.', [
+            'http_status' => 200, 'reason' => 'email.sending.error.email.sender_not_configured',
+            'suppressed' => false, 'bounced' => false,
+        ])->once();
     }
 
     /**
