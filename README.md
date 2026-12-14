@@ -228,6 +228,23 @@ identifiers are errors. Feature dependencies and boolean `enabled` callbacks
 control page, card, form and integration contributions. Dependency cycles and
 invalid callback results are explicit errors, not silent defaults.
 
+### Mail senders and backup storage
+
+A feature can advertise capabilities that operators select in core settings:
+
+- `mailers: [new MailSender($id, $title, $available, $transport, $verify)]`
+  offers a Symfony mail transport as an operator or customer sender on
+  **Settings > Mail**. `$available` must be a cheap check without network
+  calls; the optional `$verify` runs a live check when the sender is selected.
+- `backupStorage: [new BackupStorage($id, $title, $locations, $owns, $label, $disk, $prepare)]`
+  offers backup locations for sites and as the default for new sites on
+  **Settings > Backups** (default **Local storage**). Handles must be unique
+  to the provider; existing backups keep using their recorded handle while the
+  feature is disabled.
+
+Sender and storage identifiers must be unique across features; `default`
+(mail) and `aeris` (storage) are reserved for the core options.
+
 ### Pages, cards and forms
 
 `Page` declares a namespaced **content view**, not another application layout.
@@ -528,8 +545,8 @@ monitoring are **off by default**.
 
 - The recipient-groups migration discards old personal alert preferences and
   cancels pending alerts. Configure recipients again after deploying.
-- Super administrators manage portal-wide recipients on **Settings > Email
-  alerts**. Operators with organisation access manage separate operator
+- Super administrators manage portal-wide recipients in the **Email alerts**
+  section of **Settings > Mail**, below the sender settings. Operators with organisation access manage separate operator
   recipients on that organisation's **Email alerts** tab.
 - Customer owners manage shared organisation recipients and site selections.
   Site administrators manage separate settings for their assigned sites.
@@ -546,11 +563,13 @@ monitoring are **off by default**.
   Shared customer alerts require at least one verified owner who satisfies the
   organisation's MFA policy.
 
-Alerts use the host's normal Laravel mail configuration. `MAIL_MAILER=log`
-is suitable for local testing; configure a sending transport for real email.
-All Laravel-sent portal emails, including Cloudflare alerts, use the current
-portal name from branding settings as their From display name. Their configured
-sender addresses and mail drivers are unchanged.
+All portal email goes through one of two senders chosen on **Settings > Mail**:
+operator mail (alerts and order notices for operators) and customer mail
+(invitations, verification, password resets and customer alerts). Each defaults
+to the host's configured Laravel mailer; `MAIL_MAILER=log` is suitable for local
+testing. Each audience also has an optional From address (default
+`MAIL_FROM_ADDRESS`) and From name (default the portal name). **Send test email**
+sends a message to the signed-in operator through the saved sender.
 The scheduler runs `php artisan aeris:alerts-dispatch` every minute. A durable
 database or Redis queue consumer must be running; `retry_after` must exceed
 the alert job's 60-second timeout. Keep the environment-monitoring queue
@@ -579,19 +598,22 @@ no bodies or shared logging context and uses the portal's log-retention setting.
 Laravel's separate log mail transport still writes the complete email
 to its configured normal log channel.
 
+Features can advertise extra senders by registering `MailSender` descriptors
+in a `Feature`'s `mailers` group; available senders appear in both selects.
+If a selected sender becomes unavailable, mail fails rather than falling back
+to another sender: alert deliveries stay in the outbox for retry, customer
+email failures are reported to the user, and **Settings > Mail** shows a warning.
+
 ### Cloudflare email
 
-The Cloudflare integration can send alert emails and customer notifications
-independently through Cloudflare Email Sending. With customer portals enabled,
-configure a separate customer From address for invitations, verification and
-password reset emails. Aeris checks the connected token using Cloudflare SMTP
-authentication without sending a test email; it requires **Email Sending: Edit**. Onboard the
-sender's domain in Cloudflare Email Sending for the selected account first.
-Authentication does not verify domain ownership or recipient eligibility, and
-Cloudflare's plan limits apply. Other Laravel emails continue to use the
-application's configured mail driver. Alert delivery failures remain in the
-outbox for retry; customer email failures are reported to the user. Neither
-falls back to another driver when its Cloudflare setting is enabled.
+A connected Cloudflare account is offered as the **Cloudflare Email Service**
+sender. Selecting it checks the token using Cloudflare SMTP authentication
+without sending a message; it requires **Email Sending: Edit**. **Check email
+sending** on the Cloudflare page repeats the check; after a failed check
+Cloudflare is not offered until a check succeeds. Onboard the sender's domain
+in Cloudflare Email Sending for the selected account first. Authentication does
+not verify domain ownership or recipient eligibility, and Cloudflare's plan
+limits apply. Cloudflare cannot be disconnected while either audience uses it.
 
 ## Environment down detection
 

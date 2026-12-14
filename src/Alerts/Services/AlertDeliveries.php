@@ -6,7 +6,6 @@ use Exception;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use LogicException;
 use MM\Aeris\Alerts\AlertType;
@@ -15,8 +14,8 @@ use MM\Aeris\Alerts\Mail\AlertMessage;
 use MM\Aeris\Alerts\Models\AlertDelivery;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\CustomerPortal\Services\CustomerAlertSubscriptions;
-use MM\Aeris\Integrations\Cloudflare\Services\CloudflareEmail;
 use MM\Aeris\Portal\Services\MailLog;
+use MM\Aeris\Portal\Services\PortalMail;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Support\Models;
 use RuntimeException;
@@ -115,8 +114,7 @@ class AlertDeliveries
             return;
         }
         try {
-            $cloudflare = app(CloudflareEmail::class);
-            $mailer = ($customerDelivery ? $cloudflare->customerMailer() : $cloudflare->mailer()) ?? Mail::mailer();
+            $mailer = app(PortalMail::class)->mailer($customerDelivery ? 'customer' : 'operator');
             $sent = $mailer->to($delivery->recipient)->send(new AlertMessage($delivery));
         } catch (TransportExceptionInterface) {
             $this->failed($id, $lease);

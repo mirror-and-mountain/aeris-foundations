@@ -27,12 +27,16 @@ class AuthorizePortalUser
         $settingsRoute = $request->routeIs('integrations.cloudflare.save', 'integrations.cloudflare.connection.store',
             'integrations.cloudflare.connection.destroy', 'integrations.cloudflare.workers.save');
         if ($request->routeIs('sites.store', 'organizations.sites.store', 'sites.backup-location.update',
-            'organizations.sites.backup-location.update', 'settings.demo.source.store')
+            'organizations.sites.backup-location.update', 'settings.demo.source.store', 'settings.backups.location',
+            'settings.mail.update', 'integrations.cloudflare.email.check')
             || $settingsRoute || $this->createsLocalSite($request)) {
             [$field, $copy] = match (true) {
                 $request->routeIs('integrations.cloudflare.workers.save') => ['worker', 'pages.workers.routing.errors.settings-busy'],
                 $request->routeIs('integrations.cloudflare.connection.store', 'integrations.cloudflare.connection.destroy') => ['connection', 'messages.integrations.management.cloudflare-settings-are-being-updated-refresh-this'],
                 $request->routeIs('integrations.cloudflare.save') => ['integration', 'messages.integrations.management.another-administrator-is-updating-cloudflare-please-refresh'],
+                $request->routeIs('settings.mail.update') => ['mailer', 'messages.integrations.management.cloudflare-settings-are-being-updated-refresh-this'],
+                $request->routeIs('integrations.cloudflare.email.check') => ['cloudflare_email', 'messages.integrations.management.cloudflare-settings-are-being-updated-refresh-this'],
+                $request->routeIs('settings.backups.location') => ['default_backup_location', 'forms.sites.backup-location.settings-busy'],
                 default => ['backup_location', 'forms.sites.backup-location.settings-busy'],
             };
 

@@ -10,7 +10,7 @@
             <h1 class="mb-1">{{ $siteRequest->title }}</h1>
             <p class="text-fg-muted">{{ $siteRequest->organization->name }} · {{ $siteRequest->slug }}</p>
         </div>
-        <span class="status">@if (in_array($order->state, ['checkout', 'released'], true) && ! $siteRequest->paysByInvoice()) @copy('pages.customer-portals.order-awaiting-payment') @elseif ($order->state === 'refund_required' && $siteRequest->paysByInvoice()) @copy('pages.customer-portals.order-needs-attention') @else {{ str_replace('_', ' ', $order->state) }} @endif</span>
+        <span class="status">@if (in_array($order->state, ['checkout', 'released'], true) && ! $siteRequest->paysByInvoice()) @copy('pages.customer-portals.order-awaiting-payment') @elseif (($order->state === 'refund_required' && $siteRequest->paysByInvoice()) || $siteRequest->billing_status === 'setup_failed') @copy('pages.customer-portals.order-needs-attention') @else {{ str_replace('_', ' ', $order->state) }} @endif</span>
     </div>
     <div class="grid gap-5 lg:grid-cols-2">
         <section class="card" aria-labelledby="request-site-details">
@@ -30,6 +30,20 @@
             <ul>@foreach ($siteRequest->plan_snapshot['environments'] as $name => $size)<li>{{ ucfirst($name) }}: {{ $size['name'] }}@if (app(\MM\Aeris\CustomerPortal\Services\CustomerDomainEntitlements::class)->included($siteRequest->plan_snapshot, $name)) — @copy('pages.customer-portals.plan-domain-summary') @endif</li>@endforeach</ul>
         </section>
     </div>
+    @if (in_array($siteRequest->billing_status, ['setup_failed', 'setup_uncertain'], true))
+        <section class="notice warning" aria-labelledby="order-billing-heading">
+            <strong id="order-billing-heading">@copy('pages.customer-portals.order-billing-'.$siteRequest->billing_status)</strong>
+            @if ($siteRequest->billing_error)<p>@copy('pages.customer-portals.order-billing-error') <code>{{ $siteRequest->billing_error }}</code></p>@endif
+            <p>@copy('pages.customer-portals.order-billing-diagnose')</p>
+            @if ($siteRequest->billing_retry_at && $siteRequest->billing_status === 'setup_uncertain')
+                <p>@copy('pages.customer-portals.order-billing-next-retry', ['time' => $siteRequest->billing_retry_at->diffForHumans()])</p>
+            @endif
+            <form method="post" action="{{ route('customer-orders.billing.retry', $order->id) }}" x-data="{busy:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
+                @csrf
+                <button type="submit" class="button" :disabled="busy">@copy('pages.customer-portals.order-billing-retry')</button>
+            </form>
+        </section>
+    @endif
     @if ($siteRequest->review_note)
         <section class="notice warning"><strong>@copy('pages.customer-portals.request-review-note')</strong><p>{{ $siteRequest->review_note }}</p></section>
     @endif

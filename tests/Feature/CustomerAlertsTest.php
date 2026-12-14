@@ -18,10 +18,10 @@ use MM\Aeris\CustomerPortal\Middleware\CustomerPortalEnabled;
 use MM\Aeris\CustomerPortal\Models\CustomerAlertSubscription;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
-use MM\Aeris\Integrations\Cloudflare\Services\CloudflareEmail;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
+use MM\Aeris\Portal\Services\PortalMail;
 use MM\Aeris\Users\Models\User;
 use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
@@ -258,10 +258,9 @@ class CustomerAlertsTest extends TestCase
         $this->assertSame(1, AlertDelivery::where('portal_user_id', $admin->id)->count());
         $delivery = AlertDelivery::where('portal_user_id', $admin->id)->sole();
         $mailer = Mail::mailer();
-        $cloudflare = \Mockery::mock(CloudflareEmail::class);
-        $cloudflare->shouldReceive('customerMailer')->once()->andReturn($mailer);
-        $cloudflare->shouldNotReceive('mailer');
-        $this->app->instance(CloudflareEmail::class, $cloudflare);
+        $mail = \Mockery::mock(PortalMail::class)->makePartial();
+        $mail->shouldReceive('mailer')->once()->with('customer')->passthru();
+        $this->app->instance(PortalMail::class, $mail);
         $this->deliver($delivery);
         $this->assertSame('sent', $delivery->fresh()->state);
         $message = $mailer->getSymfonyTransport()->messages()->first()->getOriginalMessage()->toString();
@@ -285,9 +284,9 @@ class CustomerAlertsTest extends TestCase
         $membership = PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
         $subscription = CustomerAlertSubscription::create(['portal_membership_id' => $membership->id, 'events' => ['environment.created']]);
         $subscription->sites()->attach($site);
+        PortalSetting::current()->forceFill(['customer_mailer' => 'cloudflare', 'customer_mail_from' => 'customers@example.test'])->save();
         Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'credentials' => ['token' => 'synthetic-token'],
-            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32), 'email_enabled' => false,
-                'customer_email_enabled' => true, 'customer_email_from' => 'customers@example.test']]);
+            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32)]]);
         Http::fake(fn () => Http::response(['success' => true, 'result' => [
             'message_id' => '<example@example.test>', 'delivered' => [], 'queued' => $accepted ? [$customer->email] : [],
             'permanent_bounces' => [], 'suppressed_recipients' => [],

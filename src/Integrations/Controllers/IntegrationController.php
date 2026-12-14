@@ -11,6 +11,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use MM\Aeris\Backups\Services\BackupLocations;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
@@ -27,6 +28,8 @@ use MM\Aeris\Integrations\Cloudflare\Services\CloudflareSettingsLock;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareStatus;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerCompatibility;
 use MM\Aeris\Integrations\Models\Integration;
+use MM\Aeris\Portal\Models\PortalSetting;
+use MM\Aeris\Portal\Services\PortalMail;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Sites\Services\EnvironmentHostnames;
@@ -56,11 +59,6 @@ class IntegrationController extends Controller
     public function cloudflare(): View
     {
         $integration = Integration::where('provider', 'cloudflare')->first();
-        $selection = $integration?->settings['backup_storage'] ?? 'aeris';
-        $profileId = $integration?->settings['r2_profile_id'] ?? null;
-        if ($selection === 'r2') {
-            $selection = 'aeris-r2:'.(is_string($profileId) ? $profileId : '');
-        }
 
         return view('aeris::integrations.cloudflare.index', [
             'integration' => $integration,
@@ -69,7 +67,8 @@ class IntegrationController extends Controller
             'domainsInUse' => $this->cloudflareDomainsInUse($integration),
             'zoneLocked' => $this->cloudflareZoneLocked($integration),
             'r2Locations' => $integration ? app(CloudflareR2Storage::class)->verifiedLocations($integration) : [],
-            'r2Default' => is_string($selection) ? $selection : 'invalid',
+            'emailAvailable' => $integration?->settings['email_available'] ?? null,
+            'emailCheckedAt' => $integration?->settings['email_checked_at'] ?? null,
             'deployments' => $deployments = CloudflareDeployment::with('routes')->get(),
             'tunnelHealth' => $this->cloudflareTunnelHealth($deployments),
             'workers' => WorkerConnection::orderBy('name')->get(),
@@ -285,7 +284,7 @@ class IntegrationController extends Controller
                 'settings' => ['connected' => true, 'connection_revision' => (string) Str::uuid(),
                     'account_id' => strtolower($data['account_id']), 'instance_id' => (string) Str::uuid(),
                     'domains_enabled' => false, 'zone_verified' => false, 'automatic_domains' => false,
-                    'storage_enabled' => false, 'backup_storage' => 'aeris'],
+                    'storage_enabled' => false],
             ])->saveOrFail();
             $request->session()->forget('cloudflare.connection_test');
 
@@ -312,6 +311,7 @@ class IntegrationController extends Controller
                 if ($request->boolean('cleanup')) {
                     $integration = Integration::where('provider', 'cloudflare')->firstOrFail();
                     abort_unless($integration->connected(), 409);
+                    $this->assertCloudflareMailUnused();
                     $cleanup->run($integration);
                 }
 
@@ -341,13 +341,12 @@ class IntegrationController extends Controller
      * @param  Request  $request  The management request.
      * @param  CloudflareApi  $api  The Cloudflare API client.
      * @param  CloudflareR2Storage  $storage  Native private backup storage configuration.
-     * @param  CloudflareEmail  $email  Optional email service.
      * @return RedirectResponse The result notice.
      */
-    public function saveCloudflare(Request $request, CloudflareApi $api, CloudflareR2Storage $storage, CloudflareEmail $email): RedirectResponse
+    public function saveCloudflare(Request $request, CloudflareApi $api, CloudflareR2Storage $storage): RedirectResponse
     {
         $data = $request->validate([
-            'service' => ['sometimes', 'in:domains,storage,email,customer_email'],
+            'service' => ['sometimes', 'in:domains,storage'],
             'operation' => ['sometimes', 'in:test,save'],
             'enabled' => ['sometimes', 'boolean'],
             'token' => ['nullable', 'string', 'max:4096', 'not_regex:/[\x00-\x20\x7f]/'],
@@ -359,17 +358,12 @@ class IntegrationController extends Controller
             'update_site_subdomain' => ['prohibited'],
             'automatic_domains' => ['sometimes', 'boolean'],
             'storage_enabled' => ['sometimes', 'boolean'],
-            'backup_storage' => ['sometimes', 'required', 'string', 'regex:/\A(?:aeris|r2|aeris-r2:[a-f0-9]{64})\z/'],
             'r2_bucket' => ['nullable', 'string', 'max:63'],
             'r2_access_key_id' => ['nullable', 'string', 'max:4096', 'not_regex:/[\x00-\x20\x7f]/'],
             'r2_secret_access_key' => ['nullable', 'string', 'max:4096', 'not_regex:/[\x00-\x20\x7f]/'],
-            'email_enabled' => ['sometimes', 'boolean'],
-            'email_from' => ['nullable', 'string', 'email', 'max:254', 'required_if:email_enabled,1'],
-            'customer_email_enabled' => ['sometimes', 'boolean'],
-            'customer_email_from' => ['nullable', 'string', 'email', 'max:254', 'required_if:customer_email_enabled,1'],
         ]);
 
-        return app(CloudflareSettingsLock::class)->synchronized(function () use ($request, $data, $api, $storage, $email): RedirectResponse {
+        return app(CloudflareSettingsLock::class)->synchronized(function () use ($request, $data, $api, $storage): RedirectResponse {
             $integration = Integration::firstOrNew(['provider' => 'cloudflare']);
             if (! $integration->connected()) {
                 throw ValidationException::withMessages(['connection' => Copy::text('messages.integrations.management.test-and-connect-your-cloudflare-account-before')]);
@@ -392,44 +386,15 @@ class IntegrationController extends Controller
             }
             $testing = ($data['operation'] ?? 'save') === 'test';
             $service = $data['service'] ?? (array_key_exists('storage_enabled', $data) ? 'storage' : 'domains');
-            if ($service === 'email' || $service === 'customer_email') {
-                $enabledKey = $service === 'email' ? 'email_enabled' : 'customer_email_enabled';
-                $fromKey = $service === 'email' ? 'email_from' : 'customer_email_from';
-                if ($service === 'customer_email' && ! app(Features::class)->enabled('aeris.customer-portals')) {
-                    abort(404);
-                }
-                if (! array_key_exists($enabledKey, $data)) {
-                    throw ValidationException::withMessages([$enabledKey => Copy::text('messages.integrations.management.cloudflare-email-select')]);
-                }
-                $enabled = $request->boolean($enabledKey);
-                if ($enabled) {
-                    try {
-                        $email->verify($integration);
-                    } catch (TransportExceptionInterface $exception) {
-                        throw ValidationException::withMessages([$enabledKey => $exception->getMessage()]);
-                    }
-                }
-                $domainsEnabled = (bool) ($settings['domains_enabled'] ?? $integration->enabled);
-                $integration->settings = array_replace($settings, [
-                    'domains_enabled' => $domainsEnabled,
-                    $enabledKey => $enabled,
-                    $fromKey => $data[$fromKey] ?? null,
-                ]);
-                $integration->enabled = $domainsEnabled || (bool) ($settings['storage_enabled'] ?? false)
-                    || (bool) ($integration->settings['email_enabled'] ?? false)
-                    || (bool) ($integration->settings['customer_email_enabled'] ?? false);
-                $integration->saveOrFail();
-
-                return back()->with('status', Copy::text('messages.integrations.management.cloudflare-email-saved'));
-            }
             if ($service === 'storage') {
                 try {
                     if ($testing) {
                         $this->saveCloudflareStorage($integration, $data, $storage, true);
                         $integration->saveOrFail();
                     } else {
-                        DB::transaction(function () use ($integration, $data, $storage, $settings): void {
-                            $this->pinLegacyBackupLocations($settings);
+                        DB::transaction(function () use ($integration, $data, $storage): void {
+                            PortalSetting::query()->whereKey(1)->lockForUpdate()->first();
+                            app(BackupLocations::class)->pinInheritingSites();
                             $this->saveCloudflareStorage($integration, $data, $storage, false);
                             $integration->saveOrFail();
                         });
@@ -481,8 +446,7 @@ class IntegrationController extends Controller
             }
             $storageEnabled = $settings['storage_enabled'] ?? false;
             $integration->fill([
-                'enabled' => $request->boolean('enabled') || $storageEnabled || (bool) ($settings['email_enabled'] ?? false)
-                    || (bool) ($settings['customer_email_enabled'] ?? false),
+                'enabled' => $request->boolean('enabled') || $storageEnabled,
                 'credentials' => $credentials,
                 'settings' => array_replace($settings, [
                     'domains_enabled' => $request->boolean('enabled'),
@@ -504,28 +468,6 @@ class IntegrationController extends Controller
     }
 
     /**
-     * Preserve the current default for legacy sites before changing storage settings.
-     *
-     * @param  array<string, mixed>  $settings  Current Cloudflare settings.
-     * @return void
-     */
-    private function pinLegacyBackupLocations(array $settings): void
-    {
-        if (! DB::table('sites')->whereNull('backup_location')->exists()) {
-            return;
-        }
-        $selection = $settings['backup_storage'] ?? 'aeris';
-        if ($selection === 'r2') {
-            $id = $settings['r2_profile_id'] ?? null;
-            $selection = is_string($id) ? 'aeris-r2:'.$id : '';
-        }
-        if (! is_string($selection) || ! preg_match('/\A(?:aeris|aeris-r2:[a-f0-9]{64})\z/', $selection)) {
-            throw new RuntimeException(Copy::text('messages.cloudflare.storage.cloudflare-r2-is-selected-but-its-storage'));
-        }
-        DB::table('sites')->whereNull('backup_location')->update(['backup_location' => $selection]);
-    }
-
-    /**
      * Test storage configuration before accepting enablement or default-driver changes.
      *
      * @param  Integration  $integration  Connected account and saved service configuration.
@@ -540,18 +482,12 @@ class IntegrationController extends Controller
         $domainsEnabled = (bool) ($settings['domains_enabled'] ?? $integration->enabled);
         $enabled = (bool) ($settings['storage_enabled'] ?? false);
         if ($testing) {
-            $selection = $settings['backup_storage'] ?? 'aeris';
-            if ($selection === 'r2') {
-                $id = $settings['r2_profile_id'] ?? null;
-                $selection = 'aeris-r2:'.(is_string($id) ? $id : '');
-            }
-            $storage->configure($integration, array_replace($data, ['storage_enabled' => true, 'backup_storage' => 'aeris']));
+            $storage->configure($integration, array_replace($data, ['storage_enabled' => true]));
             $storage->testConnection($integration);
             $tested = $integration->settings;
             $tested['r2_profiles'][$tested['r2_profile_id']]['verified'] = true;
             $integration->settings = array_replace($tested, [
                 'storage_verified' => true, 'storage_enabled' => $enabled,
-                'backup_storage' => $selection,
             ]);
         } else {
             $profileId = $settings['r2_profile_id'] ?? '';
@@ -568,23 +504,29 @@ class IntegrationController extends Controller
             if ($enabled && $locations === []) {
                 throw new CloudflareOperationException(Copy::text('messages.integrations.management.test-and-save-the-r2-configuration-before'));
             }
-            $selection = $data['backup_storage'] ?? ($enabled ? ($settings['backup_storage'] ?? 'aeris') : 'aeris');
-            if ($selection === 'r2') {
-                $selection = 'aeris-r2:'.$profileId;
-            }
-            if (! $enabled && $selection !== 'aeris') {
-                throw new CloudflareOperationException(Copy::text('messages.integrations.management.choose-aeris-storage-driver-before-disabling-r2'));
-            }
             if (! $enabled) {
                 $storage->assertCanDisable();
             }
-            if ($selection !== 'aeris' && ! isset($locations[$selection])) {
-                throw new CloudflareOperationException(Copy::text('messages.integrations.management.test-and-save-the-r2-configuration-before'));
-            }
-            $integration->settings = array_replace($settings, ['storage_enabled' => $enabled, 'backup_storage' => $selection]);
+            $integration->settings = array_replace($settings, ['storage_enabled' => $enabled]);
         }
-        $integration->enabled = $domainsEnabled || $enabled || (bool) ($settings['email_enabled'] ?? false)
-            || (bool) ($settings['customer_email_enabled'] ?? false);
+        $integration->enabled = $domainsEnabled || $enabled;
+    }
+
+    /**
+     * Check whether the connected token can send email so Cloudflare can be offered in Mail settings.
+     *
+     * @param  CloudflareEmail  $email  Cloudflare email service.
+     * @return RedirectResponse The check result.
+     */
+    public function checkCloudflareEmail(CloudflareEmail $email): RedirectResponse
+    {
+        try {
+            $email->check();
+        } catch (TransportExceptionInterface $exception) {
+            return back()->withErrors(['cloudflare_email' => $exception->getMessage()]);
+        }
+
+        return back()->with('status', Copy::text('messages.integrations.management.cloudflare-email-available'));
     }
 
     /**
@@ -645,6 +587,22 @@ class IntegrationController extends Controller
             throw ValidationException::withMessages(['connection' => Copy::text('messages.integrations.management.remove-cloudflare-managed-domains-routes-and-tunnels')]);
         }
         app(CloudflareCleanup::class)->assertNoBackupDependencies();
+        $this->assertCloudflareMailUnused();
+    }
+
+    /**
+     * Refuse to remove the account while operator or customer mail is sent through it.
+     *
+     * @return void
+     */
+    private function assertCloudflareMailUnused(): void
+    {
+        $mail = app(PortalMail::class);
+        foreach (PortalMail::AUDIENCES as $audience) {
+            if ($mail->selected($audience) === 'cloudflare') {
+                throw ValidationException::withMessages(['connection' => Copy::text('messages.integrations.management.cloudflare-email-in-use')]);
+            }
+        }
     }
 
     /**

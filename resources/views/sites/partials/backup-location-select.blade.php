@@ -1,6 +1,6 @@
 @php
-    $backupStorage = app(\MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage::class);
-    $backupLocations = $backupStorage->availableLocations();
+    $backupStorage = app(\MM\Aeris\Backups\Services\BackupLocations::class);
+    $backupLocations = $backupStorage->available();
     $selectedBackupLocation = $selectedBackupLocation ?? null;
     if ($selectedBackupLocation === null) {
         try {

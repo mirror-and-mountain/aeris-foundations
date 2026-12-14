@@ -371,12 +371,13 @@ class CustomerPurchaseTest extends TestCase
     public function test_signed_paid_checkout_fulfills_once_when_customer_ui_is_disabled(): void
     {
         [$org, $plan] = $this->setupPurchase();
-        $storage = Mockery::mock(CloudflareR2Storage::class);
-        $storage->shouldReceive('defaultLocation')->andReturn('aeris-r2:operator');
+        $storage = Mockery::mock(CloudflareR2Storage::class)->makePartial();
+        $storage->shouldReceive('owns')->andReturnUsing(fn (string $handle): bool => str_starts_with($handle, 'aeris-r2:'));
+        PortalSetting::current()->forceFill(['default_backup_location' => 'aeris-r2:operator'])->saveOrFail();
         $storage->shouldReceive('verifiedLocations')->andReturn(['aeris-r2:operator' => 'Private bucket']);
         $this->app->instance(CloudflareR2Storage::class, $storage);
         Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
-            'connected' => true, 'storage_enabled' => true, 'backup_storage' => 'aeris-r2:operator',
+            'connected' => true, 'storage_enabled' => true,
         ]]);
         $held = null;
         $creates = 0;

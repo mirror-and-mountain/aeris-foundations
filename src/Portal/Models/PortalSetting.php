@@ -7,7 +7,8 @@ use MM\Aeris\Sites\Models\Site;
 
 class PortalSetting extends Model
 {
-    protected $fillable = ['portal_name', 'logo_path', 'support_email', 'support_url', 'organizations_enabled', 'local_site_creation_enabled', 'base_domain', 'log_retention_days', 'environment_sizes', 'demo_site_enabled', 'demo_source_site_id', 'demo_lifetime_seconds', 'demo_reset_tables'];
+    protected $fillable = ['portal_name', 'logo_path', 'support_email', 'support_url', 'organizations_enabled', 'local_site_creation_enabled', 'base_domain', 'log_retention_days', 'environment_sizes', 'demo_site_enabled', 'demo_source_site_id', 'demo_lifetime_seconds', 'demo_reset_tables',
+        'operator_mailer', 'operator_mail_from', 'operator_mail_from_name', 'customer_mailer', 'customer_mail_from', 'customer_mail_from_name', 'default_backup_location'];
 
     /**
      * Cast feature settings to their native types.

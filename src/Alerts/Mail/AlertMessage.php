@@ -54,7 +54,7 @@ class AlertMessage extends Mailable
             'portalUrl' => $customer ? route('customer.organizations.show', $this->delivery->organization_id) : route('sites.index'),
             'preferencesUrl' => $customer ? route('customer.alerts.show', $this->delivery->organization_id)
                 : ($this->delivery->organization_id === null
-                    ? route('settings.alerts') : route('organizations.alerts', $this->delivery->organization_id)),
+                    ? route('settings.mail').'#email-alerts' : route('organizations.alerts', $this->delivery->organization_id)),
         ]);
     }
 

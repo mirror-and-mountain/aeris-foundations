@@ -14,9 +14,11 @@ use Illuminate\Support\Facades\URL;
 use MM\Aeris\CustomerPortal\Models\PortalInvitation;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
+use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\CustomerPortal\Notifications\ResetPassword;
+use MM\Aeris\CustomerPortal\Services\CustomerMail;
 use MM\Aeris\CustomerPortal\Services\CustomerRequestBilling;
 use MM\Aeris\CustomerPortal\Services\CustomerSettings;
 use MM\Aeris\Enums\PortalRole;
@@ -297,7 +299,7 @@ class CustomerPortalTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $token = null;
-        Mail::shouldReceive('raw')->once()->andReturnUsing(function (string $body, callable $address) use (&$token): void {
+        $this->mock(CustomerMail::class)->shouldReceive('raw')->once()->andReturnUsing(function (string $body, callable $address) use (&$token): void {
             $message = new Message(new Email);
             $address($message);
             $this->assertSame('new@example.test', $message->getSymfonyMessage()->getTo()[0]->getAddress());
@@ -332,7 +334,7 @@ class CustomerPortalTest extends TestCase
         $operator->organizationAssignments()->create(['organization_id' => $org->id]);
         $this->actingAs($operator, 'web')->withSession(['auth.password_confirmed_at' => time()]);
         $token = null;
-        Mail::shouldReceive('raw')->once()->andReturnUsing(function (string $body) use (&$token): void {
+        $this->mock(CustomerMail::class)->shouldReceive('raw')->once()->andReturnUsing(function (string $body) use (&$token): void {
             $this->assertSame(1, preg_match('~/c/invitations/([a-f0-9]{64})~', $body, $matches));
             $token = $matches[1];
         });
@@ -359,7 +361,7 @@ class CustomerPortalTest extends TestCase
         $oldToken = str_repeat('a', 64);
         $old = PortalInvitation::create(['organization_id' => $org->id, 'invited_by' => null, 'email' => 'new@example.test',
             'role' => 'reader', 'site_ids' => [], 'token_hash' => hash('sha256', $oldToken), 'expires_at' => now()->addDay()]);
-        Mail::shouldReceive('raw')->once()->andThrow(new \RuntimeException('mail unavailable'));
+        $this->mock(CustomerMail::class)->shouldReceive('raw')->once()->andThrow(new \RuntimeException('mail unavailable'));
         $this->post($url, ['email' => 'new@example.test', 'role' => 'owner'])->assertSessionHasErrors('email');
         $this->assertTrue($old->fresh()->expires_at->isPast());
         $this->get("/c/invitations/$oldToken")->assertNotFound();
@@ -389,7 +391,7 @@ class CustomerPortalTest extends TestCase
         $this->get("/organizations/{$org->id}/users")->assertSee('Resend invitation to new@example.test')
             ->assertSee('Cancel invitation to new@example.test');
         $token = null;
-        Mail::shouldReceive('raw')->once()->andReturnUsing(function (string $body, callable $address) use (&$token): void {
+        $this->mock(CustomerMail::class)->shouldReceive('raw')->once()->andReturnUsing(function (string $body, callable $address) use (&$token): void {
             $message = new Message(new Email);
             $address($message);
             $this->assertSame('new@example.test', $message->getSymfonyMessage()->getTo()[0]->getAddress());
@@ -459,7 +461,7 @@ class CustomerPortalTest extends TestCase
             'site_ids' => [], 'token_hash' => hash('sha256', $oldToken), 'expires_at' => now()->addDay()]);
         $url = "/organizations/{$org->id}/users/invitations/{$invite->id}/resend";
         $token = null;
-        Mail::shouldReceive('raw')->twice()->andReturnUsing(function (string $body) use (&$token): void {
+        $this->mock(CustomerMail::class)->shouldReceive('raw')->twice()->andReturnUsing(function (string $body) use (&$token): void {
             if ($token === null) {
                 $token = '';
                 throw new \RuntimeException('mail unavailable');
@@ -786,9 +788,15 @@ class CustomerPortalTest extends TestCase
         $subscription = null;
         $subscriptionPosts = 0;
         $subscriptionPayload = [];
-        Http::fake(function ($request) use ($periodEnd, $record, $org, $site, &$subscription, &$subscriptionPosts, &$subscriptionPayload) {
+        $productPayload = [];
+        Http::fake(function ($request) use ($periodEnd, $record, $org, $site, &$subscription, &$subscriptionPosts, &$subscriptionPayload, &$productPayload) {
             if ($request->url() === 'https://api.stripe.com/v1/customers') {
                 return Http::response(['id' => 'cus_testrequest'], 200);
+            }
+            if ($request->url() === 'https://api.stripe.com/v1/products') {
+                $productPayload = $request->data();
+
+                return Http::response(['id' => 'prod_testrequest', 'livemode' => false, 'metadata' => $request->data()['metadata']], 200);
             }
             if (parse_url($request->url(), PHP_URL_PATH) === '/v1/subscriptions' && $request->method() === 'GET') {
                 return Http::response(['data' => $subscription === null ? [] : [$subscription], 'has_more' => false], 200);
@@ -798,6 +806,9 @@ class CustomerPortalTest extends TestCase
                 $data = $request->data();
                 $subscriptionPayload = $data;
                 $price = $data['items'][0]['price_data'];
+                if (isset($price['product_data']) || ($price['product'] ?? null) !== 'prod_testrequest') {
+                    return Http::response(['error' => ['code' => 'parameter_unknown', 'message' => 'Received unknown parameter: items[0][price_data][product_data].']], 400);
+                }
                 $subscription = ['id' => 'sub_testrequest', 'customer' => 'cus_testrequest',
                     'collection_method' => $data['collection_method'], 'days_until_due' => $data['days_until_due'],
                     'status' => 'active', 'livemode' => false, 'metadata' => [
@@ -829,8 +840,56 @@ class CustomerPortalTest extends TestCase
         $this->assertSame(14, (int) $subscriptionPayload['days_until_due']);
         $this->assertSame(1200, (int) $subscriptionPayload['items'][0]['price_data']['unit_amount']);
         $this->assertSame('month', $subscriptionPayload['items'][0]['price_data']['recurring']['interval']);
-        $this->assertSame('Alpha — Example', $subscriptionPayload['items'][0]['price_data']['product_data']['name']);
+        $this->assertSame('prod_testrequest', $subscriptionPayload['items'][0]['price_data']['product']);
+        $this->assertSame('Alpha — Example', $productPayload['name']);
+        $this->assertSame('prod_testrequest', $record->stripe_product_id);
         $this->assertSame(1, $subscriptionPosts);
+    }
+
+    /**
+     * A Stripe rejection stops automatic retries, tells operators why and lets them retry once fixed.
+     *
+     * @return void
+     */
+    public function test_rejected_request_billing_is_reported_to_operators_and_can_be_retried(): void
+    {
+        $owner = $this->customer('owner@example.test');
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $plan = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD',
+            'monthly_price' => 1200, 'yearly_price' => 12000, 'environments' => ['production' => 'basic']]);
+        $site = $org->sites()->create(['title' => 'Example', 'slug' => 'example']);
+        $record = PortalSiteRequest::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id,
+            'portal_plan_id' => $plan->id, 'site_id' => $site->id, 'title' => 'Example', 'slug' => 'example',
+            'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
+            'plan_snapshot' => $plan->snapshot() + ['price' => 1200, 'period' => 'monthly'],
+            'status' => 'submitted', 'billing_status' => 'setup_pending', 'invoice_due_days' => 14, 'payment_method' => 'invoice']);
+        $purchase = PortalPurchase::create(['organization_id' => $org->id, 'portal_site_request_id' => $record->id,
+            'reference' => str_repeat('a', 32), 'hold_id' => str_repeat('b', 32), 'hold_environments' => [], 'state' => 'ready']);
+        $this->enableStripeIntegration();
+        Http::fake(function ($request) use ($record) {
+            return match (parse_url($request->url(), PHP_URL_PATH)) {
+                '/v1/customers' => Http::response(['id' => 'cus_testrequest'], 200),
+                '/v1/products' => Http::response(['id' => 'prod_testrequest', 'livemode' => false,
+                    'metadata' => ['aeris_request_id' => (string) $record->id]], 200),
+                '/v1/subscriptions' => $request->method() === 'GET' ? Http::response(['data' => [], 'has_more' => false], 200)
+                    : Http::response(['error' => ['code' => 'resource_missing', 'message' => 'No such customer.']], 400),
+                default => Http::response([], 404),
+            };
+        });
+
+        app(CustomerRequestBilling::class)->ensureSubscription($record->id);
+
+        $record->refresh();
+        $this->assertSame('setup_failed', $record->billing_status);
+        $this->assertNull($record->billing_retry_at);
+        $this->assertSame('Stripe HTTP 400 — resource_missing: No such customer.', $record->billing_error);
+        $this->enable();
+        $operator = User::factory()->create(['role' => 'super_admin']);
+        $this->actingAs($operator)->withSession(['auth.password_confirmed_at' => time()])->get(route('customer-orders.show', $purchase->id))->assertOk()
+            ->assertSee('No such customer.')->assertSee('Developers → Logs', false)->assertSee('Retry billing setup');
+        $this->get(route('customer-orders.index'))->assertSee('Needs attention');
+        $this->post(route('customer-orders.billing.retry', $purchase->id))->assertSessionHas('status');
+        $this->assertSame('setup_pending', $record->refresh()->billing_status);
     }
 
     /**

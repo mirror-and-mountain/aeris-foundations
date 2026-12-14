@@ -109,7 +109,7 @@ class Stripe
      */
     public function request(string $method, string $path, #[\SensitiveParameter] array $data = [], ?string $idempotencyKey = null, bool $requireEnabled = true): array
     {
-        if (! in_array($method, ['GET', 'POST'], true) || ! preg_match('#\A/(?:customers|checkout/sessions|billing_portal/sessions|invoices|subscriptions)(?:/[A-Za-z0-9_]+(?:/expire)?)?\z#', $path)) {
+        if (! in_array($method, ['GET', 'POST'], true) || ! preg_match('#\A/(?:customers|checkout/sessions|billing_portal/sessions|invoices|subscriptions|products)(?:/[A-Za-z0-9_]+(?:/expire)?)?\z#', $path)) {
             throw new RuntimeException('Invalid Stripe operation.');
         }
         $client = Http::acceptJson()->withToken($this->credentials($requireEnabled)['secret_key'])->asForm()->timeout(20)->withoutRedirecting();
@@ -123,7 +123,9 @@ class Stripe
             throw new RuntimeException('Stripe could not be reached. The operation may need reconciliation.');
         }
         if (! $response->successful() || ! is_array($response->json())) {
-            throw new RuntimeException('Stripe did not confirm the operation. Check payment status before retrying.');
+            $error = is_array($response->json('error')) ? $response->json('error') : [];
+            throw new StripeRequestFailed('Stripe did not confirm the operation. Check payment status before retrying.', $response->status(),
+                is_string($error['code'] ?? null) ? $error['code'] : null, is_string($error['message'] ?? null) ? $error['message'] : null);
         }
         if ($method === 'GET' && $path === '/invoices') {
             $body = json_decode($response->body());

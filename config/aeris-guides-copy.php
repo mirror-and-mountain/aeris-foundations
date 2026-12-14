@@ -45,22 +45,22 @@ return [
                 'li-after-zone-verification-enable-domains-and-tunnel' => 'After zone verification, enable domains and tunnel provisioning and save domains settings.',
             ],
             'email' => [
-                'help' => 'Enabling checks the saved API token using Cloudflare SMTP authentication without sending a message. The token needs Email Sending: Edit. Onboard the sender domain in Cloudflare Email Sending for this account; authentication alone does not verify the domain or recipient eligibility. Cloudflare plan limits apply.',
+                'help' => 'A connected account is offered as a sender in Settings > Mail. Selecting it, or Check email sending, verifies the saved API token using Cloudflare SMTP authentication without sending a message. The token needs Email Sending: Edit. Onboard the sender domain in Cloudflare Email Sending for this account; authentication alone does not verify the domain or recipient eligibility. Cloudflare plan limits apply.',
             ],
             'overview' => [
-                'p-use-cloudflare-for-site-domains-backup-storage' => 'Use Cloudflare for site domains, backup storage, alert emails and customer notifications. These features can be enabled independently.',
-                'p-test-the-account-connection-first-then-test' => 'Test the account connection first, then configure each service. Enabling email checks token authentication without sending a message; each sender domain must also be set up in Cloudflare.',
+                'p-use-cloudflare-for-site-domains-backup-storage' => 'Use Cloudflare for site domains, backup storage and email sending. These features can be used independently.',
+                'p-test-the-account-connection-first-then-test' => 'Test the account connection first, then configure each service. Choose Cloudflare as a sender in Settings > Mail and verified R2 buckets as the default backup location in Settings > Backups.',
             ],
             'storage' => [
-                'p-choose-where-new-backups-are-stored-for' => 'Choose the default storage location for future site selections. Existing sites with a saved location keep it, and existing backups stay in their original location. Legacy sites without a saved location use the current default.',
+                'p-choose-where-new-backups-are-stored-for' => 'Verified buckets are offered as backup locations for sites and as the default location in Settings > Backups. Existing sites with a saved location keep it, and existing backups stay in their original location.',
                 'li-enable-r2-in-the-connected-cloudflare-account' => 'Enable R2 in the connected Cloudflare account. No domain, Zone ID or tunnel is required. The account token needs Workers R2 Storage Read to inspect bucket privacy and Write to create buckets.',
                 'li-enter-a-private-bucket-name-testing-uses' => 'Enter a private bucket name. Testing uses an existing bucket or creates it only if Cloudflare confirms it is missing. Permission and connection errors never trigger creation. Keep public development URLs and custom-domain access disabled.',
                 'li-for-a-new-bucket-test-with-its' => 'For a new bucket, test with its name first to create it. Then generate bucket-scoped Object Read & Write keys in Cloudflare R2 and test again.',
                 'p-access-key-format' => 'Use Access Key ID (32 hexadecimal characters) and Secret Access Key (64 hexadecimal characters). Do not use the separate Token Value. Cloudflare shows the secret only when creating the keys; create replacement credentials if it was not saved.',
                 'li-paste-the-separate-s3-compatible-access-key' => 'Paste the separate S3-compatible access key ID and secret access key, not the account API token. Leave both blank to retain saved keys for this bucket.',
                 'li-test-and-save-configuration-this-checks-a' => 'Test and save each bucket separately. This checks a temporary private upload, read and removal before saving. Adding a bucket does not change the default, and a new service remains disabled until you enable it.',
-                'li-enable-r2-select-it-for-new-backups' => 'Enable R2 and choose Aeris or a verified bucket as the default for future site selections and customer purchases, then save storage settings.',
-                'p-aeris-storage-driver-uses-the-laravel-disk' => 'Aeris Storage Driver uses the configured Laravel disk. Before disabling R2, change any sites assigned to R2 to another location. Existing R2 backups remain available using their saved bucket and credentials.',
+                'li-enable-r2-select-it-for-new-backups' => 'Enable R2 and save storage settings. Then choose a verified bucket as the default for new sites and customer purchases in Settings > Backups if required.',
+                'p-aeris-storage-driver-uses-the-laravel-disk' => 'Local storage uses the configured Laravel disk. Before disabling R2, choose another default location in Settings > Backups and change any sites assigned to R2. Existing R2 backups remain available using their saved bucket and credentials.',
                 'p-changing-buckets-only-affects-new-backups-keep' => 'Changing the default does not change existing sites with a saved location. Keep access to old buckets so previous backups can still be restored or deleted. Changing a bucket\'s access keys updates access to its existing backups too. Do not expose backup buckets through public Workers or other services.',
             ],
             'tunnels' => [

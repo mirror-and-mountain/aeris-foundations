@@ -29,7 +29,7 @@ class Features
         if (isset($this->features[$feature->id])) {
             throw new InvalidArgumentException('Duplicate Aeris feature: '.$feature->id);
         }
-        foreach (['pages' => Page::class, 'cards' => Card::class, 'forms' => Form::class, 'settings' => Setting::class, 'integrations' => Integration::class, 'guides' => Guide::class] as $group => $class) {
+        foreach (['pages' => Page::class, 'cards' => Card::class, 'forms' => Form::class, 'settings' => Setting::class, 'integrations' => Integration::class, 'guides' => Guide::class, 'mailers' => MailSender::class, 'backupStorage' => BackupStorage::class] as $group => $class) {
             $ids = [];
             foreach ($feature->{$group} as $item) {
                 if (! $item instanceof $class) {
@@ -37,6 +37,9 @@ class Features
                 }
                 $id = $item instanceof Setting ? $item->key : ($item instanceof Integration ? $item->provider : $item->id);
                 $this->assertIdentifier($id);
+                if (($item instanceof MailSender && $id === 'default') || ($item instanceof BackupStorage && $id === 'aeris')) {
+                    throw new InvalidArgumentException('Reserved Aeris mail sender identifier: '.$id);
+                }
                 if (isset($ids[$id])) {
                     throw new InvalidArgumentException('Duplicate Aeris '.$group.' identifier: '.$id);
                 }
@@ -67,7 +70,7 @@ class Features
             $this->assertIdentifier($dependency);
         }
         foreach ($this->features as $existing) {
-            foreach (['forms' => 'id', 'integrations' => 'provider', 'guides' => 'id'] as $group => $key) {
+            foreach (['forms' => 'id', 'integrations' => 'provider', 'guides' => 'id', 'mailers' => 'id', 'backupStorage' => 'id'] as $group => $key) {
                 if (array_intersect(array_column($feature->{$group}, $key), array_column($existing->{$group}, $key))) {
                     throw new InvalidArgumentException('Duplicate Aeris '.$group.' across features.');
                 }
@@ -273,6 +276,42 @@ class Features
                 foreach ($feature->integrations as $integration) {
                     $providers[$integration->provider] = $integration;
                 }
+            }
+        }
+
+        return $providers;
+    }
+
+    /**
+     * List mail senders belonging to enabled features.
+     *
+     * @return array<string, MailSender>
+     */
+    public function mailers(): array
+    {
+        $senders = [];
+        foreach ($this->features as $feature) {
+            if ($this->enabled($feature->id)) {
+                foreach ($feature->mailers as $sender) {
+                    $senders[$sender->id] = $sender;
+                }
+            }
+        }
+
+        return $senders;
+    }
+
+    /**
+     * List every backup storage provider, including disabled features' providers that still hold backups.
+     *
+     * @return array<string, array{storage: BackupStorage, enabled: bool}>
+     */
+    public function backupStorage(): array
+    {
+        $providers = [];
+        foreach ($this->features as $feature) {
+            foreach ($feature->backupStorage as $storage) {
+                $providers[$storage->id] = ['storage' => $storage, 'enabled' => $this->enabled($feature->id)];
             }
         }
 

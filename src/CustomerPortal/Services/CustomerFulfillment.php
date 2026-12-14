@@ -4,13 +4,13 @@ namespace MM\Aeris\CustomerPortal\Services;
 
 use Closure;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareSettingsLock;
+use MM\Aeris\Portal\Services\PortalMail;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Services\OrganizationSiteProvisioner;
@@ -587,7 +587,7 @@ class CustomerFulfillment
             $invoice = $purchase->siteRequest?->paysByInvoice() === true;
             $body = $invoice ? "A customer invoice order needs attention. No invoice has been issued; resume or cancel it once the issue is fixed:\n\n"
                 : "A paid customer order requires recovery or refund:\n\n";
-            Mail::raw($body.$url, fn ($message) => $message->to($recipients)
+            app(PortalMail::class)->raw('operator', $body.$url, fn ($message) => $message->to($recipients)
                 ->subject($invoice ? 'Customer order needs attention' : 'Customer payment recovery required'));
             $purchase->update(['notification_status' => 'sent']);
         } catch (Throwable $exception) {

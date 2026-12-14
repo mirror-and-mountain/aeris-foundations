@@ -10,6 +10,7 @@ use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareApi;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
+use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
@@ -103,9 +104,9 @@ class CloudflareDisconnectTest extends TestCase
         } elseif ($blocker === 'backup-location') {
             $fixture['environment']->site->update(['backup_location' => 'aeris-r2:'.str_repeat('a', 64)]);
         } elseif ($blocker === 'legacy-backup-location') {
-            $fixture['integration']->update(['settings' => array_replace(
-                $fixture['integration']->settings, ['backup_storage' => 'r2'],
-            )]);
+            PortalSetting::updateOrCreate(['id' => 1], ['portal_name' => 'Aeris', 'default_backup_location' => 'aeris-r2:'.str_repeat('a', 64)]);
+        } elseif ($blocker === 'mail-sender') {
+            PortalSetting::updateOrCreate(['id' => 1], ['portal_name' => 'Aeris', 'customer_mailer' => 'cloudflare']);
         } else {
             $fixture['deployment']->update(['state' => 'uncertain']);
         }
@@ -133,6 +134,7 @@ class CloudflareDisconnectTest extends TestCase
             'native R2 restore credentials' => ['backup'],
             'site assigned to R2' => ['backup-location'],
             'legacy site inheriting R2' => ['legacy-backup-location'],
+            'selected mail sender' => ['mail-sender'],
             'uncertain tunnel reservation' => ['uncertain'],
         ];
     }

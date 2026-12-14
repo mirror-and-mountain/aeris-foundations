@@ -36,6 +36,7 @@ use MM\Aeris\Sites\Jobs\RunSiteRecovery;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Sites\Models\SiteSyncRun;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Users\Models\User;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -140,7 +141,8 @@ class EmailAlertsTest extends TestCase
     {
         $organization = Organization::create(['name' => 'Team', 'slug' => 'team']);
         $site = $organization->sites()->create(['title' => 'Site', 'slug' => 'site']);
-        $this->get('/settings/alerts')->assertOk()->assertSee('aria-current="page"', false)->assertSee('Email recipients');
+        $this->get('/settings/alerts')->assertRedirect(route('settings.mail').'#email-alerts');
+        $this->get('/settings/mail')->assertOk()->assertSee('id="email-alerts"', false)->assertSee('Email recipients');
         $this->putJson('/settings/alerts', ['events' => ['environment.created']])->assertUnprocessable();
         $this->put('/settings/alerts', ['events' => ['environment.created'], 'recipients' => "ops@example.test\nshared@example.test"])->assertSessionHasNoErrors();
         $this->put("/organizations/{$organization->id}/alerts", ['events' => ['environment.created'], 'recipients' => 'shared@example.test'])->assertSessionHasNoErrors();
@@ -397,7 +399,7 @@ class EmailAlertsTest extends TestCase
      */
     public function test_cloudflare_alert_transport_uses_configured_sender_and_preserves_mail_events(): void
     {
-        PortalSetting::create(['id' => 1, 'portal_name' => 'Branded portal']);
+        PortalSetting::create(['id' => 1, 'portal_name' => 'Branded portal', 'operator_mailer' => 'cloudflare', 'operator_mail_from' => 'alerts@example.test']);
         Http::preventStrayRequests();
         Http::fake(['api.cloudflare.com/*' => Http::response(['success' => true, 'result' => [
             'message_id' => '<example@example.test>', 'delivered' => [], 'queued' => ['manager@example.test'],
@@ -405,8 +407,7 @@ class EmailAlertsTest extends TestCase
         ]])]);
         Integration::create(['provider' => 'cloudflare', 'enabled' => true,
             'credentials' => ['token' => 'synthetic-token'],
-            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32), 'email_enabled' => true,
-                'email_from' => 'alerts@example.test', 'domains_enabled' => false, 'storage_enabled' => false]]);
+            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32), 'domains_enabled' => false, 'storage_enabled' => false]]);
         $this->subscribe(auth('web')->user(), ['environment.created']);
         Site::create(['slug' => 'example', 'title' => 'Example'])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
         $delivery = AlertDelivery::sole();
@@ -431,12 +432,12 @@ class EmailAlertsTest extends TestCase
      */
     public function test_cloudflare_customer_sender_delivers_invites_verification_and_password_resets(): void
     {
-        PortalSetting::create(['portal_name' => 'Branded portal'])->forceFill(['customer_portals_enabled' => true])->saveOrFail();
+        PortalSetting::create(['portal_name' => 'Branded portal', 'customer_mailer' => 'cloudflare', 'customer_mail_from' => 'customers@example.test'])
+            ->forceFill(['customer_portals_enabled' => true])->saveOrFail();
         FeatureConfiguration::create(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator',
             'settings' => ['self_registration' => true]]);
         Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'credentials' => ['token' => 'synthetic-token'],
-            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32), 'email_enabled' => false,
-                'customer_email_enabled' => true, 'customer_email_from' => 'customers@example.test']]);
+            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32)]]);
         Http::fake(fn ($request) => Http::response(['success' => true, 'result' => [
             'message_id' => '<example@example.test>', 'delivered' => [], 'queued' => $request['recipients'],
             'permanent_bounces' => [], 'suppressed_recipients' => [],
@@ -471,12 +472,11 @@ class EmailAlertsTest extends TestCase
      */
     public function test_cloudflare_customer_failures_do_not_fall_back(): void
     {
-        PortalSetting::create(['portal_name' => 'Aeris'])->forceFill(['customer_portals_enabled' => true])->saveOrFail();
+        PortalSetting::create(['portal_name' => 'Aeris', 'customer_mailer' => 'cloudflare', 'customer_mail_from' => 'customers@example.test'])->forceFill(['customer_portals_enabled' => true])->saveOrFail();
         FeatureConfiguration::create(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator',
             'settings' => ['self_registration' => true]]);
         Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'credentials' => ['token' => 'synthetic-token'],
-            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32),
-                'customer_email_enabled' => true, 'customer_email_from' => 'customers@example.test']]);
+            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32)]]);
         Http::fake(['api.cloudflare.com/*' => Http::response(['success' => true, 'result' => [
             'message_id' => '<example@example.test>', 'delivered' => [], 'queued' => [],
             'permanent_bounces' => [], 'suppressed_recipients' => [],
@@ -493,18 +493,37 @@ class EmailAlertsTest extends TestCase
     }
 
     /**
-     * Keep customer mail on the configured Laravel driver when only alerts use Cloudflare.
+     * Send a test through the saved sender with its From identity, and report an unavailable sender without falling back.
+     *
+     * @return void
+     */
+    public function test_mail_settings_test_uses_audience_identity_and_reports_unavailable_senders(): void
+    {
+        PortalSetting::updateOrCreate(['id' => 1], ['portal_name' => 'Aeris',
+            'operator_mail_from' => 'ops@example.test', 'operator_mail_from_name' => 'Ops Team']);
+        $this->post('/settings/mail/test', ['audience' => 'operator'])->assertRedirect('/settings/mail')->assertSessionHasNoErrors();
+        $message = Mail::mailer()->getSymfonyTransport()->messages()->sole()->getOriginalMessage();
+        $this->assertSame('"Ops Team" <ops@example.test>', $message->getFrom()[0]->toString());
+        $this->assertSame(User::firstOrFail()->email, $message->getTo()[0]->getAddress());
+
+        PortalSetting::current()->forceFill(['operator_mailer' => 'cloudflare'])->saveOrFail();
+        $this->get('/settings/mail')->assertOk()->assertSee(e(Copy::text('messages.mail.sender-unavailable', ['sender' => 'Cloudflare Email Service'])), false);
+        $this->post('/settings/mail/test', ['audience' => 'operator'])->assertSessionHasErrors('operator_test');
+        $this->assertCount(1, Mail::mailer()->getSymfonyTransport()->messages());
+    }
+
+    /**
+     * Keep customer mail on the configured Laravel driver when only operator mail uses Cloudflare.
      *
      * @return void
      */
     public function test_customer_mail_uses_default_driver_when_cloudflare_customer_sending_is_disabled(): void
     {
-        PortalSetting::create(['portal_name' => 'Aeris'])->forceFill(['customer_portals_enabled' => true])->saveOrFail();
+        PortalSetting::create(['portal_name' => 'Aeris', 'operator_mailer' => 'cloudflare', 'operator_mail_from' => 'alerts@example.test'])->forceFill(['customer_portals_enabled' => true])->saveOrFail();
         FeatureConfiguration::create(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator',
             'settings' => ['self_registration' => true]]);
         Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'credentials' => ['token' => 'synthetic-token'],
-            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32), 'email_enabled' => true,
-                'email_from' => 'alerts@example.test', 'customer_email_enabled' => false]]);
+            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32)]]);
         Http::preventStrayRequests();
         $organization = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $this->post("/organizations/{$organization->id}/users", ['email' => 'invited@example.test', 'role' => 'owner'])
@@ -551,10 +570,10 @@ class EmailAlertsTest extends TestCase
     {
         Http::preventStrayRequests();
         Log::spy();
+        PortalSetting::create(['id' => 1, 'portal_name' => 'Aeris', 'operator_mailer' => 'cloudflare', 'operator_mail_from' => 'alerts@example.test']);
         Integration::create(['provider' => 'cloudflare', 'enabled' => true,
             'credentials' => ['token' => 'synthetic-token'],
-            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32), 'email_enabled' => true,
-                'email_from' => 'alerts@example.test']]);
+            'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32)]]);
         $this->subscribe(auth('web')->user(), ['environment.created']);
         Site::create(['slug' => 'example', 'title' => 'Example'])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
         $delivery = AlertDelivery::sole();

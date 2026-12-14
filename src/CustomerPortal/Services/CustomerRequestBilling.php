@@ -5,8 +5,11 @@ namespace MM\Aeris\CustomerPortal\Services;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
+use MM\Aeris\Portal\Services\PortalMail;
+use MM\Aeris\Support\Models;
 use RuntimeException;
 use Throwable;
 
@@ -62,17 +65,68 @@ class CustomerRequestBilling
         try {
             $this->createOrRecoverSubscription($request);
         } catch (Throwable $exception) {
-            DB::transaction(function () use ($request, $lease): void {
+            $rejected = $exception instanceof StripeRequestFailed && $exception->rejected();
+            $failed = DB::transaction(function () use ($request, $lease, $exception, $rejected): bool {
                 $record = PortalSiteRequest::whereKey($request->id)->lockForUpdate()->first();
-                if ($record && $record->billing_lease_token === $lease) {
-                    $record->update(['billing_status' => 'setup_uncertain', 'billing_retry_at' => now()->addMinutes(5),
-                        'billing_recovery_note' => 'Stripe subscription setup needs reconciliation.']);
+                if (! $record || $record->billing_lease_token !== $lease) {
+                    return false;
                 }
+                $record->update(['billing_status' => $rejected ? 'setup_failed' : 'setup_uncertain',
+                    'billing_retry_at' => $rejected ? null : now()->addMinutes(5),
+                    'billing_recovery_note' => $rejected ? 'Stripe rejected the subscription. Fix the cause, then retry billing setup.'
+                        : 'Stripe subscription setup needs reconciliation.',
+                    'billing_error' => $exception instanceof StripeRequestFailed ? $exception->summary() : null]);
+
+                return $rejected;
             });
             CustomerFailureLog::record('request-billing.subscription', $exception);
+            if ($failed) {
+                $this->notifyFailure($request);
+            }
         } finally {
             PortalSiteRequest::whereKey($request->id)->where('billing_lease_token', $lease)
                 ->update(['billing_lease_token' => null, 'billing_lease_expires_at' => null]);
+        }
+    }
+
+    /**
+     * Queue a failed or unconfirmed subscription setup for an immediate attempt; existing Stripe subscriptions are reconciled first.
+     *
+     * @param  int  $requestId  Request identifier.
+     * @return bool Whether the request was waiting for a retry and is now queued.
+     */
+    public function retry(int $requestId): bool
+    {
+        return DB::transaction(function () use ($requestId): bool {
+            $record = PortalSiteRequest::whereKey($requestId)->lockForUpdate()->first();
+            if (! $record || ! in_array($record->billing_status, ['setup_failed', 'setup_uncertain'], true)) {
+                return false;
+            }
+            $record->update(['billing_status' => $record->billing_status === 'setup_failed' ? 'setup_pending' : 'setup_uncertain',
+                'billing_retry_at' => null]);
+
+            return true;
+        });
+    }
+
+    /**
+     * Email operators that Stripe rejected an invoice order's subscription.
+     *
+     * @param  PortalSiteRequest  $request  Failed request.
+     * @return void
+     */
+    private function notifyFailure(PortalSiteRequest $request): void
+    {
+        try {
+            $recipients = Models::user()::where('role', 'super_admin')->pluck('email')->all();
+            $purchase = PortalPurchase::where('portal_site_request_id', $request->id)->latest('id')->first();
+            if ($recipients === [] || ! $purchase) {
+                return;
+            }
+            app(PortalMail::class)->raw('operator', "Stripe rejected the subscription for a customer invoice order, so no invoice has been issued. Review the error and retry billing setup:\n\n"
+                .route('customer-orders.show', $purchase->id), fn ($message) => $message->to($recipients)->subject('Customer billing setup failed'));
+        } catch (Throwable $exception) {
+            CustomerFailureLog::record('request-billing.notify', $exception);
         }
     }
 
@@ -102,8 +156,9 @@ class CustomerRequestBilling
             if ($request->stripe_subscription_id !== null) {
                 $subscription = $stripe->request('GET', '/subscriptions/'.$request->stripe_subscription_id);
             } else {
-                $subscription = $stripe->request('POST', '/subscriptions', $this->subscriptionPayload($request, $account->stripe_customer_id),
-                    'aeris-request-subscription-'.$request->id);
+                $product = $this->ensureProduct($stripe, $request, $isLive);
+                $subscription = $stripe->request('POST', '/subscriptions', $this->subscriptionPayload($request, $account->stripe_customer_id, $product),
+                    'aeris-request-subscription-'.$request->id.'-'.$product);
             }
         }
         $this->validateSubscription($subscription, $request, $account->stripe_customer_id, $isLive);
@@ -118,7 +173,7 @@ class CustomerRequestBilling
                 'stripe_subscription_status' => $subscription['status'],
                 'billing_status' => in_array($subscription['status'], ['active', 'past_due'], true) ? 'active' : 'payment_issue',
                 'billing_period_end' => is_int($periodEnd) ? now()->setTimestamp($periodEnd) : null,
-                'billing_retry_at' => null, 'billing_recovery_note' => null]);
+                'billing_retry_at' => null, 'billing_recovery_note' => null, 'billing_error' => null]);
         });
     }
 
@@ -171,9 +226,10 @@ class CustomerRequestBilling
      *
      * @param  PortalSiteRequest  $request  Request snapshot.
      * @param  string  $customerId  Verified linked customer.
+     * @param  string  $productId  Stripe product for this request's price.
      * @return array<string, mixed>
      */
-    private function subscriptionPayload(PortalSiteRequest $request, string $customerId): array
+    private function subscriptionPayload(PortalSiteRequest $request, string $customerId, string $productId): array
     {
         $terms = $request->plan_snapshot;
         $price = $terms['price'] ?? null;
@@ -184,19 +240,54 @@ class CustomerRequestBilling
             || $request->invoice_due_days < 1 || $request->invoice_due_days > 90) {
             throw new RuntimeException('The recorded request billing terms are invalid.');
         }
-        $organization = $request->organization;
-        $name = mb_substr($organization->name.' — '.$request->title, 0, 250);
-        $environmentNames = is_array($terms['environments'] ?? null) ? implode(', ', array_keys($terms['environments'])) : '';
-        $description = mb_substr('Aeris site subscription for '.$organization->name.'; environments: '.$environmentNames, 0, 500);
-        $metadata = ['aeris_request_id' => (string) $request->id,
-            'aeris_organization_id' => (string) $request->organization_id,
-            'aeris_site_id' => (string) $request->site_id];
 
         return ['customer' => $customerId, 'collection_method' => 'send_invoice', 'days_until_due' => $request->invoice_due_days,
             'items' => [['price_data' => ['currency' => strtolower($currency), 'unit_amount' => $price,
-                'recurring' => ['interval' => $period === 'monthly' ? 'month' : 'year'],
-                'product_data' => ['name' => $name, 'description' => $description, 'metadata' => $metadata]]]],
-            'metadata' => $metadata];
+                'recurring' => ['interval' => $period === 'monthly' ? 'month' : 'year'], 'product' => $productId]]],
+            'metadata' => $this->metadata($request)];
+    }
+
+    /**
+     * Reuse or create the Stripe product that names this request on its invoices; subscription prices cannot embed product data.
+     *
+     * @param  Stripe  $stripe  Stripe API client.
+     * @param  PortalSiteRequest  $request  Leased request snapshot.
+     * @param  bool  $isLive  Expected Stripe realm.
+     * @return string Stripe product identifier.
+     */
+    private function ensureProduct(Stripe $stripe, PortalSiteRequest $request, bool $isLive): string
+    {
+        if (is_string($request->stripe_product_id) && preg_match('/\Aprod_[A-Za-z0-9]+\z/', $request->stripe_product_id)) {
+            return $request->stripe_product_id;
+        }
+        $terms = $request->plan_snapshot;
+        $organization = $request->organization;
+        $environmentNames = is_array($terms['environments'] ?? null) ? implode(', ', array_keys($terms['environments'])) : '';
+        $product = $stripe->request('POST', '/products', ['name' => mb_substr($organization->name.' — '.$request->title, 0, 250),
+            'description' => mb_substr('Aeris site subscription for '.$organization->name.'; environments: '.$environmentNames, 0, 500),
+            'metadata' => $this->metadata($request)], 'aeris-request-product-'.$request->id);
+        if (! is_string($product['id'] ?? null) || ! preg_match('/\Aprod_[A-Za-z0-9]+\z/', $product['id'])
+            || ($product['metadata']['aeris_request_id'] ?? null) !== (string) $request->id
+            || ($product['livemode'] ?? null) !== $isLive) {
+            throw new RuntimeException('Stripe product ownership could not be confirmed.');
+        }
+        PortalSiteRequest::whereKey($request->id)->where('billing_lease_token', $request->billing_lease_token)
+            ->update(['stripe_product_id' => $product['id']]);
+
+        return $product['id'];
+    }
+
+    /**
+     * Identify Stripe objects created for a request.
+     *
+     * @param  PortalSiteRequest  $request  Request snapshot.
+     * @return array<string, string> Aeris metadata.
+     */
+    private function metadata(PortalSiteRequest $request): array
+    {
+        return ['aeris_request_id' => (string) $request->id,
+            'aeris_organization_id' => (string) $request->organization_id,
+            'aeris_site_id' => (string) $request->site_id];
     }
 
     /**

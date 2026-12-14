@@ -7,6 +7,7 @@ use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Filesystem\AwsS3V3Adapter;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use MM\Aeris\Backups\Services\BackupLocations;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Support\Copy;
@@ -32,12 +33,8 @@ class CloudflareR2Storage
         $enabled = filter_var($input['storage_enabled'], FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE);
         $settings = $integration->settings ?? [];
         $credentials = $integration->credentials ?? [];
-        $selection = $input['backup_storage'] ?? $settings['backup_storage'] ?? 'aeris';
-        if ($enabled === null || ! in_array($selection, ['aeris', 'r2'], true)) {
+        if ($enabled === null) {
             throw new CloudflareOperationException(Copy::text('messages.cloudflare.storage.choose-a-valid-backup-storage-option'));
-        }
-        if (! $enabled && $selection === 'r2') {
-            throw new CloudflareOperationException(Copy::text('messages.cloudflare.storage.choose-aeris-storage-driver-before-disabling-r2'));
         }
         if (! $enabled) {
             $this->assertCanDisable();
@@ -88,11 +85,9 @@ class CloudflareR2Storage
             $credentials['r2_profiles'] = $secrets;
         }
         $settings['storage_enabled'] = $enabled;
-        $settings['backup_storage'] = $selection;
         $integration->settings = $settings;
         $integration->credentials = $credentials;
-        $integration->enabled = (bool) ($settings['domains_enabled'] ?? $integration->enabled) || $enabled
-            || (bool) ($settings['email_enabled'] ?? false) || (bool) ($settings['customer_email_enabled'] ?? false);
+        $integration->enabled = (bool) ($settings['domains_enabled'] ?? $integration->enabled) || $enabled;
     }
 
     /**
@@ -118,30 +113,14 @@ class CloudflareR2Storage
     }
 
     /**
-     * Select the current profile, or defer to the configured Aeris disk.
-     *
-     * @return string|null Durable R2 handle or null for Aeris storage.
-     */
-    public function selectedDisk(): ?string
-    {
-        $location = $this->defaultLocation();
-        if ($location === 'aeris') {
-            return null;
-        }
-        $this->assertPrivate($location);
-
-        return $location;
-    }
-
-    /**
-     * List storage locations currently available for new site selections.
+     * List verified buckets offered as backup locations while R2 is enabled.
      *
      * @return array<string, string> Location handles mapped to display-safe labels.
      */
-    public function availableLocations(): array
+    public function locations(): array
     {
         $integration = Integration::where('provider', 'cloudflare')->first();
-        $locations = ['aeris' => 'Aeris'];
+        $locations = [];
         if ($this->storageAvailable($integration)) {
             foreach ($this->verifiedLocations($integration) as $handle => $bucket) {
                 $locations[$handle] = Copy::text('pages.integrations.cloudflare.r2-profile-label', ['bucket' => $bucket]);
@@ -152,28 +131,14 @@ class CloudflareR2Storage
     }
 
     /**
-     * Resolve the configured default, rejecting unavailable R2 selections.
+     * Recognise a native R2 location handle.
      *
-     * @return string The Aeris location or a verified R2 handle.
+     * @param  string  $handle  Recorded location handle.
+     * @return bool Whether the handle names an R2 profile.
      */
-    public function defaultLocation(): string
+    public function owns(string $handle): bool
     {
-        $integration = Integration::where('provider', 'cloudflare')->first();
-        $settings = $integration?->settings ?? [];
-        $selection = $settings['backup_storage'] ?? 'aeris';
-        if ($selection === 'r2') {
-            $id = $settings['r2_profile_id'] ?? null;
-            $selection = is_string($id) ? self::PREFIX.$id : '';
-        }
-        if ($selection === 'aeris') {
-            return 'aeris';
-        }
-        if (! is_string($selection) || ! $this->storageAvailable($integration)
-            || ! isset($this->verifiedLocations($integration)[$selection])) {
-            throw new RuntimeException(Copy::text('messages.cloudflare.storage.cloudflare-r2-is-selected-but-its-storage'));
-        }
-
-        return $selection;
+        return preg_match('/\A'.preg_quote(self::PREFIX, '/').'[a-f0-9]{64}\z/', $handle) === 1;
     }
 
     /**
@@ -225,6 +190,9 @@ class CloudflareR2Storage
      */
     public function assertCanDisable(): void
     {
+        if ($this->owns(app(BackupLocations::class)->selectedDefault())) {
+            throw new CloudflareOperationException(Copy::text('messages.integrations.management.r2-default-location'));
+        }
         if ($this->hasSiteDependencies()) {
             throw new CloudflareOperationException(Copy::text('messages.integrations.management.r2-sites-need-storage'));
         }
@@ -237,8 +205,7 @@ class CloudflareR2Storage
      */
     public function hasSiteDependencies(): bool
     {
-        $selection = Integration::where('provider', 'cloudflare')->first()?->settings['backup_storage'] ?? 'aeris';
-        $legacyUsesR2 = is_string($selection) && ($selection === 'r2' || str_starts_with($selection, self::PREFIX));
+        $legacyUsesR2 = $this->owns(app(BackupLocations::class)->selectedDefault());
 
         return DB::table('sites')->where(function ($query) use ($legacyUsesR2): void {
             $query->where('backup_location', 'like', self::PREFIX.'%');

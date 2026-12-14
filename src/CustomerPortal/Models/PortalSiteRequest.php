@@ -14,10 +14,10 @@ class PortalSiteRequest extends Model
     protected $fillable = ['organization_id', 'portal_user_id', 'portal_plan_id', 'site_id', 'slug', 'title',
         'admin_user', 'admin_email', 'plan_snapshot', 'status', 'notification_status', 'review_note',
         'terms_approval_required', 'terms_approved_by', 'terms_approved_at', 'approved_terms_token',
-        'stripe_subscription_id', 'stripe_subscription_status', 'billing_status', 'invoice_due_days', 'billing_issue_at',
+        'stripe_subscription_id', 'stripe_product_id', 'stripe_subscription_status', 'billing_status', 'invoice_due_days', 'billing_issue_at',
         'billing_period_end', 'cancellation_requested_at', 'cancellation_effective_at', 'billing_deletion_at',
         'billing_operation_started_at', 'billing_lease_token', 'billing_lease_expires_at', 'billing_retry_at',
-        'billing_stopped_at', 'billing_stop_reason', 'billing_stopped_environments', 'billing_recovery_note',
+        'billing_stopped_at', 'billing_stop_reason', 'billing_stopped_environments', 'billing_recovery_note', 'billing_error',
         'plan_environments_completed_at', 'plan_environments_retry_at', 'payment_method'];
 
     /**

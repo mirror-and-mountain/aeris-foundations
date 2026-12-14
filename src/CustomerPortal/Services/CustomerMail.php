@@ -3,13 +3,12 @@
 namespace MM\Aeris\CustomerPortal\Services;
 
 use Closure;
-use Illuminate\Support\Facades\Mail;
-use MM\Aeris\Integrations\Cloudflare\Services\CloudflareEmail;
+use MM\Aeris\Portal\Services\PortalMail;
 
 class CustomerMail
 {
     /**
-     * Send a customer message using its selected transport.
+     * Send a customer message through the customer mailer selected in Mail settings.
      *
      * @param  string  $text  Message body.
      * @param  Closure  $callback  Recipient and subject.
@@ -17,13 +16,6 @@ class CustomerMail
      */
     public function raw(#[\SensitiveParameter] string $text, Closure $callback): void
     {
-        $mailer = app(CloudflareEmail::class)->customerMailer();
-        if ($mailer !== null) {
-            $mailer->raw($text, $callback);
-
-            return;
-        }
-
-        Mail::raw($text, $callback);
+        app(PortalMail::class)->raw('customer', $text, $callback);
     }
 }

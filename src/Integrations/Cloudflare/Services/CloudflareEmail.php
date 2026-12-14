@@ -2,11 +2,11 @@
 
 namespace MM\Aeris\Integrations\Cloudflare\Services;
 
-use Illuminate\Mail\Mailer;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Support\Copy;
 use Symfony\Component\Mailer\Exception\TransportException;
 use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
+use Symfony\Component\Mailer\Transport\TransportInterface;
 
 class CloudflareEmail
 {
@@ -29,57 +29,64 @@ class CloudflareEmail
     }
 
     /**
-     * Build an isolated alert mailer, or use Laravel's configured mailer when disabled.
+     * Check the saved token can send email and record the result for the Mail settings senders.
      *
-     * @return Mailer|null The Cloudflare mailer when enabled.
+     * @return bool Whether Cloudflare email sending is available.
      */
-    public function mailer(): ?Mailer
+    public function check(): bool
     {
-        $integration = Integration::where('provider', 'cloudflare')->first();
-        if ($integration === null || ($integration->settings['email_enabled'] ?? false) !== true) {
-            return null;
-        }
+        return app(CloudflareSettingsLock::class)->synchronized(function (): bool {
+            $integration = Integration::where('provider', 'cloudflare')->firstOrFail();
+            if (! $integration->connected()) {
+                throw new TransportException(Copy::text('messages.integrations.management.cloudflare-email-incomplete'));
+            }
+            try {
+                $this->verify($integration);
+                $available = true;
+            } catch (TransportExceptionInterface $exception) {
+                $available = false;
+                $failure = $exception;
+            }
+            $integration->settings = array_replace($integration->settings ?? [], ['email_available' => $available,
+                'email_checked_at' => now()->toIso8601String()]);
+            $integration->saveOrFail();
+            if (isset($failure)) {
+                throw $failure;
+            }
 
-        return $this->buildMailer($integration, 'email_from', 'aeris-cloudflare-alerts');
+            return $available;
+        }, 'email', 'messages.integrations.management.cloudflare-settings-are-being-updated-refresh-this');
     }
 
     /**
-     * Build an isolated customer mailer when customer notifications are enabled.
+     * Determine, without network calls, whether Cloudflare should be offered as a mail sender.
      *
-     * @return Mailer|null The Cloudflare customer mailer when enabled.
+     * @return bool Whether the connected token has not failed its latest email check.
      */
-    public function customerMailer(): ?Mailer
+    public function available(): bool
     {
         $integration = Integration::where('provider', 'cloudflare')->first();
-        if ($integration === null || ($integration->settings['customer_email_enabled'] ?? false) !== true) {
-            return null;
-        }
+        $settings = $integration?->settings ?? [];
 
-        return $this->buildMailer($integration, 'customer_email_from', 'aeris-cloudflare-customers');
+        return $integration !== null && $integration->connected() && ($settings['cleanup_pending'] ?? false) !== true
+            && ($settings['email_available'] ?? null) !== false;
     }
 
     /**
-     * Build a mailer from a connected account and the selected sender.
+     * Build the Cloudflare email transport from the connected account.
      *
-     * @param  Integration  $integration  Connected Cloudflare account.
-     * @param  string  $fromKey  Sender setting.
-     * @param  string  $name  Isolated mailer name.
-     * @return Mailer The configured mailer.
+     * @return TransportInterface The transport.
      */
-    private function buildMailer(Integration $integration, string $fromKey, string $name): Mailer
+    public function transport(): TransportInterface
     {
-        $account = $integration->settings['account_id'] ?? null;
-        $from = $integration->settings[$fromKey] ?? null;
-        if (! $integration->connected() || ($integration->settings['cleanup_pending'] ?? false)
-            || ! is_string($account) || ! preg_match('/\A[a-f0-9]{32}\z/i', $account)
-            || ! is_string($from) || filter_var($from, FILTER_VALIDATE_EMAIL) === false) {
+        $integration = Integration::where('provider', 'cloudflare')->first();
+        $account = $integration?->settings['account_id'] ?? null;
+        if ($integration === null || ! $integration->connected() || ($integration->settings['cleanup_pending'] ?? false)
+            || ! is_string($account) || ! preg_match('/\A[a-f0-9]{32}\z/i', $account)) {
             throw new TransportException(Copy::text('messages.integrations.management.cloudflare-email-incomplete'));
         }
-        $mailer = new Mailer($name, app('view'),
-            new CloudflareEmailTransport(strtolower($account), $this->token($integration)), app('events'));
-        $mailer->alwaysFrom($from);
 
-        return $mailer;
+        return new CloudflareEmailTransport(strtolower($account), $this->token($integration));
     }
 
     /**

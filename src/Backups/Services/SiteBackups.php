@@ -70,7 +70,7 @@ class SiteBackups
     public function storageLocation(SiteBackup $backup): string
     {
         return $this->isNativeDisk($backup->storage_disk)
-            ? app(CloudflareR2Storage::class)->locationLabel($backup->storage_disk)
+            ? app(BackupLocations::class)->label($backup->storage_disk)
             : Copy::text('pages.backups.table.location-aeris', ['disk' => $backup->storage_disk ?? 'local']);
     }
 
@@ -629,7 +629,7 @@ class SiteBackups
         $final = 'site-backups/'.$backup->id.'.tar.gz';
         $this->protectLocalPath($backup->storage_disk, $disk, $final, true);
         if ($this->isNativeDisk($backup->storage_disk)) {
-            app(CloudflareR2Storage::class)->assertPrivate($backup->storage_disk);
+            app(BackupLocations::class)->prepare($backup->storage_disk);
         }
         try {
             $exists = $disk->exists($final);
@@ -721,13 +721,13 @@ class SiteBackups
      */
     private function configuredDisk(Site $site): string
     {
-        $storage = app(CloudflareR2Storage::class);
-        $location = Site::findOrFail($site->id)->backup_location ?? $storage->defaultLocation();
-        if ($location !== 'aeris') {
-            if (! array_key_exists($location, $storage->availableLocations())) {
-                throw new RuntimeException(Copy::text('messages.cloudflare.storage.cloudflare-r2-is-selected-but-its-storage'));
+        $locations = app(BackupLocations::class);
+        $location = Site::findOrFail($site->id)->backup_location ?? $locations->defaultLocation();
+        if ($location !== BackupLocations::LOCAL) {
+            if (! array_key_exists($location, $locations->available())) {
+                throw new RuntimeException(Copy::text('messages.backups.location-unavailable', ['location' => $locations->label($location)]));
             }
-            $storage->assertPrivate($location);
+            $locations->prepare($location);
             $this->disk($location);
 
             return $location;
@@ -755,7 +755,7 @@ class SiteBackups
     {
         $name ??= 'local';
         if ($this->isNativeDisk($name)) {
-            return app(CloudflareR2Storage::class)->disk($name);
+            return app(BackupLocations::class)->disk($name);
         }
         $disks = config('filesystems.disks', []);
         if ($name === '' || ! is_array($disks) || ! isset($disks[$name]) || ! is_array($disks[$name])
@@ -781,14 +781,14 @@ class SiteBackups
     }
 
     /**
-     * Recognize reserved R2 handles without reinterpreting named Laravel disks.
+     * Recognize feature-owned location handles without reinterpreting named Laravel disks.
      *
      * @param  string|null  $name  Recorded backup disk name.
-     * @return bool Whether the name is an unambiguous native R2 handle.
+     * @return bool Whether the name belongs to a registered backup storage provider.
      */
     private function isNativeDisk(?string $name): bool
     {
-        if (! is_string($name) || ! preg_match('/\Aaeris-r2:[a-f0-9]{64}\z/', $name)) {
+        if (! is_string($name) || app(BackupLocations::class)->provider($name) === null) {
             return false;
         }
         $disks = config('filesystems.disks', []);

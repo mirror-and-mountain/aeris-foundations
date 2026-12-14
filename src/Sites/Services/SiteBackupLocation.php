@@ -5,19 +5,20 @@ namespace MM\Aeris\Sites\Services;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
-use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
-use MM\Aeris\Integrations\Models\Integration;
+use MM\Aeris\Backups\Services\BackupLocations;
+use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Support\Copy;
+use RuntimeException;
 
 class SiteBackupLocation
 {
     /**
      * Create the location validator.
      *
-     * @param  CloudflareR2Storage  $storage  Available Cloudflare storage profiles.
+     * @param  BackupLocations  $locations  Locations advertised by core and enabled features.
      * @return void
      */
-    public function __construct(private CloudflareR2Storage $storage) {}
+    public function __construct(private BackupLocations $locations) {}
 
     /**
      * Resolve submitted input or the operator's configured default.
@@ -28,11 +29,15 @@ class SiteBackupLocation
     public function fromInput(array $input): string
     {
         if (! array_key_exists('backup_location', $input)) {
-            return $this->storage->defaultLocation();
+            try {
+                return $this->locations->defaultLocation();
+            } catch (RuntimeException $exception) {
+                throw ValidationException::withMessages(['backup_location' => $exception->getMessage()]);
+            }
         }
 
         return Validator::make($input, [
-            'backup_location' => ['required', 'string', Rule::in(array_keys($this->storage->availableLocations()))],
+            'backup_location' => ['required', 'string', Rule::in(array_keys($this->locations->available()))],
         ])->validate()['backup_location'];
     }
 
@@ -44,22 +49,12 @@ class SiteBackupLocation
      */
     public function forPersistence(array $input): string
     {
-        $integration = Integration::where('provider', 'cloudflare')->lockForUpdate()->first();
+        PortalSetting::query()->whereKey(1)->lockForUpdate()->first();
         $location = $this->fromInput($input);
-        $settings = $integration?->settings ?? [];
-        if (! array_key_exists('backup_location', $input)) {
-            $currentDefault = $settings['backup_storage'] ?? 'aeris';
-            if ($currentDefault === 'r2') {
-                $profile = $settings['r2_profile_id'] ?? null;
-                $currentDefault = 'aeris-r2:'.(is_string($profile) ? $profile : '');
-            }
-            if ($location !== $currentDefault) {
-                throw ValidationException::withMessages(['backup_location' => Copy::text('forms.sites.backup-location.settings-changed')]);
-            }
+        if (! array_key_exists('backup_location', $input) && $location !== $this->locations->selectedDefault()) {
+            throw ValidationException::withMessages(['backup_location' => Copy::text('forms.sites.backup-location.settings-changed')]);
         }
-        if ($location !== 'aeris' && (! $integration?->connected() || ! $integration->enabled
-            || ($settings['storage_enabled'] ?? false) !== true || ($settings['cleanup_pending'] ?? false)
-            || ! isset($this->storage->verifiedLocations($integration)[$location]))) {
+        if (! isset($this->locations->available()[$location])) {
             throw ValidationException::withMessages(['backup_location' => Copy::text('forms.sites.backup-location.unavailable-error')]);
         }
 

@@ -31,6 +31,7 @@ use MM\Aeris\Organizations\Controllers\OrganizationSiteController;
 use MM\Aeris\Organizations\Controllers\OrganizationSiteReservationController;
 use MM\Aeris\Organizations\Controllers\OrganizationWorkerController;
 use MM\Aeris\Organizations\Middleware\RequireOrganizationsEnabled;
+use MM\Aeris\Portal\Controllers\MailSettingsController;
 use MM\Aeris\Portal\Controllers\ManagementDashboardController;
 use MM\Aeris\Portal\Controllers\PortalLogsController;
 use MM\Aeris\Portal\Controllers\PortalSettingsController;
@@ -103,6 +104,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::get('/customer-orders', [OperatorOrderController::class, 'orders'])->name('customer-orders.index');
                     Route::get('/customer-orders/{purchase}', [OperatorOrderController::class, 'order'])->name('customer-orders.show');
                     Route::post('/customer-orders/{purchase}/resume', [OperatorOrderController::class, 'resumeOrder'])->name('customer-orders.resume');
+                    Route::post('/customer-orders/{purchase}/billing/retry', [OperatorOrderController::class, 'retryBilling'])->name('customer-orders.billing.retry');
                     Route::post('/customer-orders/{purchase}/cancel', [OperatorOrderController::class, 'cancelOrder'])->name('customer-orders.cancel');
                 });
                 Route::get('/settings/extensions/{feature}', [FeatureController::class, 'edit'])->name('settings.extensions.edit');
@@ -194,6 +196,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::delete('/cloudflare/connection', [IntegrationController::class, 'disconnectCloudflare'])->name('cloudflare.connection.destroy');
                     Route::post('/cloudflare/check', [IntegrationController::class, 'checkCloudflare'])->middleware('throttle:10,1')->name('cloudflare.check');
                     Route::post('/cloudflare/storage/check', [IntegrationController::class, 'checkCloudflareStorage'])->middleware('throttle:10,1')->name('cloudflare.storage.check');
+                    Route::post('/cloudflare/email/check', [IntegrationController::class, 'checkCloudflareEmail'])->middleware('throttle:10,1')->name('cloudflare.email.check');
                     Route::post('/cloudflare/tunnels', [CloudflareRoutingController::class, 'store'])->name('cloudflare.tunnels.store');
                     Route::post('/cloudflare/tunnels/{deployment}/connector', [CloudflareRoutingController::class, 'start'])->name('cloudflare.tunnels.connector');
                     Route::post('/cloudflare/tunnels/{deployment}/stop', [CloudflareRoutingController::class, 'stop'])->name('cloudflare.tunnels.stop');
@@ -345,6 +348,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
             Route::get('/settings', [PortalSettingsController::class, 'edit'])->name('settings.edit');
             Route::get('/settings/backups', [BackupSettingsController::class, 'edit'])->name('settings.backups');
             Route::put('/settings/backups', [BackupSettingsController::class, 'update'])->name('settings.backups.update');
+            Route::put('/settings/backups/location', [BackupSettingsController::class, 'updateLocation'])->name('settings.backups.location');
             Route::get('/settings/features', [PortalSettingsController::class, 'features'])->name('settings.features');
             Route::put('/settings', [PortalSettingsController::class, 'update'])->name('settings.update');
             Route::put('/settings/features', [PortalSettingsController::class, 'updateFeatures'])->name('settings.features.update');
@@ -359,6 +363,9 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 ->middleware(RequireOrganizationsEnabled::class)->name('organizations.index');
 
             Route::middleware('password.confirm')->group(function (): void {
+                Route::get('/settings/mail', [MailSettingsController::class, 'edit'])->name('settings.mail');
+                Route::put('/settings/mail', [MailSettingsController::class, 'update'])->name('settings.mail.update');
+                Route::post('/settings/mail/test', [MailSettingsController::class, 'test'])->middleware('throttle:6,1')->name('settings.mail.test');
                 Route::get('/infrastructure/sizes', [EnvironmentSizeController::class, 'edit'])->name('infrastructure.sizes');
                 Route::put('/infrastructure/sizes', [EnvironmentSizeController::class, 'update'])->name('infrastructure.sizes.update');
                 Route::get('/workers', [WorkerConnectionController::class, 'index'])->name('workers.index');

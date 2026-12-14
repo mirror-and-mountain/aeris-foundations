@@ -60,13 +60,12 @@ class UserSiteProvisioningTest extends TestCase
     public function test_organization_backup_location_selection_and_authorization(): void
     {
         [$user, $org] = $this->fixture();
-        $storage = Mockery::mock(CloudflareR2Storage::class);
-        $storage->shouldReceive('availableLocations')->andReturn(['aeris' => 'Aeris', 'aeris-r2:one' => 'Private bucket']);
-        $storage->shouldReceive('defaultLocation')->andReturn('aeris');
+        $storage = Mockery::mock(CloudflareR2Storage::class)->makePartial();
+        $storage->shouldReceive('owns')->andReturnUsing(fn (string $handle): bool => str_starts_with($handle, 'aeris-r2:'));
         $storage->shouldReceive('verifiedLocations')->andReturn(['aeris-r2:one' => 'Private bucket']);
         $this->app->instance(CloudflareR2Storage::class, $storage);
         Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
-            'connected' => true, 'storage_enabled' => true, 'backup_storage' => 'aeris',
+            'connected' => true, 'storage_enabled' => true,
         ]]);
         $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
         $this->get("/organizations/{$org->id}/sites/create")->assertOk()->assertSee('Private bucket');

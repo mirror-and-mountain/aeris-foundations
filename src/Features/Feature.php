@@ -19,6 +19,8 @@ final readonly class Feature
      * @param  Closure|null  $enabled  Explicit boolean feature gate.
      * @param  array<int, string>  $dependencies  Required feature identifiers.
      * @param  array<int, Guide>  $guides  Namespaced contextual help.
+     * @param  array<int, MailSender>  $mailers  Selectable portal mail senders.
+     * @param  array<int, BackupStorage>  $backupStorage  Selectable backup location providers.
      * @return void
      */
     public function __construct(
@@ -32,5 +34,7 @@ final readonly class Feature
         public ?Closure $enabled = null,
         public array $dependencies = [],
         public array $guides = [],
+        public array $mailers = [],
+        public array $backupStorage = [],
     ) {}
 }

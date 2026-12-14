@@ -257,6 +257,15 @@ return [
         'actions' => [
             'backup-deleted' => 'Backup deleted.',
         ],
+        'default-location-unavailable' => 'The default backup location is unavailable. Choose another in Backup settings.',
+        'location-unavailable' => 'The site backup location :location is unavailable. Check its integration or choose another location for the site.',
+    ],
+    'mail' => [
+        'sender-unavailable' => ':sender is selected but cannot send mail. Check its integration or choose another sender in Mail settings.',
+        'default-missing' => 'The configured Laravel mailer is missing. Check the mail configuration.',
+        'from-missing' => 'Set a valid From address in Mail settings.',
+        'test-sent' => 'Test email sent to :email.',
+        'test-failed' => 'The test email could not be sent: :reason',
     ],
     'sites' => [
         'environments' => [
@@ -608,8 +617,6 @@ return [
         ],
         'storage' => [
             'choose-a-valid-backup-storage-option' => 'Choose a valid backup storage option.',
-            'choose-aeris-storage-driver-before-disabling-r2' => 'Choose Aeris Storage Driver before disabling R2 storage.',
-            'cloudflare-r2-is-selected-but-its-storage' => 'Cloudflare R2 is selected but its storage configuration is incomplete.',
             'could-not-initialize-the-cloudflare-r2-backup' => 'Could not initialize the Cloudflare R2 backup disk. Check the S3 adapter and credentials.',
             'could-not-prepare-r2-verification' => 'Could not prepare R2 verification.',
             'enable-and-save-r2-storage-before-testing' => 'Enable and save R2 storage before testing it.',
@@ -852,10 +859,10 @@ return [
             'r2-sites-need-credentials' => 'Sites still use Cloudflare R2 as their backup location. Change their locations before disconnecting Cloudflare.',
             'r2-sites-need-storage' => 'Sites still use Cloudflare R2 as their backup location. Change their locations before disabling R2 storage.',
             'cloudflare-email-incomplete' => 'Cloudflare email settings are incomplete or unavailable. Check the Cloudflare integration.',
-            'cloudflare-email-select' => 'Select whether Cloudflare emails are enabled.',
-            'cloudflare-email-saved' => 'Cloudflare email settings saved. Other Laravel mail settings were not changed.',
+            'cloudflare-email-available' => 'Cloudflare email sending is available. Choose it as a sender in Mail settings.',
+            'cloudflare-email-in-use' => 'Cloudflare is selected as a sender in Mail settings. Choose another sender before disconnecting.',
+            'r2-default-location' => 'An R2 bucket is the default backup location. Choose another default in Backup settings before disabling R2.',
             'another-administrator-is-updating-cloudflare-please-refresh' => 'Another administrator is updating Cloudflare. Please refresh this page before trying again.',
-            'choose-aeris-storage-driver-before-disabling-r2' => 'Choose Aeris Storage Driver before disabling R2 storage.',
             'cloudflare-connected-configure-the-services-below' => 'Cloudflare connected. Configure the services below.',
             'cloudflare-disconnected-and-its-saved-configuration-removed' => 'Cloudflare disconnected and its saved configuration removed. No Cloudflare resources were deleted.',
             'cloudflare-r2-storage-verified-a-private-test' => 'Cloudflare R2 storage verified: a private test upload was read back and removed.',

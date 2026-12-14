@@ -80,13 +80,13 @@ class SiteManagementTest extends TestCase
      */
     public function test_local_backup_location_is_validated_persisted_and_can_be_changed(): void
     {
-        $storage = Mockery::mock(CloudflareR2Storage::class);
-        $storage->shouldReceive('availableLocations')->andReturn(['aeris' => 'Aeris', 'aeris-r2:one' => 'Private bucket']);
-        $storage->shouldReceive('defaultLocation')->andReturn('aeris-r2:one');
+        $storage = Mockery::mock(CloudflareR2Storage::class)->makePartial();
+        $storage->shouldReceive('owns')->andReturnUsing(fn (string $handle): bool => str_starts_with($handle, 'aeris-r2:'));
+        PortalSetting::updateOrCreate(['id' => 1], ['portal_name' => 'Aeris', 'default_backup_location' => 'aeris-r2:one']);
         $storage->shouldReceive('verifiedLocations')->andReturn(['aeris-r2:one' => 'Private bucket']);
         $this->app->instance(CloudflareR2Storage::class, $storage);
         Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
-            'connected' => true, 'storage_enabled' => true, 'backup_storage' => 'aeris-r2:one',
+            'connected' => true, 'storage_enabled' => true,
         ]]);
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $this->get('/sites/create')->assertOk()->assertSee('Private bucket')->assertSee('name="backup_location"', false);
@@ -120,8 +120,8 @@ class SiteManagementTest extends TestCase
      */
     public function test_local_creation_persists_the_operator_selected_location(): void
     {
-        $storage = Mockery::mock(CloudflareR2Storage::class);
-        $storage->shouldReceive('availableLocations')->andReturn(['aeris' => 'Aeris', 'aeris-r2:one' => 'Private bucket']);
+        $storage = Mockery::mock(CloudflareR2Storage::class)->makePartial();
+        $storage->shouldReceive('owns')->andReturnUsing(fn (string $handle): bool => str_starts_with($handle, 'aeris-r2:'));
         $storage->shouldReceive('verifiedLocations')->andReturn(['aeris-r2:one' => 'Private bucket']);
         $this->app->instance(CloudflareR2Storage::class, $storage);
         Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
@@ -201,19 +201,19 @@ class SiteManagementTest extends TestCase
      */
     public function test_unavailable_cloudflare_state_rejects_site_location_assignments(): void
     {
-        $storage = Mockery::mock(CloudflareR2Storage::class);
-        $storage->shouldReceive('availableLocations')->andReturn(['aeris' => 'Aeris', 'aeris-r2:one' => 'Private bucket']);
-        $storage->shouldReceive('defaultLocation')->andReturn('aeris-r2:one');
+        $storage = Mockery::mock(CloudflareR2Storage::class)->makePartial();
+        $storage->shouldReceive('owns')->andReturnUsing(fn (string $handle): bool => str_starts_with($handle, 'aeris-r2:'));
+        PortalSetting::updateOrCreate(['id' => 1], ['portal_name' => 'Aeris', 'default_backup_location' => 'aeris-r2:one']);
         $storage->shouldReceive('verifiedLocations')->andReturn(['aeris-r2:one' => 'Private bucket']);
         $this->app->instance(CloudflareR2Storage::class, $storage);
         $integration = Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
-            'connected' => true, 'storage_enabled' => true, 'backup_storage' => 'aeris-r2:one', 'cleanup_pending' => true,
+            'connected' => true, 'storage_enabled' => true, 'cleanup_pending' => true,
         ]]);
         $site = Site::create(['slug' => 'existing', 'title' => 'Existing', 'backup_location' => 'aeris']);
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $this->put("/sites/{$site->id}/backup-location", ['backup_location' => 'aeris-r2:one'])->assertSessionHasErrors('backup_location');
         $this->post('/sites', $this->siteInput())->assertSessionHasErrors('backup_location');
-        $integration->update(['settings' => ['connected' => false, 'storage_enabled' => true, 'backup_storage' => 'aeris-r2:one']]);
+        $integration->update(['settings' => ['connected' => false, 'storage_enabled' => true]]);
         $this->put("/sites/{$site->id}/backup-location", ['backup_location' => 'aeris-r2:one'])->assertSessionHasErrors('backup_location');
         $this->assertSame('aeris', $site->fresh()->backup_location);
     }
@@ -226,13 +226,14 @@ class SiteManagementTest extends TestCase
     public function test_site_creation_rechecks_location_after_the_initial_validation(): void
     {
         $integration = Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
-            'connected' => true, 'storage_enabled' => true, 'backup_storage' => 'aeris',
+            'connected' => true, 'storage_enabled' => true,
         ]]);
-        $storage = Mockery::mock(CloudflareR2Storage::class);
-        $storage->shouldReceive('availableLocations')->andReturnUsing(function () use ($integration): array {
+        $storage = Mockery::mock(CloudflareR2Storage::class)->makePartial();
+        $storage->shouldReceive('owns')->andReturnUsing(fn (string $handle): bool => str_starts_with($handle, 'aeris-r2:'));
+        $storage->shouldReceive('verifiedLocations')->andReturnUsing(function () use ($integration): array {
             $integration->update(['settings' => array_replace($integration->settings, ['cleanup_pending' => true])]);
 
-            return ['aeris' => 'Aeris', 'aeris-r2:one' => 'Private bucket'];
+            return ['aeris-r2:one' => 'Private bucket'];
         });
         $this->app->instance(CloudflareR2Storage::class, $storage);
         Http::fake(['127.0.0.1:8081/v1/sites' => Http::response($this->workerSite(), 202)]);

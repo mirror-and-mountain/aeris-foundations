@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\View\View;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Services\CustomerFulfillment;
+use MM\Aeris\CustomerPortal\Services\CustomerRequestBilling;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Support\Copy;
@@ -58,6 +59,25 @@ class OperatorOrderController extends Controller
         }
 
         return back()->with('status', Copy::text($state === 'ready' ? 'pages.customer-portals.operator-order-resumed' : 'pages.customer-portals.operator-order-resume-pending'));
+    }
+
+    /**
+     * Queue another subscription setup attempt after Stripe rejected the previous one.
+     *
+     * @param  Request  $request  Authenticated operator.
+     * @param  int  $purchase  Purchase identifier.
+     * @param  CustomerRequestBilling  $billing  Invoice subscription setup.
+     * @return RedirectResponse
+     */
+    public function retryBilling(Request $request, int $purchase, CustomerRequestBilling $billing): RedirectResponse
+    {
+        abort_unless($request->user('web')?->role === PortalRole::SuperAdmin, 403);
+        $order = PortalPurchase::findOrFail($purchase);
+        if (! $order->portal_site_request_id || ! $billing->retry($order->portal_site_request_id)) {
+            return back()->withErrors(['billing' => Copy::text('pages.customer-portals.order-billing-retry-unavailable')]);
+        }
+
+        return back()->with('status', Copy::text('pages.customer-portals.order-billing-retry-queued'));
     }
 
     /**

@@ -595,7 +595,8 @@ class SiteRecoveriesTest extends TestCase
         $first = 'aeris-r2:'.str_repeat('a', 64);
         $second = 'aeris-r2:'.str_repeat('b', 64);
         $storage = Mockery::mock(CloudflareR2Storage::class);
-        $storage->shouldReceive('availableLocations')->andReturn(['aeris' => 'Aeris', $first => 'First', $second => 'Second']);
+        $storage->shouldReceive('locations')->andReturn([$first => 'First', $second => 'Second']);
+        $storage->shouldReceive('owns')->andReturnUsing(fn (string $handle): bool => str_starts_with($handle, 'aeris-r2:'));
         $storage->shouldReceive('assertPrivate')->twice()->with($first);
         $storage->shouldReceive('assertPrivate')->once()->with($second);
         $storage->shouldReceive('disk')->twice()->with($first)->andReturn(Storage::disk('local'));
@@ -639,7 +640,8 @@ class SiteRecoveriesTest extends TestCase
         $location = 'aeris-r2:'.str_repeat('a', 64);
         $site->update(['backup_location' => $location]);
         $storage = Mockery::mock(CloudflareR2Storage::class);
-        $storage->shouldReceive('availableLocations')->andReturn(['aeris' => 'Aeris', $location => 'Bucket']);
+        $storage->shouldReceive('locations')->andReturn([$location => 'Bucket']);
+        $storage->shouldReceive('owns')->andReturnUsing(fn (string $handle): bool => str_starts_with($handle, 'aeris-r2:'));
         $storage->shouldReceive('assertPrivate')->times(3)->with($location);
         $storage->shouldReceive('disk')->times(3)->with($location)->andReturn(Storage::disk('local'));
         $this->app->instance(CloudflareR2Storage::class, $storage);

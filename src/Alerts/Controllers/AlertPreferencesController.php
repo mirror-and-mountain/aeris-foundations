@@ -51,13 +51,13 @@ class AlertPreferencesController extends Controller
     }
 
     /**
-     * Show portal-wide email notification settings.
+     * Send the former Email alerts tab to its section on the Mail tab.
      *
-     * @return View
+     * @return RedirectResponse
      */
-    public function portal(): View
+    public function portal(): RedirectResponse
     {
-        return view('aeris::settings.alerts');
+        return redirect()->to(route('settings.mail').'#email-alerts');
     }
 
     /**

@@ -4,6 +4,23 @@
 
 @section('content')
     @include('aeris::settings.navigation', ['activeTab' => 'backups'])
+    <form class="card" method="post" action="{{ route('settings.backups.location') }}">
+        @csrf
+        @method('PUT')
+        <h2>@copy('pages.settings.backups.default-location')</h2>
+        <p>@copy('pages.settings.backups.default-location-help')</p>
+        @error('default_backup_location')<div class="notice error" role="alert">{{ $message }}</div>@enderror
+        <label for="default_backup_location">@copy('pages.settings.backups.default-location-label')</label>
+        <select id="default_backup_location" name="default_backup_location" required>
+            @if ($defaultLocationLabel !== null)
+                <option value="" selected disabled>@copy('pages.settings.backups.default-location-unavailable', ['location' => $defaultLocationLabel])</option>
+            @endif
+            @foreach ($locations as $handle => $label)
+                <option value="{{ $handle }}" @selected(old('default_backup_location', $defaultLocation) === $handle)>{{ $label }}</option>
+            @endforeach
+        </select>
+        <button class="button" type="submit">@copy('pages.settings.backups.default-location-save')</button>
+    </form>
     <form class="card" method="post" action="{{ route('settings.backups.update') }}">
         @csrf
         @method('PUT')

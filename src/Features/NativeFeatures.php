@@ -2,11 +2,15 @@
 
 namespace MM\Aeris\Features;
 
+use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Http\Request;
 use MM\Aeris\CustomerPortal\Rules\AtLeastOnePaymentMethod;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareEmail;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
 use MM\Aeris\Integrations\Models\Integration as IntegrationRecord;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Support\Copy;
+use Symfony\Component\Mailer\Transport\TransportInterface;
 
 class NativeFeatures
 {
@@ -21,12 +25,12 @@ class NativeFeatures
         $pages = [];
         foreach ([
             'general' => ['settings.edit', 'pages.settings.navigation.general'],
+            'mail' => ['settings.mail', 'pages.settings.navigation.mail'],
             'backups' => ['settings.backups', 'pages.settings.navigation.backups'],
             'integrations' => ['settings.integrations', 'pages.settings.navigation.integrations'],
             'features' => ['settings.features', 'pages.settings.navigation.features'],
             'demo' => ['settings.demo', 'pages.settings.demo.title'],
             'logs' => ['settings.logs', 'pages.settings.logs.navigation'],
-            'alerts' => ['settings.alerts', 'pages.alerts.title'],
             'api' => ['settings.api', 'pages.settings.api.title'],
         ] as $id => [$route, $label]) {
             $pages[] = new Page($id, Copy::text($label), route: $route,
@@ -51,6 +55,22 @@ class NativeFeatures
                     return is_string($settings['account_id'] ?? null)
                         && preg_match('/\A[a-f0-9]{32}\z/i', $settings['account_id']) === 1
                         && filled($record->credentials['token'] ?? null);
+                }),
+        ], mailers: [
+            new MailSender('cloudflare', Copy::text('pages.settings.mail.cloudflare-sender'),
+                fn (): bool => app(CloudflareEmail::class)->available(),
+                fn (): TransportInterface => app(CloudflareEmail::class)->transport(),
+                function (): void {
+                    app(CloudflareEmail::class)->check();
+                }),
+        ], backupStorage: [
+            new BackupStorage('cloudflare-r2', Copy::text('pages.integrations.cloudflare.r2-storage-title'),
+                fn (): array => app(CloudflareR2Storage::class)->locations(),
+                fn (string $handle): bool => app(CloudflareR2Storage::class)->owns($handle),
+                fn (string $handle): string => app(CloudflareR2Storage::class)->locationLabel($handle),
+                fn (string $handle): Filesystem => app(CloudflareR2Storage::class)->disk($handle),
+                function (string $handle): void {
+                    app(CloudflareR2Storage::class)->assertPrivate($handle);
                 }),
         ]));
         $features->register(new Feature('aeris.customer-portals', Copy::text('pages.customer-portals.feature-title'),
