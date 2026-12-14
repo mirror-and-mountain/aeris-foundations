@@ -51,7 +51,7 @@
         <fieldset>
             <legend>@copy('pages.settings.edit.legend-demo-site')</legend>
             <p class="muted">@copy('pages.settings.edit.demo-site-requirements')</p>
-            <p class="notice">@copy('pages.settings.edit.demo-site-incomplete')</p>
+            <p class="configuration-notice">@copy('pages.settings.edit.demo-site-incomplete')</p>
             <label class="checkbox-label"><input type="radio" name="demo_site_enabled" value="enabled" @checked(old('demo_site_enabled', $settings->demo_site_enabled ? 'enabled' : 'disabled') === 'enabled')> @copy('pages.settings.edit.label-enabled')</label>
             <label class="checkbox-label"><input type="radio" name="demo_site_enabled" value="disabled" @checked(old('demo_site_enabled', $settings->demo_site_enabled ? 'enabled' : 'disabled') === 'disabled')> @copy('pages.settings.edit.label-disabled')</label>
         </fieldset>

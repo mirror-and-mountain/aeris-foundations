@@ -72,6 +72,7 @@ class PortalSettingsTest extends TestCase
 
         $this->get('/settings/features')->assertOk()->assertDontSee('User sign-in')
             ->assertDontSee('Experimental user sign-in')
+            ->assertSee('<p class="configuration-notice">', false)
             ->assertDontSee('href="'.route('sites.local').'"', false);
         $this->get('/')->assertOk()->assertDontSee('Manage local sites');
         $this->get('/organizations')->assertOk();

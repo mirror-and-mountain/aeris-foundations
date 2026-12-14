@@ -71,18 +71,18 @@
         <label for="zone_id">@copy('pages.integrations.cloudflare.label-zone-id')</label>
         <input id="zone_id" name="zone_id" value="{{ $zoneLocked ? ($integration?->settings['zone_id'] ?? '') : old('zone_id', $integration?->settings['zone_id'] ?? '') }}" maxlength="32" @readonly($zoneLocked) @if($zoneLocked) aria-describedby="cloudflare-zone-lock" @endif>
         </div>
-        @if ($zoneLocked)<p class="notice" id="cloudflare-zone-lock">@copy('pages.integrations.cloudflare.zone-locked')</p>@endif
+        @if ($zoneLocked)<p class="configuration-notice" id="cloudflare-zone-lock">@copy('pages.integrations.cloudflare.zone-locked')</p>@endif
         <div class="form-actions"><button type="submit" value="test" :disabled="busy" x-text="busy ? @js(\MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.action-working')) : @js(\MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.action-test-and-save-configuration'))">@copy('pages.integrations.cloudflare.action-test-and-save-configuration')</button></div>
-        <p x-cloak x-show="dirty" class="notice">@copy('pages.integrations.cloudflare.p-configuration-changed-test-and-save-it-again')</p>
+        <p x-cloak x-show="dirty" class="configuration-notice">@copy('pages.integrations.cloudflare.p-configuration-changed-test-and-save-it-again')</p>
         @if ($zoneReady)
         <div class="cloudflare-service-settings" x-show="!dirty">
-            <p class="notice">@copy('pages.integrations.cloudflare.p-zone-access-verified-tunnel-and-dns-write')</p>
+            <p class="configuration-notice">@copy('pages.integrations.cloudflare.p-zone-access-verified-tunnel-and-dns-write')</p>
             <label for="enabled">@copy('pages.integrations.cloudflare.label-domains-and-tunnel-provisioning')</label>
             <select id="enabled" name="enabled" x-model="domainsEnabled">
                 <option value="0" @disabled($domainsInUse)>@copy('pages.integrations.cloudflare.option-disabled')</option>
                 <option value="1" @selected(old('enabled', $integration?->settings['domains_enabled'] ?? $integration?->enabled) == 1)>@copy('pages.integrations.cloudflare.option-enabled')</option>
             </select>
-            @if ($domainsInUse)<p class="notice">@copy('pages.workers.routing.in-use-notice')</p>@endif
+            @if ($domainsInUse)<p class="configuration-notice">@copy('pages.workers.routing.in-use-notice')</p>@endif
             <div class="form-actions"><button type="submit" value="save" :disabled="busy || dirty">@copy('pages.integrations.cloudflare.button-save-domains-settings')</button></div>
         </div>
         @endif

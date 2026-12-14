@@ -795,10 +795,17 @@ class IntegrationTest extends TestCase
             ])->assertSessionHasErrors('zone_id');
             $this->assertSame($attributes, $record->fresh()->getAttributes());
         }
-        $this->get('/integrations/cloudflare')->assertOk()
+        $page = $this->get('/integrations/cloudflare')->assertOk()
             ->assertSee('The Zone ID cannot be changed while sites')
+            ->assertSee('<p class="configuration-notice" id="cloudflare-zone-lock">', false)
+            ->assertSee('<p class="configuration-notice">Zone access verified', false)
+            ->assertSee('class="notice error page-notice"', false)
+            ->assertSee('class="notice success page-notice"', false)
             ->assertSee('value="'.str_repeat('b', 32).'" maxlength="32" readonly', false)
             ->assertDontSee('value="'.str_repeat('c', 32).'"', false);
+        if ($dependency !== 'tunnel') {
+            $page->assertSee('<p class="configuration-notice">Domains cannot be disabled', false);
+        }
         Http::assertNothingSent();
     }
 

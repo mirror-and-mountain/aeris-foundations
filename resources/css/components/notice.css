@@ -5,9 +5,14 @@
 |   .notice.success    positive confirmation
 |   .notice.warning    needs attention
 |   .notice.error      something failed
+|   .configuration-notice  inline configuration guidance
 */
 
 @layer components {
+    .configuration-notice {
+        @apply max-w-xl text-success [overflow-wrap:anywhere];
+    }
+
     .notice {
         @apply rounded-control border border-primary/25 bg-primary-soft px-4 py-3 text-fg;
     }
