@@ -61,7 +61,6 @@
         @endif
         </section>
         @if (! $connected)<p class="notice">@copy('pages.integrations.cloudflare.p-connect-your-cloudflare-account-above-before-configuring')</p>@endif
-        <div class="card-grid">
         <form class="card cloudflare-settings-card" method="post" action="{{ route('integrations.cloudflare.save') }}" x-data="{busy:false,dirty:false}" x-on:submit="if(busy){$event.preventDefault();return};$refs.operation.value=$event.submitter?.value || 'save';busy=true">
         @csrf @method('PUT')
         <input type="hidden" name="service" value="domains">
@@ -89,8 +88,11 @@
         @endif
         </fieldset>
         </form>
-        <div class="card cloudflare-settings-card">
-        <h2>@copy('pages.integrations.cloudflare.text-backup-storage') @include('aeris::guides.trigger', ['guide' => 'integrations.cloudflare.storage', 'title' => \MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.text-backup-storage')])</h2>
+        <div class="card cloudflare-settings-card" x-data="{busy:false}">
+        <div class="card-header">
+            <h2>@copy('pages.integrations.cloudflare.text-backup-storage') @include('aeris::guides.trigger', ['guide' => 'integrations.cloudflare.storage', 'title' => \MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.text-backup-storage')])</h2>
+            <button type="button" class="button-secondary" x-cloak x-on:click="$refs.addBucket.showModal()" @disabled(! $connected)>@copy('pages.integrations.cloudflare.r2-add-bucket-button')</button>
+        </div>
         <div class="table-scroll">
             <table class="data-table">
                 <thead><tr><th>@copy('pages.integrations.cloudflare.r2-bucket-heading')</th><th>@copy('pages.integrations.cloudflare.r2-status-heading')</th></tr></thead>
@@ -103,23 +105,38 @@
                 </tbody>
             </table>
         </div>
-        <form method="post" action="{{ route('integrations.cloudflare.save') }}" x-data="{busy:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
-        @csrf @method('PUT')
-        <input type="hidden" name="service" value="storage">
-        <input type="hidden" name="operation" value="test">
-        <fieldset class="mt-0" @disabled(! $connected)>
-            <legend>@copy('pages.integrations.cloudflare.r2-add-bucket')</legend>
-            <div class="cloudflare-configuration-fields">
+        @php
+            $reopenBucketModal = $connected && $errors->any() && old('service') === 'storage' && old('operation') === 'test';
+        @endphp
+        <x-aeris::modal x-ref="addBucket" aria-labelledby="add-r2-bucket-heading"
+            x-on:cancel="if(busy) $event.preventDefault()" x-on:click="if($event.target === $el && !busy) $el.close()"
+            x-init="if ({{ $reopenBucketModal ? 'true' : 'false' }}) $nextTick(() => $el.showModal())">
+            <div class="dialog-header">
+                <h3 id="add-r2-bucket-heading">@copy('pages.integrations.cloudflare.r2-add-bucket')</h3>
+                <button type="button" class="dialog-close" aria-label="@copy('pages.sites.show.environment-card.close')" x-on:click="$refs.addBucket.close()" :disabled="busy">×</button>
+            </div>
+            <p>@copy('pages.integrations.cloudflare.r2-bucket-help')</p>
+            @if ($reopenBucketModal)
+                <div class="notice error" role="alert">
+                    <ul>@foreach ($errors->all() as $message)<li>{{ \MM\Aeris\Support\LegacyMessage::text($message) }}</li>@endforeach</ul>
+                </div>
+            @endif
+            <form method="post" action="{{ route('integrations.cloudflare.save') }}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
+                @csrf @method('PUT')
+                <input type="hidden" name="service" value="storage">
+                <input type="hidden" name="operation" value="test">
                 <label for="r2_bucket">@copy('pages.integrations.cloudflare.label-private-r2-bucket')</label>
-                <input id="r2_bucket" name="r2_bucket" value="{{ old('r2_bucket') }}" maxlength="63" placeholder="{{ \MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.placeholder-aeris-backups') }}">
+                <input id="r2_bucket" name="r2_bucket" value="{{ old('r2_bucket') }}" maxlength="63" placeholder="{{ \MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.placeholder-aeris-backups') }}" required>
                 <label for="r2_access_key_id">@copy('pages.integrations.cloudflare.label-r2-access-key-id')</label>
                 <input id="r2_access_key_id" name="r2_access_key_id" type="password" autocomplete="new-password">
                 <label for="r2_secret_access_key">@copy('pages.integrations.cloudflare.label-r2-secret-access-key')</label>
                 <input id="r2_secret_access_key" name="r2_secret_access_key" type="password" autocomplete="new-password">
-            </div>
-            <div class="form-actions"><button type="submit" :disabled="busy" x-text="busy ? @js(\MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.action-working')) : @js(\MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.action-test-and-save-configuration'))">@copy('pages.integrations.cloudflare.action-test-and-save-configuration')</button></div>
-        </fieldset>
-        </form>
+                <div class="dialog-actions">
+                    <button type="button" class="button-secondary" x-on:click="$refs.addBucket.close()" :disabled="busy">@copy('pages.integrations.cloudflare.button-cancel')</button>
+                    <button type="submit" :disabled="busy" x-text="busy ? @js(\MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.action-working')) : @js(\MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.action-test-and-save-configuration'))">@copy('pages.integrations.cloudflare.action-test-and-save-configuration')</button>
+                </div>
+            </form>
+        </x-aeris::modal>
         @if ($r2Locations || ($integration?->settings['storage_enabled'] ?? false))
         <form method="post" action="{{ route('integrations.cloudflare.save') }}" x-data="{busy:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
         @csrf @method('PUT')
@@ -143,7 +160,6 @@
         </fieldset>
         </form>
         @endif
-        </div>
         </div>
         <div class="card-grid">
         <form class="card cloudflare-settings-card" method="post" action="{{ route('integrations.cloudflare.save') }}" x-data="{busy:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">

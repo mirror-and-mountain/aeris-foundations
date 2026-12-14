@@ -56,6 +56,13 @@ class CloudflareR2StorageTest extends TestCase
         config(['services.aeris_worker.local_portal_enabled' => true, 'services.aeris_worker.url' => 'http://127.0.0.1:8081']);
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $this->privateBuckets();
+        $disconnectedPage = $this->get('/integrations/cloudflare')->assertOk();
+        $document = new \DOMDocument;
+        $previous = libxml_use_internal_errors(true);
+        $document->loadHTML($disconnectedPage->getContent());
+        libxml_clear_errors();
+        libxml_use_internal_errors($previous);
+        $this->assertSame(1, (new \DOMXPath($document))->query("//button[@disabled and normalize-space(.) = 'Add Bucket']")->length);
         $record = Integration::create([
             'provider' => 'cloudflare', 'enabled' => true,
             'credentials' => ['token' => 'read-token', 'write_token' => 'write-token'],
@@ -90,11 +97,43 @@ class CloudflareR2StorageTest extends TestCase
         $this->assertSame(['aeris' => 'Aeris', $first => 'Cloudflare R2 (first-bucket)', $second => 'Cloudflare R2 (second-bucket)'], $service->availableLocations());
         $this->assertSame('first-secret', $record->credentials['r2_profiles'][$firstId]['secret_access_key']);
         $this->assertTrue($record->settings['customer_email_enabled']);
-        $this->get('/integrations/cloudflare')->assertOk()->assertSee('first-bucket')->assertSee('second-bucket')
+        $page = $this->get('/integrations/cloudflare')->assertOk()->assertSee('first-bucket')->assertSee('second-bucket')
             ->assertDontSee('first-secret')->assertDontSee('second-secret');
+        $document = new \DOMDocument;
+        $previous = libxml_use_internal_errors(true);
+        $document->loadHTML($page->getContent());
+        libxml_clear_errors();
+        libxml_use_internal_errors($previous);
+        $xpath = new \DOMXPath($document);
+        $card = $xpath->query("//div[contains(concat(' ', normalize-space(@class), ' '), ' cloudflare-integration ')]/div[contains(concat(' ', normalize-space(@class), ' '), ' cloudflare-settings-card ')][.//h2[contains(., 'Backup storage')]]")->item(0);
+        $this->assertNotNull($card);
+        $this->assertSame(1, $xpath->query(".//table[contains(concat(' ', normalize-space(@class), ' '), ' data-table ')]", $card)->length);
+        $this->assertStringContainsString('first-bucket', $xpath->query('.//table', $card)->item(0)->textContent);
+        $this->assertStringContainsString('second-bucket', $xpath->query('.//table', $card)->item(0)->textContent);
+        $this->assertSame(1, $xpath->query(".//button[normalize-space(.) = 'Add Bucket']", $card)->length);
+        $dialog = $xpath->query(".//dialog[@aria-labelledby='add-r2-bucket-heading']", $card)->item(0);
+        $this->assertNotNull($dialog);
+        $this->assertStringContainsString('if (false)', $dialog->getAttribute('x-init'));
+        $this->assertSame(1, $xpath->query(".//form[@method='post']//input[@name='service' and @value='storage']", $dialog)->length);
+        $this->assertSame(1, $xpath->query(".//form[@method='post']//input[@name='operation' and @value='test']", $dialog)->length);
+        $this->assertSame(1, $xpath->query(".//dialog[@aria-labelledby='add-r2-bucket-heading']//input[@name='r2_bucket']", $card)->length);
+        $this->assertSame(1, $xpath->query(".//dialog[@aria-labelledby='add-r2-bucket-heading']//input[@name='r2_access_key_id' and @type='password']", $card)->length);
+        $this->assertSame(1, $xpath->query(".//dialog[@aria-labelledby='add-r2-bucket-heading']//input[@name='r2_secret_access_key' and @type='password']", $card)->length);
 
-        $this->put('/integrations/cloudflare', array_replace($secondData, ['r2_secret_access_key' => 'new-secret']))
+        $this->from('/integrations/cloudflare')->put('/integrations/cloudflare', array_replace($secondData, ['r2_secret_access_key' => 'new-secret']))
             ->assertSessionHasErrors('r2_bucket');
+        $failedPage = $this->get('/integrations/cloudflare')->assertOk()
+            ->assertSee('value="second-bucket"', false)->assertSee('Probe failed.')
+            ->assertDontSee('new-secret');
+        $document = new \DOMDocument;
+        $previous = libxml_use_internal_errors(true);
+        $document->loadHTML($failedPage->getContent());
+        libxml_clear_errors();
+        libxml_use_internal_errors($previous);
+        $dialog = (new \DOMXPath($document))->query("//dialog[@aria-labelledby='add-r2-bucket-heading']")->item(0);
+        $this->assertNotNull($dialog);
+        $this->assertStringContainsString('if (true)', $dialog->getAttribute('x-init'));
+        $this->assertStringContainsString('Probe failed.', $dialog->textContent);
         $this->assertSame('second-secret', $record->fresh()->credentials['r2_profiles'][$record->settings['r2_profile_id']]['secret_access_key']);
         $this->assertSame($first, $service->defaultLocation());
         $legacy = Site::create(['slug' => 'legacy-site', 'title' => 'Legacy site']);
