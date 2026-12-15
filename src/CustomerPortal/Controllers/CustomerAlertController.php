@@ -5,7 +5,6 @@ namespace MM\Aeris\CustomerPortal\Controllers;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\Alerts\AlertType;
 use MM\Aeris\Alerts\Models\AlertRecipientGroup;
@@ -18,64 +17,75 @@ use MM\Aeris\Support\Models;
 class CustomerAlertController extends Controller
 {
     /**
-     * Show shared owner or personal site administrator alert preferences.
+     * Show the owners' shared billing alert preferences.
      *
      * @param  Request  $request  Authenticated customer request.
      * @param  int  $organization  Organization identifier.
-     * @param  CustomerAccess  $access  Membership and site authorization.
+     * @param  CustomerAccess  $access  Membership authorization.
      * @return View
      */
     public function show(Request $request, int $organization, CustomerAccess $access): View
     {
-        $membership = $access->membership($request, $organization);
-        abort_unless(in_array($membership->role, ['owner', 'site_admin'], true), 403);
-        $scope = $membership->role === 'owner' ? 'customer:'.$organization : 'customer-member:'.$membership->id;
-        $subscription = AlertRecipientGroup::where('scope', $scope)->first();
+        $membership = $access->membership($request, $organization, true);
+        $group = AlertRecipientGroup::where('scope', AlertRecipientGroups::customerBillingScope($organization))->first();
+        $billingEmail = $membership->organization->billing_email;
 
         return view('aeris::customer.alerts', [
             'organization' => $membership->organization,
             'membership' => $membership,
-            'sites' => $access->sites($membership)->orderBy('title')->get(),
-            'selectedEvents' => $subscription?->events ?? [],
-            'selectedSites' => $subscription?->sites()->pluck('sites.id')->all() ?? [],
-            'recipients' => $subscription?->recipients ?? [],
-            'customer' => $request->user('customer'),
+            'selectedEvents' => $group?->events ?? [],
+            'recipients' => $group?->recipients ?? ($billingEmail ? [$billingEmail] : []),
         ]);
     }
 
     /**
-     * Save explicit recipients and authorized site and event selections.
+     * Save the owners' billing alert recipients and events.
      *
      * @param  Request  $request  Preference form.
      * @param  int  $organization  Organization identifier.
-     * @param  CustomerAccess  $access  Membership and site authorization.
+     * @param  CustomerAccess  $access  Membership authorization.
      * @return RedirectResponse
      */
     public function update(Request $request, int $organization, CustomerAccess $access): RedirectResponse
     {
-        $data = app(AlertRecipientGroups::class)->validate($request, AlertType::environments());
-        $sites = $request->validate([
-            'site_ids' => ['sometimes', 'array'],
-            'site_ids.*' => ['required', 'integer', 'distinct'],
-            'user_id' => ['prohibited'], 'portal_user_id' => ['prohibited'], 'organization_id' => ['prohibited'],
-            'portal_membership_id' => ['prohibited'],
-        ]);
-        DB::transaction(function () use ($request, $organization, $access, $data, $sites): void {
+        $data = app(AlertRecipientGroups::class)->validate($request, AlertType::billingEvents());
+        DB::transaction(function () use ($request, $organization, $access, $data): void {
             Models::organization()::whereKey($organization)->lockForUpdate()->firstOrFail();
-            $membership = $access->membership($request, $organization);
-            abort_unless(in_array($membership->role, ['owner', 'site_admin'], true), 403);
-            $siteIds = array_map('intval', $sites['site_ids'] ?? []);
-            if ($access->sites($membership)->whereIn('id', $siteIds)->count() !== count($siteIds)) {
-                throw ValidationException::withMessages(['site_ids' => Copy::text('messages.alerts.customer-invalid-sites')]);
-            }
-            $scope = $membership->role === 'owner' ? 'customer:'.$organization : 'customer-member:'.$membership->id;
-            $subscription = AlertRecipientGroup::updateOrCreate(['scope' => $scope], [
-                'organization_id' => $organization, 'portal_membership_id' => $membership->role === 'site_admin' ? $membership->id : null,
+            $access->membership($request, $organization, true);
+            AlertRecipientGroup::updateOrCreate(['scope' => AlertRecipientGroups::customerBillingScope($organization)], [
+                'organization_id' => $organization, 'portal_membership_id' => null,
                 'audience' => 'customer', 'events' => $data['events'], 'recipients' => $data['recipients'],
             ]);
-            $subscription->sites()->sync($siteIds);
         });
 
         return back()->with('status', Copy::text('messages.alerts.preferences-saved'));
+    }
+
+    /**
+     * Save site alerts: shared between owners, personal for site administrators.
+     *
+     * @param  Request  $request  Preference form.
+     * @param  int  $organization  Organization identifier.
+     * @param  int  $site  Site identifier.
+     * @param  CustomerAccess  $access  Membership and site authorization.
+     * @return RedirectResponse
+     */
+    public function updateSite(Request $request, int $organization, int $site, CustomerAccess $access): RedirectResponse
+    {
+        $data = app(AlertRecipientGroups::class)->validate($request, AlertType::environments());
+        DB::transaction(function () use ($request, $organization, $site, $access, $data): void {
+            Models::organization()::whereKey($organization)->lockForUpdate()->firstOrFail();
+            $membership = $access->membership($request, $organization);
+            abort_unless(in_array($membership->role, ['owner', 'site_admin'], true), 403);
+            $record = $access->sites($membership)->findOrFail($site);
+            $group = AlertRecipientGroup::updateOrCreate(['scope' => AlertRecipientGroups::customerSiteScope($membership, $record->id)], [
+                'organization_id' => $organization, 'portal_membership_id' => $membership->role === 'site_admin' ? $membership->id : null,
+                'audience' => 'customer', 'events' => $data['events'], 'recipients' => $data['recipients'],
+            ]);
+            $group->sites()->sync([$record->id]);
+        });
+
+        return redirect(route('customer.sites.show', [$organization, $site]).'#site-alerts')
+            ->with('status', Copy::text('messages.alerts.preferences-saved'));
     }
 }

@@ -3,7 +3,7 @@
     $scope = $alertOrganizationId === null ? 'operator:portal' : 'operator:'.$alertOrganizationId;
     $group = \MM\Aeris\Alerts\Models\AlertRecipientGroup::where('scope', $scope)->first();
     $selection = old('events', $group?->events ?? []);
-    $types = $alertOrganizationId === null ? \MM\Aeris\Alerts\AlertType::cases() : \MM\Aeris\Alerts\AlertType::environments();
+    $types = $alertOrganizationId === null ? \MM\Aeris\Alerts\AlertType::operator() : \MM\Aeris\Alerts\AlertType::environments();
 @endphp
 <form class="card" method="post" action="{{ $alertAction }}">
     @csrf @method('PUT')

@@ -90,8 +90,8 @@ webhook URL for `checkout.session.completed`,
 `checkout.session.expired`, `customer.subscription.created`,
 `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.created`,
 `invoice.finalized`, `invoice.finalization_failed`, `invoice.paid`,
-`invoice.payment_failed`, `invoice.voided` and
-`invoice.marked_uncollectible`. Prices are minor currency units. Card
+`invoice.payment_failed`, `invoice.voided`, `invoice.marked_uncollectible`,
+`invoice.overdue` and `customer.updated`. Prices are minor currency units. Card
 subscription checkout uses a fresh authoritative worker capacity hold without collecting
 administrator credentials. A verified paid webhook moves the order to
 `awaiting_setup`; an organization owner then chooses the administrator username,
@@ -128,13 +128,19 @@ belongs to organization owners. Billing records prevent organization deletion.
 Webhooks and scheduled billing reconciliation keep working when customer-facing
 features are disabled.
 
-Stripe customer identities are reused only when linked to the same verified
-Aeris person. New records use the purchasing owner's name and email and the
-first organization's business name; creating or purchasing for another
-organization does not overwrite that business name. Organization-specific
-subscription line items identify the organization. Stripe's combined billing
-portal is disabled for shared customers to prevent cross-organization invoice
-and subscription access.
+Each organization has its own Stripe customer, created at its first purchase
+from the organization's billing contact (name, email and optional address) with
+the organization name as the business name. Customers must enter a billing
+contact when creating an organization; operators must too while Customer
+Portals are enabled. Older organizations without a contact fall back to the
+purchasing owner's name and email. Owners edit the contact under **Billing**;
+changes are pushed to Stripe immediately (a failed push is shown as pending and
+retried at the next billing action), and `customer.updated` webhooks copy changes
+made in Stripe back to Aeris unless a newer Aeris edit exists. Stripe emails
+invoices and receipts to that contact according to your Stripe billing email
+settings. Organizations still linked to a Stripe customer shared with another
+organization (created before per-organization customers) are never synced, and
+Stripe's combined billing portal stays disabled for them.
 
 Owners can resume an open checkout or cancel an unpaid order; operators can
 also cancel it. After checkout expiry, owners can review current plan terms and
@@ -548,9 +554,16 @@ monitoring are **off by default**.
 - Super administrators manage portal-wide recipients in the **Email alerts**
   section of **Settings > Mail**, below the sender settings. Operators with organisation access manage separate operator
   recipients on that organisation's **Email alerts** tab.
-- Customer owners manage shared organisation recipients and site selections.
-  Site administrators manage separate settings for their assigned sites.
-  Enter explicit email addresses, including your own if desired. Clearing all
+- Customer site alerts are configured on each site page. Owners share one
+  group per site; site administrators keep personal settings for each assigned
+  site. Upgrading moves existing organisation-wide customer selections into
+  per-site groups.
+- Customer owners manage **Billing alerts** for invoice issued, payment
+  succeeded, payment failed, invoice overdue, subscription cancelled or ending,
+  and card expiring (checked daily at 09:00 for subscription cards expiring this
+  month or next). Recipients default to the billing contact email. These
+  supplement Stripe's own invoice and receipt emails.
+- Enter explicit email addresses, including your own if desired. Clearing all
   event selections disables that group.
 - Super administrators can select new account and explicit account
   password changes. Environment events cover creation/deletion, start, stop,
@@ -582,6 +595,11 @@ set `AERIS_ALERT_QUEUE=alerts` and run, for example:
 ```sh
 php artisan queue:work database --queue=alerts --timeout=60 --tries=1
 ```
+
+Queue workers keep the configuration and copy they booted with. After updating
+Aeris or changing config, run `php artisan queue:restart` so your process
+manager starts fresh workers; otherwise stale workers can fail alert sends that
+the settings page test email (a fresh web request) delivers successfully.
 
 The transactional outbox retries failed transport attempts with backoff, up to
 eight attempts. The normal scheduler recovers abandoned queue leases. A mailer

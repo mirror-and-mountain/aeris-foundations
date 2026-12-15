@@ -40,21 +40,32 @@ class AlertMessage extends Mailable
     public function content(): Content
     {
         $context = $this->delivery->context;
-        foreach (['account', 'account_email', 'site', 'environment', 'occurred_at'] as $field) {
+        foreach (['account', 'account_email', 'site', 'environment', 'occurred_at', 'invoice', 'amount', 'due_at', 'ends_at', 'card'] as $field) {
             if (isset($context[$field])) {
                 $context[$field] = addcslashes(str_replace(["\r", "\n"], ' ', $context[$field]), '\\`*_{}[]()#+-.!|~');
             }
         }
 
         $customer = $this->delivery->audience === 'customer' || $this->delivery->portal_user_id !== null;
+        $type = AlertType::from($this->delivery->type);
+        $organizationId = $this->delivery->organization_id;
+        $siteId = isset($this->delivery->context['site_id']) ? (int) $this->delivery->context['site_id'] : null;
 
         return new Content(markdown: 'aeris::alerts.email', with: [
-            'heading' => AlertType::from($this->delivery->type)->label(),
+            'heading' => $type->label(),
             'context' => $context,
-            'portalUrl' => $customer ? route('customer.organizations.show', $this->delivery->organization_id) : route('sites.index'),
-            'preferencesUrl' => $customer ? route('customer.alerts.show', $this->delivery->organization_id)
-                : ($this->delivery->organization_id === null
-                    ? route('settings.mail').'#email-alerts' : route('organizations.alerts', $this->delivery->organization_id)),
+            'billing' => $type->billing(),
+            'portalUrl' => match (true) {
+                ! $customer => route('sites.index'),
+                $type->billing() => route('customer.billing.show', $organizationId),
+                $siteId !== null => route('customer.sites.show', [$organizationId, $siteId]),
+                default => route('customer.organizations.show', $organizationId),
+            },
+            'preferencesUrl' => match (true) {
+                ! $customer => $organizationId === null ? route('settings.mail').'#email-alerts' : route('organizations.alerts', $organizationId),
+                $type->billing() || $siteId === null => route('customer.alerts.show', $organizationId),
+                default => route('customer.sites.show', [$organizationId, $siteId]).'#site-alerts',
+            },
         ]);
     }
 

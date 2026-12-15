@@ -1,9 +1,7 @@
 <nav class="section-nav" aria-label="@copy('pages.organizations.show.organization-sections')">
     <a href="{{ route('customer.organizations.show', $organization->id) }}" @if (request()->routeIs('customer.organizations.show', 'customer.legacy.organizations.show')) aria-current="page" @endif>@copy('pages.organizations.show.services')</a>
-    @if (in_array($membership->role, ['owner', 'site_admin'], true))
-        <a href="{{ route('customer.alerts.show', $organization->id) }}" @if (request()->routeIs('customer.alerts.show', 'customer.legacy.alerts.show')) aria-current="page" @endif>@copy('pages.alerts.title')</a>
-    @endif
     @if ($membership->role === 'owner')
+        <a href="{{ route('customer.alerts.show', $organization->id) }}" @if (request()->routeIs('customer.alerts.show', 'customer.legacy.alerts.show')) aria-current="page" @endif>@copy('pages.alerts.billing-title')</a>
         <a href="{{ route('customer.organizations.orders', $organization->id) }}" @if (request()->routeIs('customer.organizations.orders', 'customer.legacy.organizations.orders', 'customer.checkout.*', 'customer.legacy.checkout.*')) aria-current="page" @endif>@copy('pages.customer-portals.orders')</a>
         <a href="{{ route('customer.billing.show', $organization->id) }}" @if (request()->routeIs('customer.billing.show', 'customer.legacy.billing.show')) aria-current="page" @endif>@copy('pages.customer-portals.billing')</a>
         <a href="{{ route('customer.domains.index', $organization->id) }}" @if (request()->routeIs('customer.domains.*', 'customer.legacy.domains.*')) aria-current="page" @endif>@copy('pages.organizations.domains.domains')</a>

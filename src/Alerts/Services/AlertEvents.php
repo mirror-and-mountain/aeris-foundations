@@ -107,6 +107,23 @@ class AlertEvents
     }
 
     /**
+     * Record a customer billing event for an organisation's billing alert recipients.
+     *
+     * @param  int  $organizationId  Billed organisation.
+     * @param  AlertType  $type  Billing event.
+     * @param  string  $key  Stable Stripe object identity for this transition.
+     * @param  array<string, mixed>  $details  Non-secret billing summary shown in the email.
+     * @return void
+     */
+    public function billing(int $organizationId, AlertType $type, string $key, array $details = []): void
+    {
+        if (! $type->billing()) {
+            return;
+        }
+        $this->record($type, 'billing:'.$organizationId.':'.$key, $organizationId, $details);
+    }
+
+    /**
      * Emit completion/error alerts once, ignoring polling and intermediate phase changes.
      *
      * @param  Model  $operation  Backup, sync or recovery record.
@@ -194,7 +211,7 @@ class AlertEvents
                         (new AlertMessage($delivery))->envelope()->subject));
                 }
             }
-            if ($organizationId === null || $type->administration() || empty($context['site_id'])) {
+            if ($organizationId === null || $type->administration() || $type->billing() || empty($context['site_id'])) {
                 return;
             }
             $siteId = (int) $context['site_id'];

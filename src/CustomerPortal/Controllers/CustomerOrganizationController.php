@@ -9,17 +9,22 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use MM\Aeris\Alerts\Models\AlertRecipientGroup;
+use MM\Aeris\Alerts\Services\AlertRecipientGroups;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Services\CustomerAccess;
 use MM\Aeris\CustomerPortal\Services\CustomerMfaPolicy;
 use MM\Aeris\CustomerPortal\Services\CustomerSettings;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
+use MM\Aeris\CustomerPortal\Services\StripeCustomerForOrganization;
 use MM\Aeris\Http\Controllers\Controller;
+use MM\Aeris\Organizations\Services\BillingContact;
 use MM\Aeris\Sites\Services\EnvironmentIssues;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
+use Throwable;
 
 class CustomerOrganizationController extends Controller
 {
@@ -36,23 +41,53 @@ class CustomerOrganizationController extends Controller
     }
 
     /**
-     * Create an organization and its first owner atomically.
+     * Create an organization, its billing contact and its first owner atomically.
      *
-     * @param  Request  $request  Organization name.
+     * @param  Request  $request  Organization name and billing contact.
      * @return RedirectResponse
      */
     public function store(Request $request): RedirectResponse
     {
-        $data = $request->validate(['name' => ['required', 'string', 'max:100']]);
-        $organization = DB::transaction(function () use ($data, $request) {
+        $contact = app(BillingContact::class);
+        $data = $request->validate(['name' => ['required', 'string', 'max:100']] + $contact->rules(true, false));
+        $organization = DB::transaction(function () use ($data, $request, $contact) {
             $slug = Str::limit(Str::slug($data['name']), 70, '') ?: 'organization';
             $organization = Models::organization()::create(['name' => $data['name'], 'slug' => $slug.'-'.Str::lower(Str::random(12))]);
+            $organization->forceFill($contact->normalize($data) + ['billing_contact_updated_at' => now()])->save();
             PortalMembership::create(['organization_id' => $organization->id, 'portal_user_id' => $request->user('customer')->id, 'role' => 'owner']);
 
             return $organization;
         });
 
         return redirect()->route('customer.organizations.show', $organization->id)->with('status', 'Organization created.');
+    }
+
+    /**
+     * Save the organisation billing contact and push it to the organisation's Stripe customer.
+     *
+     * @param  Request  $request  Billing contact form.
+     * @param  int  $organization  Organization identifier.
+     * @param  CustomerAccess  $access  Owner authorization.
+     * @param  BillingContact  $contact  Contact validation and normalisation.
+     * @return RedirectResponse
+     */
+    public function updateBillingContact(Request $request, int $organization, CustomerAccess $access, BillingContact $contact): RedirectResponse
+    {
+        $data = $request->validate($contact->rules());
+        DB::transaction(function () use ($request, $organization, $access, $contact, $data): void {
+            $access->lockOwner($request, $organization)->forceFill($contact->normalize($data) + ['billing_contact_updated_at' => now()])->save();
+        });
+        try {
+            $result = app(StripeCustomerForOrganization::class)->syncContact($organization);
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return back()->with('status', Copy::text('messages.organizations.billing-contact-sync-failed'));
+        }
+
+        return back()->with('status', Copy::text('messages.organizations.billing-contact-'.match ($result) {
+            'synced' => 'synced', 'shared' => 'shared', default => 'saved',
+        }));
     }
 
     /**
@@ -126,9 +161,13 @@ class CustomerOrganizationController extends Controller
         $record = $access->sites($membership)->findOrFail($site);
         $data = app(SiteEnvironmentOperations::class)->recordData($record, true);
         $canManage = $access->canManage($membership);
+        $alertGroup = in_array($membership->role, ['owner', 'site_admin'], true)
+            ? AlertRecipientGroup::where('scope', AlertRecipientGroups::customerSiteScope($membership, $record->id))->first() : null;
 
         return view('aeris::customer.site', $data + ['organization' => $membership->organization,
             'membership' => $membership,
+            'siteAlertEvents' => $alertGroup?->events ?? [],
+            'siteAlertRecipients' => $alertGroup?->recipients ?? [mb_strtolower($request->user('customer')->email)],
             'customerView' => true, 'customerOwner' => $membership->role === 'owner', 'canManageSites' => $canManage,
             'localSite' => false, 'siteTableMode' => 'management', 'backUrl' => route('customer.organizations.show', $organization)]);
     }

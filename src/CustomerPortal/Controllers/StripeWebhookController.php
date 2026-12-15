@@ -13,6 +13,7 @@ use MM\Aeris\CustomerPortal\Services\CustomerBillingWebhook;
 use MM\Aeris\CustomerPortal\Services\CustomerFailureLog;
 use MM\Aeris\CustomerPortal\Services\CustomerFulfillment;
 use MM\Aeris\CustomerPortal\Services\Stripe;
+use MM\Aeris\CustomerPortal\Services\StripeCustomerForOrganization;
 use MM\Aeris\Http\Controllers\Controller;
 use Throwable;
 
@@ -40,6 +41,19 @@ class StripeWebhookController extends Controller
         }
         $type = $event['type'];
         $object = $event['data']['object'];
+        if ($type === 'customer.updated') {
+            try {
+                app(StripeCustomerForOrganization::class)->applyStripeUpdate($event, $object, $stripe);
+            } catch (InvalidStripeEvent) {
+                return response('Stripe customer event could not be matched', 400);
+            } catch (Throwable $exception) {
+                CustomerFailureLog::record('webhook.customer', $exception);
+
+                return response('Webhook processing failed', 500);
+            }
+
+            return response('', 200);
+        }
         if ($billingWebhook->supports($type)) {
             try {
                 $billingWebhook->process($event, $type, $object, $stripe);

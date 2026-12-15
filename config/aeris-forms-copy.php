@@ -17,7 +17,7 @@ return [
     'alerts' => [
         'recipients' => 'Email recipients',
         'recipients-help' => 'Enter up to 20 email addresses, one per line. At least one address is required when alerts are selected.',
-        'customer-sites' => 'Sites',
+        'billing' => 'Billing events',
         'administration' => 'Aeris administration',
         'environments' => 'Environment events',
         'save' => 'Save email preferences',
@@ -259,6 +259,9 @@ return [
             'organization-name' => 'Organization name',
             'short-name' => 'Short name',
             'create-organization' => 'Create organization',
+            'billing-name' => 'Billing contact name',
+            'billing-email' => 'Billing contact email',
+            'billing-help' => 'Required while Customer Portals are enabled. Stripe sends invoices and receipts to this contact.',
         ],
     ],
 ];

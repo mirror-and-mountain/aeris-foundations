@@ -38,6 +38,7 @@ class CustomerAlertsTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true]);
         $settings = PortalSetting::current();
         $settings->forceFill(['customer_portals_enabled' => true])->save();
         Route::middleware(['web', CustomerPortalEnabled::class, CustomerAuthenticated::class])
@@ -86,11 +87,11 @@ class CustomerAlertsTest extends TestCase
     }
 
     /**
-     * Restrict preferences and visible sites to the current authorized customer.
+     * Keep site administrator alerts personal and limited to assigned sites.
      *
      * @return void
      */
-    public function test_preferences_are_personal_and_only_expose_and_accept_authorized_sites(): void
+    public function test_site_alerts_are_personal_and_only_accept_authorized_sites(): void
     {
         $org = Organization::create(['name' => 'Team', 'slug' => 'team']);
         $allowed = $org->sites()->create(['title' => 'Allowed', 'slug' => 'allowed']);
@@ -101,30 +102,34 @@ class CustomerAlertsTest extends TestCase
         $membership = PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $admin->id, 'role' => 'site_admin']);
         $membership->sites()->attach($allowed);
         $this->signIn($admin);
-        $url = "/c/organizations/{$org->id}/alerts";
-        $this->get($url)->assertOk()->assertSee('Allowed')->assertDontSee('Hidden')->assertDontSee('Foreign');
-        $this->get("/c/organizations/{$other->id}/alerts")->assertNotFound();
-        foreach ([$hidden->id, $foreign->id] as $id) {
-            $this->putJson($url, ['events' => ['backup.failed'], 'site_ids' => [$id], 'recipients' => 'admin@example.test'])->assertUnprocessable();
-        }
-        $this->putJson($url, ['events' => ['user.created'], 'site_ids' => [$allowed->id]])->assertUnprocessable();
-        $this->putJson($url, ['events' => ['backup.failed'], 'site_ids' => [$allowed->id], 'portal_user_id' => 999])->assertUnprocessable();
-        $this->putJson($url, ['events' => ['backup.failed'], 'site_ids' => [$allowed->id]])->assertUnprocessable();
-        $this->put($url, ['events' => ['backup.failed'], 'site_ids' => [$allowed->id], 'recipients' => "shared@example.test\nadmin@example.test"])->assertSessionHasNoErrors();
-        $subscription = AlertRecipientGroup::sole();
-        $this->assertSame(['backup.failed'], $subscription->events);
-        $this->assertSame(['shared@example.test', 'admin@example.test'], $subscription->recipients);
-        $this->assertSame([$allowed->id], $subscription->sites()->pluck('sites.id')->all());
+        $url = "/c/organizations/{$org->id}/sites/{$allowed->id}/alerts";
+        $this->get("/c/organizations/{$org->id}/sites/{$allowed->id}")->assertOk()->assertSee('id="site-alerts"', false)
+            ->assertSee('admin@example.test');
+        $this->get("/c/organizations/{$org->id}/alerts")->assertForbidden();
+        $valid = ['events' => ['backup.failed'], 'recipients' => 'admin@example.test'];
+        $this->put("/c/organizations/{$org->id}/sites/{$hidden->id}/alerts", $valid)->assertNotFound();
+        $this->put("/c/organizations/{$org->id}/sites/{$foreign->id}/alerts", $valid)->assertNotFound();
+        $this->put("/c/organizations/{$other->id}/sites/{$foreign->id}/alerts", $valid)->assertNotFound();
+        $this->putJson($url, ['events' => ['user.created'], 'recipients' => 'admin@example.test'])->assertUnprocessable();
+        $this->putJson($url, ['events' => ['billing.payment_failed'], 'recipients' => 'admin@example.test'])->assertUnprocessable();
+        $this->putJson($url, ['events' => ['backup.failed']])->assertUnprocessable();
+        $this->put($url, ['events' => ['backup.failed'], 'recipients' => "shared@example.test\nadmin@example.test"])
+            ->assertRedirect("/c/organizations/{$org->id}/sites/{$allowed->id}#site-alerts");
+        $group = AlertRecipientGroup::sole();
+        $this->assertSame("customer-site-member:{$membership->id}:{$allowed->id}", $group->scope);
+        $this->assertSame($membership->id, $group->portal_membership_id);
+        $this->assertSame(['backup.failed'], $group->events);
+        $this->assertSame(['shared@example.test', 'admin@example.test'], $group->recipients);
+        $this->assertSame([$allowed->id], $group->sites()->pluck('sites.id')->all());
         $this->put($url, [])->assertSessionHasNoErrors();
-        $this->assertSame([], $subscription->fresh()->events);
-        $this->assertCount(0, $subscription->sites);
+        $this->assertSame([], $group->fresh()->events);
         $membership->update(['role' => 'reader']);
-        $this->get($url)->assertForbidden();
+        $this->get("/c/organizations/{$org->id}/sites/{$allowed->id}")->assertOk()->assertDontSee('id="site-alerts"', false);
         $this->put($url, [])->assertForbidden();
     }
 
     /**
-     * Share owner settings, isolate site administrators, and recheck recipients before sending.
+     * Share owner site alerts, isolate site administrators, and recheck recipients before sending.
      *
      * @return void
      */
@@ -140,14 +145,14 @@ class CustomerAlertsTest extends TestCase
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $secondOwner->id, 'role' => 'owner']);
         $membership = PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $admin->id, 'role' => 'site_admin']);
         $membership->sites()->attach($site);
-        $url = "/c/organizations/{$org->id}/alerts";
+        $page = "/c/organizations/{$org->id}/sites/{$site->id}";
         $this->signIn($owner);
-        $this->put($url, ['events' => ['environment.created'], 'site_ids' => [$site->id], 'recipients' => "shared@example.test\nowner@example.test"])->assertSessionHasNoErrors();
+        $this->put($page.'/alerts', ['events' => ['environment.created'], 'recipients' => "shared@example.test\nowner@example.test"])->assertSessionHasNoErrors();
         $this->signIn($secondOwner);
-        $this->get($url)->assertOk()->assertSee('shared@example.test')->assertSee('owner@example.test');
+        $this->get($page)->assertOk()->assertSee('shared@example.test');
         $this->signIn($admin);
-        $this->get($url)->assertOk()->assertDontSee('shared@example.test');
-        $this->put($url, ['events' => ['environment.created'], 'site_ids' => [$site->id], 'recipients' => 'admin-alerts@example.test'])->assertSessionHasNoErrors();
+        $this->get($page)->assertOk()->assertDontSee('shared@example.test');
+        $this->put($page.'/alerts', ['events' => ['environment.created'], 'recipients' => 'admin-alerts@example.test'])->assertSessionHasNoErrors();
         $site->environments()->create(['name' => 'production', 'status' => 'ready']);
         $hidden->environments()->create(['name' => 'production', 'status' => 'ready']);
         $this->assertEqualsCanonicalizing(['shared@example.test', 'owner@example.test', 'admin-alerts@example.test'], AlertDelivery::pluck('recipient')->all());
@@ -168,7 +173,77 @@ class CustomerAlertsTest extends TestCase
     }
 
     /**
-     * Enforce organization MFA policy on both alert routes without affecting other organizations.
+     * Restrict billing alerts to owners and deliver them only to the organization billing group.
+     *
+     * @return void
+     */
+    public function test_billing_alerts_are_owner_only_and_link_to_billing(): void
+    {
+        $org = Organization::create(['name' => 'Team', 'slug' => 'team']);
+        $org->forceFill(['billing_email' => 'accounts@example.test'])->save();
+        $owner = $this->customer('owner@example.test');
+        $admin = $this->customer('admin@example.test');
+        $ownerMembership = PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
+        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $admin->id, 'role' => 'site_admin']);
+        $url = "/c/organizations/{$org->id}/alerts";
+        $this->signIn($admin);
+        $this->get($url)->assertForbidden();
+        $this->put($url, ['events' => ['billing.payment_failed'], 'recipients' => 'admin@example.test'])->assertForbidden();
+        $this->signIn($owner);
+        $this->get($url)->assertOk()->assertSee('accounts@example.test')->assertSee('Payment failed')->assertDontSee('Environment created');
+        $this->putJson($url, ['events' => ['environment.created'], 'recipients' => 'owner@example.test'])->assertUnprocessable();
+        $this->put($url, ['events' => ['billing.payment_failed'], 'recipients' => 'accounts@example.test'])->assertSessionHasNoErrors();
+        $this->assertSame("customer-billing:{$org->id}", AlertRecipientGroup::sole()->scope);
+        app(AlertEvents::class)->billing($org->id, AlertType::BillingInvoiceIssued, 'in_1', ['site' => 'Site']);
+        $this->assertSame(0, AlertDelivery::count());
+        app(AlertEvents::class)->billing($org->id, AlertType::BillingPaymentFailed, 'in_1:1', ['site' => 'Site', 'invoice' => 'INV-1', 'amount' => 'GBP 12.00']);
+        app(AlertEvents::class)->billing($org->id, AlertType::BillingPaymentFailed, 'in_1:1', ['site' => 'Site']);
+        $delivery = AlertDelivery::sole();
+        $this->assertSame('accounts@example.test', $delivery->recipient);
+        $this->deliver($delivery);
+        $this->assertSame('sent', $delivery->fresh()->state);
+        $message = quoted_printable_decode(Mail::mailer()->getSymfonyTransport()->messages()->first()->getOriginalMessage()->toString());
+        $this->assertStringContainsString("/c/organizations/{$org->id}/billing", $message);
+        $this->assertStringContainsString('INV-1', $message);
+        app(AlertEvents::class)->billing($org->id, AlertType::BillingPaymentFailed, 'in_1:2', ['site' => 'Site']);
+        $pending = AlertDelivery::where('state', 'pending')->sole();
+        $ownerMembership->update(['role' => 'site_admin']);
+        $this->deliver($pending);
+        $this->assertSame('cancelled', $pending->fresh()->state);
+    }
+
+    /**
+     * Split legacy organization-wide customer alert groups into one group per site.
+     *
+     * @return void
+     */
+    public function test_migration_moves_organization_site_alerts_to_site_groups(): void
+    {
+        $org = Organization::create(['name' => 'Team', 'slug' => 'team']);
+        $first = $org->sites()->create(['title' => 'First', 'slug' => 'first']);
+        $second = $org->sites()->create(['title' => 'Second', 'slug' => 'second']);
+        $customer = $this->customer('admin@example.test');
+        $membership = PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $customer->id, 'role' => 'site_admin']);
+        $shared = AlertRecipientGroup::create(['scope' => "customer:{$org->id}", 'organization_id' => $org->id, 'audience' => 'customer',
+            'events' => ['backup.failed'], 'recipients' => ['team@example.test']]);
+        $shared->sites()->attach([$first->id, $second->id]);
+        $personal = AlertRecipientGroup::create(['scope' => "customer-member:{$membership->id}", 'organization_id' => $org->id,
+            'portal_membership_id' => $membership->id, 'audience' => 'customer', 'events' => ['environment.created'], 'recipients' => ['admin@example.test']]);
+        $personal->sites()->attach($first->id);
+        $migration = require __DIR__.'/../../database/migrations/2026_12_19_100000_add_billing_contacts_and_site_alerts.php';
+        $migration->down();
+        $migration->up();
+        $this->assertEqualsCanonicalizing(["customer-site:{$first->id}", "customer-site:{$second->id}", "customer-site-member:{$membership->id}:{$first->id}"],
+            AlertRecipientGroup::pluck('scope')->all());
+        $group = AlertRecipientGroup::where('scope', "customer-site:{$second->id}")->sole();
+        $this->assertSame(['backup.failed'], $group->events);
+        $this->assertSame(['team@example.test'], $group->recipients);
+        $this->assertSame([$second->id], $group->sites()->pluck('sites.id')->all());
+        $this->assertSame($membership->id, AlertRecipientGroup::where('scope', "customer-site-member:{$membership->id}:{$first->id}")->sole()->portal_membership_id);
+    }
+
+    /**
+     * Enforce organization MFA policy on the billing alert and site alert routes.
      *
      * @return void
      */
@@ -178,21 +253,21 @@ class CustomerAlertsTest extends TestCase
         $required->forceFill(['require_customer_mfa' => true])->save();
         $optional = Organization::create(['name' => 'Optional', 'slug' => 'optional']);
         $site = $required->sites()->create(['title' => 'Allowed', 'slug' => 'allowed']);
-        $customer = $this->customer('admin@example.test');
-        $membership = PortalMembership::create(['organization_id' => $required->id, 'portal_user_id' => $customer->id, 'role' => 'site_admin']);
-        $membership->sites()->attach($site);
-        PortalMembership::create(['organization_id' => $optional->id, 'portal_user_id' => $customer->id, 'role' => 'site_admin']);
+        $customer = $this->customer('owner@example.test');
+        PortalMembership::create(['organization_id' => $required->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
+        PortalMembership::create(['organization_id' => $optional->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
         $this->signIn($customer);
         $url = "/c/organizations/{$required->id}/alerts";
+        $siteUrl = "/c/organizations/{$required->id}/sites/{$site->id}/alerts";
         $this->get($url)->assertRedirect(route('customer.mfa.show'));
-        $this->put($url, ['events' => ['backup.failed'], 'site_ids' => [$site->id]])->assertRedirect(route('customer.mfa.show'));
-        $this->assertDatabaseCount('customer_alert_subscriptions', 0);
+        $this->put($siteUrl, ['events' => ['backup.failed'], 'recipients' => 'owner@example.test'])->assertRedirect(route('customer.mfa.show'));
+        $this->assertDatabaseCount('alert_recipient_groups', 0);
         $this->get("/c/organizations/{$optional->id}/alerts")->assertOk();
         $customer->forceFill(['two_factor_secret' => 'test-secret', 'two_factor_confirmed_at' => now()])->save();
         $this->signIn($customer);
         $this->withSession(['customer_mfa_proof' => $customer->mfaSessionProof()]);
         $this->get($url)->assertOk()->assertSee('aria-current="page"', false);
-        $this->put($url, ['events' => ['backup.failed'], 'site_ids' => [$site->id], 'recipients' => 'admin@example.test'])->assertSessionHasNoErrors();
+        $this->put($siteUrl, ['events' => ['backup.failed'], 'recipients' => 'owner@example.test'])->assertSessionHasNoErrors();
         $this->assertDatabaseCount('alert_recipient_groups', 1);
         $this->withSession(['customer_mfa_proof' => 'stale'])->get($url)->assertRedirect(route('customer.mfa.challenge'));
     }
@@ -264,8 +339,9 @@ class CustomerAlertsTest extends TestCase
         $this->deliver($delivery);
         $this->assertSame('sent', $delivery->fresh()->state);
         $message = $mailer->getSymfonyTransport()->messages()->first()->getOriginalMessage()->toString();
-        $this->assertStringContainsString("/c/organizations/{$org->id}/alerts", $message);
-        $this->assertStringNotContainsString('/organizations/'.$org->id.'/alerts', str_replace("/c/organizations/{$org->id}/alerts", '', $message));
+        $message = quoted_printable_decode($message);
+        $this->assertStringContainsString("/c/organizations/{$org->id}/sites/{$site->id}#site-alerts", $message);
+        $this->assertStringNotContainsString('/organizations/'.$org->id.'/alerts', $message);
     }
 
     /**

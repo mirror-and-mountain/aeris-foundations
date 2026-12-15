@@ -10,6 +10,7 @@ use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalStripeEvent;
 use RuntimeException;
+use Throwable;
 
 class CustomerBillingWebhook
 {
@@ -24,7 +25,7 @@ class CustomerBillingWebhook
         return in_array($type, [
             'customer.subscription.created', 'customer.subscription.updated', 'customer.subscription.deleted',
             'invoice.created', 'invoice.finalized', 'invoice.finalization_failed', 'invoice.paid',
-            'invoice.payment_failed', 'invoice.voided', 'invoice.marked_uncollectible',
+            'invoice.payment_failed', 'invoice.voided', 'invoice.marked_uncollectible', 'invoice.overdue',
         ], true);
     }
 
@@ -96,6 +97,7 @@ class CustomerBillingWebhook
             }
             PortalStripeEvent::create(['event_id' => $event['id'], 'event_type' => $type, 'processed_at' => now()]);
             $record->stripe_subscription_id = $subscriptionId;
+            $wasCancelling = $record->cancellation_requested_at !== null;
 
             if (str_starts_with($type, 'customer.subscription.')) {
                 $this->applySubscriptionEvent($record, $object);
@@ -103,6 +105,11 @@ class CustomerBillingWebhook
                 $this->applyInvoiceEvent($record, $event, $type, $object, $subscriptionId, $stripe);
             }
             $record->saveOrFail();
+            try {
+                DB::transaction(fn () => app(CustomerBillingAlerts::class)->fromWebhook($record, $type, $object, $wasCancelling));
+            } catch (Throwable $exception) {
+                CustomerFailureLog::record('billing.alerts', $exception);
+            }
         });
     }
 

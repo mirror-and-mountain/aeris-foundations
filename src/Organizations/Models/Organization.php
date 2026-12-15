@@ -11,16 +11,18 @@ class Organization extends Model
 {
     protected $table = 'organizations';
 
-    protected $fillable = ['name', 'slug', 'domain_limit', 'site_limit'];
+    protected $fillable = ['name', 'slug', 'domain_limit', 'site_limit', 'billing_name', 'billing_email',
+        'billing_address_line1', 'billing_address_line2', 'billing_city', 'billing_postal_code', 'billing_state', 'billing_country'];
 
     /**
-     * Cast the organization's security policy.
+     * Cast the organization's security policy and billing contact sync times.
      *
      * @return array<string, string>
      */
     protected function casts(): array
     {
-        return ['domain_limit' => 'integer', 'site_limit' => 'integer', 'allow_customer_ssh' => 'boolean', 'allow_customer_vscode' => 'boolean'];
+        return ['domain_limit' => 'integer', 'site_limit' => 'integer', 'allow_customer_ssh' => 'boolean', 'allow_customer_vscode' => 'boolean',
+            'billing_contact_updated_at' => 'datetime', 'billing_contact_synced_at' => 'datetime'];
     }
 
     /**

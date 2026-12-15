@@ -69,7 +69,7 @@ class AlertPreferencesController extends Controller
     public function updatePortal(Request $request): RedirectResponse
     {
         abort_unless($request->user('web')->role === PortalRole::SuperAdmin, 403);
-        $data = app(AlertRecipientGroups::class)->validate($request, AlertType::cases());
+        $data = app(AlertRecipientGroups::class)->validate($request, AlertType::operator());
         AlertRecipientGroup::updateOrCreate(['scope' => 'operator:portal'], [
             'organization_id' => null, 'audience' => 'operator',
             'events' => $data['events'], 'recipients' => $data['recipients'],

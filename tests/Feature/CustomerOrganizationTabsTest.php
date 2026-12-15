@@ -62,14 +62,15 @@ class CustomerOrganizationTabsTest extends TestCase
             ->assertSee('>Services</a>', false)->assertSee('Sites and environments')
             ->assertDontSee('class="card stat-card"', false)->assertDontSee(route('customer.billing.show', $org->id))
             ->assertDontSee(route('customer.domains.index', $org->id))
-            ->assertDontSee(route('customer.organizations.users', $org->id))->assertSee(route('customer.alerts.show', $org->id));
+            ->assertDontSee(route('customer.organizations.users', $org->id))->assertDontSee(route('customer.alerts.show', $org->id));
         $this->get(route('customer.organizations.users', $org->id))->assertForbidden();
         $this->get(route('customer.organizations.settings', $org->id))->assertForbidden();
         $this->put(route('customer.organizations.ssh.update', $org->id), ['allow_customer_ssh' => '1'])->assertForbidden();
         $this->assertFalse((bool) $org->fresh()->allow_customer_ssh);
         $this->signIn($owner);
         $this->get(route('customer.organizations.show', $org->id))->assertOk()->assertSee('Hidden site')->assertDontSee('Invite customer')
-            ->assertSee(route('customer.billing.show', $org->id))->assertDontSee('class="card stat-card"', false);
+            ->assertSee(route('customer.billing.show', $org->id))->assertSee(route('customer.alerts.show', $org->id))
+            ->assertDontSee('class="card stat-card"', false);
         $this->get(route('customer.organizations.users', $org->id))->assertOk()->assertSee('Invite customer')
             ->assertDontSee('form="member-'.$ownerMembership->id.'"', false)
             ->assertDontSee(route('customer.members.destroy', [$org->id, $ownerMembership->id]));

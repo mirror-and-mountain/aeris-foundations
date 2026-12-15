@@ -10,6 +10,7 @@ use Livewire\Component;
 use Livewire\WithPagination;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Organizations\Models\Organization;
+use MM\Aeris\Organizations\Services\BillingContact;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
@@ -21,6 +22,10 @@ class OrganizationManager extends Component
     public string $name = '';
 
     public string $slug = '';
+
+    public string $billingName = '';
+
+    public string $billingEmail = '';
 
     public string $search = '';
 
@@ -80,14 +85,20 @@ class OrganizationManager extends Component
      */
     public function create(): void
     {
+        $billingRequired = $this->billingContactRequired();
         $data = $this->validate([
             'name' => ['required', 'string', 'max:255'],
             'slug' => ['required', 'string', 'max:63', 'regex:/\A[a-z0-9]+(?:-[a-z0-9]+)*\z/', Rule::unique('organizations', 'slug')],
+            'billingName' => [$billingRequired ? 'required' : 'nullable', 'string', 'max:100'],
+            'billingEmail' => [$billingRequired ? 'required' : 'nullable', 'email:rfc', 'max:254'],
         ]);
+        $contact = app(BillingContact::class)->normalize(['billing_name' => $data['billingName'], 'billing_email' => $data['billingEmail']]);
+        unset($data['billingName'], $data['billingEmail']);
         $extensions = app(FormFields::class)->validate('organization', 'create',
             Request::create('/organizations', 'POST', $this->extensionFields));
-        $organization = DB::transaction(function () use ($data, $extensions): Organization {
+        $organization = DB::transaction(function () use ($data, $extensions, $contact): Organization {
             $organization = new (Models::organization())($data);
+            $organization->forceFill(array_filter($contact) === [] ? [] : $contact + ['billing_contact_updated_at' => now()]);
             app(FormFields::class)->save($organization, $extensions);
 
             return $organization;
@@ -98,9 +109,19 @@ class OrganizationManager extends Component
 
             return;
         }
-        $this->reset('name', 'slug', 'extensionFields');
+        $this->reset('name', 'slug', 'billingName', 'billingEmail', 'extensionFields');
         $this->mount();
         session()->flash('organization_created', Copy::text('messages.shared.runtime.organization-created'));
+    }
+
+    /**
+     * Determine whether new organisations need a billing contact for Stripe.
+     *
+     * @return bool
+     */
+    private function billingContactRequired(): bool
+    {
+        return (bool) PortalSetting::current()->customer_portals_enabled;
     }
 
     /**
@@ -111,7 +132,7 @@ class OrganizationManager extends Component
     public function render(): View
     {
         if ($this->creationOnly) {
-            return view('aeris::livewire.organization-create');
+            return view('aeris::livewire.organization-create', ['billingRequired' => $this->billingContactRequired()]);
         }
         $this->validate(['search' => ['string', 'max:100'], 'siteFilter' => ['in:,with,without']]);
         $query = Models::organization()::query()->withCount('sites');

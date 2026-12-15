@@ -25,6 +25,7 @@ use MM\Aeris\Api\Middleware\AuthenticatePortalApi;
 use MM\Aeris\Auth\OperatorSessionGuard;
 use MM\Aeris\CustomerPortal\Controllers\StripeWebhookController;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
+use MM\Aeris\CustomerPortal\Services\CustomerBillingAlerts;
 use MM\Aeris\CustomerPortal\Services\CustomerBillingLifecycle;
 use MM\Aeris\CustomerPortal\Services\CustomerFulfillment;
 use MM\Aeris\CustomerPortal\Services\CustomerPlanEnvironments;
@@ -238,6 +239,8 @@ class AerisServiceProvider extends ServiceProvider
                 ->name('aeris-customer-request-billing')->everyMinute()->withoutOverlapping(1);
             $schedule->call(fn () => app(CustomerBillingLifecycle::class)->run())
                 ->name('aeris-customer-billing-reconcile')->everyMinute()->withoutOverlapping(1);
+            $schedule->call(fn () => app(CustomerBillingAlerts::class)->checkExpiringCards())
+                ->name('aeris-customer-card-expiry')->dailyAt('09:00')->withoutOverlapping(30);
             $schedule->call(fn () => app(CustomerSiteLifecycle::class)->run())
                 ->name('aeris-customer-site-lifecycle')->everyMinute()->withoutOverlapping(1);
             $schedule->call(fn () => app(CustomerPlanEnvironments::class)->runPending())

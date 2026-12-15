@@ -15,7 +15,6 @@
 
 return [
     'alerts' => [
-        'customer-invalid-sites' => 'Select only sites you are authorized to access.',
         'preferences-saved' => 'Email preferences saved.',
         'subject' => '[:portal] :event',
         'account' => 'Account: :name (:email)',
@@ -26,6 +25,14 @@ return [
         'open-portal' => 'Open Aeris',
         'preferences' => 'You received this message because of your email preferences.',
         'manage-preferences' => 'Manage email alerts',
+        'billing' => [
+            'invoice' => 'Invoice: :value',
+            'amount' => 'Amount: :value',
+            'due_at' => 'Due: :value',
+            'ends_at' => 'Ends: :value',
+            'card' => 'Card: :value',
+            'inspect' => 'Open Aeris to review billing for this organization. Invoices and payment methods are managed securely through Stripe.',
+        ],
         'uptime-saved' => 'Down detection preference saved. The worker will apply it at the next scheduled status check.',
         'uptime-unavailable' => 'Down detection could not be checked. Verify worker connectivity and update the worker if it does not support monitoring.',
         'uptime-history-gap' => 'Some worker monitoring history expired before Aeris collected it. Only the history still available could be reported.',
@@ -770,6 +777,10 @@ return [
         'management' => [
             'organization-updated' => 'Organization updated.',
         ],
+        'billing-contact-synced' => 'Billing contact saved and updated in Stripe.',
+        'billing-contact-saved' => 'Billing contact saved. It will be used when this organization\'s Stripe customer is created.',
+        'billing-contact-shared' => 'Billing contact saved. Stripe was not updated because this organization still shares a Stripe customer with another organization.',
+        'billing-contact-sync-failed' => 'Billing contact saved, but Stripe could not be updated. It will be retried at the next billing action; save again to retry now.',
         'workers' => [
             'this-organization-still-has-environments-assigned-to' => 'This organization still has environments or unfinished site operations using the worker.',
             'this-worker-is-already-assigned-to-the' => 'This worker is already assigned to the organization.',

@@ -16,11 +16,22 @@
 
 
 @endif
+@foreach (['invoice', 'amount', 'due_at', 'ends_at', 'card'] as $field)
+@if (! empty($context[$field]))
+@copy('messages.alerts.billing.'.$field, ['value' => $context[$field]])
+
+
+@endif
+@endforeach
 
 @copy('messages.alerts.occurred', ['time' => $context['occurred_at']])
 
 
+@if ($billing)
+@copy('messages.alerts.billing.inspect')
+@else
 @copy('messages.alerts.inspect')
+@endif
 
 
 <x-mail::button :url="$portalUrl">

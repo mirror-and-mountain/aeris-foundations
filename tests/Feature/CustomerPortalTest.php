@@ -152,9 +152,13 @@ class CustomerPortalTest extends TestCase
         $this->enable();
         $owner = $this->customer('owner@example.test');
         $this->signInCustomer($owner);
-        $this->post('/c/organizations', ['name' => 'Alpha'])->assertSessionHasNoErrors();
+        $this->post('/c/organizations', ['name' => 'Alpha'])->assertSessionHasErrors(['billing_name', 'billing_email']);
+        $this->post('/c/organizations', ['name' => 'Alpha', 'billing_name' => ' Accounts ', 'billing_email' => 'Accounts@Example.test'])
+            ->assertSessionHasNoErrors();
         $membership = $owner->memberships()->firstOrFail();
         $org = $membership->organization;
+        $this->assertSame(['Accounts', 'accounts@example.test'], [$org->billing_name, $org->billing_email]);
+        $this->assertNotNull($org->billing_contact_updated_at);
         $allowed = $org->sites()->create(['title' => 'Allowed site', 'slug' => 'allowed-site']);
         $hidden = $org->sites()->create(['title' => 'Hidden site', 'slug' => 'hidden-site']);
         $other = Organization::create(['name' => 'Other', 'slug' => 'other']);

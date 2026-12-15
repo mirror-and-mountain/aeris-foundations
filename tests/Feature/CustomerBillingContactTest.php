@@ -1,0 +1,231 @@
+<?php
+
+namespace Tests\Feature;
+
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request as ClientRequest;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Testing\TestResponse;
+use Livewire\Livewire;
+use MM\Aeris\Alerts\Models\AlertDelivery;
+use MM\Aeris\Alerts\Models\AlertRecipientGroup;
+use MM\Aeris\CustomerPortal\Models\PortalBillingAccount;
+use MM\Aeris\CustomerPortal\Models\PortalMembership;
+use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
+use MM\Aeris\CustomerPortal\Models\PortalUser;
+use MM\Aeris\CustomerPortal\Services\CustomerBillingAlerts;
+use MM\Aeris\Integrations\Models\Integration;
+use MM\Aeris\Organizations\Livewire\OrganizationManager;
+use MM\Aeris\Organizations\Models\Organization;
+use MM\Aeris\Portal\Models\PortalSetting;
+use MM\Aeris\Users\Models\User;
+use Tests\TestCase;
+
+class CustomerBillingContactTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private Organization $organization;
+
+    private PortalUser $owner;
+
+    /**
+     * Enable customer portals with Stripe and an owner whose organisation has a Stripe customer.
+     *
+     * @return void
+     */
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true]);
+        PortalSetting::current()->forceFill(['customer_portals_enabled' => true])->save();
+        Integration::create(['provider' => 'stripe', 'enabled' => true,
+            'credentials' => ['secret_key' => 'sk_test_123', 'webhook_secret' => 'whsec_123'], 'settings' => []]);
+        $this->organization = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $this->organization->forceFill(['billing_name' => 'Old Name', 'billing_email' => 'old@example.test',
+            'billing_contact_updated_at' => now()->subDay(), 'billing_contact_synced_at' => now()->subDay()])->save();
+        PortalBillingAccount::create(['organization_id' => $this->organization->id, 'stripe_customer_id' => 'cus_1']);
+        $this->owner = PortalUser::create(['name' => 'Owner', 'email' => 'owner@example.test', 'password' => 'customer-password']);
+        $this->owner->forceFill(['email_verified_at' => now()])->save();
+        PortalMembership::create(['organization_id' => $this->organization->id, 'portal_user_id' => $this->owner->id, 'role' => 'owner']);
+    }
+
+    /**
+     * Authenticate with a valid customer session.
+     *
+     * @param  PortalUser  $user  Customer account.
+     * @return void
+     */
+    private function signIn(PortalUser $user): void
+    {
+        $this->actingAs($user, 'customer')->withSession(['customer_password_version' => hash_hmac('sha256', $user->password, config('app.key'))]);
+    }
+
+    /**
+     * Deliver a signed Stripe webhook.
+     *
+     * @param  array<string, mixed>  $event  Event body.
+     * @return TestResponse
+     */
+    private function webhook(array $event): TestResponse
+    {
+        $body = json_encode($event + ['livemode' => false], JSON_THROW_ON_ERROR);
+        $timestamp = time();
+        $header = 't='.$timestamp.',v1='.hash_hmac('sha256', $timestamp.'.'.$body, 'whsec_123');
+
+        return $this->call('POST', '/stripe/webhook', [], [], [], ['CONTENT_TYPE' => 'application/json', 'HTTP_STRIPE_SIGNATURE' => $header], $body);
+    }
+
+    /**
+     * Owners save the billing contact and push it to the organisation's Stripe customer; failures stay pending.
+     *
+     * @return void
+     */
+    public function test_owner_updates_billing_contact_and_syncs_it_to_stripe(): void
+    {
+        $admin = PortalUser::create(['name' => 'Admin', 'email' => 'admin@example.test', 'password' => 'customer-password']);
+        $admin->forceFill(['email_verified_at' => now()])->save();
+        PortalMembership::create(['organization_id' => $this->organization->id, 'portal_user_id' => $admin->id, 'role' => 'site_admin']);
+        $url = "/c/organizations/{$this->organization->id}/billing/contact";
+        $contact = ['billing_name' => 'Accounts', 'billing_email' => 'Accounts@Example.test', 'billing_address_line1' => '1 High Street',
+            'billing_city' => 'London', 'billing_postal_code' => 'N1 1AA', 'billing_country' => 'gb'];
+        $this->signIn($admin);
+        $this->put($url, $contact)->assertForbidden();
+        $this->signIn($this->owner);
+        $this->put($url, ['billing_name' => '', 'billing_email' => 'invalid'])->assertSessionHasErrors(['billing_name', 'billing_email']);
+        $this->put($url, ['billing_country' => 'GBR'] + $contact)->assertSessionHasErrors('billing_country');
+        $stripeUp = true;
+        Http::fake(function (ClientRequest $request) use (&$stripeUp) {
+            return match (true) {
+                ! $stripeUp => Http::response(['error' => ['message' => 'unavailable']], 503),
+                str_ends_with($request->url(), '/v1/customers/cus_1') => Http::response(['id' => 'cus_1']),
+                default => Http::response(['data' => [], 'has_more' => false]),
+            };
+        });
+        $this->put($url, $contact)->assertSessionHasNoErrors()->assertSessionHas('status', 'Billing contact saved and updated in Stripe.');
+        Http::assertSent(fn (ClientRequest $request) => $request->url() === 'https://api.stripe.com/v1/customers/cus_1'
+            && $request['name'] === 'Accounts' && $request['email'] === 'accounts@example.test'
+            && $request['address']['line1'] === '1 High Street' && $request['address']['country'] === 'GB'
+            && $request['address']['line2'] === '');
+        $organization = $this->organization->fresh();
+        $this->assertSame(['Accounts', 'accounts@example.test', 'GB'], [$organization->billing_name, $organization->billing_email, $organization->billing_country]);
+        $this->assertTrue($organization->billing_contact_synced_at->gte($organization->billing_contact_updated_at));
+
+        $this->travel(5)->seconds();
+        $stripeUp = false;
+        $this->put($url, ['billing_name' => 'Finance'] + $contact)->assertSessionHas('status', fn ($status) => str_contains($status, 'could not be updated'));
+        $this->assertSame('Finance', $this->organization->fresh()->billing_name);
+        $stripeUp = true;
+        $this->get("/c/organizations/{$this->organization->id}/billing")->assertOk()
+            ->assertSee('The latest billing contact change has not reached Stripe yet.')->assertSee('Finance');
+    }
+
+    /**
+     * Stripe customer changes are copied back unless they are stale, duplicated or for a shared customer.
+     *
+     * @return void
+     */
+    public function test_customer_updated_webhook_writes_back_newer_contact_changes(): void
+    {
+        $customer = ['id' => 'cus_1', 'object' => 'customer', 'name' => 'Stripe Name', 'email' => 'Billing@Example.test',
+            'address' => ['line1' => '2 Low Road', 'line2' => null, 'city' => 'Leeds', 'postal_code' => 'LS1 1AA', 'state' => null, 'country' => 'GB']];
+        $this->webhook(['id' => 'evt_old', 'type' => 'customer.updated', 'created' => now()->subDays(2)->timestamp,
+            'data' => ['object' => $customer]])->assertOk();
+        $this->assertSame('Old Name', $this->organization->fresh()->billing_name);
+        $this->webhook(['id' => 'evt_new', 'type' => 'customer.updated', 'created' => now()->timestamp,
+            'data' => ['object' => $customer]])->assertOk();
+        $organization = $this->organization->fresh();
+        $this->assertSame(['Stripe Name', 'billing@example.test', '2 Low Road', 'Leeds', 'GB'], [$organization->billing_name,
+            $organization->billing_email, $organization->billing_address_line1, $organization->billing_city, $organization->billing_country]);
+        $this->webhook(['id' => 'evt_new', 'type' => 'customer.updated', 'created' => now()->addMinute()->timestamp,
+            'data' => ['object' => ['name' => 'Replayed'] + $customer]])->assertOk();
+        $this->assertSame('Stripe Name', $this->organization->fresh()->billing_name);
+
+        $other = Organization::create(['name' => 'Beta', 'slug' => 'beta']);
+        PortalBillingAccount::create(['organization_id' => $other->id, 'stripe_customer_id' => 'cus_1']);
+        $this->webhook(['id' => 'evt_shared', 'type' => 'customer.updated', 'created' => now()->addMinutes(2)->timestamp,
+            'data' => ['object' => ['name' => 'Shared'] + $customer]])->assertOk();
+        $this->assertSame('Stripe Name', $this->organization->fresh()->billing_name);
+        $this->assertNull($other->fresh()->billing_name);
+        $this->webhook(['id' => 'evt_bad', 'type' => 'customer.updated', 'created' => now()->timestamp,
+            'data' => ['object' => ['id' => 'not-a-customer']]])->assertStatus(400);
+    }
+
+    /**
+     * Verified invoice and subscription events raise billing alerts only for opted-in events, once each.
+     *
+     * @return void
+     */
+    public function test_billing_webhooks_raise_opted_in_alerts_once(): void
+    {
+        AlertRecipientGroup::create(['scope' => "customer-billing:{$this->organization->id}", 'organization_id' => $this->organization->id,
+            'audience' => 'customer', 'recipients' => ['owner@example.test'],
+            'events' => ['billing.payment_failed', 'billing.invoice_issued', 'billing.subscription_cancelled']]);
+        PortalSiteRequest::create(['organization_id' => $this->organization->id, 'slug' => 'shop', 'title' => 'Shop',
+            'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'plan_snapshot' => [], 'stripe_subscription_id' => 'sub_1']);
+        $invoice = ['id' => 'in_1', 'object' => 'invoice', 'customer' => 'cus_1', 'subscription' => 'sub_1', 'number' => 'INV-0001',
+            'status' => 'open', 'collection_method' => 'charge_automatically', 'amount_due' => 1250, 'amount_paid' => 0,
+            'currency' => 'gbp', 'attempt_count' => 1];
+        $this->webhook(['id' => 'evt_1', 'type' => 'invoice.payment_failed', 'created' => now()->timestamp, 'data' => ['object' => $invoice]])->assertOk();
+        $this->webhook(['id' => 'evt_2', 'type' => 'invoice.payment_failed', 'created' => now()->timestamp, 'data' => ['object' => $invoice]])->assertOk();
+        $this->webhook(['id' => 'evt_3', 'type' => 'invoice.finalized', 'created' => now()->timestamp,
+            'data' => ['object' => ['id' => 'in_2', 'amount_due' => 0] + $invoice]])->assertOk();
+        $this->webhook(['id' => 'evt_4', 'type' => 'invoice.paid', 'created' => now()->timestamp,
+            'data' => ['object' => ['status' => 'paid', 'amount_paid' => 1250] + $invoice]])->assertOk();
+        $delivery = AlertDelivery::sole();
+        $this->assertSame('billing.payment_failed', $delivery->type);
+        $this->assertSame('owner@example.test', $delivery->recipient);
+        $this->assertSame(['INV-0001', 'GBP 12.50', 'Shop'], [$delivery->context['invoice'], $delivery->context['amount'], $delivery->context['site']]);
+        $this->webhook(['id' => 'evt_5', 'type' => 'customer.subscription.deleted', 'created' => now()->timestamp,
+            'data' => ['object' => ['id' => 'sub_1', 'object' => 'subscription', 'customer' => 'cus_1', 'status' => 'canceled']]])->assertOk();
+        $this->assertSame(['billing.payment_failed', 'billing.subscription_cancelled'], AlertDelivery::orderBy('created_at')->orderBy('id')->pluck('type')->sort()->values()->all());
+    }
+
+    /**
+     * Daily card checks alert once for cards expiring this month or next.
+     *
+     * @return void
+     */
+    public function test_card_expiry_check_alerts_once_for_cards_expiring_soon(): void
+    {
+        $this->travelTo(now()->setDate(2027, 1, 15));
+        AlertRecipientGroup::create(['scope' => "customer-billing:{$this->organization->id}", 'organization_id' => $this->organization->id,
+            'audience' => 'customer', 'recipients' => ['owner@example.test'], 'events' => ['billing.card_expiring']]);
+        foreach (['sub_soon' => 'Soon', 'sub_later' => 'Later'] as $subscription => $title) {
+            PortalSiteRequest::create(['organization_id' => $this->organization->id, 'slug' => strtolower($title), 'title' => $title,
+                'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'plan_snapshot' => [], 'stripe_subscription_id' => $subscription]);
+        }
+        Http::fake(function (ClientRequest $request) {
+            $soon = str_contains($request->url(), 'sub_soon');
+
+            return Http::response(['id' => $soon ? 'sub_soon' : 'sub_later', 'default_payment_method' => ['id' => $soon ? 'pm_soon' : 'pm_later',
+                'card' => ['brand' => 'visa', 'last4' => '4242', 'exp_month' => $soon ? 2 : 6, 'exp_year' => 2027]]]);
+        });
+        app(CustomerBillingAlerts::class)->checkExpiringCards();
+        app(CustomerBillingAlerts::class)->checkExpiringCards();
+        Http::assertSent(fn (ClientRequest $request) => str_contains(urldecode($request->url()), 'expand[0]=default_payment_method'));
+        $delivery = AlertDelivery::sole();
+        $this->assertSame('billing.card_expiring', $delivery->type);
+        $this->assertSame('Visa •••• 4242 (02/2027)', $delivery->context['card']);
+    }
+
+    /**
+     * Operators must give new organisations a billing contact while customer portals are enabled.
+     *
+     * @return void
+     */
+    public function test_operator_organization_creation_requires_billing_contact_when_customer_portals_are_enabled(): void
+    {
+        $operator = User::create(['name' => 'Admin', 'email' => 'admin@example.test', 'password' => 'example-password', 'role' => 'super_admin']);
+        $this->actingAs($operator, 'web')->withSession(['auth.password_confirmed_at' => time()]);
+        Livewire::test(OrganizationManager::class, ['creationOnly' => true])->set('name', 'Example')->set('slug', 'example')
+            ->call('create')->assertHasErrors(['billingName', 'billingEmail'])
+            ->set('billingName', 'Accounts')->set('billingEmail', 'Accounts@Example.test')->call('create')->assertHasNoErrors();
+        $organization = Organization::where('slug', 'example')->sole();
+        $this->assertSame(['Accounts', 'accounts@example.test'], [$organization->billing_name, $organization->billing_email]);
+        PortalSetting::current()->forceFill(['customer_portals_enabled' => false])->save();
+        Livewire::test(OrganizationManager::class, ['creationOnly' => true])->set('name', 'Other')->set('slug', 'other')
+            ->call('create')->assertHasNoErrors();
+        $this->assertNull(Organization::where('slug', 'other')->sole()->billing_name);
+    }
+}

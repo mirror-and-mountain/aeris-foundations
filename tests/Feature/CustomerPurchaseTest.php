@@ -18,7 +18,6 @@ use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
-use MM\Aeris\CustomerPortal\Models\PortalStripeCustomer;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\CustomerPortal\Services\CustomerBillingGate;
 use MM\Aeris\CustomerPortal\Services\CustomerBillingLifecycle;
@@ -1172,16 +1171,19 @@ class CustomerPurchaseTest extends TestCase
     }
 
     /**
-     * Stripe customers retain the purchaser's name and separate organization billing identities.
+     * Each organization gets its own Stripe customer built from its billing contact or the purchaser.
      *
      * @return void
      */
-    public function test_stripe_customers_use_the_purchaser_name_without_overwriting_other_organizations(): void
+    public function test_each_organization_gets_its_own_stripe_customer_from_its_billing_contact(): void
     {
         [$first, $plan] = $this->setupPurchase();
         $customer = auth('customer')->user();
         $customer->update(['name' => 'Taylor Example']);
         $second = Organization::create(['name' => 'Second Business', 'slug' => 'second-business']);
+        $second->forceFill(['billing_name' => 'Accounts Team', 'billing_email' => 'accounts@example.test',
+            'billing_address_line1' => '1 High Street', 'billing_city' => 'London', 'billing_postal_code' => 'N1 1AA',
+            'billing_country' => 'GB', 'billing_contact_updated_at' => now()])->save();
         PortalMembership::create(['organization_id' => $second->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
         $longName = str_repeat('A', 151);
         $third = Organization::create(['name' => $longName, 'slug' => 'long-business']);
@@ -1220,21 +1222,27 @@ class CustomerPurchaseTest extends TestCase
         }
 
         $requests = Http::recorded(fn (ClientRequest $request) => $request->url() === 'https://api.stripe.com/v1/customers')->values();
-        $this->assertCount(1, $requests);
-        $this->assertSame(['Taylor Example'], $requests->map(fn ($pair) => $pair[0]['name'])->all());
+        $this->assertCount(3, $requests);
+        $this->assertSame(['Taylor Example', 'Accounts Team', 'Taylor Example'], $requests->map(fn ($pair) => $pair[0]['name'])->all());
+        $this->assertSame(['customer@example.test', 'accounts@example.test', 'customer@example.test'], $requests->map(fn ($pair) => $pair[0]['email'])->all());
         $this->assertSame('Alpha', $requests[0][0]['business_name']);
-        $this->assertSame(['customer@example.test'], $requests->map(fn ($pair) => $pair[0]['email'])->all());
-        $this->assertSame('cus_1', PortalBillingAccount::where('organization_id', $first->id)->firstOrFail()->stripe_customer_id);
-        $this->assertSame('cus_1', PortalBillingAccount::where('organization_id', $second->id)->firstOrFail()->stripe_customer_id);
-        $this->assertSame('cus_1', PortalBillingAccount::where('organization_id', $third->id)->firstOrFail()->stripe_customer_id);
-        $this->assertSame(['cus_1', 'cus_1', 'cus_1', 'cus_1'], Http::recorded(
+        $this->assertArrayNotHasKey('address', $requests[0][0]->data());
+        $this->assertSame(['line1' => '1 High Street', 'city' => 'London', 'postal_code' => 'N1 1AA', 'country' => 'GB'],
+            array_filter($requests[1][0]['address']));
+        $this->assertSame((string) $second->id, $requests[1][0]['metadata']['aeris_organization_id']);
+        $this->assertArrayNotHasKey('business_name', $requests[2][0]->data());
+        $this->assertStringStartsWith('Organization: AAAA', $requests[2][0]['description']);
+        foreach ([[$first, 'cus_1'], [$second, 'cus_2'], [$third, 'cus_3']] as [$org, $id]) {
+            $this->assertSame($id, PortalBillingAccount::where('organization_id', $org->id)->firstOrFail()->stripe_customer_id);
+        }
+        $this->assertSame(['cus_1', 'cus_2', 'cus_3', 'cus_1'], Http::recorded(
             fn (ClientRequest $request) => str_ends_with($request->url(), '/v1/checkout/sessions')
         )->map(fn ($pair) => $pair[0]['customer'])->values()->all());
-        $this->assertSame(1, PortalStripeCustomer::where('portal_user_id', $customer->id)->count());
+        $first->refresh();
+        $this->assertSame(['Taylor Example', 'customer@example.test'], [$first->billing_name, $first->billing_email]);
+        $this->assertNotNull($first->billing_contact_synced_at);
         $this->get("/customer/organizations/{$first->id}/billing")->assertOk()
-            ->assertSee('shared across organizations')->assertDontSee('Manage subscriptions and payment methods');
-        $this->post("/customer/organizations/{$second->id}/billing/portal")->assertSessionHasErrors('billing');
-        Http::assertNotSent(fn (ClientRequest $request) => str_ends_with($request->url(), '/v1/billing_portal/sessions'));
+            ->assertDontSee('shared across organizations')->assertSee('Taylor Example');
     }
 
     /**

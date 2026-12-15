@@ -15,6 +15,7 @@ use MM\Aeris\CustomerPortal\Services\CustomerBillingCancellation;
 use MM\Aeris\CustomerPortal\Services\CustomerFailureLog;
 use MM\Aeris\CustomerPortal\Services\CustomerMfaPolicy;
 use MM\Aeris\CustomerPortal\Services\Stripe;
+use MM\Aeris\CustomerPortal\Services\StripeCustomerForOrganization;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Support\Copy;
 use RuntimeException;
@@ -133,6 +134,7 @@ class CustomerBillingController extends Controller
         }
 
         return view('aeris::customer.billing', ['organization' => $member->organization, 'membership' => $member, 'account' => $account,
+            'billingContactPending' => $account !== null && app(StripeCustomerForOrganization::class)->pending($organization),
             'invoices' => $invoices, 'subscriptions' => $subscriptions, 'error' => $error,
             'sharedCustomer' => $account !== null && PortalBillingAccount::where('stripe_customer_id', $account->stripe_customer_id)
                 ->where('organization_id', '!=', $organization)->exists()]);

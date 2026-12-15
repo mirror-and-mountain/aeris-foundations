@@ -78,16 +78,18 @@ class AlertRecipientGroups
             return $group->organization_id === null || (! $type->administration() && $group->organization_id === $organizationId
                 && PortalSetting::current()->organizationsEnabled());
         }
-        if ($group->audience !== 'customer' || $type->administration() || $organizationId === null || $siteId === null
-            || $group->organization_id !== $organizationId || ! PortalSetting::current()->customer_portals_enabled
-            || ! $group->sites()->whereKey($siteId)->where('sites.organization_id', $organizationId)->exists()) {
+        if ($group->audience !== 'customer' || $type->administration() || $organizationId === null
+            || $group->organization_id !== $organizationId || ! PortalSetting::current()->customer_portals_enabled) {
+            return false;
+        }
+        if ($type->billing()) {
+            return $group->scope === self::customerBillingScope($organizationId) && $this->ownerCanReceive($organizationId);
+        }
+        if ($siteId === null || ! $group->sites()->whereKey($siteId)->where('sites.organization_id', $organizationId)->exists()) {
             return false;
         }
         if ($group->portal_membership_id === null) {
-            return PortalMembership::with(['user', 'organization'])->where('organization_id', $organizationId)
-                ->where('role', 'owner')->get()->contains(fn (PortalMembership $owner) => $owner->user?->email_verified_at !== null
-                    && $owner->organization !== null
-                    && (! $owner->organization->require_customer_mfa || $owner->user->hasEnabledTwoFactorAuthentication()));
+            return $this->ownerCanReceive($organizationId);
         }
         $membership = $group->membership;
         $user = $membership?->user;
@@ -95,5 +97,42 @@ class AlertRecipientGroups
         return $membership?->role === 'site_admin' && $user?->email_verified_at !== null
             && (! $membership->organization->require_customer_mfa || $user->hasEnabledTwoFactorAuthentication())
             && app(CustomerAccess::class)->sites($membership)->whereKey($siteId)->exists();
+    }
+
+    /**
+     * Check that at least one owner still meets the organisation's verification and MFA policy.
+     *
+     * @param  int  $organizationId  Organisation identifier.
+     * @return bool
+     */
+    private function ownerCanReceive(int $organizationId): bool
+    {
+        return PortalMembership::with(['user', 'organization'])->where('organization_id', $organizationId)
+            ->where('role', 'owner')->get()->contains(fn (PortalMembership $owner) => $owner->user?->email_verified_at !== null
+                && $owner->organization !== null
+                && (! $owner->organization->require_customer_mfa || $owner->user->hasEnabledTwoFactorAuthentication()));
+    }
+
+    /**
+     * Scope for the owners' shared billing alert group.
+     *
+     * @param  int  $organizationId  Organisation identifier.
+     * @return string
+     */
+    public static function customerBillingScope(int $organizationId): string
+    {
+        return 'customer-billing:'.$organizationId;
+    }
+
+    /**
+     * Scope for a member's site alerts: shared by owners, personal for site administrators.
+     *
+     * @param  PortalMembership  $membership  Customer membership saving the preferences.
+     * @param  int  $siteId  Site identifier.
+     * @return string
+     */
+    public static function customerSiteScope(PortalMembership $membership, int $siteId): string
+    {
+        return $membership->role === 'owner' ? 'customer-site:'.$siteId : 'customer-site-member:'.$membership->id.':'.$siteId;
     }
 }

@@ -62,6 +62,8 @@ foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $n
             Route::get('/organizations/{organization}/alerts', [CustomerAlertController::class, 'show'])->name('alerts.show');
             Route::put('/organizations/{organization}/alerts', [CustomerAlertController::class, 'update'])->name('alerts.update');
             Route::get('/organizations/{organization}/billing', [CustomerBillingController::class, 'show'])->name('billing.show');
+            Route::put('/organizations/{organization}/billing/contact', [CustomerOrganizationController::class, 'updateBillingContact'])
+                ->middleware('throttle:10,1')->name('billing.contact.update');
             Route::get('/organizations/{organization}/domains', [CustomerDomainController::class, 'index'])->name('domains.index');
             Route::post('/organizations/{organization}/domains', [CustomerDomainController::class, 'store'])->middleware('throttle:10,1')->name('domains.store');
             Route::post('/organizations/{organization}/domains/{domain}/verify', [CustomerDomainController::class, 'verify'])->middleware('throttle:10,1')->name('domains.verify');
@@ -73,6 +75,7 @@ foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $n
             Route::patch('/organizations/{organization}/members/{membership}', [CustomerOrganizationController::class, 'updateMember'])->name('members.update');
             Route::delete('/organizations/{organization}/members/{membership}', [CustomerOrganizationController::class, 'removeMember'])->name('members.destroy');
             Route::get('/organizations/{organization}/sites/{site}', [CustomerOrganizationController::class, 'site'])->name('sites.show');
+            Route::put('/organizations/{organization}/sites/{site}/alerts', [CustomerAlertController::class, 'updateSite'])->name('sites.alerts.update');
             Route::prefix('/organizations/{organization}/sites/{site}/environments/{environment}/domain')->name('environment-domain.')->group(function (): void {
                 Route::get('/', [CustomerEnvironmentDomainController::class, 'show'])->name('show');
                 Route::post('/prepare', [SiteEnvironmentController::class, 'prepareAddress'])->middleware('throttle:10,1')->name('prepare');
