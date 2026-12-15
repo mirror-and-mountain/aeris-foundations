@@ -1,20 +1,8 @@
 @php
     $retry = $retry ?? null;
     $planChoices = $plans->map(function ($plan) use ($environmentSizes, $retry) {
-        $environments = [];
-        foreach ($plan->environments as $environment => $id) {
-            $size = collect($environmentSizes[$environment] ?? [])->firstWhere('id', $id);
-            $environments[] = [
-                'name' => ucfirst($environment), 'size' => $size['name'] ?? null,
-                'cpu_millis' => $size['cpu_millis'] ?? null, 'memory_mb' => $size['memory_mb'] ?? null,
-                'disk_mb' => $size['disk_mb'] ?? null,
-                'domain_included' => in_array($environment, $plan->included_domains ?? [], true),
-            ];
-        }
-        $available = ! collect($environments)->contains(fn ($environment) => $environment['size'] === null);
-        return ['id' => $plan->id, 'name' => $plan->name, 'currency' => $plan->currency,
-            'monthly' => $plan->monthly_price, 'yearly' => $plan->yearly_price, 'environments' => $environments,
-            'available' => $available, 'terms_token' => isset($retry) && $available ? $plan->checkoutTermsToken($plan->snapshot()) : null];
+        $choice = $plan->choice($environmentSizes);
+        return $choice + ['terms_token' => isset($retry) && $choice['available'] ? $plan->checkoutTermsToken($plan->snapshot()) : null];
     })->all();
 @endphp
 @php
@@ -69,27 +57,6 @@
         <span x-cloak x-show="paymentMethod === 'invoice'">@copy('pages.customer-portals.place-invoice-order')</span>
     </button>
     </div>
-    <aside class="rounded-card border border-line bg-surface-muted p-5" aria-labelledby="selected-plan-heading" aria-live="polite">
-        <h3 id="selected-plan-heading">@copy('pages.customer-portals.request-plan-summary')</h3>
-        <p x-show="!plan">@copy('pages.customer-portals.request-plan-summary-empty')</p>
-        <div x-cloak x-show="plan">
-            <p class="font-semibold" x-text="plan?.name"></p>
-            <p class="text-fg-muted"><span x-text="price"></span> <span x-text="period"></span></p>
-            <h4 class="mt-4 text-sm font-semibold">@copy('pages.customer-portals.request-environments')</h4>
-            <ul class="space-y-4">
-                <template x-for="environment in (plan?.environments || [])" x-bind:key="environment.name">
-                    <li>
-                        <p class="font-semibold"><span x-text="environment.name"></span>: <span x-text="environment.size"></span></p>
-                        <p x-show="environment.domain_included" class="text-sm">@copy('pages.customer-portals.plan-domain-summary')</p>
-                        <dl class="grid grid-cols-1 gap-2 text-sm text-fg-muted sm:grid-cols-3">
-                            <div><dt>@copy('pages.infrastructure.cpu')</dt><dd x-text="environment.cpu_millis"></dd></div>
-                            <div><dt>@copy('pages.infrastructure.memory')</dt><dd x-text="environment.memory_mb"></dd></div>
-                            <div><dt>@copy('pages.infrastructure.storage')</dt><dd x-text="environment.disk_mb === 0 ? @js(\MM\Aeris\Support\Copy::text('pages.infrastructure.no-disk-quota')) : environment.disk_mb"></dd></div>
-                        </dl>
-                    </li>
-                </template>
-            </ul>
-        </div>
-    </aside>
+    @include('aeris::customer.partials.plan-summary')
     </div>
 </form>

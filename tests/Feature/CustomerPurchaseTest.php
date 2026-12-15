@@ -19,10 +19,12 @@ use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
+use MM\Aeris\CustomerPortal\Models\ServiceOffer;
 use MM\Aeris\CustomerPortal\Services\CustomerBillingGate;
 use MM\Aeris\CustomerPortal\Services\CustomerBillingLifecycle;
 use MM\Aeris\CustomerPortal\Services\CustomerCheckout;
 use MM\Aeris\CustomerPortal\Services\CustomerFulfillment;
+use MM\Aeris\CustomerPortal\Services\CustomerMail;
 use MM\Aeris\CustomerPortal\Services\CustomerSiteLifecycle;
 use MM\Aeris\Features\Models\FeatureConfiguration;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
@@ -740,6 +742,123 @@ class CustomerPurchaseTest extends TestCase
     }
 
     /**
+     * Operators provision WordPress Hosting on invoice or complimentary billing, with immediate setup.
+     *
+     * @return void
+     */
+    public function test_operator_provisions_wordpress_hosting_on_invoice_and_complimentary_billing(): void
+    {
+        [$org, $plan] = $this->setupPurchase();
+        $this->allowPaymentMethods(['allow_pay_by_subscription' => false, 'allow_pay_by_invoice' => true]);
+        $sites = $this->fakeInvoiceOrderWorker();
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $create = route('customer-services.wordpress-hosting.create');
+        $this->get(route('organizations.show', $org))->assertOk()->assertSee($create.'?organization='.$org->id, false)
+            ->assertSee('Provision WordPress Hosting');
+        $this->get($create.'?organization='.$org->id)->assertOk()->assertSee(Copy::text('pages.customer-portals.provision.title'))
+            ->assertSee('Pay by invoice')->assertSee('Complimentary')->assertDontSee('Email a checkout link');
+        $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $org->id, 'billing' => 'checkout_link']
+            + $this->input($plan))->assertSessionHasErrors('billing');
+
+        $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $org->id, 'billing' => 'invoice']
+            + $this->input($plan) + $this->credentials())->assertSessionHasNoErrors();
+        $invoice = PortalPurchase::firstOrFail();
+        $this->assertSame('ready', $invoice->state);
+        $this->assertSame('invoice', $invoice->siteRequest->subscription->payment_method);
+        $this->assertSame('setup_pending', $invoice->siteRequest->subscription->billing_status);
+        $this->assertSame(PortalMembership::firstOrFail()->portal_user_id, $invoice->siteRequest->portal_user_id);
+
+        $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $org->id, 'billing' => 'complimentary',
+            'slug' => 'gift', 'title' => 'Gift'] + $this->input($plan) + $this->credentials())
+            ->assertRedirect(route('customer-orders.show', $invoice->id + 1))->assertSessionHasNoErrors();
+        $gift = PortalPurchase::findOrFail($invoice->id + 1);
+        $this->assertSame('ready', $gift->state);
+        $this->assertSame('complimentary', $gift->siteRequest->subscription->payment_method);
+        $this->assertSame('active', $gift->siteRequest->subscription->billing_status);
+        $this->assertCount(2, $sites());
+        Http::assertNotSent(fn (ClientRequest $request) => str_contains($request->url(), '/v1/checkout/sessions'));
+    }
+
+    /**
+     * Invoices and checkout links need a customer owner, while complimentary services do not.
+     *
+     * @return void
+     */
+    public function test_operator_provisioning_requires_an_owner_to_bill(): void
+    {
+        [, $plan] = $this->setupPurchase();
+        $this->allowPaymentMethods(['allow_pay_by_subscription' => true, 'allow_pay_by_invoice' => true]);
+        $this->fakeInvoiceOrderWorker();
+        $other = Organization::create(['name' => 'Beta', 'slug' => 'beta']);
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        foreach (['invoice', 'checkout_link'] as $billing) {
+            $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $other->id, 'billing' => $billing]
+                + $this->input($plan) + $this->credentials())
+                ->assertSessionHasErrors(['organization' => Copy::text('pages.customer-portals.provision-owner-required')]);
+        }
+        $this->assertDatabaseCount('portal_purchases', 0);
+        $this->assertDatabaseCount('service_offers', 0);
+
+        $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $other->id, 'billing' => 'complimentary']
+            + $this->input($plan) + $this->credentials())->assertSessionHasNoErrors();
+        $this->assertNull(PortalPurchase::firstOrFail()->siteRequest->portal_user_id);
+    }
+
+    /**
+     * A checkout link becomes an offer the owner reviews and pays for; operators can cancel open offers.
+     *
+     * @return void
+     */
+    public function test_operator_checkout_link_offer_is_emailed_accepted_and_cancellable(): void
+    {
+        [$org, $plan] = $this->setupPurchase();
+        $this->fakeInvoiceOrderWorker();
+        $body = null;
+        $this->mock(CustomerMail::class)->shouldReceive('raw')->twice()->andReturnUsing(function (string $text, callable $address) use (&$body): void {
+            $body = $text;
+        });
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $org->id, 'billing' => 'checkout_link']
+            + $this->input($plan))->assertRedirect(route('customer-orders.index'))
+            ->assertSessionHas('status', Copy::text('pages.customer-portals.offer-sent', ['email' => 'customer@example.test']));
+        $offer = ServiceOffer::firstOrFail();
+        $url = route('customer.offers.show', [$org->id, $offer->id]);
+        $this->assertStringContainsString($url, $body);
+        $this->assertDatabaseCount('portal_purchases', 0);
+        $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $org->id, 'billing' => 'checkout_link']
+            + $this->input($plan))->assertSessionHasErrors('slug');
+        $this->get(route('customer-orders.index'))->assertOk()->assertSee(Copy::text('pages.customer-portals.offers.title'))
+            ->assertSee(route('customer-offers.cancel', $offer->id));
+
+        $this->get(route('customer.organizations.orders', $org->id))->assertOk()->assertSee($url);
+        $this->get($url)->assertOk()->assertSee('Example')->assertSee($plan->name)
+            ->assertSee(route('customer.offers.accept', [$org->id, $offer->id]));
+        $this->post(route('customer.offers.accept', [$org->id, $offer->id]))
+            ->assertRedirect('https://checkout.stripe.com/c/pay/cs_test_123');
+        $offer->refresh();
+        $purchase = PortalPurchase::firstOrFail();
+        $this->assertSame('accepted', $offer->state);
+        $this->assertSame($purchase->id, $offer->portal_purchase_id);
+        $this->assertSame('checkout', $purchase->state);
+        $this->assertSame('subscription', $purchase->siteRequest->subscription->payment_method);
+        $this->post(route('customer.offers.accept', [$org->id, $offer->id]))->assertNotFound();
+
+        $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $org->id, 'billing' => 'checkout_link',
+            'slug' => 'second', 'title' => 'Second'] + $this->input($plan))->assertSessionHasNoErrors();
+        $second = ServiceOffer::where('state', 'open')->firstOrFail();
+        $this->post(route('customer-offers.cancel', $second->id))->assertRedirect()
+            ->assertSessionHas('status', Copy::text('pages.customer-portals.offer-cancelled'));
+        $this->assertSame('cancelled', $second->refresh()->state);
+        $this->get(route('customer.offers.show', [$org->id, $second->id]))->assertOk()
+            ->assertSee(Copy::text('pages.customer-portals.offer.states.cancelled'))
+            ->assertDontSee(route('customer.offers.accept', [$org->id, $second->id]));
+        $this->post(route('customer.offers.accept', [$org->id, $second->id]))->assertNotFound();
+    }
+
+    /**
      * Customers see support guidance instead of operator recovery notes.
      *
      * @return void
@@ -812,7 +931,7 @@ class CustomerPurchaseTest extends TestCase
     }
 
     /**
-     * Fake a worker that supports capacity holds and provisions requested sites.
+     * Fake a worker that supports capacity holds and provisions requested sites, with Stripe Checkout for card orders.
      *
      * @return \Closure(): array<string, array<string, mixed>> Provisioned sites keyed by slug.
      */
@@ -837,6 +956,9 @@ class CustomerPurchaseTest extends TestCase
             }
             if (str_ends_with($url, '/v1/customers')) {
                 return Http::response(['id' => 'cus_123']);
+            }
+            if (str_ends_with($url, '/v1/checkout/sessions')) {
+                return Http::response($this->checkoutResponse($request));
             }
             if (str_ends_with($url, '/v1/sites') && $request->method() === 'POST') {
                 $site = ['slug' => $request['slug'], 'title' => 'Example', 'port' => 45678, 'url' => $request['public_url'] ?? 'http://localhost:45678',

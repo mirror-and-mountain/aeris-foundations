@@ -28,7 +28,7 @@ class CustomerFulfillment
     /**
      * Save administrator credentials once, after rechecking ownership and payment.
      *
-     * Card orders require confirmed payment. Invoice orders only require their live
+     * Card orders require confirmed payment. Invoice and complimentary orders only require their live
      * capacity reservation; an expired reservation is released so the customer can order again.
      *
      * @param  int  $id  Confirmed purchase identifier.
@@ -43,7 +43,7 @@ class CustomerFulfillment
                 $authorize();
                 $purchase = PortalPurchase::whereKey($id)->lockForUpdate()->firstOrFail();
                 $siteRequest = $purchase->siteRequest()->lockForUpdate()->firstOrFail();
-                $invoice = $siteRequest->paysByInvoice();
+                $invoice = $siteRequest->paidWithoutCheckout();
                 abort_unless($purchase->state === 'awaiting_setup' && $siteRequest->site_id === null
                     && ! $purchase->lease_expires_at?->isFuture()
                     && ($invoice ? $purchase->payment_confirmed_at === null
@@ -142,7 +142,7 @@ class CustomerFulfillment
     {
         $request = $purchase->siteRequest;
         if ($purchase->state !== 'refund_required' || $request?->site_id === null || ! is_array($purchase->hold_environments)
-            || (! $request->paysByInvoice() && $purchase->payment_confirmed_at === null)) {
+            || (! $request->paidWithoutCheckout() && $purchase->payment_confirmed_at === null)) {
             return false;
         }
         $confirmed = SiteEnvironment::where('site_id', $request->site_id)->where('worker_claim_confirmed', true)->pluck('name')->all();
@@ -492,6 +492,8 @@ class CustomerFulfillment
             if ($startBilling) {
                 $subscription->update(['billing_status' => 'setup_pending',
                     'invoice_due_days' => $subscription->invoice_due_days ?? $this->invoiceDueDays()]);
+            } elseif ($subscription->isComplimentary() && in_array($subscription->billing_status, [null, 'not_configured'], true)) {
+                $subscription->update(['billing_status' => 'active']);
             }
         }
     }
@@ -538,7 +540,7 @@ class CustomerFulfillment
      */
     private function recover(PortalPurchase $purchase, string $note): void
     {
-        if ($purchase->siteRequest->paysByInvoice()) {
+        if ($purchase->siteRequest->paidWithoutCheckout()) {
             $note = 'Provisioning could not be completed. Inspect the worker and recover or cancel this invoice order; no invoice has been issued.';
         }
         $purchase->update(['state' => 'refund_required', 'admin_password' => null, 'checkout_url' => null,
@@ -588,7 +590,7 @@ class CustomerFulfillment
                 throw new RuntimeException('No operator recipients.');
             }
             $url = route('billing-recovery.show', $purchase->id);
-            $invoice = $purchase->siteRequest?->paysByInvoice() === true;
+            $invoice = $purchase->siteRequest?->paidWithoutCheckout() === true;
             $body = $invoice ? "A customer invoice order needs attention. No invoice has been issued; resume or cancel it once the issue is fixed:\n\n"
                 : "A paid customer order requires recovery or refund:\n\n";
             app(PortalMail::class)->raw('operator', $body.$url, fn ($message) => $message->to($recipients)

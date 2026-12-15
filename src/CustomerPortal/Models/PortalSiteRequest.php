@@ -63,6 +63,16 @@ class PortalSiteRequest extends Model
     }
 
     /**
+     * Report whether this order starts without card checkout: invoice and complimentary orders.
+     *
+     * @return bool
+     */
+    public function paidWithoutCheckout(): bool
+    {
+        return $this->subscription?->paidWithoutCheckout() === true;
+    }
+
+    /**
      * Get the service subscription that carries this order's billing state.
      *
      * @return MorphOne

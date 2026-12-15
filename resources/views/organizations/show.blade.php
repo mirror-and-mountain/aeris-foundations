@@ -10,7 +10,10 @@
 
     @if (request()->routeIs('organizations.show'))
     <h2>@copy('pages.organizations.show.sites-and-environments')</h2>
-    <a class="button" href="{{ route('organizations.sites.create', $organization) }}">@copy('pages.organizations.show.create-a-site')</a>
+    <div class="mb-4 flex flex-wrap gap-2">
+        <a class="button" href="{{ route('organizations.sites.create', $organization) }}">@copy('pages.organizations.show.create-a-site')</a>
+        @include('aeris::customer.partials.provision-buttons', ['inline' => true])
+    </div>
     @include('aeris::sites.partials.organization-table', ['siteTableMode' => 'management'])
     <x-aeris::cards name="organization" :organization="$organization" />
     @endif

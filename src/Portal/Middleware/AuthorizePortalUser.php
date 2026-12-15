@@ -58,6 +58,7 @@ class AuthorizePortalUser
         abort_if($id === null, 401);
 
         $durableSeedCreate = $request->routeIs('organizations.sites.environments.remote-seeds.create', 'settings.demo.tests.store', 'customer-orders.cancel', 'customer-orders.resume',
+            'customer-services.wordpress-hosting.store',
             'organizations.sites.environments.runtime.start', 'organizations.sites.environments.runtime.submit',
             'organizations.sites.environments.runtime.check', 'organizations.sites.environments.runtime.retry', 'organizations.sites.environments.runtime.recover',
             'organizations.sites.environments.runtime.cancel');

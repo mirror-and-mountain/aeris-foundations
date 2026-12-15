@@ -3,6 +3,7 @@
 @section('content')
     <h1>@copy('pages.customer-portals.subscriptions')</h1>
     <p class="mb-5 text-fg-muted">@copy('pages.customer-portals.subscriptions-description')</p>
+    @include('aeris::customer.partials.provision-buttons')
     <form method="get" class="card filter-bar">
         <div>
             <label for="subscription-search">@copy('pages.customer-portals.subscriptions-search')</label>

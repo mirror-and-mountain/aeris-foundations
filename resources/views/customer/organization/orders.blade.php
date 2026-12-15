@@ -3,6 +3,20 @@
 @if ($paymentMethods !== [])
     <a class="button" href="{{ route('customer.checkout.create', $organization->id) }}">@copy('pages.customer-portals.purchase-new-site')</a>
 @endif
+@if ($offers->isNotEmpty())
+    <section class="card" aria-labelledby="offers-heading">
+        <h3 id="offers-heading">@copy('pages.customer-portals.offers.customer-title')</h3>
+        <p class="text-fg-muted">@copy('pages.customer-portals.offers.customer-description')</p>
+        <ul class="space-y-2">
+            @foreach ($offers as $offer)
+                <li class="flex flex-wrap items-center justify-between gap-2">
+                    <span><span class="font-semibold">{{ $offer->details['title'] ?? '' }}</span> — {{ $offer->plan->name }}, @copy('pages.customer-portals.request-'.$offer->period)</span>
+                    <a class="button" href="{{ route('customer.offers.show', [$organization->id, $offer->id]) }}">@copy('pages.customer-portals.offers.review')</a>
+                </li>
+            @endforeach
+        </ul>
+    </section>
+@endif
 <form method="get" action="{{ route('customer.organizations.orders', $organization->id) }}" class="card filter-bar">
     <div>
         <label for="order-search">@copy('pages.customer-portals.orders-search')</label>
@@ -28,8 +42,8 @@
                     <td>@if ($purchase->siteRequest->site_id && $sites->contains('id', $purchase->siteRequest->site_id))<a href="{{ route('customer.sites.show', [$organization->id, $purchase->siteRequest->site_id]) }}">{{ $purchase->siteRequest->title }}</a>@else {{ $purchase->siteRequest->title }} @endif</td>
                     <td>@include('aeris::customer.partials.subscription-plan', ['plan' => $purchase->siteRequest->subscription?->plan, 'fallback' => $purchase->siteRequest->plan_snapshot['name'] ?? null])</td>
                     <td>@if ($purchase->siteRequest->subscription) @copy('pages.customer-portals.payment-methods.'.$purchase->siteRequest->subscription->payment_method) @else — @endif</td>
-                    <td><span class="status">@if (in_array($purchase->state, ['checkout', 'released'], true) && ! $purchase->siteRequest->paysByInvoice()) @copy('pages.customer-portals.order-awaiting-payment') @elseif (is_string(config('aeris-copy.pages.customer-portals.order-statuses.'.$purchase->state))) @copy('pages.customer-portals.order-statuses.'.$purchase->state) @else {{ str_replace('_', ' ', $purchase->state) }} @endif</span>
-                        @if ($purchase->state === 'refund_required')<p class="notice warning">@if ($purchase->siteRequest->paysByInvoice()) @copy('pages.customer-portals.order-attention-invoice') @else @copy('pages.customer-portals.order-attention') @endif</p>
+                    <td><span class="status">@if (in_array($purchase->state, ['checkout', 'released'], true) && ! $purchase->siteRequest->paidWithoutCheckout()) @copy('pages.customer-portals.order-awaiting-payment') @elseif (is_string(config('aeris-copy.pages.customer-portals.order-statuses.'.$purchase->state))) @copy('pages.customer-portals.order-statuses.'.$purchase->state) @else {{ str_replace('_', ' ', $purchase->state) }} @endif</span>
+                        @if ($purchase->state === 'refund_required')<p class="notice warning">@if ($purchase->siteRequest->subscription?->isComplimentary()) @copy('pages.customer-portals.order-attention-complimentary') @elseif ($purchase->siteRequest->paysByInvoice()) @copy('pages.customer-portals.order-attention-invoice') @else @copy('pages.customer-portals.order-attention') @endif</p>
                         @elseif ($purchase->recovery_note && ! in_array($purchase->state, ['ready', 'cancelled', 'released'], true))<p class="notice">@copy('pages.customer-portals.order-confirming')</p>@endif
                     </td>
                     <td class="py-1 align-middle">

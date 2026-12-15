@@ -13,6 +13,7 @@ use MM\Aeris\CustomerPortal\Controllers\CustomerInvitationController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerMfaChallengeController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerMfaController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerMfaPolicyController;
+use MM\Aeris\CustomerPortal\Controllers\CustomerOfferController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerOrganizationController;
 use MM\Aeris\CustomerPortal\Middleware\CustomerAuthenticated;
 use MM\Aeris\CustomerPortal\Middleware\CustomerPortalEnabled;
@@ -54,6 +55,8 @@ foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $n
             Route::get('/organizations/{organization}', [CustomerOrganizationController::class, 'show'])->name('organizations.show');
             Route::get('/organizations/{organization}/orders', [CustomerOrganizationController::class, 'show'])->name('organizations.orders');
             Route::get('/organizations/{organization}/orders/create', [CustomerCheckoutController::class, 'create'])->name('checkout.create');
+            Route::get('/organizations/{organization}/offers/{offer}', [CustomerOfferController::class, 'show'])->whereNumber('offer')->name('offers.show');
+            Route::post('/organizations/{organization}/offers/{offer}/accept', [CustomerOfferController::class, 'accept'])->whereNumber('offer')->middleware('throttle:5,1')->name('offers.accept');
             Route::get('/organizations/{organization}/users', [CustomerOrganizationController::class, 'show'])->name('organizations.users');
             Route::get('/organizations/{organization}/settings', [CustomerOrganizationController::class, 'show'])->name('organizations.settings');
             Route::put('/organizations/{organization}/ssh', [CustomerOrganizationController::class, 'updateCustomerSsh'])->name('organizations.ssh.update');

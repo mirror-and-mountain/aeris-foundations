@@ -39,6 +39,16 @@ class ServiceSubscription extends Model
     }
 
     /**
+     * Report whether the service starts without card checkout: invoice and complimentary subscriptions.
+     *
+     * @return bool
+     */
+    public function paidWithoutCheckout(): bool
+    {
+        return in_array($this->payment_method, ['invoice', 'complimentary'], true);
+    }
+
+    /**
      * Report whether the operator granted this service without charging.
      *
      * @return bool

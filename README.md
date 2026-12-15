@@ -187,6 +187,28 @@ subscription in the Stripe dashboard. **Sync** refreshes one Stripe-billed
 subscription's status, period end and cancellation dates with the same rules as
 webhooks; failures are written to **Logs > Stripe**.
 
+Super administrators can provision a service for a customer organization with
+**Provision WordPress Hosting** (on **Orders**, **Subscriptions** and the
+organization page). The form chooses an organization, an enabled WordPress
+Hosting plan, period, site title and short name, and billing:
+
+- **Pay by invoice** (when invoices are enabled) holds capacity and provisions
+  immediately with the operator's WordPress administrator details; Stripe
+  invoices the organization owner, who must have a verified email address.
+- **Email a checkout link** (when card payments are enabled) records an offer
+  that locks the plan, period, title and short name, and emails the
+  organization owner a link to `/customer/organizations/{id}/offers/{offer}`.
+  The owner reviews the plan's current terms and continues to Stripe Checkout;
+  the order then follows the normal card flow. Capacity is held only when the
+  owner accepts, because worker holds last at most an hour. Open offers are
+  listed on **Orders**, where operators can cancel them.
+- **Complimentary** provisions immediately with no Stripe billing; the
+  subscription becomes active once the site is ready. It needs no customer
+  owner.
+
+Operator-provisioned orders appear in the organization's orders and
+subscriptions like customer orders. Service types opt in with `$provisionRoute`.
+
 Each organization has its own Stripe customer, created at its first purchase
 from the organization's billing contact (name, email and optional address) with
 the organization name as the business name. Customers must enter a billing
@@ -312,7 +334,7 @@ Sender and storage identifiers must be unique across features; `default`
 
 ### Service types
 
-`serviceTypes: [new ServiceType($id, $title, $plansTitle, $planTitle, $prefix, $planForm, $validate, $describe, $summary, $formData, $settings)]`
+`serviceTypes: [new ServiceType($id, $title, $plansTitle, $planTitle, $prefix, $planForm, $validate, $describe, $summary, $formData, $settings, $provisionRoute)]`
 adds a purchasable service with its own plan catalogue tab under **Services >
 Plans**. `$planForm` is a namespaced partial for the type's specification
 fields, which renders inside the shared plan form after name, currency and
@@ -328,6 +350,12 @@ service. They appear as a tab named after the service on the owning feature's
 settings page (`/settings/extensions/{feature}/services/{type}`) and are stored
 separately from the feature's own settings. Read them with
 `app(FeatureSettings::class)->serviceValues($type)`.
+
+`$provisionRoute` names an operator route that provisions the service for a
+customer organization. When set, a **Provision {title}** button appears on the
+Orders and Subscriptions pages and on organization pages (with
+`?organization={id}`), for super administrators while Customer Services are
+enabled.
 
 ### Pages, cards and forms
 

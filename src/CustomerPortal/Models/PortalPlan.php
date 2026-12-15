@@ -63,4 +63,28 @@ class PortalPlan extends Model
     {
         return hash_hmac('sha256', json_encode([$this->id, $snapshot], JSON_THROW_ON_ERROR), config('app.key'));
     }
+
+    /**
+     * Describe the plan for order forms, resolving each environment's current size.
+     *
+     * @param  array<string, array<int, array<string, mixed>>>  $environmentSizes  Current sizes keyed by environment.
+     * @return array<string, mixed> Plan identity, prices, environment sizes and whether every size still exists.
+     */
+    public function choice(array $environmentSizes): array
+    {
+        $environments = [];
+        foreach ($this->environments as $environment => $id) {
+            $size = collect($environmentSizes[$environment] ?? [])->firstWhere('id', $id);
+            $environments[] = [
+                'name' => ucfirst($environment), 'size' => $size['name'] ?? null,
+                'cpu_millis' => $size['cpu_millis'] ?? null, 'memory_mb' => $size['memory_mb'] ?? null,
+                'disk_mb' => $size['disk_mb'] ?? null,
+                'domain_included' => in_array($environment, $this->included_domains ?? [], true),
+            ];
+        }
+
+        return ['id' => $this->id, 'name' => $this->name, 'currency' => $this->currency,
+            'monthly' => $this->monthly_price, 'yearly' => $this->yearly_price, 'environments' => $environments,
+            'available' => ! collect($environments)->contains(fn (array $environment): bool => $environment['size'] === null)];
+    }
 }

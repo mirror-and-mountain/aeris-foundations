@@ -21,6 +21,7 @@ final readonly class ServiceType
      * @param  Closure  $summary  Summarise a plan's specification as display lines.
      * @param  Closure|null  $formData  Extra plan form view data, receiving the plan.
      * @param  array<int, Setting>  $settings  Operator settings that apply only to this service.
+     * @param  string|null  $provisionRoute  Operator route that provisions this service for a customer organization.
      * @return void
      */
     public function __construct(
@@ -35,6 +36,7 @@ final readonly class ServiceType
         public Closure $summary,
         public ?Closure $formData = null,
         public array $settings = [],
+        public ?string $provisionRoute = null,
     ) {}
 
     /**

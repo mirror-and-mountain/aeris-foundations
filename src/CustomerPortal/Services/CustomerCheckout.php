@@ -2,6 +2,7 @@
 
 namespace MM\Aeris\CustomerPortal\Services;
 
+use Closure;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -10,6 +11,7 @@ use Illuminate\Validation\ValidationException;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
+use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Services\ResourcePlans;
@@ -35,12 +37,29 @@ class CustomerCheckout
      */
     public function start(Request $request, int $organization, #[\SensitiveParameter] array $data): PortalPurchase
     {
+        return $this->place($organization, $request->user('customer'),
+            fn () => app(CustomerAccess::class)->lockOwner($request, $organization), $data);
+    }
+
+    /**
+     * Place an order for an organization on behalf of any authorized actor, holding worker capacity first.
+     *
+     * Card orders open Stripe Checkout for the owner; invoice and complimentary orders move straight to administrator setup.
+     *
+     * @param  int  $organization  Organization identifier.
+     * @param  PortalUser|null  $owner  Organization owner billed for the order; required for card and invoice orders.
+     * @param  Closure  $authorize  Lock the organization and recheck the actor inside the order transaction.
+     * @param  array<string, mixed>  $data  Validated order input, including payment_method.
+     * @return PortalPurchase Durable order.
+     */
+    public function place(int $organization, ?PortalUser $owner, Closure $authorize, #[\SensitiveParameter] array $data): PortalPurchase
+    {
         app(Stripe::class)->credentials();
         $previous = isset($data['retry_of_purchase_id'])
             ? $this->verifyRetry($organization, (int) $data['retry_of_purchase_id']) : null;
         try {
-            $purchase = DB::transaction(function () use ($request, $organization, $data, $previous): PortalPurchase {
-                app(CustomerAccess::class)->lockOwner($request, $organization);
+            $purchase = DB::transaction(function () use ($owner, $authorize, $organization, $data, $previous): PortalPurchase {
+                $authorize();
                 if ($previous !== null) {
                     $current = PortalPurchase::where('organization_id', $organization)->lockForUpdate()->findOrFail($previous->id);
                     if (! in_array($current->state, ['released', 'unavailable'], true) || $current->hold_release_pending
@@ -72,7 +91,7 @@ class CustomerCheckout
                     fn ($name, $size) => ucfirst($name).': '.$size['name'],
                     array_keys($terms['environments']), array_values($terms['environments'])
                 ));
-                $requestRecord = PortalSiteRequest::create(['organization_id' => $organization, 'portal_user_id' => $request->user('customer')->id,
+                $requestRecord = PortalSiteRequest::create(['organization_id' => $organization, 'portal_user_id' => $owner?->id,
                     'portal_plan_id' => $plan->id, 'slug' => $data['slug'], 'title' => $data['title'],
                     'admin_user' => null, 'admin_email' => null, 'plan_snapshot' => $terms,
                     'status' => 'checkout']);
@@ -146,7 +165,7 @@ class CustomerCheckout
             $purchase->siteRequest->update(['status' => 'unavailable']);
             throw ValidationException::withMessages(['plan' => 'This plan is not available at the moment.']);
         }
-        $invoice = ($data['payment_method'] ?? 'subscription') === 'invoice';
+        $invoice = in_array($data['payment_method'] ?? 'subscription', ['invoice', 'complimentary'], true);
         $purchase->update(['state' => $invoice ? 'awaiting_setup' : 'holding', 'checkout_expires_at' => now()->addMinutes(30),
             'stripe_session_expires_at' => $invoice ? null : now()->addSeconds(1860)]);
         DB::transaction(function () use ($purchase): void {
@@ -159,7 +178,7 @@ class CustomerCheckout
             return $purchase->fresh();
         }
         try {
-            $account = app(StripeCustomerForOrganization::class)->resolve($purchase->organization_id, $request->user('customer'));
+            $account = app(StripeCustomerForOrganization::class)->resolve($purchase->organization_id, $owner ?? throw new RuntimeException('Card orders need an organization owner.'));
             $purchase->update(['stripe_customer_id' => $account->stripe_customer_id]);
             $this->openSession($purchase);
         } catch (Throwable $exception) {

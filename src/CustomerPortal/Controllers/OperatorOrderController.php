@@ -6,6 +6,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
+use MM\Aeris\CustomerPortal\Models\ServiceOffer;
 use MM\Aeris\CustomerPortal\Services\CustomerFulfillment;
 use MM\Aeris\CustomerPortal\Services\CustomerRequestBilling;
 use MM\Aeris\Enums\PortalRole;
@@ -16,14 +17,15 @@ use MM\Aeris\Support\Models;
 class OperatorOrderController extends Controller
 {
     /**
-     * List customer orders for authorized operators.
+     * List customer orders and open service offers for authorized operators.
      *
      * @return View
      */
     public function orders(): View
     {
         return view('aeris::customer.operator-orders', ['orders' => PortalPurchase::with(['organization', 'siteRequest.subscription.plan'])
-            ->where('state', '!=', 'superseded')->latest()->get()]);
+            ->where('state', '!=', 'superseded')->latest()->get(),
+            'offers' => ServiceOffer::where('state', 'open')->with(['organization', 'plan', 'recipient'])->latest()->get()]);
     }
 
     /**

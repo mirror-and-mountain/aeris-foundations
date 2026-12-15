@@ -13,6 +13,7 @@ use MM\Aeris\Alerts\Models\AlertRecipientGroup;
 use MM\Aeris\Alerts\Services\AlertRecipientGroups;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
+use MM\Aeris\CustomerPortal\Models\ServiceOffer;
 use MM\Aeris\CustomerPortal\Services\CustomerAccess;
 use MM\Aeris\CustomerPortal\Services\CustomerMfaPolicy;
 use MM\Aeris\CustomerPortal\Services\CustomerSettings;
@@ -140,6 +141,7 @@ class CustomerOrganizationController extends Controller
         return view('aeris::customer.organization', [
             'organization' => $org, 'membership' => $membership, 'sites' => $sites,
             'members' => $membership->role === 'owner' ? PortalMembership::where('organization_id', $organization)->with(['user', 'sites'])->get() : collect(),
+            'offers' => $membership->role === 'owner' ? ServiceOffer::where('organization_id', $organization)->where('state', 'open')->with('plan')->latest()->get() : collect(),
             'purchases' => $purchases, 'orderSearch' => $orderSearch, 'orderStatus' => $orderStatus, 'orderStatuses' => $orderStatuses,
             'paymentMethods' => app(CustomerSettings::class)->paymentMethods(),
             'ownerCount' => $membership->role === 'owner' ? PortalMembership::where('organization_id', $organization)->where('role', 'owner')->count() : 0,

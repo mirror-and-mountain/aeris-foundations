@@ -474,7 +474,8 @@ class Features
      */
     private function assertServiceType(ServiceType $type): void
     {
-        if ($type->planForm === '' || trim($type->prefix) === '' || str_contains($type->prefix, ':') || strlen($type->id) > 100) {
+        if ($type->planForm === '' || trim($type->prefix) === '' || str_contains($type->prefix, ':') || strlen($type->id) > 100
+            || ($type->provisionRoute !== null && ! preg_match('/\A[a-z][a-z0-9_.-]*\z/', $type->provisionRoute))) {
             throw new InvalidArgumentException('Invalid Aeris service type: '.$type->id);
         }
         $keys = [];

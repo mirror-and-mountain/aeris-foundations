@@ -33,7 +33,7 @@ class WordPressHosting
             [
                 new Setting('retention_days', Copy::text('pages.services.wordpress-hosting.retention-days'), ['required', 'integer', 'min:1', 'max:365'],
                     default: 30, type: 'number', help: Copy::text('pages.services.wordpress-hosting.retention-days-help')),
-            ]);
+            ], 'customer-services.wordpress-hosting.create');
     }
 
     /**

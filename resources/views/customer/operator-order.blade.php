@@ -11,7 +11,7 @@
             <h1 class="mb-1">{{ $siteRequest->title }}</h1>
             <p class="text-fg-muted">{{ $siteRequest->organization->name }} · {{ $siteRequest->slug }}</p>
         </div>
-        <span class="status">@if (in_array($order->state, ['checkout', 'released'], true) && ! $siteRequest->paysByInvoice()) @copy('pages.customer-portals.order-awaiting-payment') @elseif (($order->state === 'refund_required' && $siteRequest->paysByInvoice()) || $subscription?->billing_status === 'setup_failed') @copy('pages.customer-portals.order-needs-attention') @else {{ str_replace('_', ' ', $order->state) }} @endif</span>
+        <span class="status">@if (in_array($order->state, ['checkout', 'released'], true) && ! $siteRequest->paidWithoutCheckout()) @copy('pages.customer-portals.order-awaiting-payment') @elseif (($order->state === 'refund_required' && $siteRequest->paidWithoutCheckout()) || $subscription?->billing_status === 'setup_failed') @copy('pages.customer-portals.order-needs-attention') @else {{ str_replace('_', ' ', $order->state) }} @endif</span>
     </div>
     <div class="grid gap-5 lg:grid-cols-2">
         <section class="card" aria-labelledby="request-site-details">

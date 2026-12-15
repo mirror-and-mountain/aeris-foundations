@@ -16,6 +16,7 @@ use MM\Aeris\CustomerPortal\Controllers\OperatorBillingController;
 use MM\Aeris\CustomerPortal\Controllers\OperatorCustomerController;
 use MM\Aeris\CustomerPortal\Controllers\OperatorOrderController;
 use MM\Aeris\CustomerPortal\Controllers\OperatorSubscriptionController;
+use MM\Aeris\CustomerPortal\Controllers\OperatorWordPressHostingController;
 use MM\Aeris\CustomerPortal\Controllers\StripeIntegrationController;
 use MM\Aeris\CustomerPortal\Middleware\CustomerPortalEnabled;
 use MM\Aeris\Demos\Controllers\DemoSettingsController;
@@ -104,6 +105,9 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::post('/customer-orders/{purchase}/cancel', [OperatorOrderController::class, 'cancelOrder'])->name('customer-orders.cancel');
                     Route::get('/customer-subscriptions', [OperatorSubscriptionController::class, 'index'])->name('customer-subscriptions.index');
                     Route::post('/customer-subscriptions/{subscription}/sync', [OperatorSubscriptionController::class, 'sync'])->whereNumber('subscription')->name('customer-subscriptions.sync');
+                    Route::get('/customer-services/wordpress-hosting/create', [OperatorWordPressHostingController::class, 'create'])->name('customer-services.wordpress-hosting.create');
+                    Route::post('/customer-services/wordpress-hosting', [OperatorWordPressHostingController::class, 'store'])->name('customer-services.wordpress-hosting.store');
+                    Route::post('/customer-offers/{offer}/cancel', [OperatorWordPressHostingController::class, 'cancelOffer'])->whereNumber('offer')->name('customer-offers.cancel');
                 });
                 Route::get('/settings/extensions/{feature}', [FeatureController::class, 'edit'])->name('settings.extensions.edit');
                 Route::put('/settings/extensions/{feature}', [FeatureController::class, 'update'])->name('settings.extensions.update');
