@@ -122,7 +122,7 @@
                             @php($site = $environment->site)
                             @php($totals = \MM\Aeris\Sites\Services\ResourceAllocations::valid($environment->resource_allocation, $environment->name) ? \MM\Aeris\Sites\Services\ResourcePlans::total([$environment->resource_allocation]) : null)
                             <tr>
-                                <th scope="row"><a href="{{ $site->organization_id === null ? route('sites.show', $site->id) : route('organizations.sites.show', [$site->organization_id, $site->id]) }}">{{ $site->title }}</a></th>
+                                <th scope="row"><a href="{{ route('organizations.sites.show', [$site->organization_id, $site->id]) }}">{{ $site->title }}</a></th>
                                 <td>{{ $site->organization?->name ?? \MM\Aeris\Support\Copy::text('pages.workers.show.environment-local') }}</td>
                                 <td>{{ ucfirst($environment->name) }}</td>
                                 <td>{{ ucfirst($environment->statusLabel()) }}</td>

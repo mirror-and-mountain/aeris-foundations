@@ -5,7 +5,6 @@ namespace MM\Aeris\Alerts\Services;
 use MM\Aeris\Alerts\AlertType;
 use MM\Aeris\Alerts\Models\AlertSubscription;
 use MM\Aeris\Enums\PortalRole;
-use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Support\Models;
 use MM\Aeris\Users\Models\User;
 
@@ -34,7 +33,7 @@ class AlertSubscriptions
         if ($organizationId === null) {
             return true;
         }
-        if (! PortalSetting::current()->organizationsEnabled() || ! Models::organization()::whereKey($organizationId)->exists()) {
+        if (! Models::organization()::whereKey($organizationId)->exists()) {
             return false;
         }
 

@@ -7,7 +7,6 @@ use MM\Aeris\Api\Middleware\RequireApiAbility;
 use MM\Aeris\Api\Middleware\ResolveEnvironmentSize;
 use MM\Aeris\Demos\Controllers\DemoApiController;
 use MM\Aeris\Organizations\Controllers\OrganizationDomainController;
-use MM\Aeris\Organizations\Middleware\RequireOrganizationsEnabled;
 use MM\Aeris\Sites\Controllers\SiteEnvironmentController;
 use MM\Aeris\Users\Controllers\OperatorUserController;
 use MM\Aeris\Workers\Controllers\WorkerResourceController;
@@ -51,29 +50,27 @@ Route::prefix('api/v1')->name('api.v1.')->where(array_fill_keys(
         Route::get('/workers/{worker}/capacity', [WorkerResourceController::class, 'preview'])->name('workers.capacity');
         Route::get('/workers/{worker}/sizes', [WorkerResourceController::class, 'sizes'])->name('workers.sizes');
     });
-    Route::middleware(RequireOrganizationsEnabled::class)->group(function (): void {
-        Route::middleware(RequireApiAbility::class.':domains:read')->group(function (): void {
-            Route::get('/organizations/{organization}/domains', [PortalApiController::class, 'domains'])->name('domains.index');
-            Route::get('/organizations/{organization}/domains/{domain}', [PortalApiController::class, 'domain'])->name('domains.show');
-        });
-        Route::middleware(RequireApiAbility::class.':domains:write')->group(function (): void {
-            Route::post('/organizations/{organization}/domains', [OrganizationDomainController::class, 'store'])->name('domains.store');
-            Route::post('/organizations/{organization}/domains/{domain}/verify', [OrganizationDomainController::class, 'verify'])->name('domains.verify');
-            Route::post('/organizations/{organization}/domains/{domain}/prepare', [OrganizationDomainController::class, 'prepareCloudflare'])->name('domains.prepare');
-            Route::post('/organizations/{organization}/domains/{domain}/check', [OrganizationDomainController::class, 'checkCloudflare'])->name('domains.check');
-            Route::delete('/organizations/{organization}/domains/{domain}', [OrganizationDomainController::class, 'destroy'])->name('domains.destroy');
-        });
-        Route::middleware(RequireApiAbility::class.':organizations:read')->group(function (): void {
-            Route::get('/organizations', [PortalApiController::class, 'organizations'])->name('organizations.index');
-            Route::get('/organizations/{organization}', [PortalApiController::class, 'organization'])->name('organizations.show');
-        });
-        Route::middleware(RequireApiAbility::class.':organizations:write')->group(function (): void {
-            Route::post('/organizations', [PortalApiController::class, 'createOrganization'])->name('organizations.store');
-            Route::put('/organizations/{organization}', [PortalApiController::class, 'updateOrganization'])->name('organizations.update');
-            Route::delete('/organizations/{organization}', [PortalApiController::class, 'deleteOrganization'])->name('organizations.destroy');
-            Route::post('/organizations/{organization}/workers', [PortalApiController::class, 'assignWorker'])->name('organizations.workers.store');
-            Route::delete('/organizations/{organization}/workers/{worker}', [PortalApiController::class, 'unassignWorker'])->name('organizations.workers.destroy');
-        });
+    Route::middleware(RequireApiAbility::class.':domains:read')->group(function (): void {
+        Route::get('/organizations/{organization}/domains', [PortalApiController::class, 'domains'])->name('domains.index');
+        Route::get('/organizations/{organization}/domains/{domain}', [PortalApiController::class, 'domain'])->name('domains.show');
+    });
+    Route::middleware(RequireApiAbility::class.':domains:write')->group(function (): void {
+        Route::post('/organizations/{organization}/domains', [OrganizationDomainController::class, 'store'])->name('domains.store');
+        Route::post('/organizations/{organization}/domains/{domain}/verify', [OrganizationDomainController::class, 'verify'])->name('domains.verify');
+        Route::post('/organizations/{organization}/domains/{domain}/prepare', [OrganizationDomainController::class, 'prepareCloudflare'])->name('domains.prepare');
+        Route::post('/organizations/{organization}/domains/{domain}/check', [OrganizationDomainController::class, 'checkCloudflare'])->name('domains.check');
+        Route::delete('/organizations/{organization}/domains/{domain}', [OrganizationDomainController::class, 'destroy'])->name('domains.destroy');
+    });
+    Route::middleware(RequireApiAbility::class.':organizations:read')->group(function (): void {
+        Route::get('/organizations', [PortalApiController::class, 'organizations'])->name('organizations.index');
+        Route::get('/organizations/{organization}', [PortalApiController::class, 'organization'])->name('organizations.show');
+    });
+    Route::middleware(RequireApiAbility::class.':organizations:write')->group(function (): void {
+        Route::post('/organizations', [PortalApiController::class, 'createOrganization'])->name('organizations.store');
+        Route::put('/organizations/{organization}', [PortalApiController::class, 'updateOrganization'])->name('organizations.update');
+        Route::delete('/organizations/{organization}', [PortalApiController::class, 'deleteOrganization'])->name('organizations.destroy');
+        Route::post('/organizations/{organization}/workers', [PortalApiController::class, 'assignWorker'])->name('organizations.workers.store');
+        Route::delete('/organizations/{organization}/workers/{worker}', [PortalApiController::class, 'unassignWorker'])->name('organizations.workers.destroy');
     });
     Route::middleware(RequireApiAbility::class.':sites:read')->group(function (): void {
         Route::get('/sizes', [WorkerResourceController::class, 'catalog'])->name('sizes.index');

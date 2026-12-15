@@ -47,7 +47,8 @@ class CustomerDomainEntitlements
         $billing = PortalSiteRequest::where('organization_id', $organization->id)->where('site_id', $site->id)
             ->lockForUpdate()->firstOrFail();
         abort_unless($this->included($billing->plan_snapshot, $current->name)
-            && $billing->billing_status === 'active' && $billing->stripe_subscription_id !== null, 403);
+            && $billing->subscription?->billing_status === 'active'
+            && ($billing->subscription->stripe_subscription_id !== null || $billing->subscription->isComplimentary()), 403);
         app(CustomerBillingGate::class)->assertCanStart($site->id);
 
         return $organization;

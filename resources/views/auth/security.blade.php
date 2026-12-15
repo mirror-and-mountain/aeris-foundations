@@ -1,9 +1,9 @@
 @extends('aeris::layouts.app')
 
-@section('title', config('aeris.management_require_mfa') && ! $user->hasEnabledTwoFactorAuthentication() ? \MM\Aeris\Support\Copy::text('pages.auth.security.set-up-two-factor-authentication') : \MM\Aeris\Support\Copy::text('pages.auth.security.manage-portal-account'))
+@section('title', \MM\Aeris\Portal\Models\PortalSetting::managementMfaRequired() && ! $user->hasEnabledTwoFactorAuthentication() ? \MM\Aeris\Support\Copy::text('pages.auth.security.set-up-two-factor-authentication') : \MM\Aeris\Support\Copy::text('pages.auth.security.manage-portal-account'))
 
 @section('content')
-    @php($enrollmentRequired = config('aeris.management_require_mfa') && ! $user->hasEnabledTwoFactorAuthentication())
+    @php($enrollmentRequired = \MM\Aeris\Portal\Models\PortalSetting::managementMfaRequired() && ! $user->hasEnabledTwoFactorAuthentication())
     <h1>{{ $enrollmentRequired ? \MM\Aeris\Support\Copy::text('pages.auth.security.set-up-two-factor-authentication') : \MM\Aeris\Support\Copy::text('pages.auth.security.manage-portal-account') }}</h1>
     @if ($enrollmentRequired)
         <p class="notice" role="status">@copy('pages.auth.security.two-factor-authentication-is-required-before-you')</p>
@@ -31,7 +31,7 @@
                 <summary>@copy('pages.auth.security.show-recovery-codes')</summary>
                 <ul>@foreach ($user->recoveryCodes() as $code)<li><code>{{ $code }}</code></li>@endforeach</ul>
             </details>
-            @unless (config('aeris.management_require_mfa'))
+            @unless (\MM\Aeris\Portal\Models\PortalSetting::managementMfaRequired())
                 <form method="post" action="{{ route('management.security.disable') }}">
                     @csrf
                     @method('DELETE')
@@ -49,7 +49,7 @@
                 <button class="button" type="submit">@copy('pages.auth.security.confirm-setup')</button>
             </form>
         @else
-            <p>{{ config('aeris.management_require_mfa') ? \MM\Aeris\Support\Copy::text('pages.auth.security.two-factor-authentication-is-required-to-use') : \MM\Aeris\Support\Copy::text('pages.auth.security.add-two-factor-authentication-to-protect-your') }}</p>
+            <p>{{ \MM\Aeris\Portal\Models\PortalSetting::managementMfaRequired() ? \MM\Aeris\Support\Copy::text('pages.auth.security.two-factor-authentication-is-required-to-use') : \MM\Aeris\Support\Copy::text('pages.auth.security.add-two-factor-authentication-to-protect-your') }}</p>
             <form method="post" action="{{ route('management.security.enable') }}">
                 @csrf
                 <button class="button" type="submit">@copy('pages.auth.security.set-up-two-factor-authentication')</button>

@@ -25,7 +25,7 @@ class CustomerSshTest extends TestCase
      */
     public function test_customer_keys_are_scoped_and_failed_revocations_retry(): void
     {
-        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true]);
+        config(['services.aeris_worker.local_portal_enabled' => true]);
         $setting = PortalSetting::current();
         $setting->id = 1;
         $setting->customer_portals_enabled = true;
@@ -108,7 +108,7 @@ class CustomerSshTest extends TestCase
      */
     public function test_customer_can_manage_own_ssh_keys_on_staging_only_when_policy_allows(): void
     {
-        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true]);
+        config(['services.aeris_worker.local_portal_enabled' => true]);
         $setting = PortalSetting::current();
         $setting->id = 1;
         $setting->customer_portals_enabled = true;

@@ -75,8 +75,7 @@ class AlertRecipientGroups
     public function allows(AlertRecipientGroup $group, AlertType $type, ?int $organizationId, ?int $siteId): bool
     {
         if ($group->audience === 'operator') {
-            return $group->organization_id === null || (! $type->administration() && $group->organization_id === $organizationId
-                && PortalSetting::current()->organizationsEnabled());
+            return $group->organization_id === null || (! $type->administration() && $group->organization_id === $organizationId);
         }
         if ($group->audience !== 'customer' || $type->administration() || $organizationId === null
             || $group->organization_id !== $organizationId || ! PortalSetting::current()->customer_portals_enabled) {

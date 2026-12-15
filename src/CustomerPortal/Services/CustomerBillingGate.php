@@ -20,11 +20,12 @@ class CustomerBillingGate
         if (! $request) {
             return;
         }
-        $blocked = in_array($request->billing_status, [
+        $subscription = $request->subscription;
+        $blocked = in_array($subscription?->billing_status, [
             'payment_issue', 'stop_pending', 'stopped', 'restart_pending', 'deletion_pending',
             'recovery_required', 'cancelled', 'deleted',
         ], true) || ($request->billing_stop_reason === 'payment_issue' && $request->billing_stopped_environments !== null)
-            || ($request->cancellation_effective_at !== null && $request->cancellation_effective_at->isPast());
+            || ($subscription?->cancellation_effective_at !== null && $subscription->cancellation_effective_at->isPast());
         if ($blocked) {
             throw new HttpException(409, Copy::text('pages.customer-portals.billing-start-blocked'));
         }

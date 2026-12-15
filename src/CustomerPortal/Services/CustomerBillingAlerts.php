@@ -2,12 +2,11 @@
 
 namespace MM\Aeris\CustomerPortal\Services;
 
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 use MM\Aeris\Alerts\AlertType;
 use MM\Aeris\Alerts\Models\AlertRecipientGroup;
 use MM\Aeris\Alerts\Services\AlertEvents;
-use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
+use MM\Aeris\CustomerPortal\Models\ServiceSubscription;
 use MM\Aeris\Portal\Models\PortalSetting;
 use Throwable;
 
@@ -18,13 +17,13 @@ class CustomerBillingAlerts
     /**
      * Record billing alerts for a verified Stripe invoice or subscription event.
      *
-     * @param  PortalSiteRequest  $record  Billed site request after the event was applied.
+     * @param  ServiceSubscription  $record  Billed subscription after the event was applied.
      * @param  string  $type  Stripe event type.
      * @param  array<string, mixed>  $object  Stripe invoice or subscription.
      * @param  bool  $wasCancelling  Whether cancellation was already scheduled before this event.
      * @return void
      */
-    public function fromWebhook(PortalSiteRequest $record, string $type, array $object, bool $wasCancelling): void
+    public function fromWebhook(ServiceSubscription $record, string $type, array $object, bool $wasCancelling): void
     {
         $context = ['site' => $record->title];
         $events = app(AlertEvents::class);
@@ -75,9 +74,8 @@ class CustomerBillingAlerts
         if ($organizations->isEmpty()) {
             return;
         }
-        PortalSiteRequest::whereIn('organization_id', $organizations)->whereNotNull('stripe_subscription_id')
-            ->whereNotIn('billing_status', ['cancelled', 'deleted'])
-            ->where(fn (Builder $query) => $query->whereNull('payment_method')->orWhere('payment_method', '!=', 'invoice'))
+        ServiceSubscription::whereIn('organization_id', $organizations)->whereNotNull('stripe_subscription_id')
+            ->whereNotIn('billing_status', ['cancelled', 'deleted'])->where('payment_method', 'subscription')
             ->orderBy('id')->chunkById(50, function ($requests): void {
                 foreach ($requests as $request) {
                     try {
@@ -92,10 +90,10 @@ class CustomerBillingAlerts
     /**
      * Inspect one subscription's default card and alert once per card expiry.
      *
-     * @param  PortalSiteRequest  $request  Card-paid site request.
+     * @param  ServiceSubscription  $request  Card-paid subscription.
      * @return void
      */
-    private function checkCard(PortalSiteRequest $request): void
+    private function checkCard(ServiceSubscription $request): void
     {
         $subscription = app(Stripe::class)->request('GET', '/subscriptions/'.$request->stripe_subscription_id,
             ['expand' => ['default_payment_method']]);

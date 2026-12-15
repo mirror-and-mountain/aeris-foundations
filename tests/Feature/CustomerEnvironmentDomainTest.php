@@ -6,6 +6,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
+use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
@@ -32,7 +33,7 @@ class CustomerEnvironmentDomainTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true]);
+        config(['services.aeris_worker.local_portal_enabled' => true]);
         $setting = PortalSetting::current();
         $setting->id = 1;
         $setting->customer_portals_enabled = true;
@@ -145,9 +146,10 @@ class CustomerEnvironmentDomainTest extends TestCase
         $billing->update(['plan_snapshot' => array_replace($terms, ['included_domains' => []])]);
         $this->get($path)->assertOk()->assertSee('does not include a custom domain');
         $this->post("$path/prepare", $data)->assertForbidden();
-        $billing->update(['plan_snapshot' => $terms, 'billing_status' => 'payment_issue']);
+        $billing->update(['plan_snapshot' => $terms]);
+        $billing->subscription->update(['billing_status' => 'payment_issue']);
         $this->post("$path/prepare", $data)->assertForbidden();
-        $billing->update(['billing_status' => 'active']);
+        $billing->subscription->update(['billing_status' => 'active']);
         $membership->update(['role' => 'reader']);
         $this->get($path)->assertForbidden();
         $this->post("$path/prepare", $data)->assertForbidden();
@@ -281,9 +283,11 @@ class CustomerEnvironmentDomainTest extends TestCase
             'worker_connection_id' => $worker->id, 'status' => 'ready', 'worker_claim_confirmed' => true,
             'port' => 18082, 'url' => 'https://site.saas.test']);
         $billing = PortalSiteRequest::create(['organization_id' => $organization->id, 'site_id' => $site->id,
+            'portal_plan_id' => PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']])->id,
             'slug' => 'site', 'title' => 'Site', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
             'plan_snapshot' => ['environments' => ['production' => ['name' => 'Basic']], 'included_domains' => ['production']],
-            'status' => 'submitted', 'stripe_subscription_id' => 'sub_123', 'billing_status' => 'active']);
+            'status' => 'submitted']);
+        $billing->subscription->update(['stripe_subscription_id' => 'sub_123', 'billing_status' => 'active']);
         $domain = $organization->domains()->create(['hostname' => 'example.com', 'verification_token' => str_repeat('a', 64)]);
         $domain->forceFill(['verified_at' => now(), 'verified_hostname' => $domain->hostname])->saveOrFail();
         Integration::create(['provider' => 'cloudflare', 'enabled' => true,

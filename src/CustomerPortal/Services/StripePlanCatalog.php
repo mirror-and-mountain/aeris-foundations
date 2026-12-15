@@ -5,7 +5,8 @@ namespace MM\Aeris\CustomerPortal\Services;
 use Illuminate\Support\Str;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
-use MM\Aeris\Sites\Services\EnvironmentSizes;
+use MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting;
+use MM\Aeris\Features\Features;
 use RuntimeException;
 
 class StripePlanCatalog
@@ -145,25 +146,17 @@ class StripePlanCatalog
     }
 
     /**
-     * Describe included environment sizes and domains for the Stripe product.
+     * Describe the plan's service specification for the Stripe product using its service type.
      *
+     * @param  PortalPlan  $plan  Plan whose service type describes the terms.
      * @param  array<string, mixed>  $terms  Plan terms.
      * @return string
      */
-    public function description(array $terms): string
+    public function description(PortalPlan $plan, array $terms): string
     {
-        $parts = [];
-        foreach ($terms['environments'] ?? [] as $environment => $id) {
-            try {
-                $name = EnvironmentSizes::find($environment, $id)['name'];
-            } catch (\Throwable) {
-                $name = (string) $id;
-            }
-            $parts[] = ucfirst($environment).': '.$name
-                .(in_array($environment, $terms['included_domains'] ?? [], true) ? ' with custom domain' : '');
-        }
+        $type = app(Features::class)->serviceType($plan->service_type ?? WordPressHosting::ID);
 
-        return mb_substr(implode(', ', $parts), 0, 500);
+        return $type === null ? '' : mb_substr(($type->describe)($terms), 0, 500);
     }
 
     /**
@@ -218,7 +211,7 @@ class StripePlanCatalog
     {
         $fields = ['name' => mb_substr($terms['name'], 0, 250), 'active' => 'true',
             'metadata' => ['aeris_plan_id' => (string) $plan->id]];
-        $description = $this->description($terms);
+        $description = $this->description($plan, $terms);
         if ($description !== '') {
             $fields['description'] = $description;
         }

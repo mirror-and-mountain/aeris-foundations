@@ -8,6 +8,7 @@ use Illuminate\Support\Str;
 use MM\Aeris\CustomerPortal\Models\PortalBillingAccount;
 use MM\Aeris\CustomerPortal\Models\PortalBillingInvoice;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
+use MM\Aeris\CustomerPortal\Models\ServiceSubscription;
 use RuntimeException;
 use Throwable;
 
@@ -20,7 +21,8 @@ class CustomerBillingLifecycle
      */
     public function run(): void
     {
-        PortalSiteRequest::query()->whereNotNull('stripe_subscription_id')->whereNotIn('billing_status', ['deleted'])
+        PortalSiteRequest::query()->whereHas('subscription', fn (Builder $query) => $query->whereNotNull('stripe_subscription_id')
+            ->where('billing_status', '!=', 'deleted'))
             ->where(fn (Builder $query) => $query->whereNull('billing_retry_at')->orWhere('billing_retry_at', '<=', now()))
             ->orderBy('id')->chunkById(50, function ($requests): void {
                 foreach ($requests as $request) {
@@ -40,7 +42,7 @@ class CustomerBillingLifecycle
         $lease = (string) Str::uuid();
         $record = DB::transaction(function () use ($requestId, $lease): ?PortalSiteRequest {
             $request = PortalSiteRequest::whereKey($requestId)->lockForUpdate()->first();
-            if (! $request || $request->stripe_subscription_id === null || $request->billing_status === 'deleted'
+            if (! $request || $request->subscription?->stripe_subscription_id === null || $request->subscription->billing_status === 'deleted'
                 || ($request->billing_lease_expires_at?->isFuture() ?? false)) {
                 return null;
             }
@@ -48,7 +50,7 @@ class CustomerBillingLifecycle
             $request->billing_lease_expires_at = now()->addMinutes(2);
             $request->saveOrFail();
 
-            return $request->load('organization');
+            return $request->load('organization', 'subscription');
         });
         if (! $record) {
             return;
@@ -58,7 +60,7 @@ class CustomerBillingLifecycle
             $account = PortalBillingAccount::where('organization_id', $record->organization_id)->firstOrFail();
             $stripe = app(Stripe::class);
             $credentials = $stripe->credentials(false);
-            $subscription = $stripe->request('GET', '/subscriptions/'.$record->stripe_subscription_id, requireEnabled: false);
+            $subscription = $stripe->request('GET', '/subscriptions/'.$record->subscription->stripe_subscription_id, requireEnabled: false);
             $this->validateSubscription($subscription, $record, $account->stripe_customer_id,
                 str_starts_with($credentials['secret_key'], 'sk_live_'));
             $invoices = $this->allSubscriptionInvoices($stripe, $record, $account->stripe_customer_id);
@@ -95,7 +97,7 @@ class CustomerBillingLifecycle
         $seen = [];
         $startingAfter = null;
         for ($page = 0; $page < 100; $page++) {
-            $parameters = ['subscription' => $record->stripe_subscription_id, 'limit' => 100];
+            $parameters = ['subscription' => $record->subscription->stripe_subscription_id, 'limit' => 100];
             if ($startingAfter !== null) {
                 $parameters['starting_after'] = $startingAfter;
             }
@@ -109,7 +111,7 @@ class CustomerBillingLifecycle
                     ? ($invoice['subscription'] ?? $invoice['parent']['subscription_details']['subscription'] ?? null) : null;
                 if (! is_array($invoice) || ! is_string($id) || ! preg_match('/\Ain_[A-Za-z0-9]+\z/', $id)
                     || isset($seen[$id]) || ($invoice['customer'] ?? null) !== $customerId
-                    || $subscriptionId !== $record->stripe_subscription_id
+                    || $subscriptionId !== $record->subscription->stripe_subscription_id
                     || ! is_string($invoice['status'] ?? null) || ! is_string($invoice['collection_method'] ?? null)
                     || ! is_int($invoice['amount_due'] ?? null) || $invoice['amount_due'] < 0
                     || ! is_string($invoice['currency'] ?? null) || ! preg_match('/\A[a-z]{3}\z/i', $invoice['currency'])) {
@@ -143,7 +145,8 @@ class CustomerBillingLifecycle
         $url = is_string($invoice['hosted_invoice_url'] ?? null)
             ? app(Stripe::class)->hostedUrl($invoice['hosted_invoice_url'], 'invoice.stripe.com') : null;
         PortalBillingInvoice::updateOrCreate(['stripe_invoice_id' => $invoice['id']], [
-            'portal_site_request_id' => $record->id, 'stripe_subscription_id' => $record->stripe_subscription_id,
+            'portal_site_request_id' => $record->id, 'service_subscription_id' => $record->subscription->id,
+            'stripe_subscription_id' => $record->subscription->stripe_subscription_id,
             'status' => $invoice['status'], 'collection_method' => $invoice['collection_method'],
             'due_at' => is_int($invoice['due_date'] ?? null) ? now()->setTimestamp($invoice['due_date']) : null,
             'amount_due' => $invoice['amount_due'], 'currency' => strtoupper($invoice['currency']),
@@ -163,9 +166,10 @@ class CustomerBillingLifecycle
     private function validateSubscription(array $subscription, PortalSiteRequest $record, string $customerId, bool $isLive): void
     {
         $metadata = $subscription['metadata'] ?? [];
-        if (! is_array($metadata) || ($subscription['id'] ?? null) !== $record->stripe_subscription_id
+        if (! is_array($metadata) || ($subscription['id'] ?? null) !== $record->subscription->stripe_subscription_id
             || ($subscription['customer'] ?? null) !== $customerId || ($subscription['livemode'] ?? null) !== $isLive
             || ! is_string($subscription['status'] ?? null)
+            || (isset($metadata['aeris_subscription_id']) && $metadata['aeris_subscription_id'] !== (string) $record->subscription->id)
             || (isset($metadata['aeris_request_id']) && $metadata['aeris_request_id'] !== (string) $record->id)
             || (isset($metadata['aeris_organization_id']) && $metadata['aeris_organization_id'] !== (string) $record->organization_id)) {
             throw new RuntimeException('Stripe subscription ownership could not be confirmed.');
@@ -185,67 +189,54 @@ class CustomerBillingLifecycle
     {
         DB::transaction(function () use ($snapshot, $subscription, $overdue, $lease): void {
             $record = PortalSiteRequest::whereKey($snapshot->id)->lockForUpdate()->firstOrFail();
-            if ($record->billing_lease_token !== $lease || $record->stripe_subscription_id !== $subscription['id']) {
+            $billing = ServiceSubscription::whereKey($snapshot->subscription->id)->lockForUpdate()->firstOrFail();
+            if ($record->billing_lease_token !== $lease || $billing->stripe_subscription_id !== $subscription['id']) {
                 throw new RuntimeException('The billing reconciliation reservation changed.');
             }
             $status = $subscription['status'];
             $periodEnd = $subscription['current_period_end'] ?? $subscription['items']['data'][0]['current_period_end'] ?? null;
             if (($subscription['cancel_at_period_end'] ?? false) === true) {
-                $record->cancellation_requested_at ??= now();
+                $billing->cancellation_requested_at ??= now();
                 $effective = $subscription['cancel_at'] ?? $periodEnd;
                 if (is_int($effective)) {
-                    $record->cancellation_effective_at = now()->setTimestamp($effective);
+                    $billing->cancellation_effective_at = now()->setTimestamp($effective);
                     if ($record->billing_deletion_at === null) {
-                        $record->billing_deletion_at = $record->cancellation_effective_at->copy()->addDays($this->retentionDays());
+                        $record->billing_deletion_at = $billing->cancellation_effective_at->copy()->addDays($this->retentionDays());
                     }
                 }
             }
             if (is_int($periodEnd)) {
-                $record->billing_period_end = now()->setTimestamp($periodEnd);
+                $billing->billing_period_end = now()->setTimestamp($periodEnd);
             }
-            if ($record->cancellation_requested_at !== null && $record->cancellation_effective_at?->isPast()
-                && $record->billing_status !== 'payment_issue') {
-                $record->billing_status = 'cancelled';
-                $deletionAt = $record->cancellation_effective_at->copy()->addDays($this->retentionDays());
+            if ($billing->cancellation_requested_at !== null && $billing->cancellation_effective_at?->isPast()
+                && $billing->billing_status !== 'payment_issue') {
+                $billing->billing_status = 'cancelled';
+                $deletionAt = $billing->cancellation_effective_at->copy()->addDays($this->retentionDays());
                 if ($record->billing_deletion_at === null || $deletionAt->lt($record->billing_deletion_at)) {
                     $record->billing_deletion_at = $deletionAt;
                 }
             }
-            $record->stripe_subscription_status = $status;
-            $paysByInvoice = $record->paysByInvoice();
-            if ($status === 'canceled' && $record->cancellation_requested_at !== null) {
-                $record->billing_status = 'cancelled';
-                $record->cancellation_effective_at ??= now();
+            $billing->stripe_subscription_status = $status;
+            if ($status === 'canceled' && $billing->cancellation_requested_at !== null) {
+                $billing->billing_status = 'cancelled';
+                $billing->cancellation_effective_at ??= now();
                 $record->billing_deletion_at ??= now()->addDays($this->retentionDays());
-            } elseif ($status === 'unpaid' || ($status === 'canceled' && $record->cancellation_requested_at === null)
-                || ($paysByInvoice && $overdue)) {
-                $this->markPaymentIssue($record);
-            } elseif ($status === 'active' && ! $overdue && $record->billing_status === 'payment_issue') {
-                $record->billing_status = 'active';
-                $record->billing_issue_at = null;
+            } elseif ($status === 'unpaid' || ($status === 'canceled' && $billing->cancellation_requested_at === null)
+                || ($billing->paysByInvoice() && $overdue)) {
+                app(ServiceSubscriptionSync::class)->markPaymentIssue($billing, $record);
+            } elseif ($status === 'active' && ! $overdue && $billing->billing_status === 'payment_issue') {
+                $billing->billing_status = 'active';
+                $billing->billing_issue_at = null;
                 $record->billing_deletion_at = null;
-            } elseif ($record->billing_status === 'setup_pending' || $record->billing_status === 'setup_uncertain') {
-                $record->billing_status = 'active';
+            } elseif ($billing->billing_status === 'setup_pending' || $billing->billing_status === 'setup_uncertain') {
+                $billing->billing_status = 'active';
             }
+            $billing->stripe_synced_at = now();
+            $billing->saveOrFail();
             $record->billing_retry_at = null;
             $record->billing_recovery_note = null;
             $record->saveOrFail();
         });
-    }
-
-    /**
-     * Begin payment retention timing once and retain the original deadline.
-     *
-     * @param  PortalSiteRequest  $record  Delinquent request.
-     * @return void
-     */
-    private function markPaymentIssue(PortalSiteRequest $record): void
-    {
-        if ($record->billing_issue_at === null) {
-            $record->billing_issue_at = now();
-            $record->billing_deletion_at = now()->addDays($this->retentionDays());
-        }
-        $record->billing_status = 'payment_issue';
     }
 
     /**
@@ -255,7 +246,7 @@ class CustomerBillingLifecycle
      */
     private function retentionDays(): int
     {
-        $days = app(CustomerSettings::class)->values()['retention_days'] ?? 30;
+        $days = app(CustomerSettings::class)->retentionDays();
 
         return is_numeric($days) && (int) $days >= 1 && (int) $days <= 365 ? (int) $days : 30;
     }

@@ -69,16 +69,6 @@ class OrganizationManager extends Component
     }
 
     /**
-     * Recheck the feature on every component request.
-     *
-     * @return void
-     */
-    public function boot(): void
-    {
-        abort_unless(PortalSetting::current()->organizationsEnabled(), 404);
-    }
-
-    /**
      * Create an organization without assigning user accounts or sites.
      *
      * @return void

@@ -11,6 +11,7 @@ use MM\Aeris\Alerts\Models\AlertDelivery;
 use MM\Aeris\Alerts\Models\AlertRecipientGroup;
 use MM\Aeris\CustomerPortal\Models\PortalBillingAccount;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
+use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\CustomerPortal\Services\CustomerBillingAlerts;
@@ -37,7 +38,7 @@ class CustomerBillingContactTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true]);
+        config(['services.aeris_worker.local_portal_enabled' => true]);
         PortalSetting::current()->forceFill(['customer_portals_enabled' => true])->save();
         Integration::create(['provider' => 'stripe', 'enabled' => true,
             'credentials' => ['secret_key' => 'sk_test_123', 'webhook_secret' => 'whsec_123'], 'settings' => []]);
@@ -162,7 +163,9 @@ class CustomerBillingContactTest extends TestCase
             'audience' => 'customer', 'recipients' => ['owner@example.test'],
             'events' => ['billing.payment_failed', 'billing.invoice_issued', 'billing.subscription_cancelled']]);
         PortalSiteRequest::create(['organization_id' => $this->organization->id, 'slug' => 'shop', 'title' => 'Shop',
-            'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'plan_snapshot' => [], 'stripe_subscription_id' => 'sub_1']);
+            'portal_plan_id' => PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']])->id,
+            'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'plan_snapshot' => []])
+            ->subscription->update(['stripe_subscription_id' => 'sub_1']);
         $invoice = ['id' => 'in_1', 'object' => 'invoice', 'customer' => 'cus_1', 'subscription' => 'sub_1', 'number' => 'INV-0001',
             'status' => 'open', 'collection_method' => 'charge_automatically', 'amount_due' => 1250, 'amount_paid' => 0,
             'currency' => 'gbp', 'attempt_count' => 1];
@@ -191,9 +194,11 @@ class CustomerBillingContactTest extends TestCase
         $this->travelTo(now()->setDate(2027, 1, 15));
         AlertRecipientGroup::create(['scope' => "customer-billing:{$this->organization->id}", 'organization_id' => $this->organization->id,
             'audience' => 'customer', 'recipients' => ['owner@example.test'], 'events' => ['billing.card_expiring']]);
+        $plan = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']])->id;
         foreach (['sub_soon' => 'Soon', 'sub_later' => 'Later'] as $subscription => $title) {
             PortalSiteRequest::create(['organization_id' => $this->organization->id, 'slug' => strtolower($title), 'title' => $title,
-                'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'plan_snapshot' => [], 'stripe_subscription_id' => $subscription]);
+                'portal_plan_id' => $plan, 'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'plan_snapshot' => []])
+                ->subscription->update(['stripe_subscription_id' => $subscription]);
         }
         Http::fake(function (ClientRequest $request) {
             $soon = str_contains($request->url(), 'sub_soon');

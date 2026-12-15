@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use MM\Aeris\Backups\Jobs\RunSiteBackup;
 use MM\Aeris\Backups\Models\SiteBackup;
+use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Services\OperationTelemetry;
 use MM\Aeris\Sites\Jobs\RunRuntimeUpgrade;
 use MM\Aeris\Sites\Models\RuntimeUpgradeRun;
@@ -52,12 +53,12 @@ class OperationTelemetryTest extends TestCase
 
     public function test_recorded_transitions_cancellation_and_query_update_failure_are_logged_without_error_text(): void
     {
-        $site = Site::create(['slug' => 'example', 'title' => 'Example']);
-        $backup = SiteBackup::create(['site_id' => $site->id, 'worker_site_slug' => 'example',
+        $site = Organization::create(['name' => 'Example organization', 'slug' => 'example-org'])->sites()->create(['slug' => 'example', 'title' => 'Example']);
+        $backup = SiteBackup::create(['site_id' => $site->id, 'organization_id' => $site->organization_id, 'worker_site_slug' => 'example',
             'site_slug' => 'example', 'environment' => 'development']);
         $backup->update(['state' => 'running', 'phase' => 'packaging']);
         $backup->update(['state' => 'transferring', 'phase' => 'transferring']);
-        $this->post("/sites/{$site->id}/backups/{$backup->id}/cancel-transfer", ['confirmation' => 'example'])
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/backups/{$backup->id}/cancel-transfer", ['confirmation' => 'example'])
             ->assertRedirect()->assertSessionHasNoErrors();
 
         $sync = SiteSyncRun::create(['site_id' => $site->id, 'source' => 'development', 'destination' => 'staging']);

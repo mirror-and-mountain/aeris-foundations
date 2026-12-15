@@ -182,7 +182,6 @@ return [
             'sync-history-cleared' => ':count completed or released sync entries cleared. Active operations and unresolved failures were kept.',
             'sync-policy-pending' => 'Managed configuration is waiting for: :environments. Apply it again after provisioning.',
             'site-route-unconfirmed' => 'Site creation was accepted, but public routing could not be confirmed. Do not create the site again.',
-            'site-provision-local' => 'Site provisioning requested. The site uses a local address; public routing is not configured.',
             'site-provision-routed' => 'Site provisioning requested. Public routing was configured, but reachability and TLS were not verified.',
             'hostname-check' => 'Cloudflare check for :hostname: hostname :status; certificate :certificate. This does not verify DNS or site routing.',
             'tunnel-check' => 'Cloudflare check for :name: tunnel :status. This does not verify DNS or site routing.',
@@ -217,10 +216,7 @@ return [
             'update-restart-unavailable' => 'The service is unavailable during the update or restart. Refresh to check the running version; do not retry blindly.',
             'update-acceptance-uncertain' => 'Update acceptance is uncertain. The service may be restarting; refresh its state before retrying.',
             'update-accepted' => 'Update accepted but not yet verified. Refresh after restart; success requires the running version and update status to match.',
-            'site-operation-completed' => 'Site operation completed.',
-            'site-information-updated' => 'Site information updated. The worker site identifier was not changed.',
             'organization-created' => 'Organization created.',
-            'site-provisioning-started' => 'Site provisioning has started.',
         ],
         'guards' => [
             'a-worker-restore-is-still-active' => 'A worker restore is still active.',
@@ -422,29 +418,7 @@ return [
         'creation' => [
             'local' => [
                 'site-creation-was-accepted-but-cloudflare-routing' => 'Site creation was accepted, but Cloudflare routing could not be confirmed. Do not create the site again.',
-                'that-theme-slug-is-already-assigned-to' => 'This short name is already in use. Choose another name.',
-                'the-password-must-be-at-most-256' => 'The password must be at most 256 bytes.',
-                'the-repository-name-must-be-at-most' => 'The repository name must be at most 41 letters, numbers, hyphens or underscores and start with a letter or number.',
                 'the-worker-request-failed-or-its-outcome' => 'The request failed or its outcome is unknown. Do not retry until its outcome is known.',
-            ],
-        ],
-        'local' => [
-            'operations' => [
-                'the-assigned-worker-connection-is-missing-no' => 'The assigned worker connection is missing; no operation was performed.',
-                'the-site-changed-during-refresh-check-its' => 'The site changed during refresh. Check its state and try again.',
-                'the-site-must-be-running-to-update' => 'The site must be running to update its information.',
-                'the-worker-returned-a-site-with-an' => 'The worker returned a site with an unexpected port.',
-                'this-site-has-no-assigned-worker-no' => 'This site has no assigned worker; no operation was performed.',
-            ],
-            'registry' => [
-                'a-managed-child-is-unconfirmed-or-not' => 'A managed child is unconfirmed or not registered to its logical site; its records were preserved.',
-                'a-retained-migration-source-is-no-longer' => 'A retained migration source is no longer stopped. Do not refresh the site inventory until its state is confirmed.',
-                'a-worker-site-conflicts-with-a-site' => 'A worker site conflicts with a site assigned to another worker.',
-                'a-worker-site-conflicts-with-an-organization' => 'A worker site conflicts with an organization-owned site.',
-                'the-original-worker-reservation-no-longer-exists' => 'The original worker reservation no longer exists or has already been confirmed.',
-                'the-worker-address-conflicts-with-another-environment' => 'The worker address conflicts with another environment reservation.',
-                'the-worker-no-longer-reports-this-site' => 'The worker no longer reports this site. Its Aeris record has been kept.',
-                'the-worker-site-reservation-is-not-confirmed' => 'The worker site reservation is not confirmed.',
             ],
         ],
         'backups' => [
@@ -543,13 +517,6 @@ return [
             'actions' => [
                 'request-recorded-progress-appears-on-the-site' => 'Request recorded. Progress appears on the site page.',
             ],
-        ],
-        'management' => [
-            'remove-managed-cloudflare-routes-before-releasing-this' => 'Remove managed Cloudflare routes before releasing this reservation.',
-            'reservation-released-no-worker-data-was-changed' => 'Reservation released. No worker data was changed.',
-            'site-and-development-data-permanently-deleted' => 'Site and development data permanently deleted.',
-            'site-operation-completed' => 'Site operation completed.',
-            'site-provisioning-has-started' => 'Site provisioning has started.',
         ],
         'ssh-keys' => [
             'another-site-automation-operation-is-running-please' => 'Another site automation operation is running. Please retry.',
@@ -767,6 +734,12 @@ return [
             ],
         ],
     ],
+    'settings' => [
+        'security-saved' => 'Security settings saved.',
+    ],
+    'customer-portals' => [
+        'stripe-required' => 'Configure the Stripe integration under Settings → Integrations before enabling Customer Services.',
+    ],
     'plans' => [
         'created' => 'Plan created and published to Stripe.',
         'updated' => 'Plan updated in Aeris and Stripe. Existing orders and subscriptions keep their original terms.',
@@ -774,6 +747,10 @@ return [
         'linked' => 'Plan linked to Stripe.',
         'stripe-required' => 'Configure and enable Stripe under Settings → Integrations before creating or changing plans.',
         'stripe-failed' => 'Stripe did not accept the plan, so nothing was saved. :reason',
+        'name-length' => 'Enter a plan name of up to :max characters, without the service prefix.',
+        'price-required' => 'Enter at least one monthly or yearly price in minor currency units.',
+        'environment-required' => 'Select at least one environment and size.',
+        'domain-needs-size' => 'Select an environment size before enabling a custom domain.',
     ],
     'organizations' => [
         'lifecycle' => [
@@ -837,6 +814,7 @@ return [
             'site-information-updated-the-worker-site-identifier' => 'Site information updated. The worker site identifier was not changed.',
             'site-worker-data-and-owned-cloudflare-routing' => 'Site, worker data and owned Cloudflare routing deleted. Customer DNS was not changed.',
             'the-site-slug-or-domain-is-already' => 'This short name is already in use. Choose another name.',
+            'cloudflare-required' => 'Sites can only be created when the Cloudflare Domains & Tunnels service is connected and the selected worker has Cloudflare routing enabled.',
             'the-worker-did-not-confirm-the-requested' => 'The worker did not confirm the requested initial environment type.',
             'the-worker-operation-completed-but-the-site' => 'The operation completed, but the site is still in a failed state.',
             'the-worker-operation-could-not-be-confirmed' => 'Aeris could not confirm whether the operation succeeded. Check its status; do not retry until the outcome is confirmed.',
@@ -863,7 +841,7 @@ return [
         'management' => [
             'cloudflare-hostname-requested-check-its-validation-records' => 'Cloudflare hostname requested. Check its validation records and configure DNS before confirming a site address change.',
             'cloudflare-returned-a-different-hostname-or-origin' => 'Cloudflare returned a different hostname or origin. Do not proceed until this is resolved.',
-            'custom-domains-require-a-connected-cloudflare-account' => 'Custom domains require a connected Cloudflare account with Domains & Tunnels enabled. Aeris currently supports worker-local addresses only.',
+            'custom-domains-require-a-connected-cloudflare-account' => 'Custom domains require a connected Cloudflare account with Domains & Tunnels enabled.',
             'domain-added-publish-its-txt-challenge-to' => 'Domain added. Publish its TXT challenge to verify ownership.',
             'domain-ownership-verified-dns-routing-and-tls' => 'Domain ownership verified. DNS routing and TLS are not configured.',
             'enter-a-valid-ascii-domain-name' => 'Enter a valid ASCII domain name.',

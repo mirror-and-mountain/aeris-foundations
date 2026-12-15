@@ -4,7 +4,6 @@ namespace Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
@@ -62,45 +61,6 @@ class PortalSettingsTest extends TestCase
             ->assertDontSee(asset('vendor/aeris/css/aeris.css'), false);
     }
 
-    public function test_local_creation_can_be_disabled_without_disabling_operator_access_or_organizations(): void
-    {
-        Http::fake();
-        $this->put('/settings/features', [
-            'organizations_enabled' => 'enabled',
-            'local_site_creation_enabled' => 'disabled',
-        ])->assertRedirect('/settings/features')->assertSessionHasNoErrors();
-
-        $this->get('/settings/features')->assertOk()->assertDontSee('User sign-in')
-            ->assertDontSee('Experimental user sign-in')
-            ->assertSee('<p class="configuration-notice">', false)
-            ->assertDontSee('href="'.route('sites.local').'"', false);
-        $this->get('/')->assertOk()->assertDontSee('Manage local sites');
-        $this->get('/organizations')->assertOk();
-        $this->get('/user/login')->assertNotFound();
-        $this->get('/security')->assertRedirect('/confirm-password');
-        $this->get('/sites/create')->assertNotFound();
-        $this->post('/sites', [])->assertNotFound();
-        Http::assertNothingSent();
-        $this->assertDatabaseCount('sites', 0);
-    }
-
-    public function test_local_creation_override_can_be_reset_and_omitted_legacy_feature_updates_preserve_it(): void
-    {
-        config(['aeris.local_site_creation_enabled' => false]);
-        $this->put('/settings/features', [
-            'organizations_enabled' => 'default', 'local_site_creation_enabled' => 'enabled',
-        ])->assertSessionHasNoErrors();
-        $this->get('/sites/create')->assertOk();
-
-        $this->put('/settings/features', ['organizations_enabled' => 'enabled'])->assertSessionHasNoErrors();
-        $this->get('/sites/create')->assertOk();
-        $this->put('/settings/features', [
-            'organizations_enabled' => 'enabled', 'local_site_creation_enabled' => 'default',
-        ])->assertSessionHasNoErrors();
-        $this->get('/sites/create')->assertNotFound();
-        $this->assertNull(PortalSetting::current()->local_site_creation_enabled);
-    }
-
     /**
      * Require a connected, verified and writable Cloudflare domain service for demo sites.
      *
@@ -108,7 +68,7 @@ class PortalSettingsTest extends TestCase
      */
     public function test_demo_feature_requires_cloudflare_domains_and_preserves_omitted_changes(): void
     {
-        $input = ['organizations_enabled' => 'default', 'demo_site_enabled' => 'enabled'];
+        $input = ['demo_site_enabled' => 'enabled'];
         $this->put('/settings/features', $input)->assertSessionHasErrors('demo_site_enabled');
         $integration = Integration::create([
             'provider' => 'cloudflare', 'enabled' => true,
@@ -130,9 +90,9 @@ class PortalSettingsTest extends TestCase
         $integration->saveOrFail();
         $this->put('/settings/features', $input)->assertSessionHasNoErrors();
         $this->assertTrue(PortalSetting::current()->demo_site_enabled);
-        $this->put('/settings/features', ['organizations_enabled' => 'enabled'])->assertSessionHasNoErrors();
+        $this->put('/settings/features', [])->assertSessionHasNoErrors();
         $this->assertTrue(PortalSetting::current()->demo_site_enabled);
-        $this->put('/settings/features', ['organizations_enabled' => 'enabled', 'demo_site_enabled' => 'disabled'])
+        $this->put('/settings/features', ['demo_site_enabled' => 'disabled'])
             ->assertSessionHasNoErrors();
         $this->assertFalse(PortalSetting::current()->demo_site_enabled);
     }
@@ -272,8 +232,8 @@ class PortalSettingsTest extends TestCase
     {
         $this->withSession(['auth.password_confirmed_at' => time()]);
         foreach ([
-            '/settings' => ['settings.edit', 'name="portal_name"', 'name="organizations_enabled"'],
-            '/settings/features' => ['settings.features', 'name="organizations_enabled"', 'name="portal_name"'],
+            '/settings' => ['settings.edit', 'name="portal_name"', 'name="demo_site_enabled"'],
+            '/settings/features' => ['settings.features', 'name="demo_site_enabled"', 'name="portal_name"'],
             '/settings/integrations' => ['settings.integrations', 'Cloudflare', 'name="portal_name"'],
             '/settings/integrations/cloudflare' => ['settings.integrations', 'name="account_id"', 'name="portal_name"'],
             '/integrations' => ['settings.integrations', 'Cloudflare', 'name="portal_name"'],
@@ -289,15 +249,15 @@ class PortalSettingsTest extends TestCase
     public function test_settings_validation_returns_to_the_corresponding_section(): void
     {
         $this->from('/settings/features')->put('/settings/features', [
-            'organizations_enabled' => 'invalid',
-        ])->assertRedirect('/settings/features')->assertSessionHasErrors('organizations_enabled');
-        $this->get('/settings/features')->assertOk()->assertSee('name="organizations_enabled"', false);
+            'demo_site_enabled' => 'invalid',
+        ])->assertRedirect('/settings/features')->assertSessionHasErrors('demo_site_enabled');
+        $this->get('/settings/features')->assertOk()->assertSee('name="demo_site_enabled"', false);
 
         $this->from('/settings/features')->put('/settings', [
             'portal_name' => '',
         ])->assertRedirect('/settings')->assertSessionHasErrors('portal_name');
-        $this->putJson('/settings/features', ['organizations_enabled' => 'invalid'])
-            ->assertUnprocessable()->assertJsonValidationErrors('organizations_enabled');
+        $this->putJson('/settings/features', ['demo_site_enabled' => 'invalid'])
+            ->assertUnprocessable()->assertJsonValidationErrors('demo_site_enabled');
     }
 
     public function test_integration_validation_returns_to_the_settings_integration_page(): void

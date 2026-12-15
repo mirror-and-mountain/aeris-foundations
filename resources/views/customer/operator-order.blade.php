@@ -1,6 +1,7 @@
 @extends('aeris::layouts.app')
 @section('title', \MM\Aeris\Support\Copy::text('pages.customer-portals.order-review'))
 @section('content')
+    @php($subscription = $siteRequest->subscription)
     <nav class="mb-4 text-fg-muted" aria-label="@copy('pages.customer-portals.request-details')">
         <a href="{{ route('customer-orders.index') }}">@copy('pages.customer-portals.back-orders')</a>
     </nav>
@@ -10,7 +11,7 @@
             <h1 class="mb-1">{{ $siteRequest->title }}</h1>
             <p class="text-fg-muted">{{ $siteRequest->organization->name }} · {{ $siteRequest->slug }}</p>
         </div>
-        <span class="status">@if (in_array($order->state, ['checkout', 'released'], true) && ! $siteRequest->paysByInvoice()) @copy('pages.customer-portals.order-awaiting-payment') @elseif (($order->state === 'refund_required' && $siteRequest->paysByInvoice()) || $siteRequest->billing_status === 'setup_failed') @copy('pages.customer-portals.order-needs-attention') @else {{ str_replace('_', ' ', $order->state) }} @endif</span>
+        <span class="status">@if (in_array($order->state, ['checkout', 'released'], true) && ! $siteRequest->paysByInvoice()) @copy('pages.customer-portals.order-awaiting-payment') @elseif (($order->state === 'refund_required' && $siteRequest->paysByInvoice()) || $subscription?->billing_status === 'setup_failed') @copy('pages.customer-portals.order-needs-attention') @else {{ str_replace('_', ' ', $order->state) }} @endif</span>
     </div>
     <div class="grid gap-5 lg:grid-cols-2">
         <section class="card" aria-labelledby="request-site-details">
@@ -19,23 +20,23 @@
                 <div><dt class="text-sm text-fg-muted">@copy('pages.customer-portals.request-organization')</dt><dd class="font-semibold">{{ $siteRequest->organization->name }}</dd></div>
                 <div><dt class="text-sm text-fg-muted">@copy('pages.customer-portals.request-site-slug')</dt><dd class="font-semibold">{{ $siteRequest->slug }}</dd></div>
                 <div><dt class="text-sm text-fg-muted">@copy('pages.customer-portals.request-administrator')</dt><dd class="font-semibold">{{ $siteRequest->admin_user }}</dd><dd>{{ $siteRequest->admin_email }}</dd></div>
-                <div><dt class="text-sm text-fg-muted">@copy('pages.customer-portals.payment-method')</dt><dd class="font-semibold">@copy('pages.customer-portals.payment-methods.'.$siteRequest->payment_method)</dd></div>
+                <div><dt class="text-sm text-fg-muted">@copy('pages.customer-portals.payment-method')</dt><dd class="font-semibold">@if ($subscription) @copy('pages.customer-portals.payment-methods.'.$subscription->payment_method) @else — @endif</dd></div>
             </dl>
         </section>
         <section class="card" aria-labelledby="request-plan-details">
             <h2 id="request-plan-details">@copy('pages.customer-portals.request-plan-details')</h2>
-            <p class="font-semibold">{{ $siteRequest->plan_snapshot['name'] }}</p>
+            <p class="font-semibold">@include('aeris::customer.partials.subscription-plan', ['plan' => $subscription?->plan, 'fallback' => $siteRequest->plan_snapshot['name'] ?? null, 'link' => true])</p>
             <p class="text-fg-muted">{{ $siteRequest->plan_snapshot['currency'] }} {{ number_format($siteRequest->plan_snapshot['price']) }} @copy('pages.customer-portals.minor-units') / {{ $siteRequest->plan_snapshot['period'] }}</p>
             <h3 class="mt-4 text-sm font-semibold">@copy('pages.customer-portals.request-environments')</h3>
             <ul>@foreach ($siteRequest->plan_snapshot['environments'] as $name => $size)<li>{{ ucfirst($name) }}: {{ $size['name'] }}@if (app(\MM\Aeris\CustomerPortal\Services\CustomerDomainEntitlements::class)->included($siteRequest->plan_snapshot, $name)) — @copy('pages.customer-portals.plan-domain-summary') @endif</li>@endforeach</ul>
         </section>
     </div>
-    @if (in_array($siteRequest->billing_status, ['setup_failed', 'setup_uncertain'], true))
+    @if (in_array($subscription?->billing_status, ['setup_failed', 'setup_uncertain'], true))
         <section class="notice warning" aria-labelledby="order-billing-heading">
-            <strong id="order-billing-heading">@copy('pages.customer-portals.order-billing-'.$siteRequest->billing_status)</strong>
-            @if ($siteRequest->billing_error)<p>@copy('pages.customer-portals.order-billing-error') <code>{{ $siteRequest->billing_error }}</code></p>@endif
+            <strong id="order-billing-heading">@copy('pages.customer-portals.order-billing-'.$subscription->billing_status)</strong>
+            @if ($subscription->billing_error)<p>@copy('pages.customer-portals.order-billing-error') <code>{{ $subscription->billing_error }}</code></p>@endif
             <p>@copy('pages.customer-portals.order-billing-diagnose')</p>
-            @if ($siteRequest->billing_retry_at && $siteRequest->billing_status === 'setup_uncertain')
+            @if ($siteRequest->billing_retry_at && $subscription->billing_status === 'setup_uncertain')
                 <p>@copy('pages.customer-portals.order-billing-next-retry', ['time' => $siteRequest->billing_retry_at->diffForHumans()])</p>
             @endif
             <form method="post" action="{{ route('customer-orders.billing.retry', $order->id) }}" x-data="{busy:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">

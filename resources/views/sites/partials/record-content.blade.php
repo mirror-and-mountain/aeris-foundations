@@ -1,9 +1,9 @@
 @php
     $customerView ??= false;
-    $routePrefix = $customerView ? 'customer.sites.environments' : ($localSite ? 'sites.environments' : 'organizations.sites.environments');
-    $routeParameters = $localSite ? ['site' => $site->id] : ['organization' => $organization->id, 'site' => $site->id];
+    $routePrefix = $customerView ? 'customer.sites.environments' : 'organizations.sites.environments';
+    $routeParameters = ['organization' => $organization->id, 'site' => $site->id];
     $canManageSites = $customerView ? ($canManageSites ?? false)
-        : $localSite || in_array(auth('web')->user()->role, [\MM\Aeris\Enums\PortalRole::SuperAdmin, \MM\Aeris\Enums\PortalRole::OrganizationManager], true);
+        : in_array(auth('web')->user()->role, [\MM\Aeris\Enums\PortalRole::SuperAdmin, \MM\Aeris\Enums\PortalRole::OrganizationManager], true);
     $syncActive = $syncRuns->contains(fn ($run) => in_array($run->state, ['queued', 'running', 'unknown'], true)
         || ($run->selection !== null && $run->state === 'failed' && $site->environments->contains('worker_action_pending', 'sync:'.$run->id)));
     $recoveryActive = $siteRecoveries->contains(fn ($run) => in_array($run->state, ['queued', 'running', 'unknown', 'failed'], true));
@@ -69,7 +69,7 @@
     init() { this.timer = setInterval(() => this.check(), 10000) },
     destroy() { clearInterval(this.timer) }
 }" x-on:input="dirty = true" x-on:change="dirty = true" x-on:submit="dirty = true">
-<nav class="breadcrumb" aria-label="@copy('pages.sites.show.content.breadcrumb')"><a href="{{ $backUrl }}">{{ $localSite ? \MM\Aeris\Support\Copy::text('pages.sites.show.content.sites') : $organization->name }}</a> / <span aria-current="page">{{ $site->title }}</span></nav>
+<nav class="breadcrumb" aria-label="@copy('pages.sites.show.content.breadcrumb')"><a href="{{ $backUrl }}">{{ $organization->name }}</a> / <span aria-current="page">{{ $site->title }}</span></nav>
 @include('aeris::sites.partials.operation-notices')
 @unless ($customerView)
     @include('aeris::sites.partials.queue-health')

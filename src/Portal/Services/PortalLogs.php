@@ -150,6 +150,13 @@ class PortalLogs
                     continue;
                 }
                 $reference = [];
+                if (($filters['view'] ?? '') === 'stripe' && is_array($context)) {
+                    $summary = trim(substr($summary, 0, -strlen($json[1] ?? '')));
+                    if (is_string($context['error'] ?? null)) {
+                        $summary .= ' — '.$context['error'];
+                    }
+                    $reference = array_filter([$context['request_id'] ?? null, $context['event_id'] ?? null], 'is_string');
+                }
                 if (($filters['view'] ?? '') === 'mail' && is_array($context)) {
                     if (is_string($context['mail_event'] ?? null)) {
                         $summary = config('aeris-copy.pages.alerts.mail-events.'.$context['mail_event'], $summary);

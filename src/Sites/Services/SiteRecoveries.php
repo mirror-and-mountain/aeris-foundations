@@ -219,9 +219,7 @@ class SiteRecoveries
     {
         $site->loadMissing('environments', 'rootEnvironment');
         abort_if($site->rootEnvironment?->worker_connection_id === $workerId, 422);
-        if ($site->organization_id !== null) {
-            abort_unless($site->organization->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
-        }
+        abort_unless($site->organization->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
         $source = ResourcePlans::forSite($site);
         $commercial = $site->customerRequest()->exists();
         if ($commercial && ($fit || ($approved !== null && $approved != $source))) {
@@ -352,9 +350,7 @@ class SiteRecoveries
         }
         if ($kind === 'migration' || ($kind === 'clone' && ! $site->environments->contains('name', $destination))) {
             abort_unless($placementWorkerId !== null, 409);
-            if ($site->organization_id !== null) {
-                abort_unless($site->organization->workerAssignments()->where('worker_connection_id', $placementWorkerId)->exists(), 404);
-            }
+            abort_unless($site->organization->workerAssignments()->where('worker_connection_id', $placementWorkerId)->exists(), 404);
             if ($kind === 'migration') {
                 $resources = $this->migrationResources($site, $placementWorkerId, $resourcePlan);
                 if (($resources['resources_changed'] && (! $resourceChanges || $resourceFingerprint === null))
@@ -366,7 +362,6 @@ class SiteRecoveries
                 abort_unless($sourceEnvironment, 409);
                 $remote = $placementWorkerId !== $site->rootEnvironment?->worker_connection_id;
                 if ($remote) {
-                    abort_unless($site->organization_id !== null, 409);
                     $group = $site->environments->where('worker_connection_id', $placementWorkerId)->sortBy('id');
                     abort_unless($group->count() <= 1, 409);
                     $localRoot = $group->first();
@@ -417,8 +412,7 @@ class SiteRecoveries
                     }
                     $workerId ??= $root->worker_connection_id;
                     if ($distributedRecovery && $target === null) {
-                        abort_unless($current->organization_id !== null
-                            && $current->organization->workerAssignments()->where('worker_connection_id', $workerId)->exists()
+                        abort_unless($current->organization->workerAssignments()->where('worker_connection_id', $workerId)->exists()
                             && ($workerId === $root->worker_connection_id
                                 || ($environments->where('worker_connection_id', $workerId)->count() === ($localRoot === null ? 0 : 1)
                                     && ($localRoot === null || ($environments->contains('id', $localRoot->id)
@@ -430,9 +424,7 @@ class SiteRecoveries
                     $plan = null;
                     if ($kind === 'migration') {
                         abort_if($workerId === $root->worker_connection_id, 422, Copy::text('messages.shared.guards.choose-a-different-worker'));
-                        if ($current->organization_id !== null) {
-                            abort_unless($current->organization->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
-                        }
+                        abort_unless($current->organization->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
                         $targets = $environments->sortBy(fn ($environment) => $environment->id === $root->id ? -1 : $environment->id);
                         $routes = CloudflareRoute::with('deployment')->whereIn('site_environment_id', $targets->modelKeys())->lockForUpdate()->get();
                         if (CloudflareHostname::whereIn('site_environment_id', $targets->modelKeys())
@@ -601,8 +593,7 @@ class SiteRecoveries
             || $environment->worker_connection_id === null || $environment->worker_site_slug === null) {
             throw new RuntimeException(Copy::text('messages.sites.environments.operations.the-environment-does-not-have-a-confirmed'));
         }
-        if ($site->organization_id === null
-            || ! $site->organization->workerAssignments()->where('worker_connection_id', $environment->worker_connection_id)->exists()) {
+        if (! $site->organization->workerAssignments()->where('worker_connection_id', $environment->worker_connection_id)->exists()) {
             throw new RuntimeException(Copy::text('messages.sites.recovery.service.recovery-worker-unassigned'));
         }
 

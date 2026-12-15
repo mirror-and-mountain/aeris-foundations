@@ -25,6 +25,7 @@
                     <tr>
                         <th scope="col">@copy('pages.customer-portals.invoices-organization')</th>
                         <th scope="col">@copy('pages.customer-portals.invoices-number')</th>
+                        <th scope="col">@copy('pages.customer-portals.request-plan')</th>
                         <th scope="col">@copy('pages.customer-portals.invoices-amount-due')</th>
                         <th scope="col">@copy('pages.customer-portals.invoices-status')</th>
                         <th scope="col">@copy('pages.customer-portals.invoices-actions')</th>
@@ -35,6 +36,7 @@
                         <tr>
                             <td><a href="{{ route('customer.organizations.show', $invoice['organization_id']) }}">{{ $invoice['organization'] }}</a></td>
                             <td>@if ($invoice['url'])<a href="{{ $invoice['url'] }}" target="_blank" rel="noopener noreferrer">{{ $invoice['number'] }}</a>@else {{ $invoice['number'] }} @endif</td>
+                            <td>{{ $invoice['plan'] ?? '—' }}</td>
                             <td>{{ $invoice['currency'] }} {{ $invoice['amount_due'] }}</td>
                             <td>@if ($invoice['overdue']) @copy('pages.customer-portals.invoices-overdue') @else {{ $invoice['status'] }} @endif</td>
                             <td>

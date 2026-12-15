@@ -33,7 +33,7 @@ class CloudflareWorkerCompatibilityTest extends TestCase
         $this->signInManager();
         config(['services.aeris_worker.local_portal_enabled' => true,
             'services.aeris_worker.url' => 'http://127.0.0.1:8081',
-            'aeris.organizations_enabled' => true, 'aeris.users_enabled' => true,
+            'aeris.users_enabled' => true,
             'aeris.user_site_provisioning_enabled' => true]);
         $this->withSession(['auth.password_confirmed_at' => time()]);
         Http::preventStrayRequests();

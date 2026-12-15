@@ -10,35 +10,52 @@ use Illuminate\View\View;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Services\StripePlanCatalog;
 use MM\Aeris\CustomerPortal\Services\StripeRequestFailed;
+use MM\Aeris\Features\Features;
+use MM\Aeris\Features\ServiceType;
 use MM\Aeris\Http\Controllers\Controller;
-use MM\Aeris\Sites\Services\EnvironmentSizes;
-use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Support\Copy;
 use RuntimeException;
 
 class CustomerPlanController extends Controller
 {
     /**
-     * List the operator's plan catalogue.
+     * Open the first service type's plan catalogue.
      *
+     * @return RedirectResponse
+     */
+    public function home(): RedirectResponse
+    {
+        $type = array_key_first(app(Features::class)->serviceTypes());
+        abort_if($type === null, 404);
+
+        return redirect()->route('customer-plans.index', $type);
+    }
+
+    /**
+     * List one service type's plan catalogue.
+     *
+     * @param  string  $serviceType  Service type identifier.
      * @return View
      */
-    public function index(): View
+    public function index(string $serviceType): View
     {
+        $type = $this->serviceType($serviceType);
         $catalog = app(StripePlanCatalog::class);
 
-        return view('aeris::customer.operator-plans', ['plans' => PortalPlan::orderBy('name')->get(),
+        return view('aeris::customer.operator-plans', ['plans' => PortalPlan::where('service_type', $type->id)->orderBy('name')->get(),
+            'serviceType' => $type, 'serviceTypes' => app(Features::class)->serviceTypes(),
             'stripeAvailable' => $catalog->available(), 'catalog' => $catalog]);
     }
 
     /**
-     * Show a new plan form.
+     * Show a new plan form for a service type.
      *
+     * @param  string  $serviceType  Service type identifier.
      * @return View
      */
-    public function create(): View
+    public function create(string $serviceType): View
     {
-        return $this->form(new PortalPlan);
+        return $this->form(new PortalPlan(['service_type' => $this->serviceType($serviceType)->id]));
     }
 
     /**
@@ -56,11 +73,13 @@ class CustomerPlanController extends Controller
      * Save a new plan and publish it to Stripe as a product with recurring prices.
      *
      * @param  Request  $request  Catalogue input.
+     * @param  string  $serviceType  Service type identifier.
      * @return RedirectResponse
      */
-    public function store(Request $request): RedirectResponse
+    public function store(Request $request, string $serviceType): RedirectResponse
     {
-        $data = $this->validatePlan($request);
+        $type = $this->serviceType($serviceType);
+        $data = ['service_type' => $type->id] + $this->validatePlan($request, $type);
         $this->requireStripe();
         $this->publish(function () use ($data): void {
             DB::transaction(function () use ($data): void {
@@ -69,7 +88,7 @@ class CustomerPlanController extends Controller
             });
         });
 
-        return redirect()->route('customer-plans.index')->with('status', Copy::text('messages.plans.created'));
+        return redirect()->route('customer-plans.index', $type->id)->with('status', Copy::text('messages.plans.created'));
     }
 
     /**
@@ -83,13 +102,13 @@ class CustomerPlanController extends Controller
     {
         $record = PortalPlan::findOrFail($plan);
         abort_if($record->archived_at !== null, 409);
-        $data = $this->validatePlan($request);
+        $data = $this->validatePlan($request, $record->serviceType());
         $this->requireStripe();
         $this->publish(function () use ($record, $data): void {
             $record->forceFill($data + app(StripePlanCatalog::class)->sync($record, $data))->save();
         });
 
-        return redirect()->route('customer-plans.index')->with('status', Copy::text('messages.plans.updated'));
+        return redirect()->route('customer-plans.index', $record->service_type)->with('status', Copy::text('messages.plans.updated'));
     }
 
     /**
@@ -104,11 +123,12 @@ class CustomerPlanController extends Controller
         abort_if($record->archived_at !== null, 409);
         $this->requireStripe();
         $this->publish(function () use ($record): void {
-            $record->forceFill(app(StripePlanCatalog::class)->sync($record, $record->only(['name', 'currency',
-                'monthly_price', 'yearly_price', 'environments', 'included_domains']), true))->save();
+            $terms = ['name' => $record->serviceType()->planName($record->name)]
+                + $record->attributesToArray();
+            $record->forceFill(['name' => $terms['name']] + app(StripePlanCatalog::class)->sync($record, $terms, true))->save();
         });
 
-        return redirect()->route('customer-plans.index')->with('status', Copy::text('messages.plans.linked'));
+        return redirect()->route('customer-plans.index', $record->service_type)->with('status', Copy::text('messages.plans.linked'));
     }
 
     /**
@@ -126,7 +146,7 @@ class CustomerPlanController extends Controller
         }
         $record->update(['enabled' => false, 'archived_at' => now()]);
 
-        return redirect()->route('customer-plans.index')->with('status', Copy::text('messages.plans.archived'));
+        return redirect()->route('customer-plans.index', $record->service_type)->with('status', Copy::text('messages.plans.archived'));
     }
 
     /**
@@ -161,65 +181,60 @@ class CustomerPlanController extends Controller
     }
 
     /**
-     * Validate prices in minor units and resolve each chosen current size.
+     * Resolve an enabled service type from the route.
+     *
+     * @param  string  $id  Service type identifier.
+     * @return ServiceType
+     */
+    private function serviceType(string $id): ServiceType
+    {
+        return app(Features::class)->serviceTypes()[$id] ?? abort(404);
+    }
+
+    /**
+     * Validate the common name and prices, then the service type's own specification.
      *
      * @param  Request  $request  Catalogue input.
+     * @param  ServiceType  $type  Plan service type.
      * @return array<string, mixed>
      */
-    private function validatePlan(Request $request): array
+    private function validatePlan(Request $request, ServiceType $type): array
     {
+        $maxName = 100 - mb_strlen($type->prefix) - 2;
         $data = $request->validate([
             'name' => ['required', 'string', 'max:100'], 'enabled' => ['required', 'boolean'],
             'currency' => ['required', 'string', 'regex:/\A[A-Za-z]{3}\z/'],
             'monthly_price' => ['nullable', 'integer', 'min:1', 'max:1000000000'],
             'yearly_price' => ['nullable', 'integer', 'min:1', 'max:1000000000'],
-            'environments' => ['required', 'array:development,staging,production'],
-            'environments.*' => ['nullable', 'string', 'max:64'],
-            'domain_enabled' => ['sometimes', 'array:development,staging,production'],
-            'domain_enabled.*' => ['required', 'boolean'],
-            'domain_prices' => ['prohibited'],
         ]);
+        $name = $type->baseName($data['name']);
+        if ($name === '' || mb_strlen($name) > $maxName) {
+            throw ValidationException::withMessages(['name' => Copy::text('messages.plans.name-length', ['max' => $maxName])]);
+        }
         if (blank($data['monthly_price'] ?? null) && blank($data['yearly_price'] ?? null)) {
-            throw ValidationException::withMessages(['monthly_price' => 'Enter at least one monthly or yearly price in minor currency units.']);
+            throw ValidationException::withMessages(['monthly_price' => Copy::text('messages.plans.price-required')]);
         }
-        $environments = array_filter($data['environments'], fn ($id) => filled($id));
-        if ($environments === []) {
-            throw ValidationException::withMessages(['environments' => 'Select at least one environment and size.']);
-        }
-        foreach ($environments as $environment => $id) {
-            EnvironmentSizes::find($environment, $id);
-        }
-        $includedDomains = [];
-        foreach ($data['domain_enabled'] ?? [] as $environment => $enabled) {
-            if (! $enabled) {
-                continue;
-            }
-            if (! isset($environments[$environment])) {
-                throw ValidationException::withMessages(["domain_enabled.$environment" => 'Select an environment size before enabling a custom domain.']);
-            }
-            $includedDomains[] = $environment;
-        }
-        $data['environments'] = $environments;
-        $data['included_domains'] = $includedDomains;
-        unset($data['domain_enabled']);
+        $data['name'] = $type->planName($name);
         $data['currency'] = strtoupper($data['currency']);
         foreach (['monthly_price', 'yearly_price'] as $field) {
             $data[$field] = filled($data[$field] ?? null) ? (int) $data[$field] : null;
         }
 
-        return $data;
+        return $data + ($type->validate)($request);
     }
 
     /**
-     * Prepare the native plan form and configurable environment sizes.
+     * Prepare the plan form with its service type's specification fields.
      *
      * @param  PortalPlan  $plan  Existing or new record.
      * @return View
      */
     private function form(PortalPlan $plan): View
     {
-        return view('aeris::customer.operator-plan-form', ['plan' => $plan,
-            'sizes' => EnvironmentSizes::current(), 'environments' => ResourcePlans::ENVIRONMENTS,
-            'stripeAvailable' => app(StripePlanCatalog::class)->available()]);
+        $type = $plan->serviceType();
+
+        return view('aeris::customer.operator-plan-form', ['plan' => $plan, 'serviceType' => $type,
+            'stripeAvailable' => app(StripePlanCatalog::class)->available()]
+            + ($type->formData === null ? [] : ($type->formData)($plan)));
     }
 }

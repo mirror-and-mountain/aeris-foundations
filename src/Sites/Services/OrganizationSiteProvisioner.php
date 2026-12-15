@@ -22,7 +22,7 @@ use RuntimeException;
 class OrganizationSiteProvisioner
 {
     /**
-     * Reserve and provision an organization site without retaining credentials.
+     * Reserve and provision an organization site behind its worker's Cloudflare tunnel without retaining credentials.
      *
      * @param  Organization  $organization  Authorized organization.
      * @param  array<string, mixed>  $data  Validated site and administrator details.
@@ -62,9 +62,10 @@ class OrganizationSiteProvisioner
         $routing = app(CloudflareRouting::class);
         try {
             $publicUrl = $routing->siteUrl($data['slug'], $environmentName, $workerId);
-            if ($publicUrl !== null) {
-                $routing->ensureWorkerTunnel($workerId);
+            if ($publicUrl === null) {
+                throw ValidationException::withMessages(['worker_connection_id' => Copy::text('messages.users.site-creation.cloudflare-required')]);
             }
+            $routing->ensureWorkerTunnel($workerId);
         } catch (RuntimeException $exception) {
             report($exception);
             throw ValidationException::withMessages(['domain_id' => $exception->getMessage()]);
@@ -89,9 +90,7 @@ class OrganizationSiteProvisioner
                     'resource_allocation' => $allocation, 'size_snapshot' => ['name' => $size['name'], 'allocation' => $allocation],
                 ]);
                 app(EnvironmentUptime::class)->setEnabled($environment, (bool) ($data['uptime_enabled'] ?? false));
-                if ($publicUrl !== null) {
-                    app(SiteEnvironmentOperations::class)->reserveAddress($environment, $publicUrl);
-                }
+                app(SiteEnvironmentOperations::class)->reserveAddress($environment, $publicUrl);
                 if ($reserved !== null) {
                     $reserved($site);
                 }
@@ -107,12 +106,10 @@ class OrganizationSiteProvisioner
         try {
             $payload = ['slug' => $data['slug'], 'title' => $data['title'], 'port' => 0, 'auto_port' => true,
                 'environment' => $environmentName, 'admin_user' => $data['admin_user'], 'admin_email' => $data['admin_email'],
-                'admin_password' => $data['password'], 'resources' => $allocation];
+                'admin_password' => $data['password'], 'resources' => $allocation,
+                'public_url' => $publicUrl, 'managed_ingress' => true];
             if ($resourceHoldId !== null) {
                 $payload['resource_hold_id'] = $resourceHoldId;
-            }
-            if ($publicUrl !== null) {
-                $payload += ['public_url' => $publicUrl, 'managed_ingress' => true];
             }
             $result = AerisWorker::forConnection($connection)->createSite($payload);
             if ($environmentName !== 'development' && ($result['environment'] ?? null) !== $environmentName) {
@@ -134,15 +131,13 @@ class OrganizationSiteProvisioner
             $environment->update(['port' => $result['port'], 'url' => $result['url'], 'status' => $result['status'],
                 'error' => $result['error'], 'worker_claim_confirmed' => true, 'pending_url' => null]);
         });
-        if ($publicUrl !== null) {
-            try {
-                $routing->publishSite($site->rootEnvironment()->firstOrFail());
-            } catch (RuntimeException $exception) {
-                report($exception);
-                $message = ($exception instanceof CloudflareHostnameConflict ? $exception->getMessage().' ' : '')
-                    .Copy::text('messages.shared.runtime.site-route-unconfirmed');
-                throw new SiteProvisioningFailed($site, true, $message, $exception);
-            }
+        try {
+            $routing->publishSite($site->rootEnvironment()->firstOrFail());
+        } catch (RuntimeException $exception) {
+            report($exception);
+            $message = ($exception instanceof CloudflareHostnameConflict ? $exception->getMessage().' ' : '')
+                .Copy::text('messages.shared.runtime.site-route-unconfirmed');
+            throw new SiteProvisioningFailed($site, true, $message, $exception);
         }
 
         return $site->fresh();

@@ -15,6 +15,7 @@ use MM\Aeris\CustomerPortal\Controllers\CustomerPlanController;
 use MM\Aeris\CustomerPortal\Controllers\OperatorBillingController;
 use MM\Aeris\CustomerPortal\Controllers\OperatorCustomerController;
 use MM\Aeris\CustomerPortal\Controllers\OperatorOrderController;
+use MM\Aeris\CustomerPortal\Controllers\OperatorSubscriptionController;
 use MM\Aeris\CustomerPortal\Controllers\StripeIntegrationController;
 use MM\Aeris\CustomerPortal\Middleware\CustomerPortalEnabled;
 use MM\Aeris\Demos\Controllers\DemoSettingsController;
@@ -30,7 +31,6 @@ use MM\Aeris\Organizations\Controllers\OrganizationManagementController;
 use MM\Aeris\Organizations\Controllers\OrganizationSiteController;
 use MM\Aeris\Organizations\Controllers\OrganizationSiteReservationController;
 use MM\Aeris\Organizations\Controllers\OrganizationWorkerController;
-use MM\Aeris\Organizations\Middleware\RequireOrganizationsEnabled;
 use MM\Aeris\Portal\Controllers\MailSettingsController;
 use MM\Aeris\Portal\Controllers\ManagementDashboardController;
 use MM\Aeris\Portal\Controllers\PortalLogsController;
@@ -40,7 +40,6 @@ use MM\Aeris\Portal\Middleware\AuthorizePortalUser;
 use MM\Aeris\Portal\Middleware\PortalAccess;
 use MM\Aeris\Sites\Controllers\RuntimeUpgradeController;
 use MM\Aeris\Sites\Controllers\SiteBackupLocationController;
-use MM\Aeris\Sites\Controllers\SiteController;
 use MM\Aeris\Sites\Controllers\SiteEmergencyStopController;
 use MM\Aeris\Sites\Controllers\SiteEnvironmentController;
 use MM\Aeris\Sites\Controllers\SiteRecoveryController;
@@ -74,42 +73,42 @@ Route::middleware(PortalAccess::class)->group(function (): void {
 
         Route::middleware([RequireManagementMfa::class, AuthorizePortalUser::class])->group(function (): void {
             Route::get('/', [ManagementDashboardController::class, 'show'])->name('sites.index');
-            Route::get('/backups', [BackupController::class, 'index'])->name('backups.index');
+            Route::get('/infrastructure/backups', [BackupController::class, 'index'])->name('backups.index');
             Route::get('/setup', [PortalSetupController::class, 'show'])->name('management.setup');
             Route::post('/setup/finish', [PortalSetupController::class, 'finish'])->name('management.setup.finish');
-            Route::get('/sites', [SiteController::class, 'index'])->name('sites.local');
-            Route::get('/sites/create', [SiteController::class, 'create'])->name('sites.create');
             Route::get('/workers/{worker}/capacity', [WorkerResourceController::class, 'preview'])
                 ->middleware('throttle:30,1')->name('workers.capacity');
-            Route::get('/sites/{site}', [SiteController::class, 'show'])->name('sites.show');
-            Route::post('/sites', [SiteController::class, 'store'])->name('sites.store');
             Route::get('/extensions/{feature}/{page}', [FeatureController::class, 'show'])->name('extensions.show');
-            Route::middleware([RequireOrganizationsEnabled::class, 'password.confirm'])->group(function (): void {
+            Route::middleware('password.confirm')->group(function (): void {
                 Route::get('/organizations/{organization}/extensions/{feature}/settings', [FeatureController::class, 'editOrganization'])->name('organizations.extensions.settings');
                 Route::put('/organizations/{organization}/extensions/{feature}/settings', [FeatureController::class, 'updateOrganization'])->name('organizations.extensions.update');
                 Route::get('/organizations/{organization}/extensions/{feature}/pages/{page}', [FeatureController::class, 'showOrganization'])->name('organizations.extensions.show');
             });
-            Route::post('/sites/{site}/lifecycle', [SiteController::class, 'lifecycle'])->name('sites.lifecycle');
             Route::middleware('password.confirm')->group(function (): void {
                 Route::get('/billing-recovery/{purchase}', [OperatorBillingController::class, 'show'])->name('billing-recovery.show');
+                Route::get('/settings/integrations/stripe', [StripeIntegrationController::class, 'show'])->name('settings.integrations.stripe');
+                Route::put('/settings/integrations/stripe', [StripeIntegrationController::class, 'update'])->name('settings.integrations.stripe.update');
                 Route::middleware(CustomerPortalEnabled::class)->group(function (): void {
-                    Route::get('/settings/integrations/stripe', [StripeIntegrationController::class, 'show'])->name('settings.integrations.stripe');
-                    Route::put('/settings/integrations/stripe', [StripeIntegrationController::class, 'update'])->name('settings.integrations.stripe.update');
-                    Route::get('/customer-plans', [CustomerPlanController::class, 'index'])->name('customer-plans.index');
-                    Route::get('/customer-plans/create', [CustomerPlanController::class, 'create'])->name('customer-plans.create');
-                    Route::post('/customer-plans', [CustomerPlanController::class, 'store'])->name('customer-plans.store');
-                    Route::get('/customer-plans/{plan}/edit', [CustomerPlanController::class, 'edit'])->name('customer-plans.edit');
-                    Route::put('/customer-plans/{plan}', [CustomerPlanController::class, 'update'])->name('customer-plans.update');
-                    Route::post('/customer-plans/{plan}/stripe', [CustomerPlanController::class, 'link'])->name('customer-plans.stripe');
-                    Route::post('/customer-plans/{plan}/archive', [CustomerPlanController::class, 'archive'])->name('customer-plans.archive');
+                    Route::get('/customer-plans', [CustomerPlanController::class, 'home'])->name('customer-plans.home');
+                    Route::get('/customer-plans/{serviceType}', [CustomerPlanController::class, 'index'])->where('serviceType', '[a-z][a-z0-9_.-]*')->name('customer-plans.index');
+                    Route::get('/customer-plans/{serviceType}/create', [CustomerPlanController::class, 'create'])->where('serviceType', '[a-z][a-z0-9_.-]*')->name('customer-plans.create');
+                    Route::post('/customer-plans/{serviceType}', [CustomerPlanController::class, 'store'])->where('serviceType', '[a-z][a-z0-9_.-]*')->name('customer-plans.store');
+                    Route::get('/customer-plans/{plan}/edit', [CustomerPlanController::class, 'edit'])->whereNumber('plan')->name('customer-plans.edit');
+                    Route::put('/customer-plans/{plan}', [CustomerPlanController::class, 'update'])->whereNumber('plan')->name('customer-plans.update');
+                    Route::post('/customer-plans/{plan}/stripe', [CustomerPlanController::class, 'link'])->whereNumber('plan')->name('customer-plans.stripe');
+                    Route::post('/customer-plans/{plan}/archive', [CustomerPlanController::class, 'archive'])->whereNumber('plan')->name('customer-plans.archive');
                     Route::get('/customer-orders', [OperatorOrderController::class, 'orders'])->name('customer-orders.index');
                     Route::get('/customer-orders/{purchase}', [OperatorOrderController::class, 'order'])->name('customer-orders.show');
                     Route::post('/customer-orders/{purchase}/resume', [OperatorOrderController::class, 'resumeOrder'])->name('customer-orders.resume');
                     Route::post('/customer-orders/{purchase}/billing/retry', [OperatorOrderController::class, 'retryBilling'])->name('customer-orders.billing.retry');
                     Route::post('/customer-orders/{purchase}/cancel', [OperatorOrderController::class, 'cancelOrder'])->name('customer-orders.cancel');
+                    Route::get('/customer-subscriptions', [OperatorSubscriptionController::class, 'index'])->name('customer-subscriptions.index');
+                    Route::post('/customer-subscriptions/{subscription}/sync', [OperatorSubscriptionController::class, 'sync'])->whereNumber('subscription')->name('customer-subscriptions.sync');
                 });
                 Route::get('/settings/extensions/{feature}', [FeatureController::class, 'edit'])->name('settings.extensions.edit');
                 Route::put('/settings/extensions/{feature}', [FeatureController::class, 'update'])->name('settings.extensions.update');
+                Route::get('/settings/extensions/{feature}/services/{serviceType}', [FeatureController::class, 'editService'])->name('settings.extensions.services.edit');
+                Route::put('/settings/extensions/{feature}/services/{serviceType}', [FeatureController::class, 'updateService'])->name('settings.extensions.services.update');
                 Route::get('/logs', [PortalLogsController::class, 'index'])->name('logs.index');
                 Route::get('/settings/logs', [PortalSettingsController::class, 'logs'])->name('settings.logs');
                 Route::put('/settings/logs', [PortalSettingsController::class, 'updateLogs'])->name('settings.logs.update');
@@ -121,22 +120,67 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::post('/settings/api/{token}/rotate', [ApiTokenController::class, 'rotate'])->middleware('throttle:10,1')->name('settings.api.rotate');
                 Route::delete('/settings/api/{token}', [ApiTokenController::class, 'destroy'])->name('settings.api.destroy');
                 Route::delete('/backups/{backup}', [BackupController::class, 'destroy'])->name('backups.destroy');
-                Route::delete('/sites/{site}/backups/{backup}', [BackupController::class, 'destroyForSite'])->name('sites.backups.destroy');
-                Route::post('/sites/{site}/backups/{backup}/restore', [SiteRecoveryController::class, 'restore'])->name('sites.backups.restore');
-                Route::post('/sites/{site}/clone', [SiteRecoveryController::class, 'clone'])->name('sites.clone');
-                Route::post('/sites/{site}/migrate', [SiteRecoveryController::class, 'migrate'])->name('sites.migrate');
-                Route::get('/sites/{site}/migration-resources', [SiteRecoveryController::class, 'resources'])
-                    ->middleware('throttle:30,1')->name('sites.migration-resources');
-                Route::post('/sites/{site}/recoveries/{recovery}/routing', [SiteRecoveryController::class, 'confirmRouting'])->name('sites.recoveries.routing');
-                Route::post('/sites/{site}/recoveries/{recovery}/resume', [SiteRecoveryController::class, 'resume'])->name('sites.recoveries.resume');
-                Route::post('/sites/{site}/recoveries/{recovery}/pause', [SiteRecoveryController::class, 'pause'])->name('sites.recoveries.pause');
-                Route::post('/sites/{site}/recoveries/{recovery}/release', [SiteRecoveryController::class, 'release'])->name('sites.recoveries.release');
-                Route::post('/sites/{site}/backups/{backup}/cancel-transfer', SiteTransferCancellationController::class)->name('sites.backups.cancel-transfer');
-                Route::post('/sites/{site}/emergency-stop', SiteEmergencyStopController::class)->name('sites.emergency-stop');
-                Route::post('/sites/{site}/emergency-stop/check', [SiteEmergencyStopController::class, 'check'])->name('sites.emergency-stop.check');
-                Route::post('/sites/{site}/emergency-stop/retry', [SiteEmergencyStopController::class, 'retry'])->name('sites.emergency-stop.retry');
-                Route::post('/sites/{site}/emergency-stop/release', [SiteEmergencyStopController::class, 'release'])->name('sites.emergency-stop.release');
-                Route::prefix('/sites/{site}/environments')->name('sites.environments.')->group(function (): void {
+                Route::get('/settings/integrations', [IntegrationController::class, 'index'])->name('settings.integrations');
+                Route::get('/settings/integrations/cloudflare', [IntegrationController::class, 'cloudflare'])->name('settings.integrations.cloudflare');
+                Route::prefix('/integrations')->name('integrations.')->group(function (): void {
+                    Route::get('/', [IntegrationController::class, 'index'])->name('index');
+                    Route::get('/cloudflare', [IntegrationController::class, 'cloudflare'])->name('cloudflare');
+                    Route::put('/cloudflare', [IntegrationController::class, 'saveCloudflare'])->name('cloudflare.save');
+                    Route::post('/cloudflare/workers/{worker}/check', [IntegrationController::class, 'checkCloudflareWorker'])->middleware('throttle:30,1')->name('cloudflare.workers.check');
+                    Route::post('/cloudflare/workers/{worker}/tunnel', [IntegrationController::class, 'setupCloudflareWorker'])->middleware('throttle:10,1')->name('cloudflare.workers.tunnel');
+                    Route::put('/cloudflare/workers/{worker}', [IntegrationController::class, 'saveCloudflareWorker'])->middleware('throttle:10,1')->name('cloudflare.workers.save');
+                    Route::post('/cloudflare/connection/test', [IntegrationController::class, 'testCloudflareConnection'])->middleware('throttle:10,1')->name('cloudflare.connection.test');
+                    Route::post('/cloudflare/connection', [IntegrationController::class, 'connectCloudflare'])->name('cloudflare.connection.store');
+                    Route::delete('/cloudflare/connection', [IntegrationController::class, 'disconnectCloudflare'])->name('cloudflare.connection.destroy');
+                    Route::post('/cloudflare/check', [IntegrationController::class, 'checkCloudflare'])->middleware('throttle:10,1')->name('cloudflare.check');
+                    Route::post('/cloudflare/storage/check', [IntegrationController::class, 'checkCloudflareStorage'])->middleware('throttle:10,1')->name('cloudflare.storage.check');
+                    Route::post('/cloudflare/email/check', [IntegrationController::class, 'checkCloudflareEmail'])->middleware('throttle:10,1')->name('cloudflare.email.check');
+                    Route::post('/cloudflare/tunnels', [CloudflareRoutingController::class, 'store'])->name('cloudflare.tunnels.store');
+                    Route::post('/cloudflare/tunnels/{deployment}/connector', [CloudflareRoutingController::class, 'start'])->name('cloudflare.tunnels.connector');
+                    Route::post('/cloudflare/tunnels/{deployment}/stop', [CloudflareRoutingController::class, 'stop'])->name('cloudflare.tunnels.stop');
+                    Route::post('/cloudflare/tunnels/{deployment}/recover', [CloudflareRoutingController::class, 'recover'])->name('cloudflare.tunnels.recover');
+                    Route::post('/cloudflare/tunnels/{deployment}/recover-connector', [CloudflareRoutingController::class, 'recoverConnector'])->name('cloudflare.tunnels.recover-connector');
+                    Route::post('/cloudflare/tunnels/{deployment}/repair', [CloudflareRoutingController::class, 'repair'])->middleware('throttle:10,1')->name('cloudflare.tunnels.repair');
+                    Route::post('/cloudflare/tunnels/{deployment}/recover-deletion', [CloudflareRoutingController::class, 'recoverDeletion'])->name('cloudflare.tunnels.recover-deletion');
+                    Route::delete('/cloudflare/tunnels/{deployment}', [CloudflareRoutingController::class, 'destroy'])->name('cloudflare.tunnels.destroy');
+                    Route::post('/cloudflare/tunnels/{deployment}/routes', [CloudflareRoutingController::class, 'route'])->name('cloudflare.routes.store');
+                    Route::post('/cloudflare/routes/{route}/retry', [CloudflareRoutingController::class, 'retry'])->name('cloudflare.routes.retry');
+                    Route::delete('/cloudflare/routes/{route}', [CloudflareRoutingController::class, 'remove'])->name('cloudflare.routes.destroy');
+                });
+                Route::get('/users', [OperatorUserController::class, 'index'])->name('management.users.index');
+                Route::get('/users/create', [OperatorUserController::class, 'create'])->name('management.users.create');
+                Route::post('/users', [OperatorUserController::class, 'store'])
+                    ->middleware('throttle:10,1')->name('management.users.store');
+                Route::get('/users/{user}/edit', [OperatorUserController::class, 'edit'])->name('management.users.edit');
+                Route::get('/users/{user}/delete', [OperatorUserController::class, 'confirmDelete'])->name('management.users.delete');
+                Route::delete('/users/{user}', [OperatorUserController::class, 'destroy'])->name('management.users.destroy');
+                Route::put('/users/{user}', [OperatorUserController::class, 'update'])->name('management.users.update');
+                Route::post('/users/{user}/organizations', [OperatorUserController::class, 'assign'])->name('management.users.assign');
+                Route::delete('/users/{user}/organizations/{assignment}', [OperatorUserController::class, 'unassign'])->name('management.users.unassign');
+                Route::get('/cloudflare', [CloudflareStatusController::class, 'show'])->name('settings.cloudflare');
+                Route::post('/cloudflare/check', [CloudflareStatusController::class, 'check'])
+                    ->middleware('throttle:10,1')->name('settings.cloudflare.check');
+                Route::get('/organizations/{organization}/api', [ApiTokenController::class, 'index'])->name('organizations.api');
+                Route::post('/organizations/{organization}/api', [ApiTokenController::class, 'store'])->middleware('throttle:10,1')->name('organizations.api.store');
+                Route::patch('/organizations/{organization}/api/{token}', [ApiTokenController::class, 'update'])->name('organizations.api.update');
+                Route::post('/organizations/{organization}/api/{token}/rotate', [ApiTokenController::class, 'rotate'])->middleware('throttle:10,1')->name('organizations.api.rotate');
+                Route::delete('/organizations/{organization}/api/{token}', [ApiTokenController::class, 'destroy'])->name('organizations.api.destroy');
+                Route::delete('/organizations/{organization}/sites/{site}/backups/{backup}', [BackupController::class, 'destroyForSite'])->name('organizations.sites.backups.destroy');
+                Route::post('/organizations/{organization}/sites/{site}/backups/{backup}/restore', [SiteRecoveryController::class, 'restore'])->name('organizations.sites.backups.restore');
+                Route::post('/organizations/{organization}/sites/{site}/clone', [SiteRecoveryController::class, 'clone'])->name('organizations.sites.clone');
+                Route::post('/organizations/{organization}/sites/{site}/migrate', [SiteRecoveryController::class, 'migrate'])->name('organizations.sites.migrate');
+                Route::get('/organizations/{organization}/sites/{site}/migration-resources', [SiteRecoveryController::class, 'resources'])
+                    ->middleware('throttle:30,1')->name('organizations.sites.migration-resources');
+                Route::post('/organizations/{organization}/sites/{site}/recoveries/{recovery}/routing', [SiteRecoveryController::class, 'confirmRouting'])->name('organizations.sites.recoveries.routing');
+                Route::post('/organizations/{organization}/sites/{site}/recoveries/{recovery}/resume', [SiteRecoveryController::class, 'resume'])->name('organizations.sites.recoveries.resume');
+                Route::post('/organizations/{organization}/sites/{site}/recoveries/{recovery}/pause', [SiteRecoveryController::class, 'pause'])->name('organizations.sites.recoveries.pause');
+                Route::post('/organizations/{organization}/sites/{site}/recoveries/{recovery}/release', [SiteRecoveryController::class, 'release'])->name('organizations.sites.recoveries.release');
+                Route::post('/organizations/{organization}/sites/{site}/backups/{backup}/cancel-transfer', SiteTransferCancellationController::class)->name('organizations.sites.backups.cancel-transfer');
+                Route::post('/organizations/{organization}/sites/{site}/emergency-stop', SiteEmergencyStopController::class)->name('organizations.sites.emergency-stop');
+                Route::post('/organizations/{organization}/sites/{site}/emergency-stop/check', [SiteEmergencyStopController::class, 'check'])->name('organizations.sites.emergency-stop.check');
+                Route::post('/organizations/{organization}/sites/{site}/emergency-stop/retry', [SiteEmergencyStopController::class, 'retry'])->name('organizations.sites.emergency-stop.retry');
+                Route::post('/organizations/{organization}/sites/{site}/emergency-stop/release', [SiteEmergencyStopController::class, 'release'])->name('organizations.sites.emergency-stop.release');
+                Route::prefix('/organizations/{organization}/sites/{site}/environments')->name('organizations.sites.environments.')->group(function (): void {
                     Route::get('/{environment}/runtime', [RuntimeUpgradeController::class, 'show'])->name('runtime.show');
                     Route::post('/{environment}/runtime/resolve', [RuntimeUpgradeController::class, 'resolve'])->name('runtime.resolve');
                     Route::post('/{environment}/runtime', [RuntimeUpgradeController::class, 'start'])->name('runtime.start');
@@ -183,168 +227,55 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::post('/{environment}/address', [SiteEnvironmentController::class, 'prepareAddress'])->name('address.prepare');
                     Route::post('/{environment}/address/reconcile', [SiteEnvironmentController::class, 'reconcileAddress'])->name('address.reconcile');
                 });
-                Route::get('/settings/integrations', [IntegrationController::class, 'index'])->name('settings.integrations');
-                Route::get('/settings/integrations/cloudflare', [IntegrationController::class, 'cloudflare'])->name('settings.integrations.cloudflare');
-                Route::prefix('/integrations')->name('integrations.')->group(function (): void {
-                    Route::get('/', [IntegrationController::class, 'index'])->name('index');
-                    Route::get('/cloudflare', [IntegrationController::class, 'cloudflare'])->name('cloudflare');
-                    Route::put('/cloudflare', [IntegrationController::class, 'saveCloudflare'])->name('cloudflare.save');
-                    Route::post('/cloudflare/workers/{worker}/check', [IntegrationController::class, 'checkCloudflareWorker'])->middleware('throttle:30,1')->name('cloudflare.workers.check');
-                    Route::post('/cloudflare/workers/{worker}/tunnel', [IntegrationController::class, 'setupCloudflareWorker'])->middleware('throttle:10,1')->name('cloudflare.workers.tunnel');
-                    Route::put('/cloudflare/workers/{worker}', [IntegrationController::class, 'saveCloudflareWorker'])->middleware('throttle:10,1')->name('cloudflare.workers.save');
-                    Route::post('/cloudflare/connection/test', [IntegrationController::class, 'testCloudflareConnection'])->middleware('throttle:10,1')->name('cloudflare.connection.test');
-                    Route::post('/cloudflare/connection', [IntegrationController::class, 'connectCloudflare'])->name('cloudflare.connection.store');
-                    Route::delete('/cloudflare/connection', [IntegrationController::class, 'disconnectCloudflare'])->name('cloudflare.connection.destroy');
-                    Route::post('/cloudflare/check', [IntegrationController::class, 'checkCloudflare'])->middleware('throttle:10,1')->name('cloudflare.check');
-                    Route::post('/cloudflare/storage/check', [IntegrationController::class, 'checkCloudflareStorage'])->middleware('throttle:10,1')->name('cloudflare.storage.check');
-                    Route::post('/cloudflare/email/check', [IntegrationController::class, 'checkCloudflareEmail'])->middleware('throttle:10,1')->name('cloudflare.email.check');
-                    Route::post('/cloudflare/tunnels', [CloudflareRoutingController::class, 'store'])->name('cloudflare.tunnels.store');
-                    Route::post('/cloudflare/tunnels/{deployment}/connector', [CloudflareRoutingController::class, 'start'])->name('cloudflare.tunnels.connector');
-                    Route::post('/cloudflare/tunnels/{deployment}/stop', [CloudflareRoutingController::class, 'stop'])->name('cloudflare.tunnels.stop');
-                    Route::post('/cloudflare/tunnels/{deployment}/recover', [CloudflareRoutingController::class, 'recover'])->name('cloudflare.tunnels.recover');
-                    Route::post('/cloudflare/tunnels/{deployment}/recover-connector', [CloudflareRoutingController::class, 'recoverConnector'])->name('cloudflare.tunnels.recover-connector');
-                    Route::post('/cloudflare/tunnels/{deployment}/repair', [CloudflareRoutingController::class, 'repair'])->middleware('throttle:10,1')->name('cloudflare.tunnels.repair');
-                    Route::post('/cloudflare/tunnels/{deployment}/recover-deletion', [CloudflareRoutingController::class, 'recoverDeletion'])->name('cloudflare.tunnels.recover-deletion');
-                    Route::delete('/cloudflare/tunnels/{deployment}', [CloudflareRoutingController::class, 'destroy'])->name('cloudflare.tunnels.destroy');
-                    Route::post('/cloudflare/tunnels/{deployment}/routes', [CloudflareRoutingController::class, 'route'])->name('cloudflare.routes.store');
-                    Route::post('/cloudflare/routes/{route}/retry', [CloudflareRoutingController::class, 'retry'])->name('cloudflare.routes.retry');
-                    Route::delete('/cloudflare/routes/{route}', [CloudflareRoutingController::class, 'remove'])->name('cloudflare.routes.destroy');
+                Route::get('/organizations/create', [OrganizationDirectoryController::class, 'create'])->name('organizations.create');
+                Route::get('/organizations/{organization}', [OrganizationManagementController::class, 'show'])->name('organizations.show');
+                Route::middleware(CustomerPortalEnabled::class)->group(function (): void {
+                    Route::get('/organizations/{organization}/users', [OrganizationManagementController::class, 'show'])->name('organizations.users');
+                    Route::post('/organizations/{organization}/users', [OperatorCustomerController::class, 'store'])
+                        ->middleware('throttle:10,1')->name('organizations.users.store');
+                    Route::post('/organizations/{organization}/users/invitations/{invitation}/resend', [OperatorCustomerController::class, 'resend'])
+                        ->middleware('throttle:10,1')->name('organizations.users.invitations.resend');
+                    Route::delete('/organizations/{organization}/users/invitations/{invitation}', [OperatorCustomerController::class, 'cancel'])
+                        ->name('organizations.users.invitations.cancel');
                 });
-                Route::get('/users', [OperatorUserController::class, 'index'])->name('management.users.index');
-                Route::get('/users/create', [OperatorUserController::class, 'create'])->name('management.users.create');
-                Route::post('/users', [OperatorUserController::class, 'store'])
-                    ->middleware('throttle:10,1')->name('management.users.store');
-                Route::get('/users/{user}/edit', [OperatorUserController::class, 'edit'])->name('management.users.edit');
-                Route::get('/users/{user}/delete', [OperatorUserController::class, 'confirmDelete'])->name('management.users.delete');
-                Route::delete('/users/{user}', [OperatorUserController::class, 'destroy'])->name('management.users.destroy');
-                Route::put('/users/{user}', [OperatorUserController::class, 'update'])->name('management.users.update');
-                Route::post('/users/{user}/organizations', [OperatorUserController::class, 'assign'])->name('management.users.assign');
-                Route::delete('/users/{user}/organizations/{assignment}', [OperatorUserController::class, 'unassign'])->name('management.users.unassign');
-                Route::get('/cloudflare', [CloudflareStatusController::class, 'show'])->name('settings.cloudflare');
-                Route::post('/cloudflare/check', [CloudflareStatusController::class, 'check'])
-                    ->middleware('throttle:10,1')->name('settings.cloudflare.check');
-                Route::middleware(RequireOrganizationsEnabled::class)->group(function (): void {
-                    Route::get('/organizations/{organization}/api', [ApiTokenController::class, 'index'])->name('organizations.api');
-                    Route::post('/organizations/{organization}/api', [ApiTokenController::class, 'store'])->middleware('throttle:10,1')->name('organizations.api.store');
-                    Route::patch('/organizations/{organization}/api/{token}', [ApiTokenController::class, 'update'])->name('organizations.api.update');
-                    Route::post('/organizations/{organization}/api/{token}/rotate', [ApiTokenController::class, 'rotate'])->middleware('throttle:10,1')->name('organizations.api.rotate');
-                    Route::delete('/organizations/{organization}/api/{token}', [ApiTokenController::class, 'destroy'])->name('organizations.api.destroy');
-                    Route::delete('/organizations/{organization}/sites/{site}/backups/{backup}', [BackupController::class, 'destroyForSite'])->name('organizations.sites.backups.destroy');
-                    Route::post('/organizations/{organization}/sites/{site}/backups/{backup}/restore', [SiteRecoveryController::class, 'restore'])->name('organizations.sites.backups.restore');
-                    Route::post('/organizations/{organization}/sites/{site}/clone', [SiteRecoveryController::class, 'clone'])->name('organizations.sites.clone');
-                    Route::post('/organizations/{organization}/sites/{site}/migrate', [SiteRecoveryController::class, 'migrate'])->name('organizations.sites.migrate');
-                    Route::get('/organizations/{organization}/sites/{site}/migration-resources', [SiteRecoveryController::class, 'resources'])
-                        ->middleware('throttle:30,1')->name('organizations.sites.migration-resources');
-                    Route::post('/organizations/{organization}/sites/{site}/recoveries/{recovery}/routing', [SiteRecoveryController::class, 'confirmRouting'])->name('organizations.sites.recoveries.routing');
-                    Route::post('/organizations/{organization}/sites/{site}/recoveries/{recovery}/resume', [SiteRecoveryController::class, 'resume'])->name('organizations.sites.recoveries.resume');
-                    Route::post('/organizations/{organization}/sites/{site}/recoveries/{recovery}/pause', [SiteRecoveryController::class, 'pause'])->name('organizations.sites.recoveries.pause');
-                    Route::post('/organizations/{organization}/sites/{site}/recoveries/{recovery}/release', [SiteRecoveryController::class, 'release'])->name('organizations.sites.recoveries.release');
-                    Route::post('/organizations/{organization}/sites/{site}/backups/{backup}/cancel-transfer', SiteTransferCancellationController::class)->name('organizations.sites.backups.cancel-transfer');
-                    Route::post('/organizations/{organization}/sites/{site}/emergency-stop', SiteEmergencyStopController::class)->name('organizations.sites.emergency-stop');
-                    Route::post('/organizations/{organization}/sites/{site}/emergency-stop/check', [SiteEmergencyStopController::class, 'check'])->name('organizations.sites.emergency-stop.check');
-                    Route::post('/organizations/{organization}/sites/{site}/emergency-stop/retry', [SiteEmergencyStopController::class, 'retry'])->name('organizations.sites.emergency-stop.retry');
-                    Route::post('/organizations/{organization}/sites/{site}/emergency-stop/release', [SiteEmergencyStopController::class, 'release'])->name('organizations.sites.emergency-stop.release');
-                    Route::prefix('/organizations/{organization}/sites/{site}/environments')->name('organizations.sites.environments.')->group(function (): void {
-                        Route::get('/{environment}/runtime', [RuntimeUpgradeController::class, 'show'])->name('runtime.show');
-                        Route::post('/{environment}/runtime/resolve', [RuntimeUpgradeController::class, 'resolve'])->name('runtime.resolve');
-                        Route::post('/{environment}/runtime', [RuntimeUpgradeController::class, 'start'])->name('runtime.start');
-                        Route::post('/{environment}/runtime/{run}/submit', [RuntimeUpgradeController::class, 'submit'])->whereUuid('run')->name('runtime.submit');
-                        Route::post('/{environment}/runtime/{run}/check', [RuntimeUpgradeController::class, 'check'])->whereUuid('run')->name('runtime.check');
-                        Route::post('/{environment}/runtime/{run}/retry', [RuntimeUpgradeController::class, 'retry'])->whereUuid('run')->name('runtime.retry');
-                        Route::post('/{environment}/runtime/{run}/recover', [RuntimeUpgradeController::class, 'recover'])->whereUuid('run')->name('runtime.recover');
-                        Route::post('/{environment}/runtime/{run}/cancel', [RuntimeUpgradeController::class, 'cancel'])->whereUuid('run')->name('runtime.cancel');
-                        Route::post('/{environment}/backup', [SiteEnvironmentController::class, 'backup'])->name('backup');
-                        Route::get('/sync/tables/{environment}', [SiteEnvironmentController::class, 'syncTables'])->name('sync.tables');
-                        Route::post('/sync/{run}/reconcile', [SiteEnvironmentController::class, 'reconcileSync'])->name('sync.reconcile');
-                        Route::post('/sync/{run}/release', [SiteEnvironmentController::class, 'releaseSync'])->name('sync.release');
-                        Route::delete('/sync/history', [SiteEnvironmentController::class, 'clearSyncHistory'])->name('sync.history.clear');
-                        Route::get('/{environment}/theme', [SiteEnvironmentController::class, 'editTheme'])->name('theme.edit');
-                        Route::get('/{environment}/theme/status', [SiteEnvironmentController::class, 'themeEditorStatus'])->name('theme.status');
-                        Route::post('/{environment}/theme/browser', [SiteEnvironmentController::class, 'openThemeBrowser'])->name('theme.browser');
-                        Route::get('/{environment}/ssh', [SiteEnvironmentController::class, 'showSSH'])->name('ssh.show');
-                        Route::get('/{environment}/ssh/status', [SiteEnvironmentController::class, 'sshStatus'])->name('ssh.status');
-                        Route::put('/{environment}/ssh', [SiteEnvironmentController::class, 'updateSSH'])->name('ssh.update');
-                        Route::delete('/{environment}/ssh', [SiteEnvironmentController::class, 'disableSSH'])->name('ssh.disable');
-                        Route::get('/{environment}/ssh/connection/{kind}', [SiteEnvironmentController::class, 'sshConnectionFile'])->name('ssh.connection');
-                        Route::delete('/{environment}/theme', [SiteEnvironmentController::class, 'stopThemeEditor'])->name('theme.stop');
-                        Route::get('/create', [SiteEnvironmentController::class, 'create'])->name('create');
-                        Route::get('/create/capacity', [SiteEnvironmentController::class, 'creationCapacity'])->middleware('throttle:30,1')->name('create.capacity');
-                        Route::post('/remote-seeds', [SiteEnvironmentController::class, 'prepareRemote'])->name('remote-seeds.store');
-                        Route::post('/remote-seeds/{recovery}/create', [SiteEnvironmentController::class, 'createRemote'])->whereUuid('recovery')->name('remote-seeds.create');
-                        Route::post('/sync/run', [SiteEnvironmentController::class, 'syncRun'])->name('sync.run');
-                        Route::get('/{environment}/wordpress-administrators/create', [SiteEnvironmentController::class, 'createWordPressAdministrator'])->name('wordpress-administrators.create');
-                        Route::post('/{environment}/wordpress-administrators', [SiteEnvironmentController::class, 'storeWordPressAdministrator'])->middleware('throttle:10,1')->name('wordpress-administrators.store');
-                        Route::post('/{environment}/information', [SiteEnvironmentController::class, 'information'])->name('information');
-                        Route::post('/{environment}/recover', [SiteEnvironmentController::class, 'recover'])->name('recover');
-                        Route::get('/', [SiteEnvironmentController::class, 'index'])->name('index');
-                        Route::post('/', [SiteEnvironmentController::class, 'store'])->name('store');
-                        Route::post('/{environment}/refresh', [SiteEnvironmentController::class, 'refresh'])->name('refresh');
-                        Route::post('/{environment}/lifecycle', [SiteEnvironmentController::class, 'lifecycle'])->name('lifecycle');
-                        Route::put('/{environment}/resources', [SiteEnvironmentController::class, 'resources'])->name('resources');
-                        Route::put('/{environment}/uptime', [SiteEnvironmentController::class, 'uptime'])->name('uptime');
-                        Route::get('/{environment}/resources/capacity', [SiteEnvironmentController::class, 'resourceCapacity'])
-                            ->middleware('throttle:30,1')->name('resources.capacity');
-                        Route::delete('/{environment}', [SiteEnvironmentController::class, 'destroy'])->name('destroy');
-                        Route::post('/{environment}/routes/reconcile', [SiteEnvironmentController::class, 'reconcileRoute'])->name('routes.reconcile');
-                        Route::delete('/{environment}/routes', [SiteEnvironmentController::class, 'removeRoute'])->name('routes.remove');
-                        Route::put('/{environment}/address', [SiteEnvironmentController::class, 'changeAddress'])->name('address');
-                        Route::post('/{environment}/address', [SiteEnvironmentController::class, 'prepareAddress'])->name('address.prepare');
-                        Route::post('/{environment}/address/reconcile', [SiteEnvironmentController::class, 'reconcileAddress'])->name('address.reconcile');
-                    });
-                    Route::get('/organizations/create', [OrganizationDirectoryController::class, 'create'])->name('organizations.create');
-                    Route::get('/organizations/{organization}', [OrganizationManagementController::class, 'show'])->name('organizations.show');
-                    Route::middleware(CustomerPortalEnabled::class)->group(function (): void {
-                        Route::get('/organizations/{organization}/users', [OrganizationManagementController::class, 'show'])->name('organizations.users');
-                        Route::post('/organizations/{organization}/users', [OperatorCustomerController::class, 'store'])
-                            ->middleware('throttle:10,1')->name('organizations.users.store');
-                        Route::post('/organizations/{organization}/users/invitations/{invitation}/resend', [OperatorCustomerController::class, 'resend'])
-                            ->middleware('throttle:10,1')->name('organizations.users.invitations.resend');
-                        Route::delete('/organizations/{organization}/users/invitations/{invitation}', [OperatorCustomerController::class, 'cancel'])
-                            ->name('organizations.users.invitations.cancel');
-                    });
-                    Route::get('/organizations/{organization}/settings', [OrganizationManagementController::class, 'show'])->name('organizations.settings');
-                    Route::get('/organizations/{organization}/alerts', [AlertPreferencesController::class, 'organization'])->name('organizations.alerts');
-                    Route::put('/organizations/{organization}/alerts', [AlertPreferencesController::class, 'updateOrganization'])->name('organizations.alerts.update');
-                    Route::get('/organizations/{organization}/workers', [OrganizationManagementController::class, 'show'])->name('organizations.workers');
-                    Route::get('/organizations/{organization}/domains', [OrganizationDomainController::class, 'index'])->name('organizations.domains');
-                    Route::post('/organizations/{organization}/domains', [OrganizationDomainController::class, 'store'])->name('organizations.domains.store');
-                    Route::post('/organizations/{organization}/domains/{domain}/verify', [OrganizationDomainController::class, 'verify'])->middleware('throttle:10,1')->name('organizations.domains.verify');
-                    Route::post('/organizations/{organization}/domains/{domain}/prepare', [OrganizationDomainController::class, 'prepareCloudflare'])->middleware('throttle:10,1')->name('organizations.domains.prepare');
-                    Route::post('/organizations/{organization}/domains/{domain}/validation', [OrganizationDomainController::class, 'checkCloudflare'])->middleware('throttle:10,1')->name('organizations.domains.validation');
-                    Route::get('/organizations/{organization}/sites/create', [OrganizationSiteController::class, 'create'])->name('organizations.sites.create');
-                    Route::get('/organizations/{organization}/sites/workers/{worker}/capacity', [WorkerResourceController::class, 'preview'])
-                        ->middleware('throttle:30,1')->name('organizations.sites.workers.capacity');
-                    Route::post('/organizations/{organization}/sites/workers/{worker}/domains/check', [OrganizationSiteController::class, 'checkDomainWorker'])->middleware('throttle:10,1')->name('organizations.sites.workers.check');
-                    Route::post('/organizations/{organization}/sites', [OrganizationSiteController::class, 'store'])->name('organizations.sites.store');
-                    Route::post('/organizations/{organization}/sites/{site}/refresh', [OrganizationSiteController::class, 'refresh'])->name('organizations.sites.refresh');
-                    Route::put('/organizations/{organization}/sites/{site}/backup-location', [SiteBackupLocationController::class, 'organization'])->name('organizations.sites.backup-location.update');
-                    Route::post('/organizations/{organization}/sites/{site}/lifecycle', [OrganizationSiteController::class, 'lifecycle'])->name('organizations.sites.lifecycle');
-                    Route::delete('/organizations/{organization}/sites/{site}', [OrganizationSiteController::class, 'destroy'])->name('organizations.sites.destroy');
-                    Route::get('/organizations/{organization}/sites/{site}', [OrganizationManagementController::class, 'showSite'])->name('organizations.sites.show');
-                    Route::put('/organizations/{organization}/details', [OrganizationManagementController::class, 'updateDetails'])->name('organizations.details.update');
-                    Route::put('/organizations/{organization}/customer-ssh', [OrganizationManagementController::class, 'updateCustomerSsh'])->name('organizations.customer-ssh.update');
-                    Route::put('/organizations/{organization}/customer-vscode', [OrganizationManagementController::class, 'updateCustomerVscode'])->name('organizations.customer-vscode.update');
-                    Route::delete('/organizations/{organization}/domains/{domain}', [OrganizationManagementController::class, 'removeDomain'])->name('organizations.domains.destroy');
-                    Route::post('/organizations/{organization}/sites/{site}/release-reservation', [OrganizationSiteReservationController::class, 'destroy'])
-                        ->name('organizations.sites.release-reservation');
-                    Route::post('/organizations/{organization}/sites/{site}/release-action', [OrganizationSiteReservationController::class, 'releaseAction'])
-                        ->name('organizations.sites.release-action');
-                    Route::post('/organizations/{organization}/workers', [OrganizationWorkerController::class, 'store'])->name('organizations.workers.store');
-                    Route::delete('/organizations/{organization}/workers/{worker}', [OrganizationWorkerController::class, 'destroy'])->name('organizations.workers.destroy');
-                    Route::delete('/organizations/{organization}', [OrganizationManagementController::class, 'destroy'])->name('organizations.destroy');
-                    Route::post('/organizations/{organization}/domains/{domain}/cloudflare', [CloudflareHostnameController::class, 'store'])
-                        ->middleware('throttle:10,1')->name('organizations.domains.cloudflare.store');
-                    Route::post('/organizations/{organization}/domains/{domain}/cloudflare/check', [CloudflareHostnameController::class, 'check'])
-                        ->middleware('throttle:10,1')->name('organizations.domains.cloudflare.check');
-                    Route::delete('/organizations/{organization}/domains/{domain}/cloudflare', [CloudflareHostnameController::class, 'destroy'])
-                        ->middleware('throttle:10,1')->name('organizations.domains.cloudflare.destroy');
-                    Route::post('/organizations/{organization}/domains/{domain}/cloudflare/release', [CloudflareHostnameController::class, 'release'])
-                        ->name('organizations.domains.cloudflare.release');
-                });
-                Route::get('/sites/{site}/delete', [SiteController::class, 'confirmDelete'])->name('sites.delete');
-                Route::put('/sites/{site}/backup-location', [SiteBackupLocationController::class, 'local'])->name('sites.backup-location.update');
-                Route::delete('/sites/{site}', [SiteController::class, 'destroy'])->name('sites.destroy');
-                Route::post('/sites/{site}/release-reservation', [SiteController::class, 'releaseReservation'])->name('sites.release-reservation');
+                Route::get('/organizations/{organization}/settings', [OrganizationManagementController::class, 'show'])->name('organizations.settings');
+                Route::get('/organizations/{organization}/alerts', [AlertPreferencesController::class, 'organization'])->name('organizations.alerts');
+                Route::put('/organizations/{organization}/alerts', [AlertPreferencesController::class, 'updateOrganization'])->name('organizations.alerts.update');
+                Route::get('/organizations/{organization}/workers', [OrganizationManagementController::class, 'show'])->name('organizations.workers');
+                Route::get('/organizations/{organization}/domains', [OrganizationDomainController::class, 'index'])->name('organizations.domains');
+                Route::post('/organizations/{organization}/domains', [OrganizationDomainController::class, 'store'])->name('organizations.domains.store');
+                Route::post('/organizations/{organization}/domains/{domain}/verify', [OrganizationDomainController::class, 'verify'])->middleware('throttle:10,1')->name('organizations.domains.verify');
+                Route::post('/organizations/{organization}/domains/{domain}/prepare', [OrganizationDomainController::class, 'prepareCloudflare'])->middleware('throttle:10,1')->name('organizations.domains.prepare');
+                Route::post('/organizations/{organization}/domains/{domain}/validation', [OrganizationDomainController::class, 'checkCloudflare'])->middleware('throttle:10,1')->name('organizations.domains.validation');
+                Route::get('/organizations/{organization}/sites/create', [OrganizationSiteController::class, 'create'])->name('organizations.sites.create');
+                Route::get('/organizations/{organization}/sites/workers/{worker}/capacity', [WorkerResourceController::class, 'preview'])
+                    ->middleware('throttle:30,1')->name('organizations.sites.workers.capacity');
+                Route::post('/organizations/{organization}/sites/workers/{worker}/domains/check', [OrganizationSiteController::class, 'checkDomainWorker'])->middleware('throttle:10,1')->name('organizations.sites.workers.check');
+                Route::post('/organizations/{organization}/sites', [OrganizationSiteController::class, 'store'])->name('organizations.sites.store');
+                Route::post('/organizations/{organization}/sites/{site}/refresh', [OrganizationSiteController::class, 'refresh'])->name('organizations.sites.refresh');
+                Route::put('/organizations/{organization}/sites/{site}/backup-location', [SiteBackupLocationController::class, 'organization'])->name('organizations.sites.backup-location.update');
+                Route::post('/organizations/{organization}/sites/{site}/lifecycle', [OrganizationSiteController::class, 'lifecycle'])->name('organizations.sites.lifecycle');
+                Route::delete('/organizations/{organization}/sites/{site}', [OrganizationSiteController::class, 'destroy'])->name('organizations.sites.destroy');
+                Route::get('/organizations/{organization}/sites/{site}', [OrganizationManagementController::class, 'showSite'])->name('organizations.sites.show');
+                Route::put('/organizations/{organization}/details', [OrganizationManagementController::class, 'updateDetails'])->name('organizations.details.update');
+                Route::put('/organizations/{organization}/customer-ssh', [OrganizationManagementController::class, 'updateCustomerSsh'])->name('organizations.customer-ssh.update');
+                Route::put('/organizations/{organization}/customer-vscode', [OrganizationManagementController::class, 'updateCustomerVscode'])->name('organizations.customer-vscode.update');
+                Route::delete('/organizations/{organization}/domains/{domain}', [OrganizationManagementController::class, 'removeDomain'])->name('organizations.domains.destroy');
+                Route::post('/organizations/{organization}/sites/{site}/release-reservation', [OrganizationSiteReservationController::class, 'destroy'])
+                    ->name('organizations.sites.release-reservation');
+                Route::post('/organizations/{organization}/sites/{site}/release-action', [OrganizationSiteReservationController::class, 'releaseAction'])
+                    ->name('organizations.sites.release-action');
+                Route::post('/organizations/{organization}/workers', [OrganizationWorkerController::class, 'store'])->name('organizations.workers.store');
+                Route::delete('/organizations/{organization}/workers/{worker}', [OrganizationWorkerController::class, 'destroy'])->name('organizations.workers.destroy');
+                Route::delete('/organizations/{organization}', [OrganizationManagementController::class, 'destroy'])->name('organizations.destroy');
+                Route::post('/organizations/{organization}/domains/{domain}/cloudflare', [CloudflareHostnameController::class, 'store'])
+                    ->middleware('throttle:10,1')->name('organizations.domains.cloudflare.store');
+                Route::post('/organizations/{organization}/domains/{domain}/cloudflare/check', [CloudflareHostnameController::class, 'check'])
+                    ->middleware('throttle:10,1')->name('organizations.domains.cloudflare.check');
+                Route::delete('/organizations/{organization}/domains/{domain}/cloudflare', [CloudflareHostnameController::class, 'destroy'])
+                    ->middleware('throttle:10,1')->name('organizations.domains.cloudflare.destroy');
+                Route::post('/organizations/{organization}/domains/{domain}/cloudflare/release', [CloudflareHostnameController::class, 'release'])
+                    ->name('organizations.domains.cloudflare.release');
             });
             Route::get('/settings', [PortalSettingsController::class, 'edit'])->name('settings.edit');
             Route::get('/settings/backups', [BackupSettingsController::class, 'edit'])->name('settings.backups');
@@ -352,6 +283,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
             Route::put('/settings/backups/location', [BackupSettingsController::class, 'updateLocation'])->name('settings.backups.location');
             Route::get('/settings/features', [PortalSettingsController::class, 'features'])->name('settings.features');
             Route::put('/settings', [PortalSettingsController::class, 'update'])->name('settings.update');
+            Route::put('/settings/security', [PortalSettingsController::class, 'updateSecurity'])->name('settings.security.update');
             Route::put('/settings/features', [PortalSettingsController::class, 'updateFeatures'])->name('settings.features.update');
             Route::get('/settings/demo', [DemoSettingsController::class, 'edit'])->name('settings.demo');
             Route::put('/settings/demo', [DemoSettingsController::class, 'update'])->name('settings.demo.update');
@@ -360,8 +292,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 ->middleware(['password.confirm', 'throttle:6,1'])->name('settings.demo.tests.store');
             Route::post('/settings/demo/tests/{demo}/credentials', [DemoSettingsController::class, 'claimTest'])
                 ->whereUuid('demo')->middleware(['password.confirm', 'throttle:6,1'])->name('settings.demo.tests.credentials');
-            Route::get('/organizations', [OrganizationDirectoryController::class, 'index'])
-                ->middleware(RequireOrganizationsEnabled::class)->name('organizations.index');
+            Route::get('/organizations', [OrganizationDirectoryController::class, 'index'])->name('organizations.index');
 
             Route::middleware('password.confirm')->group(function (): void {
                 Route::get('/settings/mail', [MailSettingsController::class, 'edit'])->name('settings.mail');

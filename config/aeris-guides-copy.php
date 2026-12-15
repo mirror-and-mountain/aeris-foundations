@@ -74,7 +74,7 @@ return [
             ],
         ],
         'worker-routing' => [
-            'policy' => 'Workers default to local-only addressing. After connecting Cloudflare and enabling Domains & Tunnels, test a worker and select Cloudflare to set up or verify its managed tunnel. New environments then always receive vanity addresses; an organization can connect a verified custom domain and change its site address later.',
+            'policy' => 'Workers default to local-only addressing, which cannot host new sites. After connecting Cloudflare and enabling Domains & Tunnels, test a worker and select Cloudflare to set up or verify its managed tunnel. New environments then always receive vanity addresses; an organization can connect a verified custom domain and change its site address later.',
             'existing' => 'Changing a worker setting never rewrites existing addresses. A local-only worker does not need cloudflared. Cloudflare readiness requires a recent compatible-worker check and a running connector for the correct managed tunnel, account and zone; compatibility alone is not readiness.',
             'deprovisioning' => 'To retire Cloudflare on a worker, first move or delete the sites and environments using its public addresses. Deletion removes their managed hostnames, DNS and tunnel routes automatically. The shared worker tunnel remains until explicitly removed after all dependencies are gone. Customer-managed DNS and organization domain verification are not deleted.',
         ],
@@ -88,7 +88,7 @@ return [
     'integrations' => [
         'overview' => [
             'overview' => [
-                'p-optional-services-used-by-this-portal-site' => 'Optional services used by Aeris. Site hosting and SSH do not require Cloudflare.',
+                'p-optional-services-used-by-this-portal-site' => 'Services used by Aeris. Site creation requires Cloudflare Domains & Tunnels.',
             ],
         ],
     ],
@@ -138,13 +138,6 @@ return [
                 'p-the-support-link-is-a-help-desk' => 'The support link is a help desk or support page, starting with https:// or http://. Supply either contact, both, or neither.',
                 'p-logos-can-be-png-jpeg-or-webp' => 'Logos can be PNG, JPEG or WebP, up to 2 MB and 4096 × 4096 pixels. Your logo is also used as the browser favicon.',
                 'a-open-the-portal-setup-guide' => 'Open the Aeris setup guide',
-            ],
-            'features' => [
-                'h3-organization-management' => 'Organization management',
-                'p-allows-management-users-to-create-organization-records' => 'Allows users to create organization records.',
-                'h3-local-site-creation' => 'Local site creation',
-                'p-allow-portal-users-to-create-sites-outside' => 'Allow users to create sites outside organizations. Disabling this hides creation controls and unused local-site navigation; existing local sites remain manageable. Organization site creation is unchanged.',
-                'p-use-environment-default-follows-the-operator-s' => 'Use environment default follows the configured value instead of saving an explicit enabled or disabled choice.',
             ],
         ],
     ],
@@ -273,27 +266,18 @@ return [
     ],
     'portal' => [
         'dashboard' => [
-            'local-sites-are-separate-from-organization-owned' => 'Local sites are separate from organization-owned sites.',
-            'an-overview-of-your-portal-and-local' => 'An overview of Aeris and local development.',
+            'an-overview-of-your-portal-and-local' => 'An overview of Aeris, its organizations and workers.',
         ],
         'setup-introduction' => [
-            'without-cloudflare-sites-use-worker-local-addresses' => 'Without Cloudflare, sites use worker-local addresses by default. You\'ll still need a connected worker to create sites.',
-            'connect-a-worker-to-run-sites-then' => 'Connect a worker, pin a runtime for new environments, then choose whether to use Cloudflare for public addresses. The setup guide walks you through each step.',
+            'sites-require-cloudflare-and-a-worker' => 'Sites need a connected worker with a working Cloudflare tunnel. Connect Cloudflare Domains & Tunnels before creating sites.',
+            'connect-a-worker-to-run-sites-then' => 'Connect a worker, pin a runtime for new environments, then connect Cloudflare so sites can be published. The setup guide walks you through each step.',
         ],
         'setup' => [
             'a-worker-runs-your-sites-install-one' => 'A worker runs your sites. Install one on this machine or another host, then add its connection details to Aeris and pin a runtime release from the worker page before creating sites.',
             'for-organization-sites-assign-the-worker-to' => 'For organization sites, assign the worker to the organization too.',
-            'cloudflare-is-optional-without-it-sites-use' => 'Cloudflare is optional. Without it, sites use a worker-local address by default; those addresses work in a browser on the worker host, not automatically on other devices.',
-            'to-give-sites-public-addresses-connect-cloudflare' => 'To give sites public addresses, connect Cloudflare and enable automatic domains. Aeris can create site addresses and tunnels, and guide customers through connecting domains they own. Your workers need cloudflared installed.',
+            'cloudflare-is-required-for-sites' => 'Cloudflare is required to create sites. Each site is published through its worker\'s Cloudflare tunnel.',
+            'to-give-sites-public-addresses-connect-cloudflare' => 'Connect Cloudflare and enable automatic domains. Aeris can create site addresses and tunnels, and guide customers through connecting domains they own. Your workers need cloudflared installed.',
             'the-cloudflare-page-explains-how-to-find' => 'The Cloudflare page explains how to find your account and zone IDs, create a token, and prepare Cloudflare for SaaS if customers will use their own domains.',
-        ],
-        'site-list' => [
-            'sites' => [
-                'heading' => 'Development sites',
-                'sites-use-a-registered-worker' => 'Sites use a registered worker.',
-                'local-access-mode-must-remain-on-localhost' => 'Local access mode must remain on localhost.',
-                'public-site-routing-must-be-configured-separately' => 'Public site routing must be configured separately.',
-            ],
         ],
     ],
     'users' => [
@@ -338,18 +322,8 @@ return [
             'provisioning' => 'Choose the first environment, its size and an assigned worker. The worker must have capacity for the selected size.',
             'these-details-are-for-signing-in-to' => 'These details are for signing in to WordPress, not Aeris.',
             'we-ll-set-up-a-site-address' => 'We\'ll set up a site address for you. You can connect a domain you own and change the address later.',
-            'the-site-will-use-a-worker-local' => 'The site will use a worker-local address. Public domains require the connected Cloudflare Domains & Tunnels service.',
+            'cloudflare-required' => 'Sites need the connected Cloudflare Domains & Tunnels service and a selected worker with a working tunnel.',
             'a-unique-name-used-for-the-site' => 'A unique name used for the site and theme. Use lowercase letters, numbers, hyphens or underscores.',
-        ],
-        'local' => [
-            'creation' => [
-                'heading' => 'Create a development site',
-                'create-a-fresh-meros-theme-or-clone-a-trusted-existing-theme-existing-si' => 'Create a fresh Meros theme or clone a trusted existing theme. Existing site files and databases are never overwritten.',
-                'public-credential-free-https-repositories-on-the-worker-s-allowed-hosts' => 'Public credential-free HTTPS repositories on the worker\'s allowed hosts only. The repository name becomes the theme slug and worker identifier, and must be unique. Only use trusted code; private repository authentication is not yet supported.',
-                'used-for-the-theme-folder-and-worker-identifier-lowercase-letters-number' => 'Used for the theme folder and worker identifier. Lowercase letters, numbers, hyphens and underscores; must be unique.',
-                'the-worker-selects-an-available-port-and-reports-it-back-to-the-portal' => 'The worker selects an available port and reports it to Aeris.',
-                'at-least-12-characters-the-portal-does-not-save-this-password' => 'At least 12 characters. Aeris does not save this password.',
-            ],
         ],
     ],
 ];

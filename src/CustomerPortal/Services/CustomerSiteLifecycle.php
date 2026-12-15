@@ -27,8 +27,8 @@ class CustomerSiteLifecycle
     public function run(): void
     {
         PortalSiteRequest::query()->whereNotNull('site_id')
-            ->where(fn (Builder $query) => $query->whereNotNull('billing_issue_at')
-                ->orWhere('cancellation_effective_at', '<=', now())
+            ->where(fn (Builder $query) => $query->whereHas('subscription', fn (Builder $subscription) => $subscription
+                ->whereNotNull('billing_issue_at')->orWhere('cancellation_effective_at', '<=', now()))
                 ->orWhereNotNull('billing_stopped_environments')
                 ->orWhere('billing_deletion_at', '<=', now()))
             ->orderBy('id')->chunkById(50, function ($requests): void {
@@ -71,7 +71,7 @@ class CustomerSiteLifecycle
                 $this->stopSite($record);
                 $record->refresh();
             } elseif ($record->billing_stop_reason === 'payment_issue' && $record->billing_stopped_environments !== null
-                && $record->billing_issue_at === null) {
+                && $record->subscription?->billing_issue_at === null) {
                 $this->restartSite($record);
                 $record->refresh();
             }
@@ -101,10 +101,11 @@ class CustomerSiteLifecycle
         foreach ($site->environments()->orderByDesc('id')->get() as $environment) {
             $this->stopEnvironment($record, $environment);
         }
+        $paymentIssue = $record->subscription?->billing_issue_at !== null;
+        $record->subscription?->update(['billing_status' => $paymentIssue ? 'payment_issue' : 'cancelled']);
         PortalSiteRequest::whereKey($record->id)->update([
-            'billing_status' => $record->billing_issue_at !== null ? 'payment_issue' : 'cancelled',
             'billing_stopped_at' => now(),
-            'billing_stop_reason' => $record->billing_issue_at !== null ? 'payment_issue' : 'cancellation',
+            'billing_stop_reason' => $paymentIssue ? 'payment_issue' : 'cancellation',
         ]);
     }
 
@@ -192,9 +193,9 @@ class CustomerSiteLifecycle
                 $this->startEnvironment($record, $environment);
             }
         }
+        $record->subscription?->update(['billing_status' => 'active']);
         PortalSiteRequest::whereKey($record->id)->update(['billing_stopped_environments' => null,
-            'billing_stopped_at' => null, 'billing_stop_reason' => null, 'billing_status' => 'active',
-            'billing_recovery_note' => null]);
+            'billing_stopped_at' => null, 'billing_stop_reason' => null, 'billing_recovery_note' => null]);
     }
 
     /**
@@ -217,8 +218,9 @@ class CustomerSiteLifecycle
         }
         $revision = DB::transaction(function () use ($record, $environment, $marker, $pending): int {
             $request = PortalSiteRequest::whereKey($record->id)->lockForUpdate()->firstOrFail();
-            if ($request->billing_issue_at !== null || $request->cancellation_effective_at?->isPast()
-                || in_array($request->billing_status, ['payment_issue', 'cancelled', 'deleted'], true)) {
+            $subscription = $request->subscription;
+            if ($subscription?->billing_issue_at !== null || $subscription?->cancellation_effective_at?->isPast()
+                || in_array($subscription?->billing_status, ['payment_issue', 'cancelled', 'deleted'], true)) {
                 throw new RuntimeException('The billing issue was not resolved before restart.');
             }
             $current = SiteEnvironment::lockForUpdate()->findOrFail($environment->id);
@@ -261,7 +263,7 @@ class CustomerSiteLifecycle
     {
         if ($record->billing_retry_at?->isFuture() || $record->billing_recovery_note !== null
             || $record->billing_deletion_at === null || $record->billing_deletion_at->isFuture()
-            || ($record->billing_issue_at === null && ! $record->cancellation_effective_at?->isPast())) {
+            || ($record->subscription?->billing_issue_at === null && ! $record->subscription?->cancellation_effective_at?->isPast())) {
             return;
         }
         $site = Site::with('environments.workerConnection')->findOrFail($record->site_id);
@@ -275,7 +277,7 @@ class CustomerSiteLifecycle
         DB::transaction(function () use ($record, $site): void {
             $request = PortalSiteRequest::whereKey($record->id)->lockForUpdate()->firstOrFail();
             if ($request->billing_deletion_at === null || $request->billing_deletion_at->isFuture()
-                || ($request->billing_issue_at === null && ! $request->cancellation_effective_at?->isPast())) {
+                || ($request->subscription?->billing_issue_at === null && ! $request->subscription?->cancellation_effective_at?->isPast())) {
                 throw new RuntimeException('The billing deletion policy changed before final cleanup.');
             }
             $current = Site::lockForUpdate()->findOrFail($site->id);
@@ -283,7 +285,8 @@ class CustomerSiteLifecycle
                 throw new RuntimeException('Worker environments remain after billing cleanup.');
             }
             $current->deleteOrFail();
-            $request->update(['billing_status' => 'deleted', 'site_id' => null, 'billing_deletion_at' => null,
+            $request->subscription?->update(['billing_status' => 'deleted']);
+            $request->update(['site_id' => null, 'billing_deletion_at' => null,
                 'billing_stopped_environments' => null, 'billing_recovery_note' => null]);
         });
     }
@@ -370,8 +373,10 @@ class CustomerSiteLifecycle
      */
     private function mustStop(PortalSiteRequest $record): bool
     {
-        return $record->billing_issue_at !== null || $record->billing_status === 'cancelled'
-            || ($record->cancellation_effective_at !== null && $record->cancellation_effective_at->isPast());
+        $subscription = $record->subscription;
+
+        return $subscription?->billing_issue_at !== null || $subscription?->billing_status === 'cancelled'
+            || ($subscription?->cancellation_effective_at !== null && $subscription->cancellation_effective_at->isPast());
     }
 
     /**
@@ -383,6 +388,6 @@ class CustomerSiteLifecycle
     private function mustDelete(PortalSiteRequest $record): bool
     {
         return $record->billing_deletion_at !== null && $record->billing_deletion_at->isPast()
-            && ($record->billing_issue_at !== null || $record->cancellation_effective_at?->isPast());
+            && ($record->subscription?->billing_issue_at !== null || $record->subscription?->cancellation_effective_at?->isPast());
     }
 }

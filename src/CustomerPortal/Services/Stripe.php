@@ -30,6 +30,22 @@ class Stripe
     }
 
     /**
+     * Report whether usable Stripe credentials are saved and enabled.
+     *
+     * @return bool
+     */
+    public function configured(): bool
+    {
+        try {
+            $this->credentials();
+
+            return true;
+        } catch (RuntimeException) {
+            return false;
+        }
+    }
+
+    /**
      * Verify Stripe's timestamped v1 HMAC over the exact request bytes.
      *
      * @param  string  $payload  Unmodified request body.
@@ -120,10 +136,14 @@ class Stripe
             $response = $method === 'GET' ? $client->get('https://api.stripe.com/v1'.$path, $data)
                 : $client->post('https://api.stripe.com/v1'.$path, $data);
         } catch (ConnectionException) {
+            StripeLog::request($method, $path, null, null, 'connection failed');
+
             throw new RuntimeException('Stripe could not be reached. The operation may need reconciliation.');
         }
+        $error = is_array($response->json('error')) ? $response->json('error') : [];
+        StripeLog::request($method, $path, $response->status(), $response->header('Request-Id') ?: null,
+            is_string($error['message'] ?? null) ? trim(($error['code'] ?? '').' '.$error['message']) : null);
         if (! $response->successful() || ! is_array($response->json())) {
-            $error = is_array($response->json('error')) ? $response->json('error') : [];
             throw new StripeRequestFailed('Stripe did not confirm the operation. Check payment status before retrying.', $response->status(),
                 is_string($error['code'] ?? null) ? $error['code'] : null, is_string($error['message'] ?? null) ? $error['message'] : null);
         }

@@ -33,7 +33,7 @@ class CustomerMfaTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true]);
+        config(['services.aeris_worker.local_portal_enabled' => true]);
         $settings = PortalSetting::current();
         $settings->forceFill(['customer_portals_enabled' => true])->saveOrFail();
         // Register the integration contract independently of routes owned by the host.

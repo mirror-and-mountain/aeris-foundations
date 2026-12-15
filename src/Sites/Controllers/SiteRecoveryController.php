@@ -11,7 +11,6 @@ use Illuminate\Support\Facades\DB;
 use MM\Aeris\Applications\Meros\Services\SiteThemeSeeds;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\CustomerPortal\Services\CustomerAccess;
-use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Organizations\Services\OrganizationAccess;
 use MM\Aeris\Portal\Services\OperationTelemetry;
@@ -162,19 +161,14 @@ class SiteRecoveryController extends Controller
      */
     private function authorizedSite(Request $request): Site
     {
-        $organizationId = $request->route('organization');
-        if ($organizationId !== null && $request->routeIs('customer.*')) {
-            return app(CustomerAccess::class)->managedSite($request, (int) $organizationId, $request->route('site'));
+        $organizationId = (int) $request->route('organization');
+        if ($request->routeIs('customer.*')) {
+            return app(CustomerAccess::class)->managedSite($request, $organizationId, $request->route('site'));
         }
-        if ($organizationId !== null) {
-            $access = app(OrganizationAccess::class);
-            $organization = $access->lockForManagement((int) $organizationId, $access->actor($request));
+        $access = app(OrganizationAccess::class);
+        $organization = $access->lockForManagement($organizationId, $access->actor($request));
 
-            return $organization->sites()->lockForUpdate()->findOrFail($request->route('site'));
-        }
-        abort_unless($request->user('web')?->role === PortalRole::SuperAdmin, 403);
-
-        return Site::whereNull('organization_id')->lockForUpdate()->findOrFail($request->route('site'));
+        return $organization->sites()->lockForUpdate()->findOrFail($request->route('site'));
     }
 
     /**

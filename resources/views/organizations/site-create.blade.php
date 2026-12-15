@@ -7,6 +7,8 @@
 
     @if ($workers->isEmpty())
         <p class="notice">@copy('forms.sites.organization-creation.a-worker-must-be-assigned-to-this')</p>
+    @elseif (! $automaticDomains)
+        <p class="notice">@copy('forms.sites.organization-creation.cloudflare-required')</p>
     @else
     <div x-data="{
         busy: false, complete: false, uncertain: false, resourceReady: false, message: '', errors: [], slugEdited: @js((bool) old('slug')), environment: @js(old('environment', 'development')),

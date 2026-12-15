@@ -44,7 +44,7 @@ class CustomerEnvironmentDomainController extends Controller
         return view('aeris::customer.environment-domain', [
             'organization' => $membership->organization, 'site' => $record, 'environment' => $instance,
             'isOwner' => $membership->role === 'owner',
-            'included' => $included, 'billingActive' => $billing?->billing_status === 'active',
+            'included' => $included, 'billingActive' => $billing?->subscription?->billing_status === 'active',
             'canChangeAddress' => $operations->canChangeAddress($record),
             'domains' => $operations->availableCustomDomains($record)->filter(fn ($domain) => $domain->cloudflareHostname === null
                 || $domain->cloudflareHostname->site_environment_id === $instance->id),

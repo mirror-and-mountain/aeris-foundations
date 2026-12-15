@@ -347,9 +347,7 @@ class OrganizationSiteController extends Controller
             return $exception->routing ? back()->withErrors(['routing' => $exception->getMessage()])
                 : redirect()->route('organizations.show', $organization)->withErrors(['worker' => $exception->getMessage()]);
         }
-        $message = ! str_starts_with($site->rootEnvironment->url ?? '', 'https://')
-            ? Copy::text('messages.shared.runtime.site-provision-local')
-            : Copy::text('messages.shared.runtime.site-provision-routed');
+        $message = Copy::text('messages.shared.runtime.site-provision-routed');
         $siteUrl = route('organizations.sites.show', [$organization, $site->id]);
         if ($request->expectsJson()) {
             if ($request->attributes->get(ApiToken::class) instanceof ApiToken) {

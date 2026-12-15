@@ -12,7 +12,7 @@ use MM\Aeris\Workers\Models\WorkerConnection;
 class ManagementDashboardController extends Controller
 {
     /**
-     * Show management overview when organizations are enabled, otherwise local sites.
+     * Show the management overview of organizations, sites and workers.
      *
      * @return View
      */
@@ -20,13 +20,10 @@ class ManagementDashboardController extends Controller
     {
         $settings = PortalSetting::current();
         $showSetup = $settings->setup_completed_at === null && ! WorkerConnection::query()->exists();
-        if (! $settings->organizationsEnabled()) {
-            return view('aeris::sites.index', ['showSetup' => $showSetup, 'workerCount' => WorkerConnection::count()]);
-        }
 
         return view('aeris::dashboard.index', [
             'organizationCount' => Models::organization()::count(),
-            'organizationSiteCount' => Site::whereNotNull('organization_id')->count(),
+            'organizationSiteCount' => Site::count(),
             'showSetup' => $showSetup,
             'workerCount' => WorkerConnection::count(),
         ]);

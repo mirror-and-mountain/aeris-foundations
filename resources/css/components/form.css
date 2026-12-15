@@ -17,7 +17,8 @@
     }
 
     form > label:first-child,
-    .card > label:first-child {
+    .card > label:first-child,
+    fieldset > label:first-child {
         @apply mt-0;
     }
 
@@ -56,7 +57,7 @@
         @apply m-0 mt-6 min-w-0 border-0 p-0;
     }
 
-    fieldset:first-child {
+    fieldset:nth-child(1 of :not(input[type='hidden'], [hidden])) {
         @apply mt-0;
     }
 

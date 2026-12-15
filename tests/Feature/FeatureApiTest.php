@@ -51,8 +51,8 @@ class FeatureApiTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['aeris.management_require_mfa' => false, 'aeris.organizations_enabled' => true,
-            'services.aeris_worker.local_portal_enabled' => true]);
+        config(['services.aeris_worker.local_portal_enabled' => true]);
+        $this->requireManagementMfa(false);
         $this->actingAs(User::create(['name' => 'Operator', 'email' => 'operator@example.test',
             'password' => 'example-password', 'role' => 'super_admin']), 'web')
             ->withSession(['auth.password_confirmed_at' => time()]);
@@ -191,13 +191,16 @@ class FeatureApiTest extends TestCase
      */
     public function test_native_form_filters_are_validated_and_cannot_override_core_fields(): void
     {
-        WorkerConnection::create(['name' => 'Fixture worker', 'url' => 'http://127.0.0.1:8081', 'token' => str_repeat('a', 32)]);
+        $worker = WorkerConnection::create(['name' => 'Fixture worker', 'url' => 'http://127.0.0.1:8081', 'token' => str_repeat('a', 32)]);
+        $organization = Organization::create(['name' => 'Example organization', 'slug' => 'example-org']);
+        $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
+        $this->fakeCloudflareSiteRouting();
         $features = app(Features::class);
         $features->addFilter('forms.site', fn (Form $form): Form => new Form($form->id, 'Configure customer site', $form->fields));
         $features->addFilter('forms.site.fields', fn (array $fields): array => $fields + [
             'reference' => ['label' => 'Customer reference', 'rules' => ['required', 'string', 'max:40']],
         ]);
-        $this->get('/sites/create')->assertOk()->assertSee('Configure customer site')->assertSee('Customer reference');
+        $this->get("/organizations/{$organization->id}/sites/create")->assertOk()->assertSee('Configure customer site')->assertSee('Customer reference');
         $this->assertSame(['reference' => 'Valid reference'], app(FormFields::class)->validateInput('site', 'create',
             ['reference' => 'Valid reference', 'title' => 'Native title'], request()));
         $features->addFilter('forms.site.fields', fn (array $fields): array => $fields + [

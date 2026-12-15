@@ -13,7 +13,6 @@ trait UsesPortalAuthentication
 
     protected function signInManager(): User
     {
-        config(['aeris.management_require_mfa' => false]);
         $manager = User::create([
             'name' => 'Manager',
             'role' => 'super_admin',

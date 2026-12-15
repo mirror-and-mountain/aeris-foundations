@@ -13,7 +13,6 @@ use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
-use Livewire\Livewire;
 use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Applications\Meros\Exceptions\ThemeEditingOpen;
 use MM\Aeris\Backups\Models\SiteBackup;
@@ -31,7 +30,6 @@ use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Organizations\Services\DomainDns;
 use MM\Aeris\Sites\Jobs\ReconcileSiteEnvironment;
 use MM\Aeris\Sites\Jobs\RunSiteEnvironmentSync;
-use MM\Aeris\Sites\Livewire\SiteList;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteAddressClaim;
 use MM\Aeris\Sites\Models\SiteEnvironment;
@@ -69,7 +67,6 @@ class SiteEnvironmentsTest extends TestCase
             'services.aeris_worker.local_portal_enabled' => true,
             'services.aeris_worker.url' => 'http://127.0.0.1:8081',
             'services.aeris_worker.token' => str_repeat('w', 32),
-            'aeris.organizations_enabled' => true,
             'aeris.users_enabled' => true,
         ]);
         Http::preventStrayRequests();
@@ -87,8 +84,8 @@ class SiteEnvironmentsTest extends TestCase
         $site = $this->site();
         $site->update(['resource_plan' => ['development' => $site->resource_plan['development']]]);
 
-        $this->get(route('sites.environments.create', $site))->assertStatus(409);
-        $this->post(route('sites.environments.store', $site), [
+        $this->get(route('organizations.sites.environments.create', [$site->organization_id, $site]))->assertStatus(409);
+        $this->post(route('organizations.sites.environments.store', [$site->organization_id, $site]), [
             'name' => 'staging', 'admin_user' => 'admin', 'admin_email' => 'admin@example.com',
             'password' => 'a-strong-password', 'password_confirmation' => 'a-strong-password',
         ])->assertSessionHasErrors('name');
@@ -147,7 +144,7 @@ class SiteEnvironmentsTest extends TestCase
     {
         $site = $this->site();
         $environment = $site->developmentEnvironment;
-        $url = "/sites/{$site->id}/environments/{$environment->id}/lifecycle";
+        $url = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/lifecycle";
         $workerStatus = 'ready';
         Http::fake(function () use (&$workerStatus) {
             return Http::response(array_replace($this->workerSite(), ['status' => $workerStatus]));
@@ -212,7 +209,7 @@ class SiteEnvironmentsTest extends TestCase
                 }
             }
         }
-        $path = "/sites/{$site->id}/environments/{$environment->id}/resources";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/resources";
         foreach (['ready', 'removed'] as $status) {
             $environment->update(['status' => $status]);
             $this->putJson($path, $input)->assertConflict();
@@ -282,7 +279,7 @@ class SiteEnvironmentsTest extends TestCase
                 'reserved_resources' => $credit,
             ]));
         });
-        $path = "/sites/{$site->id}/environments/{$environment->id}/resources";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/resources";
         $this->getJson($path.'/capacity')->assertOk()->assertJsonPath('overhead', $overhead)
             ->assertJsonPath('capacity.remaining.cpu_millis', 3000);
         $input = ['resource_disk_mb' => 0, 'resource_ssh_memory_mb' => 1024];
@@ -333,7 +330,7 @@ class SiteEnvironmentsTest extends TestCase
             } else {
                 $observed['resource_overhead'] = $overhead;
             }
-            $path = "/sites/{$site->id}/environments/{$environment->id}/resources";
+            $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/resources";
             $this->getJson($path.'/capacity')->assertStatus($overhead === null ? 422 : 409);
             $this->assertNull($environment->fresh()->worker_action_pending);
         }
@@ -417,7 +414,7 @@ class SiteEnvironmentsTest extends TestCase
         $capacity['remaining'] = ['cpu_millis' => 1000, 'memory_mb' => 1536];
         $capacity['size_presets'] = 'recommended';
         Http::fake(['*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $capacity])]);
-        $url = "/sites/{$site->id}/environments/create/capacity?name=staging";
+        $url = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/create/capacity?name=staging";
         $plan = $this->getJson($url)->assertOk()->json('profiles.lightweight');
         $this->assertTrue(ResourceAllocations::valid($plan, 'staging'));
         $total = ResourcePlans::total([$plan]);
@@ -426,7 +423,7 @@ class SiteEnvironmentsTest extends TestCase
         $response = $this->getJson($url)->assertOk();
         $this->assertSame(ResourceAllocations::profiles('staging')['expanded'], $response->json('profiles.expanded'));
         $response->assertJsonMissingPath('ceiling')->assertJsonMissingPath('capacity.sites_remaining');
-        $this->getJson("/sites/{$site->id}/environments/create/capacity?name=development")->assertConflict();
+        $this->getJson("/organizations/{$site->organization_id}/sites/{$site->id}/environments/create/capacity?name=development")->assertConflict();
     }
 
     /**
@@ -481,7 +478,7 @@ class SiteEnvironmentsTest extends TestCase
                 }
             }
         }
-        $this->post("/sites/{$site->id}/environments", $input)->assertRedirect()->assertSessionHasNoErrors();
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments", $input)->assertRedirect()->assertSessionHasNoErrors();
         $this->assertSame($allocation, $site->fresh()->resource_plan['staging']);
     }
 
@@ -496,7 +493,7 @@ class SiteEnvironmentsTest extends TestCase
         $run = SiteSyncRun::create(['site_id' => $site->id, 'source' => 'development', 'destination' => 'staging',
             'state' => 'succeeded', 'selection' => ['theme' => true, 'tables' => ['wp_options']], 'finished_at' => now()]);
 
-        $this->get("/sites/{$site->id}")->assertOk()
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()
             ->assertSeeInOrder(['id="environment-sync"', '<h2>Environment sync', '>Sync environments</button>',
                 'Sync history', 'Clear log', 'aria-label="Environment sync history"', 'id="sync-'.$run->id.'"',
                 '<td>Development</td>', '<td>Staging</td>', 'Theme', '1 selected tables', 'Complete', '<h2>Backups'], false);
@@ -519,11 +516,11 @@ class SiteEnvironmentsTest extends TestCase
         $site->developmentEnvironment->update(['worker_action_pending' => 'sync:'.$runs['failed']->id]);
         $other = Site::create(['title' => 'Other', 'slug' => 'other']);
         $foreign = SiteSyncRun::create(['site_id' => $other->id, 'source' => 'development', 'destination' => 'staging', 'state' => 'succeeded']);
-        $path = "/sites/{$site->id}/environments/sync/history";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/sync/history";
 
         $this->delete($path)->assertSessionHasErrors('confirmation');
         $this->assertDatabaseCount('site_sync_runs', 7);
-        $this->delete($path, ['confirmation' => 'clear'])->assertRedirect("/sites/{$site->id}#environment-sync")
+        $this->delete($path, ['confirmation' => 'clear'])->assertRedirect("/organizations/{$site->organization_id}/sites/{$site->id}#environment-sync")
             ->assertSessionHasNoErrors();
         foreach (['succeeded', 'cancelled'] as $state) {
             $this->assertModelMissing($runs[$state]);
@@ -556,15 +553,15 @@ class SiteEnvironmentsTest extends TestCase
         $environment = $site->developmentEnvironment;
         Http::fake(['*/theme-editor' => Http::response($this->themeEditorStatus()),
             '*/development-ssh' => Http::response($this->nativeSSHStatus())]);
-        $this->get("/sites/{$site->id}")->assertOk()
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()
             ->assertSee('aria-label="Edit theme: Development"', false)
             ->assertDontSee('aria-label="Edit theme: Staging"', false);
-        $this->get("/sites/{$site->id}/environments/{$stage->id}/theme")->assertNotFound();
-        $this->get("/sites/{$site->id}/environments/{$environment->id}/theme")->assertOk()
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$stage->id}/theme")->assertNotFound();
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/theme")->assertOk()
             ->assertSee('Edit your development theme')->assertSee('Open browser editor')->assertDontSee('Enable SSH access')
-            ->assertSee("/sites/{$site->id}/environments/{$environment->id}/ssh", false)
+            ->assertSee("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/ssh", false)
             ->assertDontSee('Open theme in VS Code')->assertDontSee('vscode://', false);
-        $this->get("/sites/{$site->id}/environments/{$environment->id}/ssh")->assertOk()->assertSee('Enable SSH access');
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/ssh")->assertOk()->assertSee('Enable SSH access');
         Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
     }
 
@@ -579,7 +576,7 @@ class SiteEnvironmentsTest extends TestCase
         $stage = $this->stage($site);
         $development = $site->developmentEnvironment;
         $stage->update(['runtime_version' => 'v1.0.0-beta.4']);
-        $path = "/sites/{$site->id}";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}";
         $this->get($path)->assertOk()->assertSee('Not recorded');
         Http::fake(['*/v1/sites/'.$development->worker_site_slug => Http::response([
             'slug' => $development->worker_site_slug, 'title' => 'Example', 'port' => $development->port,
@@ -615,7 +612,7 @@ class SiteEnvironmentsTest extends TestCase
         $this->editorCloudflare();
         $site = $this->site();
         $environment = $site->developmentEnvironment;
-        $path = "/sites/{$site->id}/environments/{$environment->id}/theme";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/theme";
         $idle = ['idle_timeout_seconds' => 1800, 'idle_warning_seconds' => 300, 'idle_expires_at' => '2026-12-03T12:30:00Z'];
         $status = $this->themeEditorStatus('ready') + $idle + ['private_value' => 'not-for-browser'];
         Http::fake(['*/development-ssh' => Http::response($this->nativeSSHStatus()),
@@ -641,7 +638,7 @@ class SiteEnvironmentsTest extends TestCase
         $this->editorCloudflare();
         $site = $this->site();
         $environment = $site->developmentEnvironment;
-        $path = "/sites/{$site->id}/environments/{$environment->id}/theme";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/theme";
         $state = 'stopped';
         Http::fake(function ($request) use (&$state) {
             if (str_ends_with($request->url(), '/browser')) {
@@ -673,7 +670,7 @@ class SiteEnvironmentsTest extends TestCase
         $this->editorCloudflare();
         $site = $this->site();
         $environment = $site->developmentEnvironment;
-        $path = "/sites/{$site->id}/environments/{$environment->id}/theme";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/theme";
         $preparing = false;
         Http::fake(function ($request) use (&$preparing) {
             if ($request->method() === 'POST') {
@@ -735,7 +732,7 @@ class SiteEnvironmentsTest extends TestCase
         $this->editorCloudflare();
         $site = $this->site();
         $environment = $site->developmentEnvironment;
-        $base = "/sites/{$site->id}/environments/{$environment->id}";
+        $base = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}";
         $path = $base.'/ssh';
         $public = 'ssh-ed25519 '.base64_encode(str_repeat('a', 51));
         $enabled = false;
@@ -785,7 +782,7 @@ class SiteEnvironmentsTest extends TestCase
         $this->editorCloudflare();
         $site = $this->site();
         $environment = $site->developmentEnvironment;
-        $path = "/sites/{$site->id}/environments/{$environment->id}/ssh";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/ssh";
         $first = 'ssh-ed25519 '.base64_encode(str_repeat('a', 51));
         $second = 'ssh-ed25519 '.base64_encode(str_repeat('b', 51));
         Http::fake(['*/development-ssh' => fn ($request) => Http::response($this->nativeSSHStatus($request->method() === 'PUT'))]);
@@ -807,7 +804,7 @@ class SiteEnvironmentsTest extends TestCase
     {
         $site = $this->site();
         $environment = $site->developmentEnvironment;
-        $path = "/sites/{$site->id}/environments/{$environment->id}/ssh";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/ssh";
         $public = 'ssh-ed25519 '.base64_encode(str_repeat('a', 51));
         Http::fake(['*/development-ssh' => Http::response($this->nativeSSHStatus())]);
         $this->put($path, ['public_keys' => $public])->assertSessionHasErrors('ssh');
@@ -857,8 +854,8 @@ class SiteEnvironmentsTest extends TestCase
                 return Http::response($this->nativeSSHStatus($enabled));
             },
         ]);
-        $base = "/sites/{$site->id}/environments/{$stage->id}";
-        $this->get("/sites/{$site->id}")->assertOk()->assertSee('aria-label="SSH access: Staging"', false);
+        $base = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$stage->id}";
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()->assertSee('aria-label="SSH access: Staging"', false);
         $this->get($base.'/theme')->assertNotFound();
         $this->get($base.'/ssh')->assertStatus(409);
         $supported = true;
@@ -889,7 +886,7 @@ class SiteEnvironmentsTest extends TestCase
         $this->editorCloudflare();
         $site = $this->site();
         $environment = $site->developmentEnvironment;
-        $path = "/sites/{$site->id}/environments/{$environment->id}/theme";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/theme";
         Http::fake(['*/theme-editor' => Http::response(array_replace($this->themeEditorStatus(), ['theme_path' => "/tmp/theme\nHost unsafe"]))]);
         $this->get($path)->assertOk()->assertSee('invalid theme editor details')->assertDontSee('Open browser editor');
         Http::fake([
@@ -953,7 +950,7 @@ class SiteEnvironmentsTest extends TestCase
         config(['queue.default' => 'database', 'queue.connections.database.retry_after' => 1200]);
         $site = $this->site();
         $environment = $site->developmentEnvironment;
-        $page = $this->get("/sites/{$site->id}")->assertOk();
+        $page = $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk();
         $document = new \DOMDocument;
         $previous = libxml_use_internal_errors(true);
         try {
@@ -968,15 +965,13 @@ class SiteEnvironmentsTest extends TestCase
         $this->assertSame(1, $xpath->query('//div[@x-data="environmentActions()"]//button[@title="More actions" and @aria-controls="environment-actions-'.$environment->id.'"]')->length);
         $this->assertSame(1, $xpath->query('//div[@id="environment-actions-'.$environment->id.'" and @x-ref="menu" and @role="group"]')->length);
         $this->assertSame(1, $xpath->query('//dialog[@x-ref="confirmBackup"]//input[@name="downtime" and @value="1"]')->length);
-        Livewire::test(SiteList::class)->assertSee('href="'.route('sites.show', $site).'#environment-'.$environment->id.'"', false)
-            ->assertSee('href="'.route('workers.show', $environment->worker_connection_id).'"', false);
-        $path = "/sites/{$site->id}/environments/{$environment->id}/backup";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/backup";
         $this->post($path)->assertSessionHasErrors('downtime');
         $this->assertDatabaseCount('site_backups', 0);
         $this->post($path, ['downtime' => '1'])->assertSessionHasNoErrors();
         $backup = SiteBackup::firstOrFail();
         $this->assertSame('backup', $environment->fresh()->worker_action_pending);
-        $this->get("/sites/{$site->id}")->assertOk()->assertSee('Site activity')->assertSee('Backing up Development')->assertSee('Site task in progress');
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()->assertSee('Site activity')->assertSee('Backing up Development')->assertSee('Site task in progress');
         $body = 'example archive bytes';
         Http::fake(function ($request, $options) use ($backup, $body) {
             if ($request->method() === 'POST') {
@@ -999,7 +994,7 @@ class SiteEnvironmentsTest extends TestCase
         $this->assertNull($environment->fresh()->worker_action_pending);
         $this->assertFalse($backup->fresh()->worker_cleanup_pending);
         $this->assertSame($body, Storage::disk('local')->get('site-backups/'.$backup->id.'.tar.gz'));
-        $this->get("/sites/{$site->id}")->assertOk()->assertDontSee('Backup complete.')
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()->assertDontSee('Backup complete.')
             ->assertDontSee('Backup in progress')->assertDontSee('Backup queued.');
     }
 
@@ -1717,12 +1712,12 @@ class SiteEnvironmentsTest extends TestCase
         $run->update(['state' => 'succeeded']);
         $this->assertSame(0, $service->retrySyncWorkerCleanup());
         $this->assertTrue($backup->fresh()->worker_cleanup_pending);
-        $this->delete("/sites/{$site->id}/environments/sync/history", ['confirmation' => 'clear'])->assertSessionHasNoErrors();
+        $this->delete("/organizations/{$site->organization_id}/sites/{$site->id}/environments/sync/history", ['confirmation' => 'clear'])->assertSessionHasNoErrors();
         $this->assertModelExists($run);
         $available = true;
         $this->assertSame(1, $service->retrySyncWorkerCleanup());
         $this->assertFalse($backup->fresh()->worker_cleanup_pending);
-        $this->delete("/sites/{$site->id}/environments/sync/history", ['confirmation' => 'clear'])->assertSessionHasNoErrors();
+        $this->delete("/organizations/{$site->organization_id}/sites/{$site->id}/environments/sync/history", ['confirmation' => 'clear'])->assertSessionHasNoErrors();
         $this->assertModelMissing($run);
         $this->assertNotNull(collect(app(Schedule::class)->events())
             ->first(fn ($event) => str_contains($event->command ?? '', 'aeris:sync-backup-cleanup')));
@@ -1767,7 +1762,7 @@ class SiteEnvironmentsTest extends TestCase
         config(['queue.default' => 'database', 'queue.connections.database.retry_after' => 1200]);
         $site = $this->site();
         $environment = $site->developmentEnvironment;
-        $this->post("/sites/{$site->id}/environments/{$environment->id}/backup", ['downtime' => '1'])->assertSessionHasNoErrors();
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/backup", ['downtime' => '1'])->assertSessionHasNoErrors();
         $backup = SiteBackup::firstOrFail();
         Http::fake(function ($request, $options) use ($backup) {
             if ($request->method() === 'POST') {
@@ -1793,7 +1788,7 @@ class SiteEnvironmentsTest extends TestCase
     {
         $site = $this->site();
         $environment = $site->developmentEnvironment;
-        $path = "/sites/{$site->id}/environments/{$environment->id}/backup";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/backup";
         $this->post($path, ['downtime' => '1'])->assertSessionHasErrors('backup');
         config(['queue.default' => 'database', 'queue.connections.database.retry_after' => 1050]);
         $this->post($path, ['downtime' => '1'])->assertSessionHasErrors('backup');
@@ -1812,13 +1807,13 @@ class SiteEnvironmentsTest extends TestCase
             'aeris.backup_disk' => 'missing-archives']);
         $site = $this->site();
         $environment = $site->developmentEnvironment;
-        $this->post("/sites/{$site->id}/environments/{$environment->id}/backup", ['downtime' => '1'])
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/backup", ['downtime' => '1'])
             ->assertSessionHasErrors('backup');
         $this->assertNull($environment->fresh()->worker_action_pending);
         $this->assertDatabaseCount('site_backups', 0);
         Http::assertNothingSent();
         config(['aeris.backup_disk' => 'archives', 'filesystems.disks.archives' => ['driver' => 's3']]);
-        $this->post("/sites/{$site->id}/environments/{$environment->id}/backup", ['downtime' => '1'])
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/backup", ['downtime' => '1'])
             ->assertSessionHasErrors('backup');
         $this->assertNull($environment->fresh()->worker_action_pending);
         $this->assertDatabaseCount('site_backups', 0);
@@ -1836,7 +1831,7 @@ class SiteEnvironmentsTest extends TestCase
             'aeris.backup_disk' => 'archives', 'filesystems.disks.archives' => ['driver' => 'local', 'visibility' => 'public']]);
         $site = $this->site();
         $environment = $site->developmentEnvironment;
-        $this->post("/sites/{$site->id}/environments/{$environment->id}/backup", ['downtime' => '1'])
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/backup", ['downtime' => '1'])
             ->assertSessionHasErrors('backup');
         $this->assertNull($environment->fresh()->worker_action_pending);
         $this->assertDatabaseCount('site_backups', 0);
@@ -1940,7 +1935,7 @@ class SiteEnvironmentsTest extends TestCase
         Storage::set('archives', $proxy);
         $site = $this->site();
         $environment = $site->developmentEnvironment;
-        $this->post("/sites/{$site->id}/environments/{$environment->id}/backup", ['downtime' => '1'])->assertSessionHasNoErrors();
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/backup", ['downtime' => '1'])->assertSessionHasNoErrors();
         $backup = SiteBackup::firstOrFail();
         $body = 'right bytes';
         Http::fake(function ($request, $options) use ($backup, $body) {
@@ -1987,7 +1982,7 @@ class SiteEnvironmentsTest extends TestCase
 
             return Http::response([$this->workerSite(), $childResult]);
         });
-        $this->post("/sites/{$site->id}/environments", [
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments", [
             'name' => 'staging', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
             'password' => 'example-password', 'password_confirmation' => 'example-password', 'resource_disk_mb' => 0,
         ])->assertRedirect()->assertSessionHasNoErrors();
@@ -1997,7 +1992,6 @@ class SiteEnvironmentsTest extends TestCase
         $this->assertSame(45679, $child->port);
         Queue::assertPushed(ReconcileSiteEnvironment::class, fn ($job) => $job->siteId === $site->id && $job->environmentId === $child->id);
 
-        Livewire::test(SiteList::class)->assertHasNoErrors();
         $this->assertDatabaseCount('sites', 1);
         $this->assertDatabaseCount('site_environments', 2);
     }
@@ -2035,7 +2029,7 @@ class SiteEnvironmentsTest extends TestCase
     {
         $site = $this->site();
         $this->enableDomainRouting($site);
-        $path = "/sites/{$site->id}/environments/create";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/create";
         $this->get($path)->assertOk()->assertSee('https://example-stage.vanity.example</span>', false)
             ->assertDontSee('name="public_url"', false);
         $this->stage($site);
@@ -2133,7 +2127,7 @@ class SiteEnvironmentsTest extends TestCase
             'slug' => $request['slug'], 'title' => 'Example', 'port' => 45679,
             'url' => $request['public_url'], 'status' => 'provisioning', 'environment' => $request['environment'], 'resources' => $request['resources'],
         ], 202)]);
-        $this->post("/sites/{$site->id}/environments", [
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments", [
             'name' => 'production', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
             'password' => 'example-password', 'password_confirmation' => 'example-password', 'resource_disk_mb' => 0,
         ])->assertRedirect()->assertSessionHasNoErrors();
@@ -2144,7 +2138,7 @@ class SiteEnvironmentsTest extends TestCase
     {
         $site = $this->site();
         $this->enableDomainRouting($site, 'invalid_domain');
-        $this->get("/sites/{$site->id}/environments/create")->assertOk()
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}/environments/create")->assertOk()
             ->assertSee('Site address: unavailable')->assertSee('<fieldset disabled>', false)
             ->assertDontSee('Start development')->assertDontSee('http://localhost (port assigned when created)</span>', false);
         Http::assertNothingSent();
@@ -2237,7 +2231,7 @@ class SiteEnvironmentsTest extends TestCase
         $site = $organizationSite ? $this->organizationSite()[0] : $this->site();
         $staging = $this->stage($site);
         $staging->update(['worker_connection_id' => null, 'worker_claim_confirmed' => false, 'port' => null]);
-        $path = $organizationSite ? "/organizations/{$site->organization_id}/sites/{$site->id}" : "/sites/{$site->id}";
+        $path = $organizationSite ? "/organizations/{$site->organization_id}/sites/{$site->id}" : "/organizations/{$site->organization_id}/sites/{$site->id}";
         $response = $this->get($path)->assertOk();
 
         $document = new \DOMDocument;
@@ -2272,8 +2266,8 @@ class SiteEnvironmentsTest extends TestCase
         $site = $this->site();
         $environment = $site->developmentEnvironment;
         Http::fake();
-        $path = "/sites/{$site->id}/environments/{$environment->id}/ssh";
-        $this->get("/sites/{$site->id}")->assertOk()
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/ssh";
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()
             ->assertDontSee('Rotate automation key')->assertDontSee('SSH settings')->assertDontSee('name="public_keys"', false);
         $this->post($path.'/rotate')->assertNotFound();
         Http::assertNothingSent();
@@ -2361,7 +2355,7 @@ class SiteEnvironmentsTest extends TestCase
     {
         $site = $this->site();
         $environment = $site->developmentEnvironment;
-        $path = "/sites/{$site->id}/environments/{$environment->id}/wordpress-administrators";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/wordpress-administrators";
         Http::fake(['127.0.0.1:8081/*' => Http::response(['status' => 'created'], 201)]);
         $this->get("$path/create")->assertOk()->assertSee('Example / Development');
         $this->post($path, ['username' => 'new-admin', 'email' => 'new@example.test',
@@ -2370,7 +2364,12 @@ class SiteEnvironmentsTest extends TestCase
         Http::assertSentCount(1);
     }
 
-    public function test_local_site_hosting_card_and_repair_are_available_to_portal_admins(): void
+    /**
+     * Let portal administrators repair routing for an organisation site.
+     *
+     * @return void
+     */
+    public function test_site_hosting_card_and_repair_are_available_to_portal_admins(): void
     {
         $site = $this->site();
         $environment = $site->developmentEnvironment;
@@ -2385,9 +2384,9 @@ class SiteEnvironmentsTest extends TestCase
         $routing = Mockery::mock(CloudflareRouting::class);
         $routing->shouldReceive('reconcile')->once()->withArgs(fn ($argument) => $argument->id === $route->id);
         $this->app->instance(CloudflareRouting::class, $routing);
-        $this->get("/sites/{$site->id}")->assertOk()
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()
             ->assertDontSee('Repair site routing')->assertDontSee('Remove vanity route');
-        $this->post("/sites/{$site->id}/environments/{$environment->id}/routes/reconcile")
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/routes/reconcile")
             ->assertRedirect()->assertSessionHasNoErrors();
     }
 
@@ -2416,16 +2415,16 @@ class SiteEnvironmentsTest extends TestCase
     }
 
     /**
-     * Remove a local site's current vanity route before deleting worker data.
+     * Remove a site's current vanity route before deleting worker data.
      *
      * @return void
      */
-    public function test_local_site_deletion_cleans_owned_vanity_route_and_preserves_tunnel(): void
+    public function test_site_deletion_cleans_owned_vanity_route_and_preserves_tunnel(): void
     {
         $site = $this->site();
         [$deployment, $route] = $this->deletionRouting($site->developmentEnvironment);
         $this->fakeDeletionRouting($route);
-        $path = "/sites/{$site->id}";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}";
         $this->delete($path, ['confirmation' => 'wrong'])->assertSessionHasErrors('confirmation');
         Http::assertNothingSent();
         $this->delete($path, ['confirmation' => 'example'])->assertSessionHasNoErrors();
@@ -2443,7 +2442,7 @@ class SiteEnvironmentsTest extends TestCase
      *
      * @return void
      */
-    public function test_local_site_deletion_retains_foreign_dns_and_site(): void
+    public function test_site_deletion_retains_foreign_dns_and_site(): void
     {
         $site = $this->site();
         [, $route] = $this->deletionRouting($site->developmentEnvironment);
@@ -2451,7 +2450,7 @@ class SiteEnvironmentsTest extends TestCase
             'id' => str_repeat('c', 32), 'name' => $route->hostname, 'type' => 'CNAME',
             'content' => $route->deployment->tunnel_id.'.cfargotunnel.com', 'comment' => 'customer-owned',
         ]]])]);
-        $this->delete("/sites/{$site->id}", ['confirmation' => 'example'])->assertSessionHasErrors('worker');
+        $this->delete("/organizations/{$site->organization_id}/sites/{$site->id}", ['confirmation' => 'example'])->assertSessionHasErrors('worker');
         $this->assertModelExists($site);
         $this->assertSame('cleanup_deleting', $route->fresh()->state);
         $this->assertNull($site->developmentEnvironment->fresh()->worker_action_pending);
@@ -2469,7 +2468,7 @@ class SiteEnvironmentsTest extends TestCase
         [, $route] = $this->deletionRouting($site->developmentEnvironment);
         $route->update(['state' => 'deleting']);
         Http::fake();
-        $this->delete("/sites/{$site->id}", ['confirmation' => 'example'])->assertSessionHasErrors('worker');
+        $this->delete("/organizations/{$site->organization_id}/sites/{$site->id}", ['confirmation' => 'example'])->assertSessionHasErrors('worker');
         $this->assertModelExists($site);
         $this->assertSame('deleting', $route->fresh()->state);
         $this->assertNull($site->developmentEnvironment->fresh()->worker_action_pending);
@@ -2711,7 +2710,7 @@ class SiteEnvironmentsTest extends TestCase
             '*/v1/sites/example-stage' => Http::response(['status' => 'deleted']),
             '*/v1/sites/example/environment-config' => Http::response(['message' => 'Configuration unavailable'], 503),
         ]);
-        $path = "/sites/{$site->id}";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}";
         $this->from("$path/environments/{$child->id}")
             ->delete("$path/environments/{$child->id}", ['confirmation' => $child->worker_site_slug])
             ->assertRedirect($path)->assertSessionHas('status');
@@ -2844,6 +2843,7 @@ class SiteEnvironmentsTest extends TestCase
     {
         $site = $this->site();
         $worker = WorkerConnection::create(['name' => 'Remote', 'url' => 'https://remote.example', 'token' => str_repeat('r', 32)]);
+        $site->organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
         $environment = $site->environments()->create(['name' => 'staging', 'worker_site_slug' => 'example-stage',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'ready',
             'port' => 18083, 'url' => 'https://stage.example']);
@@ -2867,7 +2867,7 @@ class SiteEnvironmentsTest extends TestCase
         $worker = WorkerConnection::create(['name' => 'Remote', 'url' => 'https://remote.example', 'token' => str_repeat('r', 32)]);
         $site->environments()->create(['name' => 'staging', 'worker_site_slug' => 'example-stage',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'ready']);
-        $this->put("/sites/{$site->id}/environments/sync", [
+        $this->put("/organizations/{$site->organization_id}/sites/{$site->id}/environments/sync", [
             'sync_templates' => '{"development_to_staging":{"theme":true}}',
         ])->assertStatus(405);
         Http::assertNothingSent();
@@ -2879,7 +2879,7 @@ class SiteEnvironmentsTest extends TestCase
         $environment = $site->developmentEnvironment;
         $environment->update(['worker_action_pending' => 'stop']);
         Http::fake(['127.0.0.1:8081/v1/sites' => Http::response([array_replace($this->workerSite(), ['status' => 'stopped'])])]);
-        $this->post("/sites/{$site->id}/environments/{$environment->id}/recover",
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/recover",
             ['confirmation' => 'example', 'inspected' => '1'])->assertRedirect()->assertSessionHasNoErrors();
         $this->assertNull($environment->fresh()->worker_action_pending);
         $this->assertSame('stopped', $environment->fresh()->status);
@@ -2899,7 +2899,7 @@ class SiteEnvironmentsTest extends TestCase
         $fence = 'demo:'.Str::uuid();
         $environment->update(['worker_action_pending' => $fence]);
 
-        $this->post("/sites/{$site->id}/environments/{$environment->id}/recover",
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/recover",
             ['confirmation' => 'example', 'inspected' => '1'])->assertStatus(409);
 
         $this->assertSame($fence, $environment->fresh()->worker_action_pending);
@@ -2925,7 +2925,7 @@ class SiteEnvironmentsTest extends TestCase
         ]);
         Http::fake(['127.0.0.1:8081/v1/sites' => Http::response([])]);
 
-        $this->post("/sites/{$site->id}/environments/{$environment->id}/recover",
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/recover",
             ['confirmation' => 'example', 'inspected' => '1'])->assertStatus(409);
 
         $this->assertModelExists($environment);
@@ -2958,7 +2958,7 @@ class SiteEnvironmentsTest extends TestCase
                 'status' => 'stopped', 'resources' => $allocation, 'resource_plan' => $confirmed,
             ])]);
         }]);
-        $this->post("/sites/{$site->id}/environments/{$environment->id}/recover",
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/recover",
             ['confirmation' => 'example', 'inspected' => '1'])->assertRedirect()->assertSessionHasNoErrors();
         $this->assertSame($allocation, $environment->fresh()->resource_allocation);
         $this->assertSame($allocation, $site->fresh()->resource_plan['development']);
@@ -2982,7 +2982,7 @@ class SiteEnvironmentsTest extends TestCase
         Http::fake(['127.0.0.1:8081/v1/sites' => Http::response([array_replace($this->workerSite(), [
             'status' => 'stopped', 'resources' => ['invalid' => true],
         ])])]);
-        $this->post("/sites/{$site->id}/environments/{$environment->id}/recover",
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/recover",
             ['confirmation' => 'example', 'inspected' => '1'])->assertRedirect()->assertSessionHasErrors('recovery');
         $this->assertSame($plan, $site->fresh()->resource_plan);
         $this->assertSame('resources', $environment->fresh()->worker_action_pending);
@@ -2998,13 +2998,13 @@ class SiteEnvironmentsTest extends TestCase
         Http::fakeSequence()->push([$this->workerSite()])->push([
             array_replace($this->workerSite(), ['slug' => 'example-stage']),
         ]);
-        $this->post("/sites/{$site->id}/environments/{$child->id}/recover", ['force' => '1',
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$child->id}/recover", ['force' => '1',
             'confirmation' => 'example-stage', 'inspected' => '1'])->assertRedirect()->assertSessionHasNoErrors();
         $this->assertModelMissing($child);
         $child = $site->environments()->create(['name' => 'staging', 'worker_site_slug' => 'example-stage',
             'worker_connection_id' => $site->developmentEnvironment->worker_connection_id,
             'worker_claim_confirmed' => false, 'status' => 'unknown']);
-        $this->post("/sites/{$site->id}/environments/{$child->id}/recover", ['force' => '1',
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$child->id}/recover", ['force' => '1',
             'confirmation' => 'example-stage', 'inspected' => '1'])->assertRedirect()->assertSessionHasErrors('recovery');
         $this->assertModelExists($child);
         Http::assertSentCount(2);
@@ -3021,13 +3021,13 @@ class SiteEnvironmentsTest extends TestCase
         $environment = $site->developmentEnvironment;
         $environment->update(['status' => 'stopped']);
         Http::fake(['*/v1/sites/example/start' => Http::response(['error' => 'site operation conflicts with its current state: the theme volume is missing'], 409)]);
-        $this->post("/sites/{$site->id}/environments/{$environment->id}/lifecycle", ['action' => 'start'])
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/lifecycle", ['action' => 'start'])
             ->assertRedirect()->assertSessionHasErrors('worker');
         $environment->refresh();
         $this->assertNull($environment->worker_action_pending);
         $this->assertSame('stopped', $environment->status);
         $page = new \DOMDocument;
-        $page->loadHTML($this->get("/sites/{$site->id}")->assertOk()->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+        $page->loadHTML($this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
         $rows = (new \DOMXPath($page))->query('//*[@data-site-issues]//tr[contains(@class, "site-issue")]');
         $this->assertSame(1, $rows->length);
         $this->assertStringContainsString('The theme volume is missing.', $rows->item(0)->textContent);
@@ -3043,7 +3043,7 @@ class SiteEnvironmentsTest extends TestCase
     {
         $site = $this->site();
         $environment = $site->developmentEnvironment;
-        $path = "/sites/{$site->id}/environments/{$environment->id}/recover";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/recover";
         $environment->update(['worker_action_pending' => 'start', 'status' => 'stopped']);
         Http::fakeSequence()->push([$this->workerSite()])->whenEmpty(Http::response([], 503));
         $this->post($path)->assertRedirect()->assertSessionHasNoErrors();
@@ -3068,7 +3068,7 @@ class SiteEnvironmentsTest extends TestCase
         (new ReconcileSiteEnvironment(1, 1))->onConnection('database')->handle(app(SiteEnvironmentOperations::class));
     }
 
-    public function test_local_site_deletion_retains_its_pending_fence_on_timeout_and_recovers_verified_absence(): void
+    public function test_site_deletion_retains_its_pending_fence_on_timeout_and_recovers_verified_absence(): void
     {
         $site = $this->site();
         $environment = $site->developmentEnvironment;
@@ -3079,15 +3079,15 @@ class SiteEnvironmentsTest extends TestCase
             },
             '127.0.0.1:8081/v1/sites' => Http::response([]),
         ]);
-        $this->delete("/sites/{$site->id}", ['confirmation' => 'example'])
+        $this->delete("/organizations/{$site->organization_id}/sites/{$site->id}", ['confirmation' => 'example'])
             ->assertRedirect()->assertSessionHasErrors('worker');
         $this->assertTrue($environment->fresh()->worker_deletion_pending);
-        $this->post("/sites/{$site->id}/environments", [
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments", [
             'name' => 'staging', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
             'password' => 'example-password', 'password_confirmation' => 'example-password', 'resource_disk_mb' => 0,
         ])->assertStatus(409);
-        $this->post("/sites/{$site->id}/environments/{$environment->id}/recover",
-            ['confirmation' => 'example', 'inspected' => '1'])->assertRedirect('/sites')->assertSessionHasNoErrors();
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/recover",
+            ['confirmation' => 'example', 'inspected' => '1'])->assertRedirect("/organizations/{$site->organization_id}")->assertSessionHasNoErrors();
         $this->assertModelMissing($site);
         $this->assertModelMissing($environment);
     }
@@ -3114,9 +3114,9 @@ class SiteEnvironmentsTest extends TestCase
         $site = $this->site();
         $child = $this->stage($site);
         Http::fake(['127.0.0.1:8081/v1/sites' => Http::response([$this->workerSite()])]);
-        $this->get('/sites')->assertOk()->assertDontSee('Stop containers')->assertDontSee('Update site information')
-            ->assertSee('Staging');
-        $this->get("/sites/{$site->id}")->assertOk()->assertDontSee('<h2>Site record</h2>', false)
+        $this->get("/organizations/{$site->organization_id}")->assertOk()->assertDontSee('Stop containers')
+            ->assertDontSee('Update site information')->assertSee('Staging');
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()->assertDontSee('<h2>Site record</h2>', false)
             ->assertSee("environments/{$child->id}/information")->assertDontSee("environments/{$child->id}/ssh\"")
             ->assertSee('aria-label="Stop containers: Staging"', false)
             ->assertDontSee('aria-label="SSH settings: Staging"', false)
@@ -3126,7 +3126,7 @@ class SiteEnvironmentsTest extends TestCase
             ->assertSee('Environment sync')->assertDontSee('Managed synchronization policy')->assertDontSee('name="sync_templates"', false)
             ->assertDontSee('name="public_keys"', false)
             ->assertDontSee('name="admin_user"', false);
-        $this->get("/sites/{$site->id}/environments/create")->assertOk()->assertSee('Breadcrumb')
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}/environments/create")->assertOk()->assertSee('Breadcrumb')
             ->assertSee('name="admin_user"', false)->assertDontSee('name="public_keys"', false)
             ->assertSee('name="size"', false)->assertSee('Choose an environment size')
             ->assertDontSee('<option value="staging"', false)->assertSee('<option value="production"', false);
@@ -3135,7 +3135,7 @@ class SiteEnvironmentsTest extends TestCase
     public function test_legacy_invalid_policy_does_not_restore_the_removed_json_editor(): void
     {
         $site = $this->site();
-        $path = "/sites/{$site->id}";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}";
         $invalid = '{"staging_to_production":{"theme":"invalid"}}';
         $this->from($path)->put("{$path}/environments/sync", ['sync_templates' => $invalid])->assertStatus(405);
         $this->get($path)->assertOk()->assertSee('Environment sync')->assertDontSee('syncPolicyEditor')->assertDontSee(e($invalid), false);
@@ -3149,7 +3149,7 @@ class SiteEnvironmentsTest extends TestCase
         Http::fake(['127.0.0.1:8081/v1/sites/example-stage/refresh-wordpress' => Http::response(array_replace($this->workerSite(), [
             'slug' => 'example-stage', 'title' => 'Staging WordPress title', 'url' => 'https://updated-stage.vanity.example', 'port' => 18083,
         ]))]);
-        $this->post("/sites/{$site->id}/environments/{$child->id}/information")->assertRedirect()->assertSessionHasNoErrors();
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$child->id}/information")->assertRedirect()->assertSessionHasNoErrors();
         $this->assertSame('Example', $site->fresh()->title);
         $this->assertSame('Staging WordPress title', $child->fresh()->title);
         $this->assertSame('https://updated-stage.vanity.example', $child->fresh()->url);
@@ -3229,8 +3229,8 @@ class SiteEnvironmentsTest extends TestCase
                 ? array_replace($this->workerSite(), ['slug' => 'example-stage', 'url' => $child->url, 'port' => $child->port])
                 : $this->workerSite());
         });
-        $path = "/sites/{$site->id}/environments/sync/run";
-        $this->get("/sites/{$site->id}")->assertOk()
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/sync/run";
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()
             ->assertDontSee('name="temporary_ssh"', false)->assertSee('full destination safety backup');
         $this->post($path, ['source' => 'development', 'destination' => 'staging', 'overwrite_confirmation' => '1',
             'selection' => ['theme' => '1', 'plugins' => '0', 'uploads' => '0', 'database' => '0']])
@@ -3244,9 +3244,9 @@ class SiteEnvironmentsTest extends TestCase
         $backupReady = true;
         $this->assertSame('running', $sync->reconcile($run)->state);
         $this->assertSame('sync:'.$run->id, $child->fresh()->worker_action_pending);
-        $this->delete("/sites/{$site->id}/backups/{$run->safety_backup_id}", ['confirmation' => 'delete'])->assertSessionHasErrors('backup');
+        $this->delete("/organizations/{$site->organization_id}/sites/{$site->id}/backups/{$run->safety_backup_id}", ['confirmation' => 'delete'])->assertSessionHasErrors('backup');
         $run->update(['state' => 'unknown', 'error' => 'Monitoring was interrupted.']);
-        $this->post("/sites/{$site->id}/environments/sync/{$run->id}/reconcile", ['resume_monitoring' => '1'])->assertSessionHasNoErrors();
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/sync/{$run->id}/reconcile", ['resume_monitoring' => '1'])->assertSessionHasNoErrors();
         $this->assertSame('queued', $run->fresh()->state);
         $sync->reconcile($run->fresh());
         $this->assertSame('succeeded', $run->fresh()->state);
@@ -3439,14 +3439,14 @@ class SiteEnvironmentsTest extends TestCase
     public function test_production_requires_confirmation_and_unresolved_syncs_block_policy_changes(): void
     {
         $site = $this->site();
-        $this->post("/sites/{$site->id}/environments/sync/run",
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/sync/run",
             ['source' => 'staging', 'destination' => 'production', 'overwrite_confirmation' => '1',
                 'selection' => ['theme' => true]])->assertSessionHasErrors('production_confirmation');
         Http::assertNothingSent();
         $run = SiteSyncRun::create(['site_id' => $site->id, 'source' => 'development', 'destination' => 'staging']);
         (new RunSiteEnvironmentSync($run->id))->failed(new RuntimeException('Lost monitoring'));
         $this->assertSame('unknown', $run->fresh()->state);
-        $this->put("/sites/{$site->id}/environments/sync", [
+        $this->put("/organizations/{$site->organization_id}/sites/{$site->id}/environments/sync", [
             'sync_templates' => '{"development_to_staging":{"theme":true}}',
         ])->assertStatus(405);
         Http::assertNothingSent();
@@ -3661,7 +3661,7 @@ class SiteEnvironmentsTest extends TestCase
                 'port' => 18083, 'url' => 'http://localhost:18083', 'error' => null, 'resources' => $request['resources'],
             ], 202);
         });
-        $path = "/sites/{$site->id}";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}";
         $this->get("$path/environments/create")->assertOk()
             ->assertSee('<option value="development"', false)->assertDontSee('<option value="production"', false);
         $this->post("$path/environments", ['name' => 'development', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
@@ -3688,7 +3688,7 @@ class SiteEnvironmentsTest extends TestCase
             '127.0.0.1:8081/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'selective_sync_supported' => true, 'restores_supported' => true]),
             '127.0.0.1:8081/v1/sites/example/tables' => Http::response(['tables' => ['wp_posts', 'wp_postmeta']]),
         ]);
-        $path = "/sites/{$site->id}/environments";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments";
         $this->getJson("$path/sync/tables/{$root->id}")->assertOk()->assertJsonPath('tables.0', 'wp_posts');
         $other = Site::create(['title' => 'Other', 'slug' => 'other']);
         $foreign = $other->environments()->create(['name' => 'production', 'worker_site_slug' => 'other', 'status' => 'ready']);
@@ -3733,14 +3733,14 @@ class SiteEnvironmentsTest extends TestCase
                 ? array_replace($this->workerSite(), ['slug' => 'example-stage', 'url' => $child->url, 'port' => $child->port])
                 : $this->workerSite());
         });
-        $path = "/sites/{$site->id}/environments";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments";
         $this->post("$path/sync/run", ['source' => 'development', 'destination' => 'staging', 'overwrite_confirmation' => '1',
             'selection' => ['theme' => true, 'plugins' => false, 'uploads' => false, 'database' => false]])->assertSessionHasNoErrors();
         $run = SiteSyncRun::firstOrFail();
         $this->assertSame('failed', app(SiteEnvironmentSync::class)->reconcile($run)->state);
         Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/environment-sync'));
         $this->assertSame('sync:'.$run->id, $child->fresh()->worker_action_pending);
-        $this->get("/sites/{$site->id}")->assertOk()->assertSee('No synchronization was started.')
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()->assertSee('No synchronization was started.')
             ->assertSee('Release after inspection')->assertDontSee(' data-sync-active ', false);
         $this->post("$path/sync/{$run->id}/release", ['confirmation' => 'example'])->assertSessionHasErrors('inspected');
         $this->post("$path/sync/{$run->id}/release", ['confirmation' => 'example', 'inspected' => '1'])->assertSessionHasNoErrors();
@@ -3759,7 +3759,7 @@ class SiteEnvironmentsTest extends TestCase
         config(['queue.default' => 'database', 'queue.connections.database.retry_after' => 1200]);
         $site = $this->site();
         $this->stage($site);
-        $path = "/sites/{$site->id}/environments/sync/run";
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/sync/run";
         $base = ['source' => 'development', 'destination' => 'staging', 'overwrite_confirmation' => '1'];
         $empty = ['theme' => false, 'plugins' => false, 'uploads' => false, 'database' => false];
         $this->post($path, $base + ['selection' => $empty])->assertSessionHasErrors('sync');
@@ -3970,12 +3970,15 @@ class SiteEnvironmentsTest extends TestCase
 
     private function site(): Site
     {
-        $site = Site::create(['title' => 'Example', 'slug' => 'example', 'resource_plan' => ResourcePlans::fromAllocation(
+        $organization = Organization::create(['name' => 'Site owner', 'slug' => 'site-owner']);
+        $worker = WorkerConnection::where('name', 'Local')->value('id');
+        $organization->workerAssignments()->create(['worker_connection_id' => $worker]);
+        $site = $organization->sites()->create(['title' => 'Example', 'slug' => 'example', 'resource_plan' => ResourcePlans::fromAllocation(
             ResourceAllocations::defaults('development'), 'development',
         )]);
         $environment = $site->environments()->create([
             'name' => 'development', 'worker_site_slug' => 'example', 'worker_claim_confirmed' => true,
-            'worker_connection_id' => WorkerConnection::where('name', 'Local')->value('id'),
+            'worker_connection_id' => $worker,
             'status' => 'ready', 'port' => 18082, 'url' => 'https://dev.example.vanity.example',
         ]);
         SiteAddressClaim::create(['hostname' => 'dev.example.vanity.example', 'site_environment_id' => $environment->id]);
@@ -3986,9 +3989,10 @@ class SiteEnvironmentsTest extends TestCase
     private function organizationSite(): array
     {
         $site = $this->site();
-        $organization = Organization::create(['name' => 'User', 'slug' => 'user']);
-        $site->forceFill(['organization_id' => $organization->id])->saveOrFail();
+        $organization = $site->organization;
+        $organization->update(['name' => 'User', 'slug' => 'user']);
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('s', 32)]);
+        $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
         $site->developmentEnvironment->update(['worker_connection_id' => $worker->id]);
         $user = User::factory()->create(['role' => 'super_admin']);
         $domain = $organization->domains()->create(['hostname' => 'user.example', 'verification_token' => str_repeat('v', 64)]);

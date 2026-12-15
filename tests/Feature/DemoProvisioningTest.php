@@ -25,6 +25,7 @@ use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareApi;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Integrations\Models\Integration;
+use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteEnvironment;
@@ -71,7 +72,7 @@ class DemoProvisioningTest extends TestCase
             'account_id' => str_repeat('a', 32), 'zone_id' => str_repeat('b', 32),
             'tunnel_id' => '12345678-1234-4234-8234-123456789abc', 'name' => 'Demo', 'state' => 'configured']);
         $allocation = ResourceAllocations::defaults('development');
-        $source = Site::create(['slug' => 'source', 'title' => 'Source', 'resource_plan' => ResourcePlans::fromAllocation($allocation, 'development')]);
+        $source = Organization::create(['slug' => 'demo-org', 'name' => 'Demo organization'])->sites()->create(['slug' => 'source', 'title' => 'Source', 'resource_plan' => ResourcePlans::fromAllocation($allocation, 'development')]);
         $source->environments()->create(['name' => 'development', 'worker_site_slug' => 'source', 'worker_connection_id' => $worker->id,
             'status' => 'ready', 'worker_claim_confirmed' => true, 'port' => 8082, 'url' => 'https://source.example.test',
             'resource_allocation' => $allocation]);

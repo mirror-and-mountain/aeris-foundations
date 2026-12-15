@@ -16,7 +16,6 @@ use MM\Aeris\Api\Jobs\DeliverWebhook;
 use MM\Aeris\Api\Models\WebhookDelivery;
 use MM\Aeris\Api\Models\WebhookEndpoint;
 use MM\Aeris\Api\Models\WebhookEvent;
-use MM\Aeris\Portal\Models\PortalSetting;
 use RuntimeException;
 
 class WebhookDeliveries
@@ -98,8 +97,7 @@ class WebhookDeliveries
             return; // Cascading subscription/organization deletion cancels queued deliveries.
         }
         if (! $endpoint->enabled || ! in_array($event->type, $endpoint->events, true)
-            || ($endpoint->organization_id !== null && ($endpoint->organization_id !== $event->organization_id
-                || ! PortalSetting::current()->organizationsEnabled()))) {
+            || ($endpoint->organization_id !== null && $endpoint->organization_id !== $event->organization_id)) {
             WebhookDelivery::whereKey($id)->where('lease', $lease)->update(['state' => 'cancelled',
                 'error' => 'Subscription disabled, event deselected or organization scope unavailable.', 'lease' => null, 'leased_until' => null]);
 

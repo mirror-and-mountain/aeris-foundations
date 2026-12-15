@@ -388,9 +388,9 @@ class WorkerUpdatesTest extends TestCase
         session()->forget('auth.password_confirmed_at');
         $this->post(route('workers.updates.store', $worker), [])->assertRedirect('/confirm-password');
         $this->withSession(['auth.password_confirmed_at' => time()]);
-        config(['aeris.management_require_mfa' => true]);
+        $this->requireManagementMfa(true);
         $this->post(route('workers.updates.store', $worker), [])->assertRedirect('/security');
-        config(['aeris.management_require_mfa' => false]);
+        $this->requireManagementMfa(false);
         $manager = auth('web')->user();
         $manager->update(['role' => PortalRole::ViewOnly]);
         $this->get(route('workers.show', $worker))->assertForbidden();

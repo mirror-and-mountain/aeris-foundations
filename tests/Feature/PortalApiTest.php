@@ -40,8 +40,8 @@ class PortalApiTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true,
-            'aeris.management_require_mfa' => false, 'aeris.local_site_creation_enabled' => true]);
+        config(['services.aeris_worker.local_portal_enabled' => true]);
+        $this->requireManagementMfa(false);
         Http::preventStrayRequests();
     }
 
@@ -157,7 +157,6 @@ class PortalApiTest extends TestCase
         $hidden = $other->sites()->create(['slug' => 'hidden-site', 'title' => 'Hidden site']);
         $ownedEnvironment = $owned->environments()->create(['name' => 'development', 'status' => 'stopped']);
         $hiddenEnvironment = $hidden->environments()->create(['name' => 'development', 'status' => 'stopped']);
-        Site::create(['slug' => 'local-site', 'title' => 'Local site']);
         $issued = ApiToken::issue('Org read', ['sites:read', 'workers:read', 'organizations:read'], $organization->id);
         $this->withToken($issued['secret']);
         $this->getJson('/api/v1/sites')->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $owned->id);
@@ -258,7 +257,9 @@ class PortalApiTest extends TestCase
     public function test_worker_size_inspection_preserves_existing_guarantees_and_site_slots(): void
     {
         $worker = $this->worker('Worker');
-        $site = Site::create(['slug' => 'funded', 'title' => 'Funded',
+        $organization = Organization::create(['name' => 'Funded', 'slug' => 'funded']);
+        $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
+        $site = $organization->sites()->create(['slug' => 'funded', 'title' => 'Funded',
             'resource_plan' => ResourcePlans::profiles()['lightweight']]);
         $site->environments()->create(['name' => 'development', 'status' => 'ready', 'worker_connection_id' => $worker->id]);
         $capacity = $this->workerCapacity();
@@ -432,17 +433,20 @@ class PortalApiTest extends TestCase
     }
 
     /**
-     * Provision local sites with explicit monitoring or the unchanged opt-out default.
+     * Provision portal-wide API sites with explicit monitoring or the unchanged opt-out default.
      *
      * @param  bool  $enabled  Whether the request opts into monitoring.
      * @return void
      */
     #[TestWith([false])]
     #[TestWith([true])]
-    public function test_local_site_provisioning_accepts_down_detection(bool $enabled): void
+    public function test_site_provisioning_accepts_down_detection(bool $enabled): void
     {
         Queue::fake();
         $worker = $this->worker('Local');
+        $organization = Organization::create(['name' => 'Owned', 'slug' => 'owned']);
+        $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
+        $this->fakeCloudflareSiteRouting();
         $catalog = EnvironmentSizes::defaults();
         $catalog['development'][0] = ['id' => 'custom', 'name' => 'Custom', 'cpu_millis' => 1400, 'memory_mb' => 2200, 'disk_mb' => 0];
         $settings = PortalSetting::current();
@@ -456,11 +460,11 @@ class PortalApiTest extends TestCase
             }
 
             return Http::response(['slug' => $request['slug'], 'title' => $request['title'],
-                'environment' => 'development', 'port' => 45678, 'url' => 'http://localhost:45678',
+                'environment' => 'development', 'port' => 45678, 'url' => $request['public_url'],
                 'status' => 'provisioning', 'error' => null, 'resources' => $request['resources']], 202);
         });
         $this->withToken(ApiToken::issue('Provisioner', ['sites:write'])['secret']);
-        $input = ['title' => 'Local', 'slug' => 'local', 'worker_connection_id' => $worker->id,
+        $input = ['title' => 'Local', 'slug' => 'local', 'worker_connection_id' => $worker->id, 'organization_id' => $organization->id,
             'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'size_id' => 'custom',
             'password' => 'safe-site-password', 'password_confirmation' => 'safe-site-password'];
         $this->postJson('/api/v1/sites', $input + ['uptime_enabled' => 'invalid'])->assertUnprocessable();
@@ -534,6 +538,7 @@ class PortalApiTest extends TestCase
             'url' => 'https://1.1.1.1/webhooks', 'events' => WebhookEndpoint::EVENTS]))
             ->forceFill(['signing_secret' => 'test-only-signing-secret'])->save();
         $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
+        $this->fakeCloudflareSiteRouting();
         $remote = [];
         Http::preventStrayRequests();
         $capacityAvailable = true;
@@ -552,7 +557,7 @@ class PortalApiTest extends TestCase
                 $port = 45678 + count($remote);
                 $remote[$input['slug']] = [
                     'slug' => $input['slug'], 'title' => $input['title'], 'environment' => $input['environment'],
-                    'port' => $port, 'url' => 'http://localhost:'.$port, 'status' => 'ready', 'error' => null,
+                    'port' => $port, 'url' => $input['public_url'] ?? 'http://localhost:'.$port, 'status' => 'ready', 'error' => null,
                     'resources' => $input['resources'],
                     'reserve_all_environments' => $input['reserve_all_environments'] ?? false,
                 ] + (isset($input['resource_plan']) ? ['resource_plan' => $input['resource_plan']] : []);

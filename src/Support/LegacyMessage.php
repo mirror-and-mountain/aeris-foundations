@@ -47,7 +47,6 @@ class LegacyMessage
         'Site creation was accepted, but Cloudflare routing could not be confirmed. Inspect and reconcile its managed route; do not create the site again.' => 'messages.sites.creation.local.site-creation-was-accepted-but-cloudflare-routing',
         'The worker request failed or its outcome is unknown. Check the worker before retrying.' => 'messages.sites.creation.local.the-worker-request-failed-or-its-outcome',
         'Tunnel setup completed, but a fresh worker capability check failed. Inspect its saved tunnel state before provisioning a site.' => 'messages.integrations.management.tunnel-setup-completed-but-a-fresh-worker',
-        'A retained migration source is no longer stopped. Inspect it before refreshing the site inventory.' => 'messages.sites.local.registry.a-retained-migration-source-is-no-longer',
         'Backup could not be queued with a confirmed outcome. Inspect the operation before retrying.' => 'messages.sites.backups.service.backup-could-not-be-queued-with-a',
         'The original worker is unavailable. Inspect and clean its temporary backup before deletion.' => 'messages.sites.backups.service.the-original-worker-is-unavailable-inspect-and',
         'The worker did not confirm the original site is running. Inspect the site before retrying.' => 'messages.sites.backups.service.the-worker-did-not-confirm-the-original',

@@ -33,6 +33,7 @@ through `@apply` and the design tokens.
 | Contextual-help drawer | `components/drawer.css` |
 | `.action-bar`, `.icon-action`, `.action-menu` | `components/menu.css` |
 | `.section-nav` tabs | `components/tabs.css` |
+| `.section-subnav` secondary tabs | `components/tabs.css` |
 | `.spinner`, `.progress-track` | `components/loader.css` |
 | Disclosure headings and operation-review sections | `components/details.css` |
 | Development theme editor connections and actions | `pages/theme-editor.css` |

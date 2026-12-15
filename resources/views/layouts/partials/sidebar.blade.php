@@ -22,25 +22,21 @@
     } else {
         $superAdmin = auth('web')->user()->role === \MM\Aeris\Enums\PortalRole::SuperAdmin;
         $workspace = [];
-        if ($branding->organizationsEnabled()) {
-            if ($superAdmin) $workspace[] = $link('sites.index', 'sites.index', 'dashboard', $text('pages.layout.text-dashboard'));
-            $workspace[] = $link('organizations.index', 'organizations.*', 'organizations', $text('pages.layout.text-organizations'));
-            if ($superAdmin && $branding->localSitesVisible()) $workspace[] = $link('sites.local', ['sites.local', 'sites.create', 'sites.show', 'sites.delete'], 'sites', $text('pages.layout.text-local-sites'));
-        } elseif ($superAdmin && $branding->localSitesVisible()) {
-            $workspace[] = $link('sites.index', 'sites.*', 'sites', $text('pages.layout.text-sites'));
-        }
-        $workspace[] = $link('backups.index', 'backups.*', 'backup', $text('pages.layout.text-backups'));
+        if ($superAdmin) $workspace[] = $link('sites.index', 'sites.index', 'dashboard', $text('pages.layout.text-dashboard'));
+        $workspace[] = $link('organizations.index', 'organizations.*', 'organizations', $text('pages.layout.text-organizations'));
         $workspace = [...$workspace, ...app(\MM\Aeris\Features\Features::class)->navigation('workspace', request())];
+        $services = app(\MM\Aeris\Features\Features::class)->navigation('services', request());
 
         $administration = $superAdmin ? [
             $link('management.users.index', 'management.users.*', 'portal-users', $text('pages.layout.text-users'), false),
-            $link('workers.index', ['workers.*', 'infrastructure.*'], 'workers', $text('pages.infrastructure.title')),
+            $link('workers.index', ['workers.*', 'infrastructure.*', 'backups.*'], 'workers', $text('pages.infrastructure.title')),
             $link('logs.index', 'logs.*', 'logs', $text('pages.settings.logs.navigation')),
             $link('settings.edit', ['settings.*', 'integrations.*'], 'settings', $text('pages.layout.text-settings')),
         ] : [];
 
         $groups = array_filter([
             $text('pages.layout.nav-group-workspace') => $workspace,
+            $text('pages.layout.nav-group-services') => $services,
             $text('pages.layout.nav-group-administration') => $administration,
         ]);
     }

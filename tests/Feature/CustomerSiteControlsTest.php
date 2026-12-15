@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
+use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\CustomerPortal\Services\CustomerPlanEnvironments;
@@ -38,7 +39,7 @@ class CustomerSiteControlsTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true]);
+        config(['services.aeris_worker.local_portal_enabled' => true]);
         $setting = PortalSetting::current();
         $setting->id = 1;
         $setting->customer_portals_enabled = true;
@@ -193,19 +194,23 @@ class CustomerSiteControlsTest extends TestCase
     /**
      * Create the site's request with immutable plan terms.
      *
-     * @param  array<string, mixed>  $attributes  Extra request attributes.
+     * @param  array<string, mixed>  $billing  Service subscription billing state.
      * @return PortalSiteRequest Created request.
      */
-    private function planRequest(array $attributes = []): PortalSiteRequest
+    private function planRequest(array $billing = []): PortalSiteRequest
     {
         $user = PortalUser::create(['name' => 'Requester', 'email' => 'requester@example.test', 'password' => 'customer-password']);
+        $plan = PortalPlan::create(['name' => 'Business', 'enabled' => true, 'currency' => 'GBP', 'monthly_price' => 4900, 'environments' => ['production' => 'basic']]);
 
-        return PortalSiteRequest::create($attributes + ['organization_id' => $this->org->id, 'portal_user_id' => $user->id,
+        $request = PortalSiteRequest::create(['organization_id' => $this->org->id, 'portal_user_id' => $user->id, 'portal_plan_id' => $plan->id,
             'site_id' => $this->site->id, 'title' => 'Shop', 'slug' => 'shop', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
             'status' => 'submitted', 'plan_snapshot' => ['name' => 'Business', 'currency' => 'GBP', 'price' => 4900, 'period' => 'monthly',
                 'environments' => ['staging' => ['id' => 'small', 'name' => 'Small', 'allocation' => []],
                     'production' => ['id' => 'medium', 'name' => 'Medium', 'allocation' => []]],
                 'included_domains' => ['production']]]);
+        $request->subscription->update($billing);
+
+        return $request;
     }
 
     /**

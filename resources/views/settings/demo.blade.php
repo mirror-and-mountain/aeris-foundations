@@ -7,10 +7,22 @@
     <h2>@copy('pages.settings.demo.title')</h2>
     <p class="notice">@copy('pages.settings.edit.demo-site-incomplete')</p>
     @if ($source)
-        <p>@copy('pages.settings.demo.source'): <a href="{{ route('sites.show', $source) }}">{{ $source->title }}</a></p>
+        <p>@copy('pages.settings.demo.source'): <a href="{{ route('organizations.sites.show', [$source->organization_id, $source->id]) }}">{{ $source->title }}</a></p>
         <p class="muted">@copy('pages.settings.demo.source-help')</p>
+    @elseif ($sourceCandidates->isEmpty())
+        <p class="notice">@copy('pages.settings.demo.source-none')</p>
     @else
-        <livewire:create-local-site-form :demo-source="true" />
+        <form class="card" method="post" action="{{ route('settings.demo.source.store') }}">
+            @csrf
+            <label for="demo_source_site_id">@copy('pages.settings.demo.source')</label>
+            <select id="demo_source_site_id" name="site_id" required>
+                @foreach ($sourceCandidates as $candidate)
+                    <option value="{{ $candidate->id }}" @selected((int) old('site_id') === $candidate->id)>{{ $candidate->organization->name }} / {{ $candidate->title }}</option>
+                @endforeach
+            </select>
+            <p class="muted">@copy('pages.settings.demo.source-warning')</p>
+            <div class="form-actions"><button class="button" type="submit">@copy('pages.settings.demo.create-source')</button></div>
+        </form>
     @endif
     <form class="card" method="post" action="{{ route('settings.demo.update') }}">
         @csrf

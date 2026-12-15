@@ -9,6 +9,7 @@
                 <tbody>
                     <tr><th scope="row">@copy('pages.customer-portals.request-organization')</th><td><a href="{{ route('organizations.show', $purchase->organization_id) }}">{{ $purchase->organization->name }}</a></td></tr>
                     <tr><th scope="row">@copy('pages.customer-portals.site')</th><td>@if ($purchase->siteRequest->site_id)<a href="{{ route('organizations.sites.show', [$purchase->organization_id, $purchase->siteRequest->site_id]) }}">{{ $purchase->siteRequest->title }}</a>@else {{ $purchase->siteRequest->title }} @endif ({{ $purchase->siteRequest->slug }})</td></tr>
+                    <tr><th scope="row">@copy('pages.customer-portals.request-plan')</th><td>@include('aeris::customer.partials.subscription-plan', ['plan' => $purchase->siteRequest->subscription?->plan, 'fallback' => $purchase->siteRequest->plan_snapshot['name'] ?? null, 'link' => true])</td></tr>
                     <tr><th scope="row">@copy('pages.customer-portals.recovery-state')</th><td>{{ $purchase->state }}</td></tr>
                     <tr><th scope="row">@copy('pages.customer-portals.recovery-stripe-customer')</th><td>{{ $purchase->stripe_customer_id ?? \MM\Aeris\Support\Copy::text('pages.customer-portals.recovery-not-confirmed') }}</td></tr>
                     <tr><th scope="row">@copy('pages.customer-portals.recovery-stripe-checkout')</th><td>{{ $purchase->checkout_session_id ?? \MM\Aeris\Support\Copy::text('pages.customer-portals.recovery-not-confirmed') }}</td></tr>

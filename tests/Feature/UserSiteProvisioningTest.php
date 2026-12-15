@@ -6,7 +6,9 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use MM\Aeris\Enums\PortalRole;
+use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Sites\Services\ResourceAllocations;
@@ -32,10 +34,9 @@ class UserSiteProvisioningTest extends TestCase
         config([
             'services.aeris_worker.local_portal_enabled' => true,
             'services.aeris_worker.url' => 'http://127.0.0.1:8081',
-            'aeris.organizations_enabled' => true,
-            'aeris.management_require_mfa' => false,
             'aeris.user_site_provisioning_enabled' => true,
         ]);
+        $this->requireManagementMfa(false);
         Http::preventStrayRequests();
     }
 
@@ -64,8 +65,8 @@ class UserSiteProvisioningTest extends TestCase
         $storage->shouldReceive('owns')->andReturnUsing(fn (string $handle): bool => str_starts_with($handle, 'aeris-r2:'));
         $storage->shouldReceive('verifiedLocations')->andReturn(['aeris-r2:one' => 'Private bucket']);
         $this->app->instance(CloudflareR2Storage::class, $storage);
-        Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
-            'connected' => true, 'storage_enabled' => true,
+        Integration::where('provider', 'cloudflare')->firstOrFail()->update(['settings' => [
+            'connected' => true, 'domains_enabled' => true, 'zone_name' => 'example.test', 'storage_enabled' => true,
         ]]);
         $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
         $this->get("/organizations/{$org->id}/sites/create")->assertOk()->assertSee('Private bucket');
@@ -86,16 +87,14 @@ class UserSiteProvisioningTest extends TestCase
         $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
         $otherSite = $other->sites()->create(['slug' => 'other', 'title' => 'Other']);
         $this->put("/organizations/{$org->id}/sites/{$otherSite->id}/backup-location", ['backup_location' => 'aeris'])->assertNotFound();
-        $this->put("/sites/{$site->id}/backup-location", ['backup_location' => 'aeris'])->assertForbidden();
         $manager->update(['role' => PortalRole::ViewOnly]);
         $this->get("/organizations/{$org->id}/sites/{$site->id}")->assertOk()->assertDontSee('name="backup_location"', false);
         $this->put($url, ['backup_location' => 'aeris-r2:one'])->assertForbidden();
         $this->assertSame('aeris', $site->fresh()->backup_location);
-        $this->actingAs($user, 'web')->put("/sites/{$site->id}/backup-location", ['backup_location' => 'aeris'])->assertNotFound();
     }
 
     /**
-     * Provision locally with the assigned worker, without using an existing domain.
+     * Provision with the assigned worker, without using an existing domain.
      *
      * @return void
      */
@@ -108,7 +107,8 @@ class UserSiteProvisioningTest extends TestCase
         });
         $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
         $this->get("/organizations/{$org->id}/sites/create")
-            ->assertOk()->assertSee('worker-local address')->assertDontSee('Your portal administrator provides the worker')
+            ->assertOk()->assertDontSee(Copy::text('forms.sites.organization-creation.cloudflare-required'))
+            ->assertDontSee('Your portal administrator provides the worker')
             ->assertSee('name="worker_connection_id"', false)->assertDontSee('name="domain_id"', false);
         $response = $this->post("/organizations/{$org->id}/sites", $this->input());
         $site = $org->sites()->firstOrFail();
@@ -121,7 +121,7 @@ class UserSiteProvisioningTest extends TestCase
         $this->assertStringNotContainsString('example-password', json_encode($site->load('environments')->toArray()));
         Http::assertSent(fn ($request) => $request->url() === 'https://worker.example/v1/sites'
             && $request['auto_port'] === true && $request['port'] === 0
-            && ! isset($request['public_url'])
+            && $request['public_url'] === 'https://example-development.example.test' && $request['managed_ingress'] === true
             && $request['admin_password'] === 'example-password');
         $workerResult['status'] = 'ready';
         $this->post("/organizations/{$org->id}/sites/{$site->id}/refresh")
@@ -133,20 +133,36 @@ class UserSiteProvisioningTest extends TestCase
         $this->assertSame('ready', $site->developmentEnvironment->fresh()->status);
     }
 
-    public function test_organization_can_provision_a_localhost_site_without_cloudflare_or_a_domain(): void
+    /**
+     * Refuse site creation until Cloudflare is connected and the selected worker has a working tunnel.
+     *
+     * @return void
+     */
+    public function test_site_creation_requires_cloudflare_and_a_worker_tunnel(): void
     {
         [$user, $org, $domain, $worker] = $this->fixture();
-        $input = $this->input();
-        Http::fake(['worker.example/v1/sites' => Http::response(array_replace($this->workerSite(), ['url' => 'http://localhost:45678']), 202)]);
+        $this->app->forgetInstance(CloudflareRouting::class);
+        Integration::where('provider', 'cloudflare')->delete();
+        Http::fake();
         $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
-        $this->get("/organizations/{$org->id}/sites/create")->assertOk()->assertSee('worker-local address')
-            ->assertDontSee('name="domain_id"', false);
-        $this->post("/organizations/{$org->id}/sites", $input)->assertRedirect()->assertSessionHasNoErrors();
-        $site = $org->sites()->firstOrFail();
-        $this->assertNull($site->organization_domain_id);
-        $this->assertSame('http://localhost:45678', $site->developmentEnvironment->url);
-        $this->assertDatabaseCount('site_address_claims', 0);
-        Http::assertSent(fn ($request) => ! isset($request['public_url']) && ! isset($request['managed_ingress']));
+        $path = "/organizations/{$org->id}/sites";
+        $this->get($path.'/create')->assertOk()->assertSee(Copy::text('forms.sites.organization-creation.cloudflare-required'))
+            ->assertDontSee('name="admin_user"', false);
+        $this->postJson($path, $this->input())->assertUnprocessable()
+            ->assertJsonValidationErrors(['worker_connection_id' => Copy::text('messages.users.site-creation.cloudflare-required')]);
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
+            'connected' => true, 'domains_enabled' => true, 'zone_name' => 'example.test',
+        ]]);
+        $this->postJson($path, $this->input())->assertUnprocessable()
+            ->assertJsonValidationErrors(['worker_connection_id' => Copy::text('messages.users.site-creation.cloudflare-required')]);
+        $routing = $this->fakeCloudflareSiteRouting();
+        $routing->shouldReceive('ensureWorkerTunnel')->once()->with($worker->id)
+            ->andThrow(new CloudflareOperationException('The worker tunnel is not connected.'));
+        $this->postJson($path, $this->input())->assertUnprocessable()
+            ->assertJsonValidationErrors(['domain_id' => 'The worker tunnel is not connected.']);
+        $this->assertDatabaseCount('sites', 0);
+        $this->assertDatabaseCount('site_environments', 0);
+        Http::assertNotSent(fn ($request) => $request->method() === 'POST' && str_ends_with($request->url(), '/v1/sites'));
     }
 
     /**
@@ -181,7 +197,7 @@ class UserSiteProvisioningTest extends TestCase
         $input = $this->input();
         $input['environment'] = $name;
         Http::fake(['worker.example/v1/sites' => Http::response(array_replace($this->workerSite(), [
-            'url' => 'http://localhost:45678', 'environment' => $name,
+            'url' => "https://example-{$name}.example.test", 'environment' => $name,
             'resources' => ResourceAllocations::defaults($name),
         ]), 202)]);
         $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
@@ -237,7 +253,7 @@ class UserSiteProvisioningTest extends TestCase
         $response = $this->postJson($path, $this->input());
         $site = $org->sites()->firstOrFail();
         $response
-            ->assertStatus(202)->assertJsonPath('message', 'Site provisioning requested. The site uses a local address; public routing is not configured.')
+            ->assertStatus(202)->assertJsonPath('message', Copy::text('messages.shared.runtime.site-provision-routed'))
             ->assertJsonPath('redirect_url', route('organizations.sites.show', [$org->id, $site->id]))
             ->assertSessionHas('status')
             ->assertDontSee('example-password');
@@ -646,6 +662,7 @@ class UserSiteProvisioningTest extends TestCase
         $domain->forceFill(['verified_at' => now(), 'verified_hostname' => 'example.test'])->saveOrFail();
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
         $org->workerAssignments()->create(['worker_connection_id' => $worker->id]);
+        $this->fakeCloudflareSiteRouting();
 
         return [$user, $org, $domain, $worker];
     }
@@ -672,7 +689,7 @@ class UserSiteProvisioningTest extends TestCase
      */
     private function workerSite(): array
     {
-        return ['slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => 'http://localhost:45678', 'status' => 'provisioning',
+        return ['slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => 'https://example-development.example.test', 'status' => 'provisioning',
             'resources' => ResourceAllocations::defaults('development'),
             'reserve_all_environments' => false,
             'resource_plan' => ResourcePlans::fromAllocation(ResourceAllocations::defaults('development'), 'development')];

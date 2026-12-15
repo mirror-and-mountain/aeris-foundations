@@ -168,7 +168,7 @@ class CustomerPurchaseTest extends TestCase
         $purchase->update(['state' => 'awaiting_setup', 'payment_confirmed_at' => now()->subHours(2),
             'stripe_subscription_id' => 'sub_123', 'hold_expires_at' => now()->subHour(),
             'worker_connection_id' => WorkerConnection::firstOrFail()->id]);
-        $purchase->siteRequest->update(['billing_status' => 'active', 'stripe_subscription_id' => 'sub_123']);
+        $purchase->siteRequest->subscription->update(['billing_status' => 'active', 'stripe_subscription_id' => 'sub_123']);
         Http::fake(['*' => Http::response(null, 204)]);
 
         app(CustomerFulfillment::class)->runPending();
@@ -208,11 +208,11 @@ class CustomerPurchaseTest extends TestCase
             ->assertSessionHasErrors('password')->assertSessionMissing('_old_input.password')
             ->assertSessionMissing('_old_input.password_confirmation');
         $this->assertNull($purchase->fresh()->admin_password);
-        $purchase->siteRequest->update(['billing_status' => 'cancelled']);
+        $purchase->siteRequest->subscription->update(['billing_status' => 'cancelled']);
         $this->post($setup, $this->credentials())->assertStatus(409);
-        $purchase->siteRequest->update(['billing_status' => 'active', 'cancellation_effective_at' => now()->subSecond()]);
+        $purchase->siteRequest->subscription->update(['billing_status' => 'active', 'cancellation_effective_at' => now()->subSecond()]);
         $this->post($setup, $this->credentials())->assertStatus(409);
-        $purchase->siteRequest->update(['cancellation_effective_at' => null]);
+        $purchase->siteRequest->subscription->update(['cancellation_effective_at' => null]);
         $purchase->update(['payment_confirmed_at' => null]);
         $this->get($setup)->assertStatus(409);
         $this->post($setup, $this->credentials())->assertStatus(409);
@@ -375,8 +375,8 @@ class CustomerPurchaseTest extends TestCase
         PortalSetting::current()->forceFill(['default_backup_location' => 'aeris-r2:operator'])->saveOrFail();
         $storage->shouldReceive('verifiedLocations')->andReturn(['aeris-r2:operator' => 'Private bucket']);
         $this->app->instance(CloudflareR2Storage::class, $storage);
-        Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
-            'connected' => true, 'storage_enabled' => true,
+        Integration::updateOrCreate(['provider' => 'cloudflare'], ['enabled' => true, 'settings' => [
+            'connected' => true, 'domains_enabled' => true, 'zone_name' => 'example.test', 'storage_enabled' => true,
         ]]);
         $held = null;
         $creates = 0;
@@ -413,11 +413,11 @@ class CustomerPurchaseTest extends TestCase
                 $this->assertStringNotContainsString('example-password', DB::table('portal_purchases')->value('admin_password'));
                 $this->assertSame($held['id'], $request['resource_hold_id']);
 
-                return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => 'http://localhost:45678',
+                return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => $request['public_url'],
                     'status' => 'provisioning', 'environment' => 'production', 'resources' => $request['resources']], 202);
             }
             if (str_ends_with($url, '/v1/sites/example')) {
-                return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => 'http://localhost:45678',
+                return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => 'https://example-production.example.test',
                     'status' => 'ready', 'environment' => 'production', 'resources' => $held['environments']['production']['resources']]);
             }
             $this->fail('Unexpected HTTP request: '.$url);
@@ -599,7 +599,7 @@ class CustomerPurchaseTest extends TestCase
                 $this->assertEquals($held['environments'][$name]['resources'], $request['resources']);
                 $site = ['slug' => $request['slug'], 'title' => 'Example', 'port' => 45678 + count($sites),
                     'status' => 'ready', 'environment' => $name, 'resources' => $request['resources']];
-                $site['url'] = 'http://localhost:'.$site['port'];
+                $site['url'] = $request['public_url'];
                 if ($name !== 'development') {
                     $this->assertSame('example', $request['source_site_slug']);
                     $site['source_site_slug'] = $request['source_site_slug'];
@@ -653,8 +653,9 @@ class CustomerPurchaseTest extends TestCase
         $this->assertSame('ready', $purchase->state);
         $this->assertNull($purchase->admin_password);
         $this->assertCount(1, $sites());
-        $this->assertSame('setup_pending', $record->billing_status);
-        $this->assertSame(14, $record->invoice_due_days);
+        $this->assertSame('invoice', $record->subscription->payment_method);
+        $this->assertSame('setup_pending', $record->subscription->billing_status);
+        $this->assertSame(14, $record->subscription->invoice_due_days);
         $this->assertNotNull($record->billing_retry_at);
         Http::assertNotSent(fn (ClientRequest $request) => str_contains($request->url(), '/v1/checkout/sessions'));
     }
@@ -689,7 +690,7 @@ class CustomerPurchaseTest extends TestCase
         $this->assertCount(1, $sites());
         $this->assertNotSame('refund_required', $purchase->state);
         $this->assertNotSame('ready', $purchase->state);
-        $this->assertSame('not_configured', $purchase->siteRequest->billing_status ?? 'not_configured');
+        $this->assertSame('not_configured', $purchase->siteRequest->subscription->billing_status);
         $site = Site::findOrFail($purchase->siteRequest->site_id);
         $this->get(route('customer.organizations.orders', $org->id))->assertOk()
             ->assertDontSee('Inspect the worker')->assertDontSee(Copy::text('pages.customer-portals.order-attention-invoice'), false);
@@ -699,7 +700,7 @@ class CustomerPurchaseTest extends TestCase
         app(CustomerFulfillment::class)->runPending();
         $purchase->refresh();
         $this->assertSame('ready', $purchase->state);
-        $this->assertSame('setup_pending', $purchase->siteRequest->billing_status);
+        $this->assertSame('setup_pending', $purchase->siteRequest->subscription->billing_status);
     }
 
     /**
@@ -716,12 +717,16 @@ class CustomerPurchaseTest extends TestCase
         $this->post(route('customer.checkout.setup.store', [$org->id, $purchase->id]), $this->credentials())->assertRedirect();
         $note = 'Provisioning could not be completed. Inspect the worker and recover or cancel this invoice order; no invoice has been issued.';
         $purchase->refresh()->update(['state' => 'refund_required', 'recovery_note' => $note, 'admin_password' => null]);
-        $purchase->siteRequest->update(['status' => 'recovery_required', 'review_note' => $note, 'billing_status' => 'not_configured']);
+        $purchase->siteRequest->update(['status' => 'recovery_required', 'review_note' => $note]);
+        $purchase->siteRequest->subscription->update(['billing_status' => 'not_configured']);
 
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
-        $this->get(route('customer-orders.index'))->assertOk()->assertSee(Copy::text('pages.customer-portals.order-needs-attention'));
-        $this->get(route('customer-orders.show', $purchase->id))->assertOk()->assertSee(route('customer-orders.resume', $purchase->id));
+        $planLink = '<a href="'.route('customer-plans.edit', $plan->id).'">'.e($plan->name).'</a>';
+        $this->get(route('customer-orders.index'))->assertOk()->assertSee(Copy::text('pages.customer-portals.order-needs-attention'))
+            ->assertSee($planLink, false);
+        $this->get(route('customer-orders.show', $purchase->id))->assertOk()->assertSee(route('customer-orders.resume', $purchase->id))
+            ->assertSee($planLink, false);
         $this->post(route('customer-orders.resume', $purchase->id))->assertRedirect()->assertSessionHasNoErrors()
             ->assertSessionHas('status', Copy::text('pages.customer-portals.operator-order-resumed'));
 
@@ -730,7 +735,7 @@ class CustomerPurchaseTest extends TestCase
         $this->assertNull($purchase->recovery_note);
         $this->assertSame('ready', $purchase->siteRequest->status);
         $this->assertNull($purchase->siteRequest->review_note);
-        $this->assertSame('setup_pending', $purchase->siteRequest->billing_status);
+        $this->assertSame('setup_pending', $purchase->siteRequest->subscription->billing_status);
         $this->post(route('customer-orders.resume', $purchase->id))->assertStatus(409);
     }
 
@@ -772,7 +777,7 @@ class CustomerPurchaseTest extends TestCase
         $this->assertContains($purchase->state, ['release_pending', 'released']);
         $this->assertNull($purchase->admin_password);
         $this->assertSame('expired', $purchase->siteRequest->status);
-        $this->assertSame('not_configured', $purchase->siteRequest->billing_status);
+        $this->assertSame('not_configured', $purchase->siteRequest->subscription->billing_status);
         $this->assertCount(0, $sites());
         Http::assertSent(fn (ClientRequest $request) => $request->method() === 'DELETE' && str_contains($request->url(), '/resource-holds/'));
     }
@@ -785,7 +790,7 @@ class CustomerPurchaseTest extends TestCase
      */
     private function allowPaymentMethods(array $methods): void
     {
-        FeatureConfiguration::where('feature', 'aeris.customer-portals')->where('scope_key', 'operator')->firstOrFail()
+        FeatureConfiguration::where('feature', 'aeris.customer-services')->where('scope_key', 'operator')->firstOrFail()
             ->update(['settings' => $methods + ['self_registration' => false]]);
     }
 
@@ -974,11 +979,12 @@ class CustomerPurchaseTest extends TestCase
 
         $this->post(route('customer.billing.cancel', [$org->id, $record->id]))
             ->assertSessionHasNoErrors()->assertSessionHas('status');
-        $record->refresh();
-        $this->assertSame('sub_123', $record->stripe_subscription_id);
-        $this->assertTrue($record->cancellation_requested_at->isToday());
-        $this->assertSame($periodEnd, $record->cancellation_effective_at->timestamp);
-        $this->get(route('customer.billing.show', $org->id))->assertOk()
+        $billing = $record->subscription()->firstOrFail();
+        $this->assertSame('sub_123', $billing->stripe_subscription_id);
+        $this->assertTrue($billing->cancellation_requested_at->isToday());
+        $this->assertSame($periodEnd, $billing->cancellation_effective_at->timestamp);
+        $this->get(route('customer.billing.show', $org->id))->assertOk()->assertSee($billing->plan->name)
+            ->assertDontSee(route('customer-plans.edit', $billing->portal_plan_id))
             ->assertSee(date('Y-m-d', $periodEnd))->assertDontSee(route('customer.billing.cancel', [$org->id, $record->id]));
         Http::assertSentCount(3);
     }
@@ -1000,8 +1006,137 @@ class CustomerPurchaseTest extends TestCase
 
         $this->post(route('customer.billing.cancel', [$org->id, $record->id]))
             ->assertSessionHasErrors('billing');
-        $this->assertNull($record->fresh()->cancellation_requested_at);
+        $this->assertNull($record->subscription()->firstOrFail()->cancellation_requested_at);
         Http::assertSentCount(1);
+    }
+
+    /**
+     * Operators search and filter every subscription, with its plan linked and archived plans marked.
+     *
+     * @return void
+     */
+    public function test_operator_subscriptions_page_searches_filters_and_links_plans(): void
+    {
+        [$alpha, $plan] = $this->setupPurchase();
+        $beta = Organization::create(['name' => 'Beta Trading', 'slug' => 'beta-trading']);
+        $legacy = PortalPlan::create(['name' => 'Legacy Hosting', 'enabled' => false, 'currency' => 'USD', 'monthly_price' => 900,
+            'environments' => ['production' => 'basic']]);
+        $legacy->forceFill(['archived_at' => now()])->save();
+        $shop = $this->billedRequest($alpha, ['slug' => 'shop', 'title' => 'Shop', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
+            'plan_snapshot' => []], ['stripe_subscription_id' => 'sub_alpha', 'billing_status' => 'active', 'payment_method' => 'subscription']);
+        $this->billedRequest($beta, ['portal_plan_id' => $legacy->id, 'slug' => 'brochure', 'title' => 'Brochure',
+            'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'plan_snapshot' => []],
+            ['stripe_subscription_id' => 'sub_beta', 'billing_status' => 'payment_issue', 'payment_method' => 'invoice']);
+        $gift = $this->billedRequest($beta, ['slug' => 'gift', 'title' => 'Gifted', 'admin_user' => 'admin',
+            'admin_email' => 'admin@example.test', 'plan_snapshot' => []], ['billing_status' => 'active', 'payment_method' => 'complimentary']);
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $index = route('customer-subscriptions.index');
+
+        $this->get($index)->assertOk()->assertSee('Shop')->assertSee('Brochure')->assertSee('Gifted')
+            ->assertSee('<a href="'.route('customer-plans.edit', $plan->id).'">'.e($plan->name).'</a>', false)
+            ->assertSee('<a href="'.route('customer-plans.edit', $legacy->id).'">'.e($legacy->name).'</a>', false)
+            ->assertSee(Copy::text('pages.customer-portals.subscriptions-plan-archived'))
+            ->assertSee('https://dashboard.stripe.com/test/subscriptions/sub_alpha', false)
+            ->assertSee(route('customer-subscriptions.sync', $shop->subscription->id))
+            ->assertDontSee(route('customer-subscriptions.sync', $gift->subscription->id));
+        $this->get($index.'?q=Beta')->assertOk()->assertSee('Brochure')->assertSee('Gifted')->assertDontSee('sub_alpha');
+        $this->get($index.'?q=sub_alp')->assertOk()->assertSee('Shop')->assertDontSee('Brochure');
+        $this->get($index.'?q='.urlencode('Legacy Hosting'))->assertOk()->assertSee('Brochure')->assertDontSee('Gifted');
+        $this->get($index.'?plan='.$legacy->id)->assertOk()->assertSee('Brochure')->assertDontSee('Shop')->assertDontSee('Gifted');
+        $this->get($index.'?plan='.$plan->id.'&payment_method=complimentary')->assertOk()->assertSee('Gifted')->assertDontSee('Shop');
+        $this->get($index.'?status=payment_issue&service_type=wordpress-hosting')->assertOk()->assertSee('Brochure')->assertDontSee('Shop');
+        $this->get($index.'?status=unknown')->assertSessionHasErrors('status');
+    }
+
+    /**
+     * A subscription webhook without a recorded Stripe ID is matched by the Aeris identity in its metadata.
+     *
+     * @return void
+     */
+    public function test_subscription_webhook_resolves_by_aeris_metadata_when_stripe_id_is_unrecorded(): void
+    {
+        [$org] = $this->setupPurchase();
+        PortalBillingAccount::create(['organization_id' => $org->id, 'stripe_customer_id' => 'cus_123']);
+        $record = $this->billedRequest($org, ['slug' => 'shop', 'title' => 'Shop', 'admin_user' => 'admin',
+            'admin_email' => 'admin@example.test', 'plan_snapshot' => []], ['billing_status' => 'setup_uncertain', 'payment_method' => 'invoice']);
+        $billing = $record->subscription;
+        $object = ['id' => 'sub_found', 'object' => 'subscription', 'customer' => 'cus_123', 'status' => 'active',
+            'current_period_end' => now()->addMonth()->timestamp, 'metadata' => ['aeris_subscription_id' => (string) $billing->id,
+                'aeris_organization_id' => (string) $org->id, 'aeris_service_type' => 'other-service']];
+        $event = ['id' => 'evt_meta1', 'type' => 'customer.subscription.updated', 'created' => now()->timestamp, 'livemode' => false,
+            'data' => ['object' => $object]];
+
+        $this->webhook($event)->assertOk();
+        $this->assertNull($billing->fresh()->stripe_subscription_id);
+        $object['metadata']['aeris_service_type'] = $billing->service_type;
+        $this->webhook(['id' => 'evt_meta2', 'data' => ['object' => $object]] + $event)->assertOk();
+        $this->assertSame('sub_found', $billing->fresh()->stripe_subscription_id);
+        $this->assertSame('active', $billing->fresh()->stripe_subscription_status);
+    }
+
+    /**
+     * Operator sync applies Stripe's scheduled cancellation and clears it once the customer resumes.
+     *
+     * @return void
+     */
+    public function test_operator_sync_sets_and_clears_stripe_cancellation_dates(): void
+    {
+        $this->freezeTime();
+        [$org] = $this->setupPurchase();
+        PortalBillingAccount::create(['organization_id' => $org->id, 'stripe_customer_id' => 'cus_123']);
+        $record = $this->billedRequest($org, ['slug' => 'shop', 'title' => 'Shop', 'admin_user' => 'admin',
+            'admin_email' => 'admin@example.test', 'plan_snapshot' => []],
+            ['stripe_subscription_id' => 'sub_123', 'billing_status' => 'active', 'payment_method' => 'subscription']);
+        $periodEnd = now()->addMonth()->timestamp;
+        Http::fake(['api.stripe.com/v1/subscriptions/sub_123' => Http::sequence()
+            ->push(['id' => 'sub_123', 'customer' => 'cus_123', 'livemode' => false, 'status' => 'active',
+                'cancel_at_period_end' => false, 'cancel_at' => $periodEnd, 'current_period_end' => $periodEnd])
+            ->push(['id' => 'sub_123', 'customer' => 'cus_123', 'livemode' => false, 'status' => 'active',
+                'cancel_at_period_end' => false, 'cancel_at' => null, 'current_period_end' => $periodEnd])]);
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $sync = route('customer-subscriptions.sync', $record->subscription->id);
+
+        $this->post($sync)->assertRedirect()->assertSessionHasNoErrors()->assertSessionHas('status');
+        $billing = $record->subscription()->firstOrFail();
+        $this->assertSame($periodEnd, $billing->cancellation_effective_at->timestamp);
+        $this->assertNotNull($billing->cancellation_requested_at);
+        $this->assertSame($periodEnd, $billing->billing_period_end->timestamp);
+        $this->assertSame('active', $billing->stripe_subscription_status);
+        $this->assertSame(now()->timestamp, $billing->stripe_synced_at->timestamp);
+        $this->assertNotNull($record->fresh()->billing_deletion_at);
+
+        $this->post($sync)->assertRedirect()->assertSessionHasNoErrors();
+        $billing->refresh();
+        $this->assertNull($billing->cancellation_effective_at);
+        $this->assertNull($billing->cancellation_requested_at);
+        $this->assertSame('active', $billing->billing_status);
+        $this->assertNull($record->fresh()->billing_deletion_at);
+    }
+
+    /**
+     * A failed Stripe sync leaves billing untouched and points operators at both request logs.
+     *
+     * @return void
+     */
+    public function test_operator_sync_failure_advises_checking_stripe_logs(): void
+    {
+        [$org] = $this->setupPurchase();
+        $record = $this->billedRequest($org, ['slug' => 'shop', 'title' => 'Shop', 'admin_user' => 'admin',
+            'admin_email' => 'admin@example.test', 'plan_snapshot' => []],
+            ['stripe_subscription_id' => 'sub_123', 'billing_status' => 'active', 'payment_method' => 'subscription']);
+        $gift = $this->billedRequest($org, ['slug' => 'gift', 'title' => 'Gift', 'admin_user' => 'admin',
+            'admin_email' => 'admin@example.test', 'plan_snapshot' => []], ['billing_status' => 'active', 'payment_method' => 'complimentary']);
+        Http::fake(['api.stripe.com/*' => Http::response(['error' => ['code' => 'resource_missing', 'message' => 'No such subscription.']], 404)]);
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+
+        $this->post(route('customer-subscriptions.sync', $record->subscription->id))->assertRedirect()
+            ->assertSessionHasErrors(['sync' => Copy::text('pages.customer-portals.subscriptions-sync-failed')]);
+        $this->assertStringContainsString('Logs > Stripe', Copy::text('pages.customer-portals.subscriptions-sync-failed'));
+        $this->assertNull($record->subscription()->firstOrFail()->stripe_synced_at);
+        $this->post(route('customer-subscriptions.sync', $gift->subscription->id))->assertStatus(409);
     }
 
     /**
@@ -1028,9 +1163,10 @@ class CustomerPurchaseTest extends TestCase
         $record->update(['billing_lease_token' => null, 'billing_lease_expires_at' => null]);
         $this->webhook($failedEvent)->assertOk();
         $record->refresh();
-        $this->assertSame('payment_issue', $record->billing_status);
+        $this->assertSame('payment_issue', $record->subscription->billing_status);
         $this->assertSame(now()->addDays(30)->timestamp, $record->billing_deletion_at->timestamp);
         $this->assertSame('in_test123', PortalBillingInvoice::firstOrFail()->stripe_invoice_id);
+        $this->assertSame($record->subscription->id, PortalBillingInvoice::firstOrFail()->service_subscription_id);
         $this->webhook($failedEvent)->assertOk();
         $this->assertDatabaseCount('portal_billing_invoices', 1);
 
@@ -1041,8 +1177,8 @@ class CustomerPurchaseTest extends TestCase
         $paidEvent['data']['object']['status'] = 'paid';
         $this->webhook($paidEvent)->assertOk();
         $record->refresh();
-        $this->assertSame('active', $record->billing_status);
-        $this->assertNull($record->billing_issue_at);
+        $this->assertSame('active', $record->subscription->billing_status);
+        $this->assertNull($record->subscription->billing_issue_at);
         $this->assertNull($record->billing_deletion_at);
     }
 
@@ -1058,7 +1194,7 @@ class CustomerPurchaseTest extends TestCase
         PortalBillingAccount::create(['organization_id' => $org->id, 'stripe_customer_id' => 'cus_123']);
         $this->createBillingSubscription($org, 'sub_123');
         $record = PortalSiteRequest::where('organization_id', $org->id)->firstOrFail();
-        $record->update(['payment_method' => 'invoice']);
+        $record->subscription->update(['payment_method' => 'invoice']);
         $paid = false;
         Http::fake(function (ClientRequest $request) use (&$paid) {
             if ($request->url() === 'https://api.stripe.com/v1/subscriptions/sub_123') {
@@ -1079,13 +1215,13 @@ class CustomerPurchaseTest extends TestCase
 
         app(CustomerBillingLifecycle::class)->reconcile($record->id);
         $record->refresh();
-        $this->assertSame('payment_issue', $record->billing_status);
+        $this->assertSame('payment_issue', $record->subscription->billing_status);
         $this->assertSame(now()->addDays(30)->timestamp, $record->billing_deletion_at->timestamp);
         $paid = true;
         app(CustomerBillingLifecycle::class)->reconcile($record->id);
         $record->refresh();
-        $this->assertSame('active', $record->billing_status);
-        $this->assertNull($record->billing_issue_at);
+        $this->assertSame('active', $record->subscription->billing_status);
+        $this->assertNull($record->subscription->billing_issue_at);
         $this->assertNull($record->billing_deletion_at);
         $this->assertSame('paid', PortalBillingInvoice::firstOrFail()->status);
     }
@@ -1103,10 +1239,10 @@ class CustomerPurchaseTest extends TestCase
         $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'example',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true,
             'status' => 'ready', 'url' => 'https://example.test', 'port' => 12345]);
-        $record = PortalSiteRequest::create(['organization_id' => $org->id, 'site_id' => $site->id,
+        $record = $this->billedRequest($org, ['site_id' => $site->id,
             'slug' => 'example', 'title' => 'Example', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
-            'plan_snapshot' => [], 'status' => 'submitted', 'stripe_subscription_id' => 'sub_123',
-            'billing_status' => 'payment_issue', 'billing_issue_at' => now(), 'billing_deletion_at' => now()->addDays(30)]);
+            'plan_snapshot' => [], 'status' => 'submitted', 'billing_deletion_at' => now()->addDays(30)],
+            ['stripe_subscription_id' => 'sub_123', 'billing_status' => 'payment_issue', 'billing_issue_at' => now()]);
         Http::fake(function (ClientRequest $request) {
             $status = str_ends_with($request->url(), '/stop') ? 'stopped' : 'ready';
 
@@ -1132,7 +1268,8 @@ class CustomerPurchaseTest extends TestCase
             $this->assertSame(409, $exception->getStatusCode());
         }
 
-        $record->update(['billing_issue_at' => null, 'billing_deletion_at' => null, 'billing_status' => 'active']);
+        $record->update(['billing_deletion_at' => null]);
+        $record->subscription->update(['billing_issue_at' => null, 'billing_status' => 'active']);
         app(CustomerSiteLifecycle::class)->process($record->id);
         $this->assertSame('ready', $environment->fresh()->status);
         $this->assertNull($record->fresh()->billing_stopped_environments);
@@ -1153,17 +1290,17 @@ class CustomerPurchaseTest extends TestCase
         $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'expired',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true,
             'status' => 'stopped', 'url' => 'https://expired.test', 'port' => 12345]);
-        $record = PortalSiteRequest::create(['organization_id' => $org->id, 'site_id' => $site->id,
+        $record = $this->billedRequest($org, ['site_id' => $site->id,
             'slug' => 'expired', 'title' => 'Expired', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
-            'plan_snapshot' => [], 'status' => 'submitted', 'stripe_subscription_id' => 'sub_expired',
-            'billing_status' => 'payment_issue', 'billing_issue_at' => now()->subDays(31),
+            'plan_snapshot' => [], 'status' => 'submitted',
             'billing_deletion_at' => now()->subDay(), 'billing_stopped_at' => now()->subDays(31),
-            'billing_stop_reason' => 'payment_issue', 'billing_stopped_environments' => []]);
+            'billing_stop_reason' => 'payment_issue', 'billing_stopped_environments' => []],
+            ['stripe_subscription_id' => 'sub_expired', 'billing_status' => 'payment_issue', 'billing_issue_at' => now()->subDays(31)]);
         Http::fake(['*' => Http::response(['status' => 'deleted'])]);
 
         app(CustomerSiteLifecycle::class)->process($record->id);
 
-        $this->assertSame('deleted', $record->fresh()->billing_status);
+        $this->assertSame('deleted', $record->subscription()->firstOrFail()->billing_status);
         $this->assertNull($record->fresh()->site_id);
         $this->assertNull(Site::find($site->id));
         Http::assertSent(fn (ClientRequest $request) => $request->method() === 'DELETE'
@@ -1728,9 +1865,26 @@ class CustomerPurchaseTest extends TestCase
      */
     private function createBillingSubscription(Organization $organization, string $subscriptionId): void
     {
-        PortalSiteRequest::create(['organization_id' => $organization->id, 'slug' => 'billing-'.$organization->id,
-            'title' => 'Billing test', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
-            'plan_snapshot' => [], 'stripe_subscription_id' => $subscriptionId]);
+        $this->billedRequest($organization, ['slug' => 'billing-'.$organization->id, 'title' => 'Billing test',
+            'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'plan_snapshot' => []],
+            ['stripe_subscription_id' => $subscriptionId]);
+    }
+
+    /**
+     * Create a plan-linked order and set billing state on the service subscription it opens.
+     *
+     * @param  Organization  $organization  Subscribing organization.
+     * @param  array<string, mixed>  $attributes  Order attributes.
+     * @param  array<string, mixed>  $billing  Service subscription billing state.
+     * @return PortalSiteRequest
+     */
+    private function billedRequest(Organization $organization, array $attributes, array $billing): PortalSiteRequest
+    {
+        $request = PortalSiteRequest::create($attributes + ['organization_id' => $organization->id,
+            'portal_plan_id' => PortalPlan::query()->orderBy('id')->value('id')]);
+        $request->subscription->update($billing);
+
+        return $request->refresh();
     }
 
     /**
@@ -1770,12 +1924,13 @@ class CustomerPurchaseTest extends TestCase
 
     private function setupPurchase(): array
     {
-        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true]);
+        config(['services.aeris_worker.local_portal_enabled' => true]);
+        $this->fakeCloudflareSiteRouting();
         $setting = PortalSetting::current();
         $setting->id = 1;
         $setting->customer_portals_enabled = true;
         $setting->saveOrFail();
-        FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator'], ['settings' => ['allow_pay_by_subscription' => true, 'allow_pay_by_invoice' => false, 'self_registration' => false]]);
+        FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-services', 'scope_key' => 'operator'], ['settings' => ['allow_pay_by_subscription' => true, 'allow_pay_by_invoice' => false, 'self_registration' => false]]);
         Integration::create(['provider' => 'stripe', 'enabled' => true, 'credentials' => ['secret_key' => 'sk_test_123', 'webhook_secret' => 'whsec_123'], 'settings' => []]);
         WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);

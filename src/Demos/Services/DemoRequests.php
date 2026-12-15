@@ -48,7 +48,7 @@ class DemoRequests
         app(DemoFeature::class)->assertCloudflareReady();
         $source = Site::query()->find($settings->demo_source_site_id);
         $environment = $source?->rootEnvironment;
-        if ($source === null || $source->organization_id !== null || $environment === null
+        if ($source === null || $source->organization_id === null || $environment === null
             || $environment->name !== 'development' || $environment->worker_connection_id === null
             || $environment->worker_site_slug !== $source->slug || ! $environment->worker_claim_confirmed
             || $environment->status !== 'ready'
@@ -76,7 +76,7 @@ class DemoRequests
                 return $existing;
             }
             $currentSource = Site::query()->lockForUpdate()->findOrFail($source->id);
-            abort_unless($currentSource->organization_id === null && $currentSource->slug === $source->slug, 409);
+            abort_unless($currentSource->organization_id === $source->organization_id && $currentSource->slug === $source->slug, 409);
             $settings = PortalSetting::query()->lockForUpdate()->findOrFail(1);
             abort_unless($settings->demo_site_enabled && $settings->demo_source_site_id === $source->id, 409);
             $tables = $settings->demo_reset_tables ?? [];
@@ -99,7 +99,7 @@ class DemoRequests
             abort_unless($routing->siteUrl($slug, 'development', $workerId) === $url, 409);
             $backup = app(SiteBackups::class)->queue($current);
             $backup->update(['provenance' => 'demo']);
-            $site = Site::create(['slug' => $slug, 'title' => 'Demo', 'resource_plan' => $plan]);
+            $site = $currentSource->organization->sites()->create(['slug' => $slug, 'title' => 'Demo', 'resource_plan' => $plan]);
             $demo = new DemoRequest([
                 'api_token_id' => $owner->id, 'idempotency_hash' => $hash, 'source_site_id' => $source->id,
                 'source_environment_id' => $current->id, 'site_id' => $site->id, 'worker_connection_id' => $workerId,

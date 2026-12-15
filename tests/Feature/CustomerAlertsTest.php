@@ -38,7 +38,7 @@ class CustomerAlertsTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true]);
+        config(['services.aeris_worker.local_portal_enabled' => true]);
         $settings = PortalSetting::current();
         $settings->forceFill(['customer_portals_enabled' => true])->save();
         Route::middleware(['web', CustomerPortalEnabled::class, CustomerAuthenticated::class])

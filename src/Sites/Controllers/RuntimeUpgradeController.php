@@ -205,8 +205,7 @@ class RuntimeUpgradeController extends Controller
     private function environment(Request $request): SiteEnvironment
     {
         $site = Site::findOrFail($request->route('site'));
-        $organization = $request->route('organization');
-        abort_unless($site->organization_id === ($organization === null ? null : (int) $organization), 404);
+        abort_unless($site->organization_id === (int) $request->route('organization'), 404);
 
         return $site->environments()->findOrFail($request->route('environment'));
     }
@@ -237,14 +236,14 @@ class RuntimeUpgradeController extends Controller
     }
 
     /**
-     * Build the route prefix for the current ownership scope.
+     * Build the organization environment route prefix.
      *
      * @param  Request  $request  Scoped route.
      * @return string Environment route prefix.
      */
     private function prefix(Request $request): string
     {
-        return $request->route('organization') === null ? 'sites.environments' : 'organizations.sites.environments';
+        return 'organizations.sites.environments';
     }
 
     /**
@@ -256,12 +255,7 @@ class RuntimeUpgradeController extends Controller
      */
     private function parameters(Request $request, SiteEnvironment $environment): array
     {
-        $parameters = ['site' => $environment->site_id, 'environment' => $environment->id];
-        if ($request->route('organization') !== null) {
-            $parameters = ['organization' => (int) $request->route('organization')] + $parameters;
-        }
-
-        return $parameters;
+        return ['organization' => (int) $request->route('organization'), 'site' => $environment->site_id, 'environment' => $environment->id];
     }
 
     /**

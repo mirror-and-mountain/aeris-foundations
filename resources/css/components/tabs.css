@@ -16,4 +16,17 @@
     .section-nav a[aria-current='step'] {
         @apply border-primary text-primary-text;
     }
+
+    /* Secondary tabs within one section, such as a feature's per-service settings. */
+    .section-subnav {
+        @apply mb-6 flex flex-wrap gap-2;
+    }
+
+    .section-subnav a {
+        @apply inline-flex items-center rounded-full border border-line px-3 py-1 text-sm font-medium text-fg-muted no-underline hover:bg-surface-hover hover:text-fg hover:no-underline;
+    }
+
+    .section-subnav a[aria-current='page'] {
+        @apply border-primary bg-primary-soft text-primary-text;
+    }
 }

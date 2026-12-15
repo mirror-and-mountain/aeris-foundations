@@ -99,14 +99,14 @@ class PortalUiTest extends TestCase
         $site->update(['resource_plan' => ResourcePlans::profiles()['standard']]);
         $environment = $site->developmentEnvironment;
         $environment->update(['resource_allocation' => ResourceAllocations::defaults('development')]);
-        $xpath = $this->document($this->get("/sites/{$site->id}")->assertOk()->getContent());
+        $xpath = $this->document($this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()->getContent());
         $title = $xpath->query('//*[@class="environment-title"]')->item(0);
         $this->assertSame('Development', trim($xpath->query('./h3', $title)->item(0)->textContent));
         $this->assertSame('running', trim($xpath->query('./span[contains(@class, "status")]', $title)->item(0)->textContent));
         $this->assertStringNotContainsString('|', $title->textContent);
         $this->assertSame(0, $xpath->query('//input[@type="range"]')->length);
         $environment->update(['status' => 'stopped']);
-        $page = $this->get("/sites/{$site->id}")->assertOk()->assertSee('environmentResourceAllocation', false);
+        $page = $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()->assertSee('environmentResourceAllocation', false);
         $xpath = $this->document($page->getContent());
         $script = $xpath->query('//head/script[@data-navigate-track]')->item(0);
         $this->assertNotNull($script);
@@ -127,8 +127,9 @@ class PortalUiTest extends TestCase
         $site = $this->site();
         $site->update(['resource_plan' => ResourcePlans::profiles()['standard']]);
         $site->developmentEnvironment->update(['resource_allocation' => ResourceAllocations::defaults('development')]);
-        WorkerConnection::create(['name' => 'Destination', 'url' => 'https://destination.example.test', 'token' => str_repeat('d', 32)]);
-        $page = $this->get("/sites/{$site->id}")->assertOk();
+        $destination = WorkerConnection::create(['name' => 'Destination', 'url' => 'https://destination.example.test', 'token' => str_repeat('d', 32)]);
+        $site->organization->workerAssignments()->create(['worker_connection_id' => $destination->id]);
+        $page = $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk();
         $xpath = $this->document($page->getContent());
         $dialog = '//dialog[contains(concat(" ", normalize-space(@class), " "), " dialog-lg ")]';
         $this->assertSame(1, $xpath->query($dialog)->length);
@@ -177,7 +178,7 @@ class PortalUiTest extends TestCase
         $site->developmentEnvironment->update(['worker_action_pending' => 'recovery:'.$recovery->id]);
         $this->backup($site, ['site_recovery_id' => $recovery->id]);
 
-        $page = $this->get("/sites/{$site->id}")->assertOk();
+        $page = $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk();
         $xpath = $this->document($page->getContent());
         $this->assertSame(1, $xpath->query('//*[@data-site-jobs]//section')->length);
         $this->assertSame(1, $xpath->query('//*[@data-site-jobs]//li')->length);
@@ -199,7 +200,7 @@ class PortalUiTest extends TestCase
         $site = $this->site();
         $site->developmentEnvironment->update(['worker_action_pending' => 'backup', 'error' => 'The backup service is unavailable.']);
         $this->backup($site, ['error' => 'The backup service is unavailable.']);
-        $page = $this->get("/sites/{$site->id}")->assertOk();
+        $page = $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk();
         $xpath = $this->document($page->getContent());
         $this->assertSame(1, $xpath->query('//*[@data-site-issues]//tr[contains(@class, "site-issue")][contains(., "The backup service is unavailable.")]')->length);
         $this->assertSame(0, $xpath->query('//ul[@data-notice-details]/li')->length);
@@ -220,7 +221,7 @@ class PortalUiTest extends TestCase
     {
         $site = $this->site();
         $this->backup($site, ['state' => 'ready', 'phase' => 'complete']);
-        $page = $this->get("/sites/{$site->id}")->assertOk();
+        $page = $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk();
         $xpath = $this->document($page->getContent());
         $this->assertSame(1, $xpath->query('//*[@data-site-jobs]//li')->length);
         $this->assertSame(1, $xpath->query('//*[@data-site-jobs]//time')->length);
@@ -228,11 +229,11 @@ class PortalUiTest extends TestCase
         $this->assertSame(1, $xpath->query('//*[@data-completed-activity]//button[@aria-label="Dismiss completed activity"]')->length);
         $activity = $xpath->query('//*[@data-completed-activity]')->item(0)->getAttribute('data-completed-activity');
         $page->assertSee('Backup: Development')->assertSee('Complete');
-        $same = $this->document($this->get("/sites/{$site->id}")->assertOk()->getContent());
+        $same = $this->document($this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()->getContent());
         $this->assertSame($activity, $same->query('//*[@data-completed-activity]')->item(0)->getAttribute('data-completed-activity'));
         $this->travel(1)->minutes();
         $this->backup($site, ['state' => 'ready', 'phase' => 'complete']);
-        $new = $this->document($this->get("/sites/{$site->id}")->assertOk()->getContent());
+        $new = $this->document($this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()->getContent());
         $this->assertNotSame($activity, $new->query('//*[@data-completed-activity]')->item(0)->getAttribute('data-completed-activity'));
     }
 
@@ -287,10 +288,10 @@ class PortalUiTest extends TestCase
     {
         $site = $this->site();
         $site->developmentEnvironment->update(['worker_action_pending' => 'resources', 'status' => 'stopped']);
-        $fresh = $this->document($this->get('/sites/'.$site->id)->assertOk()->getContent());
+        $fresh = $this->document($this->get('/organizations/'.$site->organization_id.'/sites/'.$site->id)->assertOk()->getContent());
         $this->assertSame(0, $fresh->query('//*[@data-site-issues]//tr[contains(@class, "site-issue")]')->length);
         $this->travel(5)->minutes();
-        $response = $this->get('/sites/'.$site->id)->assertOk();
+        $response = $this->get('/organizations/'.$site->organization_id.'/sites/'.$site->id)->assertOk();
         $xpath = $this->document($response->getContent());
         $this->assertSame(1, $xpath->query('//*[@data-site-issues]//tr[contains(@class, "site-issue")]')->length);
         $this->assertSame(1, $xpath->query('//*[@data-site-issues]//tr[contains(@class, "site-issue")]//*[contains(@class, "site-issue-scope")][text()="Development"]')->length);
@@ -303,7 +304,9 @@ class PortalUiTest extends TestCase
     private function site(): Site
     {
         $worker = WorkerConnection::create(['name' => 'Example worker', 'url' => 'https://worker.example.test', 'token' => str_repeat('w', 32)]);
-        $site = Site::create(['slug' => 'example', 'title' => 'Example']);
+        $organization = Organization::create(['name' => 'Site owner', 'slug' => 'site-owner']);
+        $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
+        $site = $organization->sites()->create(['slug' => 'example', 'title' => 'Example']);
         $site->environments()->create(['name' => 'development', 'title' => 'Example', 'worker_site_slug' => 'example',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true,
             'port' => 18082, 'url' => 'http://localhost:18082', 'status' => 'ready']);
@@ -322,7 +325,7 @@ class PortalUiTest extends TestCase
     {
         $environment = $site->developmentEnvironment;
 
-        return SiteBackup::create(array_replace(['site_id' => $site->id,
+        return SiteBackup::create(array_replace(['site_id' => $site->id, 'organization_id' => $site->organization_id,
             'site_environment_id' => $environment->id, 'worker_connection_id' => $environment->worker_connection_id,
             'worker_site_slug' => $environment->worker_site_slug, 'site_slug' => $site->slug, 'environment' => $environment->name,
             'state' => 'queued', 'phase' => 'queued'], $attributes));

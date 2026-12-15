@@ -63,7 +63,6 @@ class OrganizationManagementController extends Controller
             'organization' => $organization,
             'siteTableMode' => 'management',
             'backUrl' => route('organizations.show', $organization),
-            'localSite' => false,
         ] + app(SiteEnvironmentOperations::class)->recordData($organization->sites()->findOrFail($site)));
     }
 

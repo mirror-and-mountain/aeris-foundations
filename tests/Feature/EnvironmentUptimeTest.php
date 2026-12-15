@@ -37,7 +37,7 @@ class EnvironmentUptimeTest extends TestCase
         $this->signInManager();
         $this->freezeTime();
         $this->withSession(['auth.password_confirmed_at' => time()]);
-        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true]);
+        config(['services.aeris_worker.local_portal_enabled' => true]);
         Http::preventStrayRequests();
     }
 
@@ -50,8 +50,10 @@ class EnvironmentUptimeTest extends TestCase
      */
     private function environment(?Site $site = null, string $name = 'development'): SiteEnvironment
     {
-        $site ??= Site::create(['title' => 'Example', 'slug' => 'example']);
+        $organization = Organization::firstOrCreate(['slug' => 'example-org'], ['name' => 'Example organization']);
+        $site ??= $organization->sites()->create(['title' => 'Example', 'slug' => 'example']);
         $worker = WorkerConnection::create(['name' => $name, 'url' => 'https://'.$name.'.example.test', 'token' => str_repeat('t', 40)]);
+        $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
 
         return $site->environments()->create(['name' => $name, 'worker_site_slug' => 'example-'.$name,
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'ready',
@@ -96,19 +98,19 @@ class EnvironmentUptimeTest extends TestCase
     {
         $environment = $this->environment();
         $this->assertFalse($environment->fresh()->uptime_enabled);
-        $this->put("/sites/{$environment->site_id}/environments/{$environment->id}/uptime", ['enabled' => 1])
+        $this->put("/organizations/{$environment->site->organization_id}/sites/{$environment->site_id}/environments/{$environment->id}/uptime", ['enabled' => 1])
             ->assertRedirect()->assertSessionHasNoErrors();
         $environment->refresh();
         $token = $environment->uptime_token;
         $this->assertTrue(Str::isUuid($token));
         $this->assertTrue($environment->uptime_enabled);
-        $this->put("/sites/{$environment->site_id}/environments/{$environment->id}/uptime", ['enabled' => 1]);
+        $this->put("/organizations/{$environment->site->organization_id}/sites/{$environment->site_id}/environments/{$environment->id}/uptime", ['enabled' => 1]);
         $this->assertSame($token, $environment->fresh()->uptime_token);
-        $this->get("/sites/{$environment->site_id}")->assertOk()->assertSee('Down detection')->assertSee('Awaiting worker configuration');
+        $this->get("/organizations/{$environment->site->organization_id}/sites/{$environment->site_id}")->assertOk()->assertSee('Down detection')->assertSee('Awaiting worker configuration');
         $organization = Organization::create(['name' => 'Team', 'slug' => 'team']);
         $this->put("/organizations/{$organization->id}/sites/{$environment->site_id}/environments/{$environment->id}/uptime", ['enabled' => 1])->assertNotFound();
         $viewer = User::create(['name' => 'Viewer', 'email' => 'viewer@example.test', 'password' => 'viewer-password', 'role' => 'view_only']);
-        $this->actingAs($viewer)->put("/sites/{$environment->site_id}/environments/{$environment->id}/uptime", ['enabled' => 0])->assertForbidden();
+        $this->actingAs($viewer)->put("/organizations/{$environment->site->organization_id}/sites/{$environment->site_id}/environments/{$environment->id}/uptime", ['enabled' => 0])->assertForbidden();
     }
 
     /**
@@ -180,7 +182,7 @@ class EnvironmentUptimeTest extends TestCase
         $delivery = AlertDelivery::firstOrFail();
         $lease = (string) Str::uuid();
         $delivery->update(['lease' => $lease, 'leased_until' => now()->addMinutes(5)]);
-        $this->put("/sites/{$environment->site_id}/environments/{$environment->id}/uptime", ['enabled' => 0])->assertSessionHasNoErrors();
+        $this->put("/organizations/{$environment->site->organization_id}/sites/{$environment->site_id}/environments/{$environment->id}/uptime", ['enabled' => 0])->assertSessionHasNoErrors();
         app(AlertDeliveries::class)->send($delivery->id, $lease);
         $this->assertSame('cancelled', $delivery->fresh()->state);
         $this->assertSame('disabled', EnvironmentUptime::displayState($environment->fresh()));

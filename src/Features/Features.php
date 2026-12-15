@@ -29,7 +29,7 @@ class Features
         if (isset($this->features[$feature->id])) {
             throw new InvalidArgumentException('Duplicate Aeris feature: '.$feature->id);
         }
-        foreach (['pages' => Page::class, 'cards' => Card::class, 'forms' => Form::class, 'settings' => Setting::class, 'integrations' => Integration::class, 'guides' => Guide::class, 'mailers' => MailSender::class, 'backupStorage' => BackupStorage::class] as $group => $class) {
+        foreach (['pages' => Page::class, 'cards' => Card::class, 'forms' => Form::class, 'settings' => Setting::class, 'integrations' => Integration::class, 'guides' => Guide::class, 'mailers' => MailSender::class, 'backupStorage' => BackupStorage::class, 'serviceTypes' => ServiceType::class] as $group => $class) {
             $ids = [];
             foreach ($feature->{$group} as $item) {
                 if (! $item instanceof $class) {
@@ -44,19 +44,17 @@ class Features
                     throw new InvalidArgumentException('Duplicate Aeris '.$group.' identifier: '.$id);
                 }
                 $ids[$id] = true;
-                if ($item instanceof Page && (! in_array($item->section, ['settings', 'workspace', 'organization'], true)
+                if ($item instanceof Page && (! in_array($item->section, ['settings', 'workspace', 'services', 'organization'], true)
                     || ($item->route === null && $item->view === '')
                     || ($item->scope === Scope::Organization && $item->section !== 'organization')
                     || ($item->scope === Scope::Operator && $item->section === 'organization'))) {
                     throw new InvalidArgumentException('Invalid Aeris page: '.$id);
                 }
-                if ($item instanceof Setting && (! preg_match('/\A[a-z][a-z0-9_]*\z/', $id)
-                    || ! in_array($item->type, ['text', 'email', 'number', 'date', 'textarea', 'checkbox', 'select'], true)
-                    || ($item->secret && $item->type !== 'text')
-                    || ($item->type === 'select' && ($item->options === [] || collect($item->options)->contains(
-                        fn ($label, $value) => ! is_string($value) || ! is_string($label))))
-                    || ($item->type !== 'select' && $item->options !== []))) {
-                    throw new InvalidArgumentException('Invalid Aeris setting: '.$id);
+                if ($item instanceof Setting) {
+                    $this->assertSetting($item);
+                }
+                if ($item instanceof ServiceType) {
+                    $this->assertServiceType($item);
                 }
                 if (($item instanceof Card || $item instanceof Integration || $item instanceof Guide) && $item->view === '') {
                     throw new InvalidArgumentException('An Aeris contribution must declare its view: '.$id);
@@ -70,7 +68,7 @@ class Features
             $this->assertIdentifier($dependency);
         }
         foreach ($this->features as $existing) {
-            foreach (['forms' => 'id', 'integrations' => 'provider', 'guides' => 'id', 'mailers' => 'id', 'backupStorage' => 'id'] as $group => $key) {
+            foreach (['forms' => 'id', 'integrations' => 'provider', 'guides' => 'id', 'mailers' => 'id', 'backupStorage' => 'id', 'serviceTypes' => 'id'] as $group => $key) {
                 if (array_intersect(array_column($feature->{$group}, $key), array_column($existing->{$group}, $key))) {
                     throw new InvalidArgumentException('Duplicate Aeris '.$group.' across features.');
                 }
@@ -225,7 +223,7 @@ class Features
                 }
                 $links[] = ['href' => route($route, $parameters), 'label' => $page->title, 'id' => $page->id,
                     'native' => $page->route !== null,
-                    'current' => $page->route !== null ? $request->routeIs($route)
+                    'current' => $page->route !== null ? $request->routeIs($route, preg_replace('/\.[^.]+\z/', '.*', $route))
                         : $request->routeIs($route) && $request->route('feature') === $feature->id && $request->route('page') === $page->id,
                     'icon' => 'settings', 'navigate' => true];
             }
@@ -299,6 +297,44 @@ class Features
         }
 
         return $senders;
+    }
+
+    /**
+     * List purchasable service types belonging to enabled features, in registration order.
+     *
+     * @return array<string, ServiceType>
+     */
+    public function serviceTypes(): array
+    {
+        $types = [];
+        foreach ($this->features as $feature) {
+            if ($this->enabled($feature->id)) {
+                foreach ($feature->serviceTypes as $type) {
+                    $types[$type->id] = $type;
+                }
+            }
+        }
+
+        return $types;
+    }
+
+    /**
+     * Resolve a service type even when its feature is disabled, so existing plans stay readable.
+     *
+     * @param  string  $id  Service type identifier.
+     * @return ServiceType|null
+     */
+    public function serviceType(string $id): ?ServiceType
+    {
+        foreach ($this->features as $feature) {
+            foreach ($feature->serviceTypes as $type) {
+                if ($type->id === $id) {
+                    return $type;
+                }
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -410,6 +446,45 @@ class Features
         }
 
         return $value;
+    }
+
+    /**
+     * Reject settings Aeris cannot render, validate or store.
+     *
+     * @param  Setting  $setting  Declared setting.
+     * @return void
+     */
+    private function assertSetting(Setting $setting): void
+    {
+        if (! preg_match('/\A[a-z][a-z0-9_]*\z/', $setting->key)
+            || ! in_array($setting->type, ['text', 'email', 'number', 'date', 'textarea', 'checkbox', 'select'], true)
+            || ($setting->secret && $setting->type !== 'text')
+            || ($setting->type === 'select' && ($setting->options === [] || collect($setting->options)->contains(
+                fn ($label, $value) => ! is_string($value) || ! is_string($label))))
+            || ($setting->type !== 'select' && $setting->options !== [])) {
+            throw new InvalidArgumentException('Invalid Aeris setting: '.$setting->key);
+        }
+    }
+
+    /**
+     * Reject service types without a plan form, a usable prefix or valid operator-only settings.
+     *
+     * @param  ServiceType  $type  Declared service type.
+     * @return void
+     */
+    private function assertServiceType(ServiceType $type): void
+    {
+        if ($type->planForm === '' || trim($type->prefix) === '' || str_contains($type->prefix, ':') || strlen($type->id) > 100) {
+            throw new InvalidArgumentException('Invalid Aeris service type: '.$type->id);
+        }
+        $keys = [];
+        foreach ($type->settings as $setting) {
+            if (! $setting instanceof Setting || $setting->scope !== Scope::Operator || isset($keys[$setting->key])) {
+                throw new InvalidArgumentException('Invalid Aeris service type setting: '.$type->id);
+            }
+            $this->assertSetting($setting);
+            $keys[$setting->key] = true;
+        }
     }
 
     /**

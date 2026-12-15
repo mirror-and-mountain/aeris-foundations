@@ -5,7 +5,7 @@
 @section('content')
     <h1>@copy('pages.settings.logs.title')</h1>
     <p class="muted">@copy('pages.settings.logs.description')</p>
-    @if (in_array('aeris-operations', $channels, true) || in_array('aeris-mail', $channels, true))
+    @if (in_array('aeris-operations', $channels, true) || in_array('aeris-mail', $channels, true) || in_array('aeris-stripe', $channels, true))
         <nav class="section-nav" aria-label="@copy('pages.settings.logs.view-label')">
             @if (in_array('aeris-operations', $channels, true))
                 <a href="{{ route('logs.index', array_merge(request()->only(['severity', 'from', 'to', 'q']), ['view' => 'simple'])) }}" @if ($viewMode === 'simple') aria-current="page" @endif>@copy('pages.settings.logs.simple')</a>
@@ -14,10 +14,14 @@
             @if (in_array('aeris-mail', $channels, true))
                 <a href="{{ route('logs.index', ['view' => 'mail']) }}" @if ($viewMode === 'mail') aria-current="page" @endif>@copy('pages.alerts.mail-log')</a>
             @endif
+            @if ($stripeVisible && in_array('aeris-stripe', $channels, true))
+                <a href="{{ route('logs.index', ['view' => 'stripe']) }}" @if ($viewMode === 'stripe') aria-current="page" @endif>@copy('pages.settings.logs.stripe')</a>
+            @endif
         </nav>
         @if ($viewMode === 'simple')<p class="muted">@copy('pages.settings.logs.simple-description')</p>@endif
     @endif
     @if ($viewMode === 'mail')<p class="muted">@copy('pages.alerts.mail-description')</p>@endif
+    @if ($viewMode === 'stripe')<p class="muted">@copy('pages.settings.logs.stripe-description')</p>@endif
     @if ($error)
         <p class="notice error" role="alert">@copy('pages.settings.logs.unavailable') {{ $error }}</p>
     @endif

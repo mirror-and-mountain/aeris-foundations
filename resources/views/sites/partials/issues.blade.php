@@ -83,7 +83,7 @@
                                         <button type="button" class="icon-action danger" title="{{ \MM\Aeris\Support\Copy::text('pages.shared.issues.actions.reservation') }}" aria-label="{{ \MM\Aeris\Support\Copy::text('pages.shared.issues.actions.reservation') }}" x-on:click="$refs.reservation.showModal()"><svg class="action-icon" aria-hidden="true"><use href="#icon-delete"></use></svg></button>
                                         <x-aeris::modal class="dialog-sm" x-ref="reservation" aria-labelledby="reservation-{{ $issue['key'] }}" x-on:keydown.escape.capture.stop.prevent="if (!busy) $refs.reservation.close()">
                                             <div class="dialog-header"><h3 id="reservation-{{ $issue['key'] }}">@copy('pages.shared.issues.actions.reservation')</h3></div>
-                                            <form method="post" action="{{ route($localSite ? 'sites.release-reservation' : 'organizations.sites.release-reservation', $routeParameters) }}" x-on:submit="if (busy) $event.preventDefault(); else busy = true">
+                                            <form method="post" action="{{ route('organizations.sites.release-reservation', $routeParameters) }}" x-on:submit="if (busy) $event.preventDefault(); else busy = true">
                                                 @csrf
                                                 <p>@copy('pages.sites.show.environment-card.inspect-the-worker-site-data-and-dns-first-stop-the-original-request-and')</p>
                                                 <label class="checkbox-label"><input type="checkbox" name="inspected" value="1" required> @copy('pages.sites.show.environment-card.i-inspected-the-worker-and-dns-and-confirmed-all-related-work-has-stoppe')</label>

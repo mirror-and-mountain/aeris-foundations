@@ -26,8 +26,8 @@
             @forelse ($purchases as $purchase)
                 <tr>
                     <td>@if ($purchase->siteRequest->site_id && $sites->contains('id', $purchase->siteRequest->site_id))<a href="{{ route('customer.sites.show', [$organization->id, $purchase->siteRequest->site_id]) }}">{{ $purchase->siteRequest->title }}</a>@else {{ $purchase->siteRequest->title }} @endif</td>
-                    <td>{{ $purchase->siteRequest->plan_snapshot['name'] }}</td>
-                    <td>@copy('pages.customer-portals.payment-methods.'.$purchase->siteRequest->payment_method)</td>
+                    <td>@include('aeris::customer.partials.subscription-plan', ['plan' => $purchase->siteRequest->subscription?->plan, 'fallback' => $purchase->siteRequest->plan_snapshot['name'] ?? null])</td>
+                    <td>@if ($purchase->siteRequest->subscription) @copy('pages.customer-portals.payment-methods.'.$purchase->siteRequest->subscription->payment_method) @else — @endif</td>
                     <td><span class="status">@if (in_array($purchase->state, ['checkout', 'released'], true) && ! $purchase->siteRequest->paysByInvoice()) @copy('pages.customer-portals.order-awaiting-payment') @elseif (is_string(config('aeris-copy.pages.customer-portals.order-statuses.'.$purchase->state))) @copy('pages.customer-portals.order-statuses.'.$purchase->state) @else {{ str_replace('_', ' ', $purchase->state) }} @endif</span>
                         @if ($purchase->state === 'refund_required')<p class="notice warning">@if ($purchase->siteRequest->paysByInvoice()) @copy('pages.customer-portals.order-attention-invoice') @else @copy('pages.customer-portals.order-attention') @endif</p>
                         @elseif ($purchase->recovery_note && ! in_array($purchase->state, ['ready', 'cancelled', 'released'], true))<p class="notice">@copy('pages.customer-portals.order-confirming')</p>@endif

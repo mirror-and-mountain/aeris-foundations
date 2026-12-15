@@ -45,9 +45,6 @@ use MM\Aeris\Portal\Services\OperationTelemetry;
 use MM\Aeris\Portal\Services\PortalLogRetention;
 use MM\Aeris\Portal\Services\QueueWorkerHealth;
 use MM\Aeris\Providers\AppServiceProvider;
-use MM\Aeris\Sites\Livewire\CreateLocalSiteForm;
-use MM\Aeris\Sites\Livewire\LocalSiteRecord;
-use MM\Aeris\Sites\Livewire\SiteList;
 use MM\Aeris\Support\Models;
 use MM\Aeris\Users\Models\User;
 use RuntimeException;
@@ -105,6 +102,11 @@ class AerisServiceProvider extends ServiceProvider
         if (is_array(config('logging.channels')) && config('logging.channels.aeris-mail') === null) {
             config(['logging.channels.aeris-mail' => [
                 'driver' => 'daily', 'path' => storage_path('logs/aeris-mail.log'), 'days' => 30, 'level' => 'info', 'permission' => 0640,
+            ]]);
+        }
+        if (is_array(config('logging.channels')) && config('logging.channels.aeris-stripe') === null) {
+            config(['logging.channels.aeris-stripe' => [
+                'driver' => 'daily', 'path' => storage_path('logs/aeris-stripe.log'), 'days' => 30, 'level' => 'info', 'permission' => 0640,
             ]]);
         }
         PortalLogRetention::configureChannels();
@@ -205,9 +207,6 @@ class AerisServiceProvider extends ServiceProvider
                 ->group(__DIR__.'/../routes/api.php');
         }
         foreach ([
-            'site-list' => SiteList::class,
-            'local-site-record' => LocalSiteRecord::class,
-            'create-local-site-form' => CreateLocalSiteForm::class,
             'organization-manager' => OrganizationManager::class,
         ] as $name => $component) {
             Livewire::component($name, $component);

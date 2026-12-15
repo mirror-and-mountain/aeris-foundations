@@ -82,25 +82,19 @@ class BackupController extends Controller
      */
     public function destroyForSite(Request $request, SiteBackups $backups, OrganizationAccess $access): RedirectResponse
     {
-        $organizationId = $request->route('organization');
+        $organizationId = (int) $request->route('organization');
         $customer = $request->routeIs('customer.*');
         if ($customer) {
-            $site = app(CustomerAccess::class)->managedSite($request, (int) $organizationId, $request->route('site'));
-        } elseif ($organizationId !== null) {
-            $organization = $access->lockForManagement((int) $organizationId, $access->actor($request));
-            $site = $organization->sites()->findOrFail($request->route('site'));
+            $site = app(CustomerAccess::class)->managedSite($request, $organizationId, $request->route('site'));
         } else {
-            abort_unless($request->user('web')?->role === PortalRole::SuperAdmin, 403);
-            $site = Site::whereNull('organization_id')->findOrFail($request->route('site'));
+            $organization = $access->lockForManagement($organizationId, $access->actor($request));
+            $site = $organization->sites()->findOrFail($request->route('site'));
         }
         $backup = SiteBackup::where('site_id', $site->id)->where('organization_id', $site->organization_id)
             ->findOrFail($request->route('backup'));
-        $route = $organizationId === null ? 'sites.show'
-            : ($customer ? 'customer.sites.show' : 'organizations.sites.show');
-        $parameters = $organizationId === null ? ['site' => $site->id]
-            : ['organization' => $organizationId, 'site' => $site->id];
+        $route = $customer ? 'customer.sites.show' : 'organizations.sites.show';
 
-        return $this->delete($request, $backup, $backups, route($route, $parameters).'#backups');
+        return $this->delete($request, $backup, $backups, route($route, ['organization' => $organizationId, 'site' => $site->id]).'#backups');
     }
 
     /**

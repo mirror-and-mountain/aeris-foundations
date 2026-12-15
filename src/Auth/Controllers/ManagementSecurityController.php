@@ -18,6 +18,7 @@ use MM\Aeris\Auth\Rules\ValidUserPassword;
 use MM\Aeris\Auth\Services\UpdateAccountDetails;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Http\Controllers\Controller;
+use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Support\Copy;
 
 class ManagementSecurityController extends Controller
@@ -121,7 +122,7 @@ class ManagementSecurityController extends Controller
      */
     public function disable(Request $request, DisableTwoFactorAuthentication $disable): RedirectResponse
     {
-        abort_if(config('aeris.management_require_mfa'), 403, Copy::text('messages.shared.guards.two-factor-authentication-is-required-for-management'));
+        abort_if(PortalSetting::managementMfaRequired(), 403, Copy::text('messages.shared.guards.two-factor-authentication-is-required-for-management'));
         $disable($request->user('web'));
         $request->session()->forget('management_mfa_proof');
 

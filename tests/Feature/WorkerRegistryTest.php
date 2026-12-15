@@ -234,7 +234,7 @@ class WorkerRegistryTest extends TestCase
         session()->forget('auth.password_confirmed_at');
         $this->get('/workers')->assertRedirect('/confirm-password');
         $this->post('/workers', [])->assertRedirect('/confirm-password');
-        config(['aeris.management_require_mfa' => true]);
+        $this->requireManagementMfa(true);
         $this->get('/workers')->assertRedirect('/security');
         $this->withServerVariables(['REMOTE_ADDR' => '192.0.2.1'])->get('/workers')->assertForbidden();
     }

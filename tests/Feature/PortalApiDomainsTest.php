@@ -26,7 +26,7 @@ class PortalApiDomainsTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true,
+        config(['services.aeris_worker.local_portal_enabled' => true,
             'aeris.cloudflare_provisioning_enabled' => true, 'services.cloudflare.zone_id' => str_repeat('a', 32),
             'services.cloudflare.write_token' => 'test-write', 'services.cloudflare.token' => 'test-read']);
         Http::preventStrayRequests();

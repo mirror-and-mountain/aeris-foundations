@@ -1021,11 +1021,17 @@ class IntegrationTest extends TestCase
         return ['vanity' => ['site'], 'custom' => ['custom']];
     }
 
+    /**
+     * Provision organization sites only through a Cloudflare-enabled worker tunnel.
+     *
+     * @param  bool  $public  Whether the worker publishes sites through Cloudflare.
+     * @return void
+     */
     #[DataProvider('siteTypes')]
-    public function test_worker_address_policy_controls_local_and_organization_site_provisioning(bool $organizationSite, bool $public): void
+    public function test_worker_address_policy_controls_organization_site_provisioning(bool $public): void
     {
         config(['services.aeris_worker.token' => str_repeat('w', 32), 'aeris.user_site_provisioning_enabled' => true,
-            'aeris.organizations_enabled' => true, 'aeris.users_enabled' => true]);
+            'aeris.users_enabled' => true]);
         $this->integration();
         $integration = Integration::firstOrFail();
         $settings = $integration->settings;
@@ -1036,29 +1042,20 @@ class IntegrationTest extends TestCase
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
         $deployment->update(['worker_key' => 'worker:'.$worker->id, 'worker_connection_id' => $worker->id]);
         $worker->forceFill(['cloudflare_enabled' => $public])->saveOrFail();
-        $path = '/sites';
-        if ($organizationSite) {
-            $organization = Organization::create(['name' => 'User', 'slug' => 'user']);
-            $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-            $user = User::factory()->create(['role' => 'super_admin']);
-            $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
-            $path = "/organizations/{$organization->id}/sites";
-        }
-        Http::fake(function ($request) use ($deployment, $public) {
+        $organization = Organization::create(['name' => 'User', 'slug' => 'user']);
+        $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
+        $user = User::factory()->create(['role' => 'super_admin']);
+        $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
+        Http::fake(function ($request) use ($deployment) {
             if (str_ends_with($request->url(), '/v1/cloudflare/connector')) {
                 return Http::response(['available' => true, 'running' => true, 'tunnel_id' => $deployment->tunnel_id]);
             }
             if (str_ends_with($request->url(), '/v1/sites')) {
-                if ($public) {
-                    $this->assertSame('https://example-dev.example.com', $request['public_url']);
-                    $this->assertTrue($request['managed_ingress']);
-                } else {
-                    $this->assertArrayNotHasKey('public_url', $request->data());
-                    $this->assertFalse($request['managed_ingress'] ?? false);
-                }
+                $this->assertSame('https://example-dev.example.com', $request['public_url']);
+                $this->assertTrue($request['managed_ingress']);
 
                 return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 45678,
-                    'url' => $request['public_url'] ?? 'http://localhost:45678', 'status' => 'provisioning', 'error' => null,
+                    'url' => $request['public_url'], 'status' => 'provisioning', 'error' => null,
                     'resources' => $request['resources']], 202);
             }
             if (str_contains($request->url(), '/dns_records')) {
@@ -1072,27 +1069,33 @@ class IntegrationTest extends TestCase
 
             return Http::response(['success' => true, 'result' => ['id' => str_repeat('b', 32), 'name' => 'example.com', 'account' => ['id' => str_repeat('a', 32)]]]);
         });
-        $this->post($path, ['slug' => 'example', 'title' => 'Example', 'auto_port' => '1',
+        $response = $this->post("/organizations/{$organization->id}/sites", ['slug' => 'example', 'title' => 'Example',
             'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
-            'password' => 'example-password', 'password_confirmation' => 'example-password', 'resource_disk_mb' => 0] + ['worker_connection_id' => $worker->id])
-            ->assertRedirect()->assertSessionHasNoErrors();
+            'password' => 'example-password', 'password_confirmation' => 'example-password', 'resource_disk_mb' => 0,
+            'worker_connection_id' => $worker->id])->assertRedirect();
 
-        $this->assertDatabaseHas('site_environments', ['name' => 'development',
-            'url' => $public ? 'https://example-dev.example.com' : 'http://localhost:45678', 'port' => 45678, 'worker_claim_confirmed' => true]);
-        if ($public) {
-            $this->assertDatabaseHas('site_address_claims', ['hostname' => 'example-dev.example.com']);
-            $this->assertDatabaseHas('cloudflare_routes', ['hostname' => 'example-dev.example.com', 'origin' => 'http://localhost:45678', 'state' => 'configured']);
-        } else {
-            $this->assertDatabaseCount('site_address_claims', 0);
-            $this->assertDatabaseCount('cloudflare_routes', 0);
-            Http::assertNotSent(fn ($request) => str_contains($request->url(), 'api.cloudflare.com'));
+        if (! $public) {
+            $response->assertSessionHasErrors(['worker_connection_id' => Copy::text('messages.users.site-creation.cloudflare-required')]);
+            $this->assertDatabaseCount('sites', 0);
+            Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/v1/sites'));
+
+            return;
         }
+        $response->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('site_environments', ['name' => 'development',
+            'url' => 'https://example-dev.example.com', 'port' => 45678, 'worker_claim_confirmed' => true]);
+        $this->assertDatabaseHas('site_address_claims', ['hostname' => 'example-dev.example.com']);
+        $this->assertDatabaseHas('cloudflare_routes', ['hostname' => 'example-dev.example.com', 'origin' => 'http://localhost:45678', 'state' => 'configured']);
     }
 
+    /**
+     * Distinguish Cloudflare-enabled workers from workers without a tunnel.
+     *
+     * @return array<string, array{bool}> Worker address policies.
+     */
     public static function siteTypes(): array
     {
-        return ['local-cloudflare' => [false, true], 'organization-cloudflare' => [true, true],
-            'local-only' => [false, false], 'organization-local-only' => [true, false]];
+        return ['cloudflare' => [true], 'without-tunnel' => [false]];
     }
 
     public function test_automatic_tunnel_is_created_and_started_on_its_worker(): void

@@ -13,7 +13,7 @@ final readonly class Page
      * @param  string  $title  Navigation and page title.
      * @param  string  $view  Namespaced content view, without a layout.
      * @param  Scope  $scope  Authentication and ownership boundary.
-     * @param  string  $section  settings, workspace or organization navigation.
+     * @param  string  $section  settings, workspace, services or organization navigation.
      * @param  string|null  $route  Existing native route, when applicable.
      * @param  Closure|null  $visible  Additional authorization, receiving request and organization.
      * @param  Closure|null  $data  View data, resolved only after authorization.

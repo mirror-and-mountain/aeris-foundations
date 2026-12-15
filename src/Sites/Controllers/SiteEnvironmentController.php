@@ -478,7 +478,7 @@ class SiteEnvironmentController extends Controller
 
         $workers = WorkerConnection::whereKey($site->rootEnvironment?->worker_connection_id)->get();
         $commercial = $site->customerRequest;
-        if ($site->organization_id !== null && $commercial === null) {
+        if ($commercial === null) {
             $workers = WorkerConnection::where(fn ($query) => $query->whereKey($site->rootEnvironment?->worker_connection_id)
                 ->orWhereIn('id', $site->organization->workerAssignments()->select('worker_connection_id')))
                 ->orderBy('name')->get();
@@ -763,8 +763,7 @@ class SiteEnvironmentController extends Controller
         }
         abort_if($site->customerRequest()->exists(), 409, 'Customer plan environments must remain on the same worker.');
         $workerId = (int) $data['worker_connection_id'];
-        abort_unless($site->organization_id !== null
-            && $site->rootEnvironment && $site->rootEnvironment->worker_connection_id !== $workerId
+        abort_unless($site->rootEnvironment && $site->rootEnvironment->worker_connection_id !== $workerId
             && $site->organization->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
         $allocation = ResourceAllocations::fromInput($request->all(), $data['name']);
         $automatic = blank($data['public_url'] ?? null);
@@ -1118,8 +1117,7 @@ class SiteEnvironmentController extends Controller
         abort_if($remote && $site->customerRequest()->exists(), 409, 'Customer plan environments must remain on the same worker.');
         $hasGroup = $remote && $site->environments->contains('worker_connection_id', $workerId);
         if ($remote) {
-            abort_unless($site->organization_id !== null
-                && $site->organization->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
+            abort_unless($site->organization->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
             $worker = AerisWorker::forConnection(WorkerConnection::findOrFail($workerId));
             try {
                 $operations->workerForIndividual($root)->checkThemeSeedSupport();
@@ -1309,8 +1307,7 @@ class SiteEnvironmentController extends Controller
         }
         $outcome = $issues->resolve($environment, $force);
         if ($outcome['site_deleted']) {
-            return redirect()->route($request->route('organization') !== null ? 'organizations.show' : 'sites.local',
-                $request->route('organization') !== null ? ['organization' => $request->route('organization')] : [])
+            return redirect()->route('organizations.show', ['organization' => $request->route('organization')])
                 ->with('status', $outcome['message']);
         }
         if (! $outcome['resolved']) {
@@ -1781,21 +1778,15 @@ class SiteEnvironmentController extends Controller
         if ($token instanceof ApiToken) {
             return $token->sitesQuery()->with('environments', 'rootEnvironment')->findOrFail($request->route('site'));
         }
-        $organization = $request->route('organization');
-        if ($organization !== null) {
-            if ($request->routeIs('customer.*')) {
-                return app(CustomerAccess::class)->managedSite($request, (int) $organization, $request->route('site'))
-                    ->load('environments', 'rootEnvironment');
-            }
-            $access = app(OrganizationAccess::class);
-            $organization = $access->lockForManagement((int) $organization, $access->actor($request));
-
-            return $organization->sites()->with('environments', 'rootEnvironment')->findOrFail($request->route('site'));
+        $organization = (int) $request->route('organization');
+        if ($request->routeIs('customer.*')) {
+            return app(CustomerAccess::class)->managedSite($request, $organization, $request->route('site'))
+                ->load('environments', 'rootEnvironment');
         }
-        $site = Site::with('environments', 'rootEnvironment')->findOrFail($request->route('site'));
-        abort_unless($site->organization_id === null, 404);
+        $access = app(OrganizationAccess::class);
+        $organization = $access->lockForManagement($organization, $access->actor($request));
 
-        return $site;
+        return $organization->sites()->with('environments', 'rootEnvironment')->findOrFail($request->route('site'));
     }
 
     /**
@@ -1827,7 +1818,7 @@ class SiteEnvironmentController extends Controller
             || SiteEnvironment::where('pending_url', $url)->when($environmentId !== null, fn ($query) => $query->whereKeyNot($environmentId))->exists()) {
             throw ValidationException::withMessages(['public_url' => Copy::text('messages.sites.environments.actions.another-environment-already-uses-or-is-switching')]);
         }
-        if ($site->organization_id !== null && ! $managedVanity) {
+        if (! $managedVanity) {
             $host = parse_url($url, PHP_URL_HOST);
             $domain = $site->organization->domains()->whereNotNull('verified_at')->whereColumn('verified_hostname', 'hostname')->get()
                 ->first(fn ($claim) => $host === $claim->hostname || str_ends_with($host, '.'.$claim->hostname));
@@ -1855,7 +1846,7 @@ class SiteEnvironmentController extends Controller
             return 'customer.sites.environments';
         }
 
-        return $request->route('organization') !== null ? 'organizations.sites.environments' : 'sites.environments';
+        return 'organizations.sites.environments';
     }
 
     /**
@@ -1863,13 +1854,11 @@ class SiteEnvironmentController extends Controller
      *
      * @param  Request  $request  The scoped route.
      * @param  Site  $site  The authorized site.
-     * @return array<string, int> The site and optional organization identifiers.
+     * @return array<string, int> The organization and site identifiers.
      */
     private function parameters(Request $request, Site $site): array
     {
-        return $request->route('organization') !== null
-            ? ['organization' => (int) $request->route('organization'), 'site' => $site->id]
-            : ['site' => $site->id];
+        return ['organization' => (int) $site->organization_id, 'site' => $site->id];
     }
 
     /**

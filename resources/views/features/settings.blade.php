@@ -7,7 +7,21 @@
         @include('aeris::settings.navigation', ['activeTab' => null])
     @endif
     <h2>{{ $feature->title }}</h2>
-    <form class="card" method="post" action="{{ $organization === null ? route('settings.extensions.update', $feature->id) : route('organizations.extensions.update', ['organization' => $organization, 'feature' => $feature->id]) }}">
+    @if (($tabs ?? []) !== [])
+        <nav class="section-subnav" aria-label="@copy('pages.features.settings-tabs', ['feature' => $feature->title])">
+            @foreach ($tabs as $tab)
+                <a href="{{ $tab['href'] }}" @if ($tab['current']) aria-current="page" @endif>{{ $tab['label'] }}</a>
+            @endforeach
+        </nav>
+    @endif
+    @php
+        $action = match (true) {
+            ($serviceType ?? null) !== null => route('settings.extensions.services.update', [$feature->id, $serviceType->id]),
+            $organization !== null => route('organizations.extensions.update', ['organization' => $organization, 'feature' => $feature->id]),
+            default => route('settings.extensions.update', $feature->id),
+        };
+    @endphp
+    <form class="card" method="post" action="{{ $action }}">
         @csrf
         @method('PUT')
         @foreach ($fields as $key => $field)

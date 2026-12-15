@@ -39,14 +39,7 @@ class FeatureSettings
      */
     public function values(Feature $feature, ?Organization $organization = null): array
     {
-        $saved = FeatureConfiguration::where('feature', $feature->id)
-            ->where('scope_key', $this->scopeKey($organization))->first()?->settings ?? [];
-        $values = [];
-        foreach ($this->definitions($feature, $organization) as $key => $setting) {
-            $values[$key] = array_key_exists($key, $saved) ? $saved[$key] : $setting->default;
-        }
-
-        return $values;
+        return $this->read($feature->id, $this->definitions($feature, $organization), $organization);
     }
 
     /**
@@ -59,12 +52,79 @@ class FeatureSettings
      */
     public function save(Feature $feature, Request $request, ?Organization $organization = null): void
     {
-        $definitions = $this->definitions($feature, $organization);
+        $this->write($feature->id, $this->definitions($feature, $organization), $request, $organization);
+    }
+
+    /**
+     * Select a service type's operator settings keyed by field.
+     *
+     * @param  ServiceType  $type  Registered service type.
+     * @return array<string, Setting>
+     */
+    public function serviceDefinitions(ServiceType $type): array
+    {
+        return collect($type->settings)->keyBy('key')->all();
+    }
+
+    /**
+     * Resolve a service type's operator settings; callers must authorize before displaying them.
+     *
+     * @param  ServiceType  $type  Registered service type.
+     * @return array<string, mixed>
+     */
+    public function serviceValues(ServiceType $type): array
+    {
+        return $this->read($this->serviceKey($type), $this->serviceDefinitions($type), null);
+    }
+
+    /**
+     * Validate and atomically save a service type's operator settings.
+     *
+     * @param  ServiceType  $type  Registered service type.
+     * @param  Request  $request  Authorized request.
+     * @return void
+     */
+    public function saveService(ServiceType $type, Request $request): void
+    {
+        $this->write($this->serviceKey($type), $this->serviceDefinitions($type), $request, null);
+    }
+
+    /**
+     * Merge saved values over declared defaults.
+     *
+     * @param  string  $storage  Configuration record identifier.
+     * @param  array<string, Setting>  $definitions  Declared settings.
+     * @param  Organization|null  $organization  Explicit scope.
+     * @return array<string, mixed>
+     */
+    private function read(string $storage, array $definitions, ?Organization $organization): array
+    {
+        $saved = FeatureConfiguration::where('feature', $storage)
+            ->where('scope_key', $this->scopeKey($organization))->first()?->settings ?? [];
+        $values = [];
+        foreach ($definitions as $key => $setting) {
+            $values[$key] = array_key_exists($key, $saved) ? $saved[$key] : $setting->default;
+        }
+
+        return $values;
+    }
+
+    /**
+     * Validate declared fields and save them in one locked transaction.
+     *
+     * @param  string  $storage  Configuration record identifier.
+     * @param  array<string, Setting>  $definitions  Declared settings.
+     * @param  Request  $request  Authorized request.
+     * @param  Organization|null  $organization  Explicit scope.
+     * @return void
+     */
+    private function write(string $storage, array $definitions, Request $request, ?Organization $organization): void
+    {
         if ($definitions === []) {
             throw ValidationException::withMessages(['feature_settings' => 'This feature has no settings in the selected scope.']);
         }
         $rules = ['feature_settings' => ['required', 'array:'.implode(',', array_keys($definitions))]];
-        $current = $this->values($feature, $organization);
+        $current = $this->read($storage, $definitions, $organization);
         foreach ($definitions as $key => $setting) {
             $rules['feature_settings.'.$key] = $setting->secret && blank($request->input('feature_settings.'.$key)) && filled($current[$key])
                 ? ['nullable'] : ['nullable', match ($setting->type) {
@@ -75,8 +135,8 @@ class FeatureSettings
             }
         }
         $data = $request->validate($rules)['feature_settings'];
-        DB::transaction(function () use ($feature, $organization, $definitions, $data): void {
-            $identity = ['feature' => $feature->id, 'scope_key' => $this->scopeKey($organization)];
+        DB::transaction(function () use ($storage, $organization, $definitions, $data): void {
+            $identity = ['feature' => $storage, 'scope_key' => $this->scopeKey($organization)];
             FeatureConfiguration::firstOrCreate($identity, ['organization_id' => $organization?->id, 'settings' => []]);
             $record = FeatureConfiguration::where($identity)->lockForUpdate()->firstOrFail();
             $values = $record->settings;
@@ -92,6 +152,17 @@ class FeatureSettings
             $record->settings = $values;
             $record->saveOrFail();
         });
+    }
+
+    /**
+     * Store service settings apart from features; the colon cannot occur in feature identifiers.
+     *
+     * @param  ServiceType  $type  Registered service type.
+     * @return string
+     */
+    private function serviceKey(ServiceType $type): string
+    {
+        return 'service:'.$type->id;
     }
 
     /**

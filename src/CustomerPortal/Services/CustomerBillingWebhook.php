@@ -9,6 +9,7 @@ use MM\Aeris\CustomerPortal\Models\PortalBillingInvoice;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalStripeEvent;
+use MM\Aeris\CustomerPortal\Models\ServiceSubscription;
 use RuntimeException;
 use Throwable;
 
@@ -48,24 +49,11 @@ class CustomerBillingWebhook
             return;
         }
         $metadata = $this->metadata($object);
-        $request = PortalSiteRequest::where('stripe_subscription_id', $subscriptionId)->first();
-        if (! $request && is_string($metadata['aeris_request_id'] ?? null)
-            && ctype_digit($metadata['aeris_request_id'])) {
-            $candidate = PortalSiteRequest::whereKey((int) $metadata['aeris_request_id'])->first();
-            $expectedSite = $candidate?->site_id === null ? null : (string) $candidate->site_id;
-            if ($candidate && ($metadata['aeris_organization_id'] ?? null) === (string) $candidate->organization_id
-                && ($metadata['aeris_site_id'] ?? null) === $expectedSite) {
-                $request = $candidate;
-            }
-        }
-        $purchase = PortalPurchase::where('stripe_subscription_id', $subscriptionId)->first();
-        if (! $request && $purchase) {
-            $request = $purchase->siteRequest;
-        }
-        if (! $request) {
+        $subscription = $this->resolve($subscriptionId, $metadata);
+        if (! $subscription) {
             return;
         }
-        $account = PortalBillingAccount::where('organization_id', $request->organization_id)->first();
+        $account = PortalBillingAccount::where('organization_id', $subscription->organization_id)->first();
         $customerId = $object['customer'] ?? null;
         $isLive = str_starts_with($stripe->credentials(false)['secret_key'], 'sk_live_');
         if (! is_string($customerId) || ! preg_match('/\Acus_[A-Za-z0-9]+\z/', $customerId)
@@ -73,44 +61,65 @@ class CustomerBillingWebhook
             || $event['livemode'] !== $isLive) {
             throw new InvalidStripeEvent('Stripe subscription ownership mismatch.');
         }
-        if ($request->stripe_subscription_id !== null && $request->stripe_subscription_id !== $subscriptionId) {
-            throw new InvalidStripeEvent('Stripe subscription does not match the recorded request.');
-        }
-        $expectedSite = $request->site_id === null ? null : (string) $request->site_id;
-        if ($request->stripe_subscription_id === null
-            && (($metadata['aeris_request_id'] ?? null) !== (string) $request->id
-                || ($metadata['aeris_organization_id'] ?? null) !== (string) $request->organization_id
-                || ($metadata['aeris_site_id'] ?? null) !== $expectedSite)) {
-            throw new InvalidStripeEvent('Stripe request metadata does not match.');
-        }
 
-        DB::transaction(function () use ($event, $type, $object, $subscriptionId, $request, $stripe): void {
+        DB::transaction(function () use ($event, $type, $object, $subscriptionId, $subscription, $stripe): void {
             if (PortalStripeEvent::where('event_id', $event['id'])->exists()) {
                 return;
             }
-            $record = PortalSiteRequest::whereKey($request->id)->lockForUpdate()->firstOrFail();
-            if ($record->billing_lease_expires_at?->isFuture()) {
+            $request = $subscription->subject_type === (new PortalSiteRequest)->getMorphClass()
+                ? PortalSiteRequest::whereKey($subscription->subject_id)->lockForUpdate()->first() : null;
+            if ($request?->billing_lease_expires_at?->isFuture()) {
                 throw new RuntimeException('A billing lifecycle operation is already in progress.');
             }
+            $record = ServiceSubscription::whereKey($subscription->id)->lockForUpdate()->firstOrFail();
             if ($record->stripe_subscription_id !== null && $record->stripe_subscription_id !== $subscriptionId) {
-                throw new InvalidStripeEvent('Stripe subscription does not match the recorded request.');
+                throw new InvalidStripeEvent('Stripe subscription does not match the recorded subscription.');
             }
             PortalStripeEvent::create(['event_id' => $event['id'], 'event_type' => $type, 'processed_at' => now()]);
             $record->stripe_subscription_id = $subscriptionId;
             $wasCancelling = $record->cancellation_requested_at !== null;
 
             if (str_starts_with($type, 'customer.subscription.')) {
-                $this->applySubscriptionEvent($record, $object);
+                app(ServiceSubscriptionSync::class)->apply($record, $object, $request);
             } else {
-                $this->applyInvoiceEvent($record, $event, $type, $object, $subscriptionId, $stripe);
+                $this->applyInvoiceEvent($record, $request, $event, $type, $object, $subscriptionId, $stripe);
             }
             $record->saveOrFail();
+            $request?->saveOrFail();
             try {
                 DB::transaction(fn () => app(CustomerBillingAlerts::class)->fromWebhook($record, $type, $object, $wasCancelling));
             } catch (Throwable $exception) {
                 CustomerFailureLog::record('billing.alerts', $exception);
             }
         });
+    }
+
+    /**
+     * Find the Aeris subscription by its recorded Stripe ID, then by the identity Aeris wrote into Stripe metadata.
+     *
+     * @param  string  $subscriptionId  Stripe subscription identifier.
+     * @param  array<string, mixed>  $metadata  Subscription metadata from the event.
+     * @return ServiceSubscription|null Matching subscription, if Aeris owns it.
+     */
+    private function resolve(string $subscriptionId, array $metadata): ?ServiceSubscription
+    {
+        $subscription = ServiceSubscription::where('stripe_subscription_id', $subscriptionId)->first();
+        if ($subscription) {
+            return $subscription;
+        }
+        $id = $metadata['aeris_subscription_id'] ?? null;
+        if (is_string($id) && ctype_digit($id)) {
+            $candidate = ServiceSubscription::whereKey((int) $id)->first();
+            if ($candidate && $candidate->stripe_subscription_id === null
+                && ($metadata['aeris_organization_id'] ?? null) === (string) $candidate->organization_id
+                && ($metadata['aeris_service_type'] ?? null) === $candidate->service_type) {
+                return $candidate;
+            }
+        }
+        $request = PortalPurchase::where('stripe_subscription_id', $subscriptionId)->first()?->siteRequest;
+        $subscription = $request?->subscription;
+
+        return $subscription && in_array($subscription->stripe_subscription_id, [null, $subscriptionId], true) ? $subscription : null;
     }
 
     /**
@@ -151,56 +160,10 @@ class CustomerBillingWebhook
     }
 
     /**
-     * Apply subscription status, period and cancellation fields from Stripe.
-     *
-     * @param  PortalSiteRequest  $record  Request billing state.
-     * @param  array<string, mixed>  $object  Stripe subscription.
-     * @return void
-     */
-    private function applySubscriptionEvent(PortalSiteRequest $record, array $object): void
-    {
-        if (($object['id'] ?? null) !== $record->stripe_subscription_id
-            || ! is_string($object['status'] ?? null)) {
-            throw new InvalidStripeEvent('Invalid Stripe subscription event.');
-        }
-        $record->stripe_subscription_status = $object['status'];
-        $periodEnd = $object['current_period_end'] ?? $object['items']['data'][0]['current_period_end'] ?? null;
-        if (is_int($periodEnd)) {
-            $record->billing_period_end = now()->setTimestamp($periodEnd);
-        }
-        if (($object['cancel_at_period_end'] ?? false) === true) {
-            $record->cancellation_requested_at ??= now();
-            $record->cancellation_effective_at = $record->billing_period_end;
-            if ($record->billing_period_end !== null) {
-                $record->billing_deletion_at = $record->billing_period_end->copy()->addDays($this->retentionDays());
-            }
-        } elseif (($object['cancel_at'] ?? null) === null && $record->cancellation_effective_at?->isFuture()) {
-            $record->cancellation_requested_at = null;
-            $record->cancellation_effective_at = null;
-        }
-
-        if ($object['status'] === 'unpaid') {
-            $this->markPaymentIssue($record);
-        } elseif ($object['status'] === 'canceled') {
-            if ($record->cancellation_requested_at !== null) {
-                $record->billing_status = 'cancelled';
-                $record->cancellation_effective_at ??= now();
-            } else {
-                $this->markPaymentIssue($record);
-            }
-        } elseif ($object['status'] === 'active' && $record->billing_status === 'payment_issue') {
-            $this->clearPaymentIssueIfResolved($record);
-        }
-        if ($record->cancellation_requested_at !== null && $record->cancellation_effective_at?->isPast()
-            && $record->billing_status !== 'payment_issue') {
-            $record->billing_status = 'cancelled';
-        }
-    }
-
-    /**
      * Persist an invoice event, preserving newer event state and payment recovery.
      *
-     * @param  PortalSiteRequest  $record  Request billing state.
+     * @param  ServiceSubscription  $record  Locked subscription billing state.
+     * @param  PortalSiteRequest|null  $request  Locked site order whose retention deadline follows billing, if any.
      * @param  array<string, mixed>  $event  Verified Stripe event.
      * @param  string  $type  Invoice event type.
      * @param  array<string, mixed>  $object  Stripe invoice.
@@ -208,7 +171,7 @@ class CustomerBillingWebhook
      * @param  Stripe  $stripe  Stripe URL validator.
      * @return void
      */
-    private function applyInvoiceEvent(PortalSiteRequest $record, array $event, string $type, array $object, string $subscriptionId, Stripe $stripe): void
+    private function applyInvoiceEvent(ServiceSubscription $record, ?PortalSiteRequest $request, array $event, string $type, array $object, string $subscriptionId, Stripe $stripe): void
     {
         $invoiceId = $object['id'] ?? null;
         $status = $object['status'] ?? null;
@@ -229,63 +192,16 @@ class CustomerBillingWebhook
         if (! $invoice || $invoice->stripe_event_created === null || $eventCreated === null
             || $eventCreated >= $invoice->stripe_event_created) {
             PortalBillingInvoice::updateOrCreate(['stripe_invoice_id' => $invoiceId], [
-                'portal_site_request_id' => $record->id, 'stripe_subscription_id' => $subscriptionId,
+                'portal_site_request_id' => $request?->id, 'service_subscription_id' => $record->id, 'stripe_subscription_id' => $subscriptionId,
                 'status' => $status, 'collection_method' => $collectionMethod, 'due_at' => $dueAt,
                 'amount_due' => $amountDue, 'currency' => strtoupper($currency), 'hosted_invoice_url' => $url,
                 'stripe_event_created' => $eventCreated,
             ]);
         }
         if ($type === 'invoice.paid' || $status === 'paid') {
-            $this->clearPaymentIssueIfResolved($record);
+            app(ServiceSubscriptionSync::class)->clearPaymentIssueIfResolved($record, $request);
         } elseif ($collectionMethod === 'send_invoice' && $status === 'open' && $dueAt?->isPast()) {
-            $this->markPaymentIssue($record);
+            app(ServiceSubscriptionSync::class)->markPaymentIssue($record, $request);
         }
-    }
-
-    /**
-     * Record a payment issue and schedule deletion using the configured retention window.
-     *
-     * @param  PortalSiteRequest  $record  Affected request.
-     * @return void
-     */
-    private function markPaymentIssue(PortalSiteRequest $record): void
-    {
-        if ($record->billing_issue_at === null) {
-            $settings = app(CustomerSettings::class)->values();
-            $days = $settings['retention_days'] ?? 30;
-            $days = is_numeric($days) && (int) $days >= 1 && (int) $days <= 365 ? (int) $days : 30;
-            $record->billing_issue_at = now();
-            $record->billing_deletion_at = now()->addDays($days);
-        }
-        $record->billing_status = 'payment_issue';
-    }
-
-    /**
-     * Clear payment delinquency only after no stored invoice remains overdue.
-     *
-     * @param  PortalSiteRequest  $record  Request being checked.
-     * @return void
-     */
-    private function clearPaymentIssueIfResolved(PortalSiteRequest $record): void
-    {
-        $stillOverdue = $record->billingInvoices()->where('status', 'open')->where('collection_method', 'send_invoice')
-            ->where('due_at', '<', now())->exists();
-        if (! $stillOverdue && $record->billing_status === 'payment_issue') {
-            $record->billing_status = 'active';
-            $record->billing_issue_at = null;
-            $record->billing_deletion_at = null;
-        }
-    }
-
-    /**
-     * Resolve the configured retention period for cancellation cleanup.
-     *
-     * @return int Retention in days.
-     */
-    private function retentionDays(): int
-    {
-        $days = app(CustomerSettings::class)->values()['retention_days'] ?? 30;
-
-        return is_numeric($days) && (int) $days >= 1 && (int) $days <= 365 ? (int) $days : 30;
     }
 }

@@ -7,6 +7,7 @@ use Illuminate\Support\Str;
 use MM\Aeris\CustomerPortal\Models\PortalBillingAccount;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
+use MM\Aeris\CustomerPortal\Models\ServiceSubscription;
 use RuntimeException;
 
 class CustomerBillingCancellation
@@ -23,7 +24,11 @@ class CustomerBillingCancellation
         $lease = (string) Str::uuid();
         $record = DB::transaction(function () use ($organizationId, $requestId, $lease): ?PortalSiteRequest {
             $request = PortalSiteRequest::where('organization_id', $organizationId)->lockForUpdate()->findOrFail($requestId);
-            if ($request->cancellation_requested_at !== null && $request->cancellation_effective_at?->isFuture()) {
+            $subscription = $request->subscription;
+            if (! $subscription || $subscription->isComplimentary()) {
+                throw new RuntimeException('No paid subscription is attached to this site.');
+            }
+            if ($subscription->cancellation_requested_at !== null && $subscription->cancellation_effective_at?->isFuture()) {
                 return null;
             }
             if ($request->billing_lease_expires_at?->isFuture()) {
@@ -41,7 +46,7 @@ class CustomerBillingCancellation
 
         try {
             $purchase = PortalPurchase::where('portal_site_request_id', $record->id)->first();
-            $subscriptionId = $record->stripe_subscription_id ?? $purchase?->stripe_subscription_id;
+            $subscriptionId = $record->subscription->stripe_subscription_id ?? $purchase?->stripe_subscription_id;
             if (! is_string($subscriptionId) || ! preg_match('/\Asub_[A-Za-z0-9]+\z/', $subscriptionId)) {
                 throw new RuntimeException('No confirmed Stripe subscription is attached to this site.');
             }
@@ -67,13 +72,15 @@ class CustomerBillingCancellation
                 if ($request->billing_lease_token !== $lease) {
                     throw new RuntimeException('The billing operation lease changed.');
                 }
-                $request->update(['stripe_subscription_id' => $subscriptionId,
+                $subscription = ServiceSubscription::whereKey($request->subscription->id)->lockForUpdate()->firstOrFail();
+                $subscription->update(['stripe_subscription_id' => $subscriptionId,
                     'stripe_subscription_status' => $result['status'],
-                    'cancellation_requested_at' => $request->cancellation_requested_at ?? now(),
-                    'cancellation_effective_at' => is_int($periodEnd) ? now()->setTimestamp($periodEnd) : $request->cancellation_effective_at,
-                    'billing_deletion_at' => is_int($periodEnd)
+                    'cancellation_requested_at' => $subscription->cancellation_requested_at ?? now(),
+                    'cancellation_effective_at' => is_int($periodEnd) ? now()->setTimestamp($periodEnd) : $subscription->cancellation_effective_at,
+                    'billing_status' => ($result['status'] ?? null) === 'canceled' ? 'cancelled' : $subscription->billing_status,
+                    'stripe_synced_at' => now()]);
+                $request->update(['billing_deletion_at' => is_int($periodEnd)
                         ? now()->setTimestamp($periodEnd)->addDays($this->retentionDays()) : $request->billing_deletion_at,
-                    'billing_status' => ($result['status'] ?? null) === 'canceled' ? 'cancelled' : $request->billing_status,
                     'billing_recovery_note' => null]);
             });
         } finally {
@@ -106,7 +113,7 @@ class CustomerBillingCancellation
      */
     private function retentionDays(): int
     {
-        $days = app(CustomerSettings::class)->values()['retention_days'] ?? 30;
+        $days = app(CustomerSettings::class)->retentionDays();
 
         return is_numeric($days) && (int) $days >= 1 && (int) $days <= 365 ? (int) $days : 30;
     }

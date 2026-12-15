@@ -34,13 +34,12 @@ class FormExtensionsTest extends TestCase
             Schema::table($table, fn (Blueprint $table) => $table->string('reference')->nullable());
         }
         config([
-            'aeris.management_require_mfa' => false,
-            'aeris.organizations_enabled' => true,
             'services.aeris_worker.local_portal_enabled' => true,
             'services.aeris_worker.url' => 'http://127.0.0.1:8081',
             'aeris.forms.user.reference' => ['label' => 'Staff reference', 'rules' => ['required', 'string', 'max:20']],
             'aeris.forms.organization.reference' => ['label' => 'Billing reference', 'rules' => ['required', 'string', 'max:20']],
         ]);
+        $this->requireManagementMfa(false);
     }
 
     public function test_portal_user_extensions_render_validate_and_save_on_create_and_edit(): void

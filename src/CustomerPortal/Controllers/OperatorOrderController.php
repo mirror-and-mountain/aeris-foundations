@@ -22,7 +22,7 @@ class OperatorOrderController extends Controller
      */
     public function orders(): View
     {
-        return view('aeris::customer.operator-orders', ['orders' => PortalPurchase::with(['organization', 'siteRequest'])
+        return view('aeris::customer.operator-orders', ['orders' => PortalPurchase::with(['organization', 'siteRequest.subscription.plan'])
             ->where('state', '!=', 'superseded')->latest()->get()]);
     }
 
@@ -34,7 +34,7 @@ class OperatorOrderController extends Controller
      */
     public function order(int $purchase): View
     {
-        $order = PortalPurchase::with(['organization', 'siteRequest'])->findOrFail($purchase);
+        $order = PortalPurchase::with(['organization', 'siteRequest.subscription.plan'])->findOrFail($purchase);
 
         return view('aeris::customer.operator-order', ['siteRequest' => $order->siteRequest, 'order' => $order,
             'resumable' => app(CustomerFulfillment::class)->resumable($order)]);

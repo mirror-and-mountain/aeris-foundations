@@ -88,7 +88,7 @@ class DemoCleanup
                 }
                 $site = Site::findOrFail($demo->site_id);
                 $environment = $site->rootEnvironment;
-                if ($site->organization_id !== null || $site->slug !== $demo->slug || $environment === null
+                if ($site->organization_id === null || $site->slug !== $demo->slug || $environment === null
                     || $site->environments()->count() !== 1 || $environment->name !== 'development'
                     || $environment->worker_connection_id !== $demo->worker_connection_id
                     || $environment->worker_site_slug !== $demo->slug) {

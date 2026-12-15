@@ -34,7 +34,6 @@ class CloudflareHostnameTest extends TestCase
         config([
             'services.aeris_worker.local_portal_enabled' => true,
             'services.aeris_worker.url' => 'http://127.0.0.1:8081',
-            'aeris.organizations_enabled' => true,
             'aeris.users_enabled' => true,
             'aeris.cloudflare_provisioning_enabled' => true,
             'services.cloudflare.zone_id' => str_repeat('a', 32),

@@ -27,13 +27,12 @@ class OrganizationDomainTest extends TestCase
         config([
             'services.aeris_worker.local_portal_enabled' => true,
             'services.aeris_worker.url' => 'http://127.0.0.1:8081',
-            'aeris.organizations_enabled' => true,
-            'aeris.management_require_mfa' => false,
             'aeris.cloudflare_provisioning_enabled' => true,
             'services.cloudflare.zone_id' => str_repeat('a', 32),
             'services.cloudflare.write_token' => 'test-write-token',
             'services.cloudflare.token' => 'test-read-token',
         ]);
+        $this->requireManagementMfa(false);
         Http::preventStrayRequests();
     }
 

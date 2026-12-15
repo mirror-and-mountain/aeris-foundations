@@ -98,8 +98,6 @@
                         {{-- Plan environments can only be removed by cancelling the plan. --}}
                     @elseif (! $canDeleteEnvironment)
                         <button class="icon-action danger" type="button" disabled title="{{ $isRootEnvironment && $site->environments->count() > 1 ? \MM\Aeris\Support\Copy::text('pages.sites.show.environment-card.remove-other-environments-first') : \MM\Aeris\Support\Copy::text('pages.sites.show.environment-card.deletion-is-not-available-for-this-environment-yet') }}" aria-label="@copy('pages.sites.show.environment-card.action-label', ['action' => $deleteLabel, 'environment' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-delete"></use></svg></button>
-                    @elseif ($localSite && $isRootEnvironment)
-                        <a class="icon-action danger" href="{{ route('sites.delete', $site) }}" title="{{ $deleteLabel }}" aria-label="@copy('pages.sites.show.environment-card.action-label', ['action' => $deleteLabel, 'environment' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])" x-on:click="if (busy !== null) $event.preventDefault()" :aria-disabled="busy !== null"><svg class="action-icon" aria-hidden="true"><use href="#icon-delete"></use></svg></a>
                     @else
                         <button class="icon-action danger" type="button" x-cloak x-on:click="$refs.confirmDelete.showModal()" :disabled="busy !== null" title="{{ $deleteLabel }}" aria-label="@copy('pages.sites.show.environment-card.action-label', ['action' => $deleteLabel, 'environment' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])">
                             <svg class="action-icon" aria-hidden="true" x-show="busy !== 'delete'"><use href="#icon-delete"></use></svg>
@@ -147,7 +145,7 @@
                                     <option value="{{ $name }}">{{ config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$name, ucfirst($name)) }} — {{ $target ? \MM\Aeris\Support\Copy::text('pages.sites.show.environment-card.overwrite-existing') : \MM\Aeris\Support\Copy::text('pages.sites.show.environment-card.create-new') }}</option>
                             @endforeach
                         </select></label>
-                        @if ($site->organization_id !== null && ! $customerView)
+                        @if (! $customerView)
                             <div x-cloak x-show="cloneDestination && !existingDestinations.includes(cloneDestination)">
                                 <label>@copy('pages.sites.show.environment-card.clone-worker')<select name="worker_connection_id" required :disabled="!cloneDestination || existingDestinations.includes(cloneDestination)">
                                     <option value="" disabled @selected(! $cloneWorkers->contains('id', $site->rootEnvironment?->worker_connection_id))>@copy('pages.sites.show.recovery-status.choose-a-worker')</option>
@@ -253,7 +251,7 @@
                 </x-aeris::modal>
             </details>
         @endif
-        @if ($canDeleteEnvironment && ! ($localSite && $isRootEnvironment))
+        @if ($canDeleteEnvironment)
             <x-aeris::modal class="dialog-sm" x-ref="confirmDelete" aria-labelledby="delete-heading-{{ $environment->id }}" x-on:keydown.escape.capture.stop.prevent="if (busy === null) $refs.confirmDelete.close()">
                 <div class="dialog-header">
                     <h3 id="delete-heading-{{ $environment->id }}">{{ $isRootEnvironment ? \MM\Aeris\Support\Copy::text('pages.sites.show.environment-card.delete-site-2') : \MM\Aeris\Support\Copy::text('pages.sites.show.environment-card.delete-environment-2') }}</h3>

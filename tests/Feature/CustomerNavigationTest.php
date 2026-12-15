@@ -159,7 +159,7 @@ class CustomerNavigationTest extends TestCase
      */
     private function enableCustomers(): void
     {
-        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true]);
+        config(['services.aeris_worker.local_portal_enabled' => true]);
         $settings = PortalSetting::current();
         $settings->id = 1;
         $settings->customer_portals_enabled = true;

@@ -8,6 +8,7 @@ use Illuminate\Support\Str;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
+use MM\Aeris\CustomerPortal\Models\ServiceSubscription;
 use MM\Aeris\Portal\Services\PortalMail;
 use MM\Aeris\Support\Models;
 use RuntimeException;
@@ -22,8 +23,9 @@ class CustomerRequestBilling
      */
     public function runPending(): void
     {
-        PortalSiteRequest::query()->whereNotNull('site_id')->whereIn('billing_status', ['setup_pending', 'setup_uncertain'])
-            ->where('payment_method', 'invoice')->where(fn (Builder $query) => $query->whereNull('billing_retry_at')->orWhere('billing_retry_at', '<=', now()))
+        PortalSiteRequest::query()->whereNotNull('site_id')
+            ->whereHas('subscription', fn (Builder $query) => $query->whereIn('billing_status', ['setup_pending', 'setup_uncertain'])
+                ->where('payment_method', 'invoice'))->where(fn (Builder $query) => $query->whereNull('billing_retry_at')->orWhere('billing_retry_at', '<=', now()))
             ->orderBy('id')->chunkById(50, function ($requests): void {
                 foreach ($requests as $request) {
                     $this->ensureSubscription($request->id);
@@ -42,13 +44,16 @@ class CustomerRequestBilling
         $lease = (string) Str::uuid();
         $request = DB::transaction(function () use ($requestId, $lease): ?PortalSiteRequest {
             $record = PortalSiteRequest::whereKey($requestId)->lockForUpdate()->first();
-            if (! $record || $record->site_id === null || ! in_array($record->billing_status, ['setup_pending', 'setup_uncertain'], true)
-                || ! $record->paysByInvoice() || ($record->billing_lease_expires_at?->isFuture() ?? false)) {
+            $subscription = $record?->subscription;
+            if (! $record || ! $subscription || $record->site_id === null
+                || ! in_array($subscription->billing_status, ['setup_pending', 'setup_uncertain'], true)
+                || ! $subscription->paysByInvoice() || ($record->billing_lease_expires_at?->isFuture() ?? false)) {
                 return null;
             }
-            if ($record->invoice_due_days === null) {
+            if ($subscription->invoice_due_days === null) {
                 $days = app(CustomerSettings::class)->values()['invoice_due_days'] ?? 14;
-                $record->invoice_due_days = is_numeric($days) && (int) $days >= 1 && (int) $days <= 90 ? (int) $days : 14;
+                $subscription->invoice_due_days = is_numeric($days) && (int) $days >= 1 && (int) $days <= 90 ? (int) $days : 14;
+                $subscription->saveOrFail();
             }
             $record->billing_lease_token = $lease;
             $record->billing_lease_expires_at = now()->addMinutes(2);
@@ -56,7 +61,7 @@ class CustomerRequestBilling
             $record->billing_recovery_note = null;
             $record->saveOrFail();
 
-            return $record->load('organization');
+            return $record->load('organization', 'subscription');
         });
         if (! $request) {
             return;
@@ -71,10 +76,10 @@ class CustomerRequestBilling
                 if (! $record || $record->billing_lease_token !== $lease) {
                     return false;
                 }
-                $record->update(['billing_status' => $rejected ? 'setup_failed' : 'setup_uncertain',
-                    'billing_retry_at' => $rejected ? null : now()->addMinutes(5),
+                $record->update(['billing_retry_at' => $rejected ? null : now()->addMinutes(5),
                     'billing_recovery_note' => $rejected ? 'Stripe rejected the subscription. Fix the cause, then retry billing setup.'
-                        : 'Stripe subscription setup needs reconciliation.',
+                        : 'Stripe subscription setup needs reconciliation.']);
+                $record->subscription->update(['billing_status' => $rejected ? 'setup_failed' : 'setup_uncertain',
                     'billing_error' => $exception instanceof StripeRequestFailed ? $exception->summary() : null]);
 
                 return $rejected;
@@ -99,11 +104,12 @@ class CustomerRequestBilling
     {
         return DB::transaction(function () use ($requestId): bool {
             $record = PortalSiteRequest::whereKey($requestId)->lockForUpdate()->first();
-            if (! $record || ! in_array($record->billing_status, ['setup_failed', 'setup_uncertain'], true)) {
+            $subscription = $record?->subscription;
+            if (! $subscription || ! in_array($subscription->billing_status, ['setup_failed', 'setup_uncertain'], true)) {
                 return false;
             }
-            $record->update(['billing_status' => $record->billing_status === 'setup_failed' ? 'setup_pending' : 'setup_uncertain',
-                'billing_retry_at' => null]);
+            $subscription->update(['billing_status' => $subscription->billing_status === 'setup_failed' ? 'setup_pending' : 'setup_uncertain']);
+            $record->update(['billing_retry_at' => null]);
 
             return true;
         });
@@ -149,12 +155,12 @@ class CustomerRequestBilling
         }
         if ($matches !== []) {
             $subscription = $matches[0];
-            if ($request->stripe_subscription_id !== null && $request->stripe_subscription_id !== $subscription['id']) {
+            if ($request->subscription->stripe_subscription_id !== null && $request->subscription->stripe_subscription_id !== $subscription['id']) {
                 throw new RuntimeException('Stripe subscription ownership does not match the recorded request.');
             }
         } else {
-            if ($request->stripe_subscription_id !== null) {
-                $subscription = $stripe->request('GET', '/subscriptions/'.$request->stripe_subscription_id);
+            if ($request->subscription->stripe_subscription_id !== null) {
+                $subscription = $stripe->request('GET', '/subscriptions/'.$request->subscription->stripe_subscription_id);
             } else {
                 $line = app(StripePlanCatalog::class)->lineItem($request);
                 if ($line === null) {
@@ -169,14 +175,16 @@ class CustomerRequestBilling
         $periodEnd = $item['current_period_end'] ?? $subscription['current_period_end'] ?? null;
         DB::transaction(function () use ($request, $subscription, $periodEnd): void {
             $record = PortalSiteRequest::whereKey($request->id)->lockForUpdate()->firstOrFail();
-            if ($record->stripe_subscription_id !== null && $record->stripe_subscription_id !== $subscription['id']) {
+            $billing = ServiceSubscription::whereKey($request->subscription->id)->lockForUpdate()->firstOrFail();
+            if ($billing->stripe_subscription_id !== null && $billing->stripe_subscription_id !== $subscription['id']) {
                 throw new RuntimeException('A different Stripe subscription is already recorded.');
             }
-            $record->update(['stripe_subscription_id' => $subscription['id'],
+            $billing->update(['stripe_subscription_id' => $subscription['id'],
                 'stripe_subscription_status' => $subscription['status'],
                 'billing_status' => in_array($subscription['status'], ['active', 'past_due'], true) ? 'active' : 'payment_issue',
                 'billing_period_end' => is_int($periodEnd) ? now()->setTimestamp($periodEnd) : null,
-                'billing_retry_at' => null, 'billing_recovery_note' => null, 'billing_error' => null]);
+                'billing_error' => null, 'stripe_synced_at' => now()]);
+            $record->update(['billing_retry_at' => null, 'billing_recovery_note' => null]);
         });
     }
 
@@ -236,7 +244,7 @@ class CustomerRequestBilling
     {
         $this->terms($request);
 
-        return ['customer' => $customerId, 'collection_method' => 'send_invoice', 'days_until_due' => $request->invoice_due_days,
+        return ['customer' => $customerId, 'collection_method' => 'send_invoice', 'days_until_due' => $request->subscription->invoice_due_days,
             'description' => mb_substr($request->organization->name.' — '.$request->title, 0, 500),
             'items' => [$line], 'metadata' => $this->metadata($request)];
     }
@@ -269,8 +277,8 @@ class CustomerRequestBilling
         $currency = $terms['currency'] ?? null;
         $period = $terms['period'] ?? null;
         if (! is_int($price) || $price < 1 || ! is_string($currency) || ! preg_match('/\A[A-Z]{3}\z/', $currency)
-            || ! in_array($period, ['monthly', 'yearly'], true) || ! is_int($request->invoice_due_days)
-            || $request->invoice_due_days < 1 || $request->invoice_due_days > 90) {
+            || ! in_array($period, ['monthly', 'yearly'], true) || ! is_int($request->subscription->invoice_due_days)
+            || $request->subscription->invoice_due_days < 1 || $request->subscription->invoice_due_days > 90) {
             throw new RuntimeException('The recorded request billing terms are invalid.');
         }
 
@@ -287,8 +295,9 @@ class CustomerRequestBilling
      */
     private function ensureProduct(Stripe $stripe, PortalSiteRequest $request, bool $isLive): string
     {
-        if (is_string($request->stripe_product_id) && preg_match('/\Aprod_[A-Za-z0-9]+\z/', $request->stripe_product_id)) {
-            return $request->stripe_product_id;
+        $productId = $request->subscription->stripe_product_id;
+        if (is_string($productId) && preg_match('/\Aprod_[A-Za-z0-9]+\z/', $productId)) {
+            return $productId;
         }
         $terms = $request->plan_snapshot;
         $organization = $request->organization;
@@ -301,8 +310,9 @@ class CustomerRequestBilling
             || ($product['livemode'] ?? null) !== $isLive) {
             throw new RuntimeException('Stripe product ownership could not be confirmed.');
         }
-        PortalSiteRequest::whereKey($request->id)->where('billing_lease_token', $request->billing_lease_token)
-            ->update(['stripe_product_id' => $product['id']]);
+        if (PortalSiteRequest::whereKey($request->id)->where('billing_lease_token', $request->billing_lease_token)->exists()) {
+            $request->subscription->update(['stripe_product_id' => $product['id']]);
+        }
 
         return $product['id'];
     }
@@ -315,7 +325,9 @@ class CustomerRequestBilling
      */
     private function metadata(PortalSiteRequest $request): array
     {
-        return ['aeris_request_id' => (string) $request->id,
+        return ['aeris_subscription_id' => (string) $request->subscription->id,
+            'aeris_service_type' => $request->subscription->service_type,
+            'aeris_request_id' => (string) $request->id,
             'aeris_organization_id' => (string) $request->organization_id,
             'aeris_site_id' => (string) $request->site_id,
             'aeris_plan_id' => (string) $request->portal_plan_id];
@@ -342,7 +354,7 @@ class CustomerRequestBilling
         $interval = $period === 'yearly' ? 'year' : 'month';
         $item = $subscription['items']['data'][0] ?? [];
         if (($subscription['collection_method'] ?? null) !== 'send_invoice'
-            || ($subscription['days_until_due'] ?? null) !== $request->invoice_due_days
+            || ($subscription['days_until_due'] ?? null) !== $request->subscription->invoice_due_days
             || ! in_array($subscription['status'] ?? null, ['active', 'past_due'], true)
             || ($item['price']['recurring']['interval'] ?? null) !== $interval
             || ($item['price']['unit_amount'] ?? null) !== $terms['price']

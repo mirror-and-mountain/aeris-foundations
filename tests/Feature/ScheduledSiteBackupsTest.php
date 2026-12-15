@@ -53,7 +53,7 @@ class ScheduledSiteBackupsTest extends TestCase
 
     public function test_non_admin_operators_cannot_change_backup_policy(): void
     {
-        config(['aeris.management_require_mfa' => false]);
+        $this->requireManagementMfa(false);
         $this->actingAs(User::create(['name' => 'Viewer', 'email' => 'viewer@example.test',
             'password' => 'example-password', 'role' => 'view_only']), 'web');
         $this->get('/settings/backups')->assertForbidden();

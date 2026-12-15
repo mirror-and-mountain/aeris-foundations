@@ -7,7 +7,6 @@ use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use MM\Aeris\Organizations\Models\Organization;
-use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use PHPUnit\Framework\Attributes\TestWith;
 use Tests\Concerns\UsesPortalAuthentication;
@@ -26,24 +25,20 @@ class EnvironmentRefreshConcurrencyTest extends TestCase
     /**
      * Retry the whole authorization transaction after a concurrent status update.
      *
-     * @param  bool  $organizationScoped  Use an organization-scoped site.
      * @param  bool  $persistentLock  Keep failing after all retry attempts.
      * @return void
      */
-    #[TestWith([true, false])]
-    #[TestWith([false, false])]
-    #[TestWith([true, true])]
-    public function test_browser_refresh_retries_a_database_lock_without_repeating_a_worker_mutation(bool $organizationScoped, bool $persistentLock): void
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_browser_refresh_retries_a_database_lock_without_repeating_a_worker_mutation(bool $persistentLock): void
     {
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
-        config(['aeris.organizations_enabled' => true, 'aeris.users_enabled' => true,
+        config(['aeris.users_enabled' => true,
             'services.aeris_worker.local_portal_enabled' => true]);
         $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
-        $site = $organizationScoped
-            ? $organization->sites()->create(['title' => 'Example', 'slug' => 'example'])
-            : Site::create(['title' => 'Example', 'slug' => 'example']);
+        $site = $organization->sites()->create(['title' => 'Example', 'slug' => 'example']);
         $environment = $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'example',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'provisioning',
             'port' => 18082, 'url' => 'http://localhost:18082']);
@@ -62,7 +57,7 @@ class EnvironmentRefreshConcurrencyTest extends TestCase
             }
         });
 
-        $path = $organizationScoped ? "/organizations/{$organization->id}/sites/{$site->id}" : "/sites/{$site->id}";
+        $path = "/organizations/{$organization->id}/sites/{$site->id}";
         $response = $this->post("{$path}/environments/{$environment->id}/refresh");
         if ($persistentLock) {
             $response->assertStatus(500);

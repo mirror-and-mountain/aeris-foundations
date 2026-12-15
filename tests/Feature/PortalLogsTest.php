@@ -4,9 +4,14 @@ namespace Tests\Feature;
 
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
+use MM\Aeris\CustomerPortal\Services\Stripe;
+use MM\Aeris\CustomerPortal\Services\StripeRequestFailed;
 use MM\Aeris\Enums\PortalRole;
+use MM\Aeris\Integrations\Models\Integration;
+use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Portal\Services\PortalLogs;
 use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
@@ -46,6 +51,34 @@ class PortalLogsTest extends TestCase
         $this->get('/logs?view=mail&q=Preview%20alert%20for%20array')->assertOk()
             ->assertSee('array@example.test')->assertDontSee('log@example.test');
         Log::flushSharedContext();
+    }
+
+    /**
+     * Stripe calls are logged with status and request IDs but no secrets, and only while Customer Portals is enabled.
+     *
+     * @return void
+     */
+    public function test_stripe_tab_records_api_calls_only_when_customer_portals_are_enabled(): void
+    {
+        config(['logging.channels.aeris-stripe' => ['driver' => 'daily', 'path' => $this->fixture.'/logs/aeris-stripe.log']]);
+        Integration::create(['provider' => 'stripe', 'enabled' => true,
+            'credentials' => ['secret_key' => 'sk_test_secretvalue', 'webhook_secret' => 'whsec_123'], 'settings' => []]);
+        Http::fake(['api.stripe.com/v1/products/prod_ok' => Http::response(['id' => 'prod_ok'], 200, ['Request-Id' => 'req_good']),
+            'api.stripe.com/*' => Http::response(['error' => ['code' => 'parameter_unknown', 'message' => 'Received unknown parameter']], 400, ['Request-Id' => 'req_bad'])]);
+        $stripe = app(Stripe::class);
+        $stripe->request('GET', '/products/prod_ok');
+        try {
+            $stripe->request('POST', '/subscriptions', ['card' => '4242424242424242']);
+        } catch (StripeRequestFailed) {
+        }
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        file_put_contents($this->fixture.'/logs/portal.log', '');
+        $this->get('/logs?view=verbose&channel=portal')->assertOk()->assertDontSee('Stripe</a>', false)->assertDontSee('value="aeris-stripe"', false);
+        PortalSetting::current()->forceFill(['customer_portals_enabled' => true])->save();
+        $this->get('/logs?view=stripe')->assertOk()->assertSee('Stripe</a>', false)
+            ->assertSee('Stripe GET /products/prod_ok — 200')->assertSee('req_good')
+            ->assertSee('Stripe POST /subscriptions — 400')->assertSee('parameter_unknown Received unknown parameter')
+            ->assertDontSee('sk_test_secretvalue')->assertDontSee('4242424242424242');
     }
 
     private string $fixture;

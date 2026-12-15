@@ -10,6 +10,7 @@ use MM\Aeris\CustomerPortal\Models\PortalBillingAccount;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
+use MM\Aeris\CustomerPortal\Models\ServiceSubscription;
 use MM\Aeris\CustomerPortal\Services\CustomerAccess;
 use MM\Aeris\CustomerPortal\Services\CustomerBillingCancellation;
 use MM\Aeris\CustomerPortal\Services\CustomerFailureLog;
@@ -52,7 +53,9 @@ class CustomerBillingController extends Controller
 
             try {
                 $subscriptionIds = $this->subscriptionIdsForOrganization($membership->organization_id);
+                $plans = $this->planNamesForOrganization($membership->organization_id);
                 foreach ($this->allCustomerInvoices($stripe, $account->stripe_customer_id, $subscriptionIds) as $invoice) {
+                    $invoice['plan'] = $plans[$invoice['subscription']] ?? null;
                     $invoice['organization'] = $organization->name;
                     $invoice['organization_id'] = $organization->id;
                     $invoices[] = $invoice;
@@ -91,20 +94,22 @@ class CustomerBillingController extends Controller
         $account = PortalBillingAccount::where('organization_id', $organization)->first();
         $subscriptions = PortalSiteRequest::where('organization_id', $organization)
             ->where(function ($query): void {
-                $query->whereNotNull('stripe_subscription_id')
+                $query->whereHas('subscription', fn ($subscription) => $subscription->whereNotNull('stripe_subscription_id'))
                     ->orWhereHas('purchase', fn ($purchase) => $purchase->whereNotNull('stripe_subscription_id'));
-            })->with('purchase')->orderBy('id')->get()->map(fn (PortalSiteRequest $record): array => [
+            })->with('purchase', 'subscription.plan')->orderBy('id')->get()->map(fn (PortalSiteRequest $record): array => [
                 'request_id' => $record->id, 'title' => $record->title,
-                'subscription_id' => $record->stripe_subscription_id ?? $record->purchase?->stripe_subscription_id,
-                'status' => $record->billing_status,
-                'cancel_at' => $record->cancellation_effective_at?->toDateString()
+                'plan' => $record->subscription?->plan?->name ?? $record->plan_snapshot['name'] ?? null,
+                'subscription_id' => $record->subscription?->stripe_subscription_id ?? $record->purchase?->stripe_subscription_id,
+                'status' => $record->subscription?->billing_status,
+                'cancel_at' => $record->subscription?->cancellation_effective_at?->toDateString()
                     ?? Copy::text('pages.customer-portals.billing-pending-confirmation'),
-                'cancellation_requested' => $record->cancellation_requested_at !== null,
+                'cancellation_requested' => $record->subscription?->cancellation_requested_at !== null,
             ])->filter(fn (array $subscription): bool => $subscription['subscription_id'] !== null
                 && $subscription['status'] !== 'cancelled')->values();
         $invoices = [];
         $error = null;
         $subscriptionIds = $this->subscriptionIdsForOrganization($organization);
+        $plans = $this->planNamesForOrganization($organization);
         if ($account) {
             try {
                 $result = $stripe->request('GET', '/invoices', ['customer' => $account->stripe_customer_id, 'limit' => 100], requireEnabled: false);
@@ -124,6 +129,7 @@ class CustomerBillingController extends Controller
                         $url = $stripe->hostedUrl($invoice['hosted_invoice_url'], 'invoice.stripe.com');
                     }
                     $invoices[] = ['number' => $invoice['number'] ?? $invoice['id'] ?? 'Invoice',
+                        'plan' => $plans[$this->invoiceSubscription($invoice)] ?? null,
                         'amount_due' => $invoice['amount_due'], 'currency' => strtoupper($invoice['currency']),
                         'status' => $invoice['status'] ?? 'unknown', 'overdue' => $this->isOverdue($invoice), 'url' => $url];
                 }
@@ -213,6 +219,7 @@ class CustomerBillingController extends Controller
                     'overdue' => $this->isOverdue($invoice),
                     'url' => $url,
                     'created' => is_int($invoice['created'] ?? null) ? $invoice['created'] : 0,
+                    'subscription' => $this->invoiceSubscription($invoice),
                 ];
             }
 
@@ -233,11 +240,38 @@ class CustomerBillingController extends Controller
      */
     private function subscriptionIdsForOrganization(int $organizationId): array
     {
-        return PortalSiteRequest::where('organization_id', $organizationId)->whereNotNull('stripe_subscription_id')
+        return ServiceSubscription::where('organization_id', $organizationId)->whereNotNull('stripe_subscription_id')
             ->pluck('stripe_subscription_id')->merge(
                 PortalPurchase::where('organization_id', $organizationId)->whereNotNull('stripe_subscription_id')
                     ->pluck('stripe_subscription_id')
             )->unique()->values()->all();
+    }
+
+    /**
+     * Map one organization's Stripe subscription IDs to the names of the plans they were ordered on.
+     *
+     * @param  int  $organizationId  Organization identifier.
+     * @return array<string, string>
+     */
+    private function planNamesForOrganization(int $organizationId): array
+    {
+        return ServiceSubscription::where('organization_id', $organizationId)->whereNotNull('stripe_subscription_id')
+            ->with('plan')->get()->mapWithKeys(fn (ServiceSubscription $subscription): array => [
+                $subscription->stripe_subscription_id => $subscription->plan->name,
+            ])->all();
+    }
+
+    /**
+     * Read the owning subscription from current and legacy Stripe invoice shapes.
+     *
+     * @param  array<string, mixed>  $invoice  Stripe invoice.
+     * @return string Subscription ID, or an empty string when absent.
+     */
+    private function invoiceSubscription(array $invoice): string
+    {
+        $subscription = $invoice['subscription'] ?? $invoice['parent']['subscription_details']['subscription'] ?? null;
+
+        return is_string($subscription) ? $subscription : '';
     }
 
     /**

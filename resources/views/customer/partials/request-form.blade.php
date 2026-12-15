@@ -19,7 +19,7 @@
 @endphp
 @php
     $paymentMethods = $paymentMethods ?? ['subscription'];
-    $selectedPaymentMethod = old('payment_method', in_array($retry->siteRequest->payment_method ?? null, $paymentMethods, true) ? $retry->siteRequest->payment_method : $paymentMethods[0]);
+    $selectedPaymentMethod = old('payment_method', in_array($retry->siteRequest->subscription->payment_method ?? null, $paymentMethods, true) ? $retry->siteRequest->subscription->payment_method : $paymentMethods[0]);
 @endphp
 <form class="card" method="post" action="{{ route('customer.checkout.store', $organization->id) }}"
     x-data="customerPlanForm(@js($planChoices), @js(old('plan', $retry->siteRequest->portal_plan_id ?? '')), @js(old('period', $retry->siteRequest->plan_snapshot['period'] ?? '')), @js(old('title', $retry->siteRequest->title ?? '')), @js(old('slug', $retry->siteRequest->slug ?? '')))" x-init="choosePlan()">

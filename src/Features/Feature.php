@@ -21,6 +21,7 @@ final readonly class Feature
      * @param  array<int, Guide>  $guides  Namespaced contextual help.
      * @param  array<int, MailSender>  $mailers  Selectable portal mail senders.
      * @param  array<int, BackupStorage>  $backupStorage  Selectable backup location providers.
+     * @param  array<int, ServiceType>  $serviceTypes  Purchasable services with their own plan catalogues.
      * @return void
      */
     public function __construct(
@@ -36,5 +37,6 @@ final readonly class Feature
         public array $guides = [],
         public array $mailers = [],
         public array $backupStorage = [],
+        public array $serviceTypes = [],
     ) {}
 }

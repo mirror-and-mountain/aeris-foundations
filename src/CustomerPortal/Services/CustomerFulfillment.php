@@ -48,7 +48,8 @@ class CustomerFulfillment
                     && ! $purchase->lease_expires_at?->isFuture()
                     && ($invoice ? $purchase->payment_confirmed_at === null
                         : $purchase->payment_confirmed_at !== null && $purchase->stripe_subscription_id !== null
-                            && $siteRequest->billing_status === 'active' && ! $siteRequest->cancellation_effective_at?->isPast()), 409);
+                            && $siteRequest->subscription?->billing_status === 'active'
+                            && ! $siteRequest->subscription->cancellation_effective_at?->isPast()), 409);
                 if ($invoice && (! $purchase->hold_expires_at?->isFuture() || $purchase->hold_release_pending
                     || ! $purchase->checkout_expires_at?->isFuture())) {
                     $purchase->update(['state' => 'release_pending', 'admin_password' => null, 'reserved_slug' => null,
@@ -485,10 +486,13 @@ class CustomerFulfillment
         if ($ready && $site->environments->count() === count($purchase->hold_environments)) {
             $purchase->update(['state' => 'ready', 'reserved_slug' => null]);
             $request = $purchase->siteRequest;
-            $request->update(['status' => 'ready'] + ($request->paysByInvoice() && in_array($request->billing_status, [null, 'not_configured'], true) ? [
-                'billing_status' => 'setup_pending', 'billing_retry_at' => now(),
-                'invoice_due_days' => $request->invoice_due_days ?? $this->invoiceDueDays(),
-            ] : []));
+            $subscription = $request->subscription;
+            $startBilling = $request->paysByInvoice() && in_array($subscription->billing_status, [null, 'not_configured'], true);
+            $request->update(['status' => 'ready'] + ($startBilling ? ['billing_retry_at' => now()] : []));
+            if ($startBilling) {
+                $subscription->update(['billing_status' => 'setup_pending',
+                    'invoice_due_days' => $subscription->invoice_due_days ?? $this->invoiceDueDays()]);
+            }
         }
     }
 

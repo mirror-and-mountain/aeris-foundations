@@ -16,7 +16,6 @@ use Livewire\Livewire;
 use MM\Aeris\Auth\Middleware\RequireManagementMfa;
 use MM\Aeris\Auth\Responses\ManagementLoginResponse;
 use MM\Aeris\Auth\Responses\ManagementTwoFactorLoginResponse;
-use MM\Aeris\Organizations\Middleware\RequireOrganizationsEnabled;
 use MM\Aeris\Portal\Middleware\AuthorizePortalUser;
 use MM\Aeris\Portal\Middleware\PortalAccess;
 use MM\Aeris\Portal\Middleware\TrustPortalProxies;
@@ -58,7 +57,7 @@ class AppServiceProvider extends ServiceProvider
             session()->forget(['auth.password_confirmed_at', 'management_mfa_proof']);
             session()->put('aeris_operator_challenge_id', $event->user->getAuthIdentifier());
         });
-        Livewire::addPersistentMiddleware([PortalAccess::class, RequireManagementMfa::class, RequireOrganizationsEnabled::class]);
+        Livewire::addPersistentMiddleware([PortalAccess::class, RequireManagementMfa::class]);
         Livewire::setUpdateRoute(fn ($handle) => Route::post('/livewire/update', $handle)
             ->middleware(['web', TrustPortalProxies::class, PortalAccess::class, 'auth:web', RequireManagementMfa::class, AuthorizePortalUser::class]));
         Fortify::loginView(fn () => view('aeris::auth.login'));

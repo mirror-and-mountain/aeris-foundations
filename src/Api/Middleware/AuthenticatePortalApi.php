@@ -5,7 +5,6 @@ namespace MM\Aeris\Api\Middleware;
 use Closure;
 use Illuminate\Http\Request;
 use MM\Aeris\Api\Models\ApiToken;
-use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Support\Models;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -32,8 +31,7 @@ class AuthenticatePortalApi
                 ->header('WWW-Authenticate', 'Bearer')->header('Cache-Control', 'no-store');
         }
         if ($token->organization_id !== null) {
-            abort_unless(PortalSetting::current()->organizationsEnabled()
-                && Models::organization()::query()->whereKey($token->organization_id)->exists(), 403);
+            abort_unless(Models::organization()::query()->whereKey($token->organization_id)->exists(), 403);
         }
         foreach (['user', 'organization', 'worker', 'site', 'environment', 'assignment', 'domain', 'webhook'] as $parameter) {
             $id = $request->route($parameter);

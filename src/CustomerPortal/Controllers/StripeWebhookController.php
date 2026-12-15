@@ -14,6 +14,7 @@ use MM\Aeris\CustomerPortal\Services\CustomerFailureLog;
 use MM\Aeris\CustomerPortal\Services\CustomerFulfillment;
 use MM\Aeris\CustomerPortal\Services\Stripe;
 use MM\Aeris\CustomerPortal\Services\StripeCustomerForOrganization;
+use MM\Aeris\CustomerPortal\Services\StripeLog;
 use MM\Aeris\Http\Controllers\Controller;
 use Throwable;
 
@@ -39,6 +40,25 @@ class StripeWebhookController extends Controller
 
             return response('Webhook processing failed', 500);
         }
+        $response = $this->handle($event, $stripe, $fulfillment, $billingWebhook);
+        StripeLog::webhook((string) $event['type'], (string) $event['id'], match ($response->getStatusCode()) {
+            200 => 'processed', 400 => 'rejected', default => 'failed',
+        });
+
+        return $response;
+    }
+
+    /**
+     * Apply a verified Stripe event to customers, subscriptions or checkout purchases.
+     *
+     * @param  array<string, mixed>  $event  Verified Stripe event.
+     * @param  Stripe  $stripe  Stripe client.
+     * @param  CustomerFulfillment  $fulfillment  Durable fulfillment service.
+     * @param  CustomerBillingWebhook  $billingWebhook  Subscription lifecycle handler.
+     * @return Response
+     */
+    private function handle(array $event, Stripe $stripe, CustomerFulfillment $fulfillment, CustomerBillingWebhook $billingWebhook): Response
+    {
         $type = $event['type'];
         $object = $event['data']['object'];
         if ($type === 'customer.updated') {
@@ -127,14 +147,16 @@ class StripeWebhookController extends Controller
                     $purchase->payment_confirmed_at = now();
                     $purchase->stripe_subscription_id = $object['subscription'];
                     $purchase->checkout_url = null;
-                    $purchase->siteRequest->update(['status' => $purchase->state, 'stripe_subscription_id' => $object['subscription'],
-                        'stripe_subscription_status' => 'active', 'billing_status' => 'active']);
+                    $purchase->siteRequest->update(['status' => $purchase->state]);
+                    $purchase->siteRequest->subscription?->update(['stripe_subscription_id' => $object['subscription'],
+                        'stripe_subscription_status' => 'active', 'billing_status' => 'active', 'stripe_synced_at' => now()]);
                 } elseif ($paid && in_array($purchase->state, ['release_pending', 'released', 'unavailable', 'hold_release_pending', 'cancelled', 'superseded'], true)) {
                     $purchase->state = 'refund_required';
                     $purchase->stripe_subscription_id = $object['subscription'];
                     $purchase->admin_password = null;
                     $purchase->recovery_note = 'Payment arrived after the reservation was released. Review and refund this subscription.';
-                    $purchase->siteRequest->update(['status' => 'recovery_required', 'stripe_subscription_id' => $object['subscription']]);
+                    $purchase->siteRequest->update(['status' => 'recovery_required']);
+                    $purchase->siteRequest->subscription?->update(['stripe_subscription_id' => $object['subscription']]);
                 } elseif (in_array($type, ['checkout.session.expired', 'checkout.session.async_payment_failed'], true)
                     && in_array($purchase->state, ['holding', 'checkout', 'checkout_uncertain'], true)) {
                     $purchase->state = 'release_pending';

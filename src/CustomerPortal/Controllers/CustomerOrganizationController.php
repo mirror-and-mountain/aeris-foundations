@@ -169,7 +169,7 @@ class CustomerOrganizationController extends Controller
             'siteAlertEvents' => $alertGroup?->events ?? [],
             'siteAlertRecipients' => $alertGroup?->recipients ?? [mb_strtolower($request->user('customer')->email)],
             'customerView' => true, 'customerOwner' => $membership->role === 'owner', 'canManageSites' => $canManage,
-            'localSite' => false, 'siteTableMode' => 'management', 'backUrl' => route('customer.organizations.show', $organization)]);
+            'siteTableMode' => 'management', 'backUrl' => route('customer.organizations.show', $organization)]);
     }
 
     /**

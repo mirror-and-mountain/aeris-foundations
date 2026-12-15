@@ -110,7 +110,7 @@ class PortalLogRetentionTest extends TestCase
         $this->assertSame(7, PortalSetting::current()->log_retention_days);
         $this->put('/settings/logs', ['log_retention_days' => 0])->assertSessionHasErrors('log_retention_days');
         $this->assertSame(7, PortalSetting::current()->log_retention_days);
-        $this->put('/settings/features', ['organizations_enabled' => 'enabled'])->assertSessionHasNoErrors();
+        $this->put('/settings/features', ['demo_site_enabled' => 'disabled'])->assertSessionHasNoErrors();
         $this->assertSame(7, PortalSetting::current()->log_retention_days);
         $this->artisan('aeris:logs-prune')->assertSuccessful();
         $this->assertFileDoesNotExist($this->fixture.'/logs/portal-2026-10-25.log');

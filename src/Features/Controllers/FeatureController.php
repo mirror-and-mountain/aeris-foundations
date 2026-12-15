@@ -10,6 +10,7 @@ use MM\Aeris\Features\Feature;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Features\FeatureSettings;
 use MM\Aeris\Features\Scope;
+use MM\Aeris\Features\ServiceType;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Support\Copy;
@@ -51,9 +52,50 @@ class FeatureController extends Controller
      * @param  string  $feature  Registered feature.
      * @return View
      */
-    public function edit(Request $request, string $feature): View
+    public function edit(Request $request, string $feature): View|RedirectResponse
     {
+        $features = app(Features::class);
+        if (isset($features->all()[$feature]) && app(FeatureSettings::class)->definitions($features->get($feature)) === []
+            && ($type = $this->serviceTypesWithSettings($features->get($feature))[0] ?? null) !== null) {
+            return redirect()->route('settings.extensions.services.edit', [$feature, $type->id]);
+        }
+
         return $this->settings($request, $feature);
+    }
+
+    /**
+     * Show the operator settings that apply to one of a feature's service types.
+     *
+     * @param  Request  $request  Authenticated request.
+     * @param  string  $feature  Registered feature.
+     * @param  string  $serviceType  Service type identifier.
+     * @return View
+     */
+    public function editService(Request $request, string $feature, string $serviceType): View
+    {
+        [$definition, $type] = $this->serviceConfiguration($request, $feature, $serviceType);
+        $settings = app(FeatureSettings::class);
+
+        return view('aeris::features.settings', ['feature' => $definition, 'serviceType' => $type, 'organization' => null,
+            'fields' => $settings->serviceDefinitions($type), 'values' => $settings->serviceValues($type),
+            'tabs' => $this->settingsTabs($definition, $type)]);
+    }
+
+    /**
+     * Save the operator settings of one service type.
+     *
+     * @param  Request  $request  Authenticated request.
+     * @param  string  $feature  Registered feature.
+     * @param  string  $serviceType  Service type identifier.
+     * @return RedirectResponse
+     */
+    public function updateService(Request $request, string $feature, string $serviceType): RedirectResponse
+    {
+        [, $type] = $this->serviceConfiguration($request, $feature, $serviceType);
+        app(FeatureSettings::class)->saveService($type, $request);
+
+        return redirect()->route('settings.extensions.services.edit', [$feature, $type->id])
+            ->with('status', Copy::text('pages.features.settings-saved'));
     }
 
     /**
@@ -139,7 +181,65 @@ class FeatureController extends Controller
         $settings = app(FeatureSettings::class);
 
         return view('aeris::features.settings', ['feature' => $definition, 'fields' => $settings->definitions($definition, $organization),
-            'values' => $settings->values($definition, $organization), 'organization' => $organization]);
+            'values' => $settings->values($definition, $organization), 'organization' => $organization, 'serviceType' => null,
+            'tabs' => $organization === null ? $this->settingsTabs($definition) : []]);
+    }
+
+    /**
+     * Authorize operator configuration of an enabled feature's service type.
+     *
+     * @param  Request  $request  Authenticated request.
+     * @param  string  $feature  Registered feature.
+     * @param  string  $serviceType  Service type identifier.
+     * @return array{0: Feature, 1: ServiceType}
+     */
+    private function serviceConfiguration(Request $request, string $feature, string $serviceType): array
+    {
+        $features = app(Features::class);
+        abort_unless(isset($features->all()[$feature]) && $features->enabled($feature), 404);
+        abort_unless($features->allowed(Scope::Operator, $request), 403);
+        $definition = $features->get($feature);
+        $type = collect($this->serviceTypesWithSettings($definition))->firstWhere('id', $serviceType);
+        abort_if($type === null, 404);
+
+        return [$definition, $type];
+    }
+
+    /**
+     * List a feature's service types that declare operator settings.
+     *
+     * @param  Feature  $feature  Registered feature.
+     * @return array<int, ServiceType>
+     */
+    private function serviceTypesWithSettings(Feature $feature): array
+    {
+        return array_values(array_filter($feature->serviceTypes, fn (ServiceType $type): bool => $type->settings !== []));
+    }
+
+    /**
+     * Build the general and per-service settings tabs; a single tab is not shown.
+     *
+     * @param  Feature  $feature  Registered feature.
+     * @param  ServiceType|null  $current  Selected service type, or the feature's general settings.
+     * @return array<int, array{label: string, href: string, current: bool}>
+     */
+    private function settingsTabs(Feature $feature, ?ServiceType $current = null): array
+    {
+        $types = app(Features::class)->enabled($feature->id) ? $this->serviceTypesWithSettings($feature) : [];
+        if ($types === []) {
+            return [];
+        }
+        $tabs = app(FeatureSettings::class)->definitions($feature) === [] ? [] : [[
+            'label' => Copy::text('pages.features.settings-general'),
+            'href' => route('settings.extensions.edit', $feature->id),
+            'current' => $current === null,
+        ]];
+        foreach ($types as $type) {
+            $tabs[] = ['label' => $type->title, 'href' => route('settings.extensions.services.edit', [$feature->id, $type->id]),
+                'current' => $current?->id === $type->id];
+        }
+
+        return count($tabs) > 1 ? $tabs : [];
     }
 
     /**
@@ -154,7 +254,7 @@ class FeatureController extends Controller
     {
         $features = app(Features::class);
         abort_unless(isset($features->all()[$feature]), 404);
-        abort_if($feature === 'aeris.customer-portals' && ! $features->enabled($feature), 404);
+        abort_if($feature === 'aeris.customer-services' && ! $features->enabled($feature), 404);
         abort_unless($features->allowed($organization === null ? Scope::Operator : Scope::Organization, $request, $organization), 403);
         $definition = $features->get($feature);
         abort_if(app(FeatureSettings::class)->definitions($definition, $organization) === [], 404);

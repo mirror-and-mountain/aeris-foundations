@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Http;
 use Laravel\Fortify\Actions\EnableTwoFactorAuthentication;
 use Laravel\Fortify\Fortify;
 use MM\Aeris\Enums\PortalRole;
+use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Users\Models\User;
 use PragmaRX\Google2FA\Google2FA;
 use Tests\Concerns\UsesPortalAuthentication;
@@ -26,8 +27,8 @@ class ManagementAuthenticationTest extends TestCase
         config([
             'services.aeris_worker.local_portal_enabled' => true,
             'services.aeris_worker.url' => 'http://127.0.0.1:8081',
-            'aeris.management_require_mfa' => true,
         ]);
+        $this->requireManagementMfa(true);
         Http::fake();
     }
 
@@ -66,7 +67,7 @@ class ManagementAuthenticationTest extends TestCase
 
     public function test_legacy_customer_session_and_remember_cookie_cannot_authenticate_a_colliding_operator(): void
     {
-        config(['aeris.management_require_mfa' => false]);
+        $this->requireManagementMfa(false);
         $manager = $this->manager();
         $manager->forceFill(['remember_token' => str_repeat('a', 60)])->save();
         $legacySessionKey = 'login_web_'.sha1(SessionGuard::class);
@@ -100,7 +101,7 @@ class ManagementAuthenticationTest extends TestCase
 
     public function test_view_only_portal_user_can_update_only_their_own_account(): void
     {
-        config(['aeris.management_require_mfa' => false]);
+        $this->requireManagementMfa(false);
         $manager = User::create(['name' => 'Viewer', 'email' => 'viewer@example.test', 'password' => 'example-password', 'role' => PortalRole::ViewOnly]);
         $other = User::create(['name' => 'Other', 'email' => 'other@example.test', 'password' => 'example-password']);
         $this->actingAs($manager, 'web')
@@ -179,7 +180,7 @@ class ManagementAuthenticationTest extends TestCase
     public function test_optional_mfa_keeps_normal_login_redirects_and_navigation(): void
     {
         $this->manager();
-        config(['aeris.management_require_mfa' => false]);
+        $this->requireManagementMfa(false);
         $this->withSession(['url.intended' => url('/workers')])
             ->post('/login', ['email' => 'manager@example.test', 'password' => 'example-password'])
             ->assertRedirect('/workers');
@@ -191,10 +192,29 @@ class ManagementAuthenticationTest extends TestCase
             ->assertDontSee('Set up two-factor authentication before using Aeris. Complete the steps below to continue.');
     }
 
+    /**
+     * The management MFA requirement is a General Settings option that defaults to on.
+     *
+     * @return void
+     */
+    public function test_management_mfa_requirement_is_a_general_setting(): void
+    {
+        PortalSetting::query()->delete();
+        $this->assertFalse(PortalSetting::managementMfaRequired());
+        $this->signInManager();
+        $this->get('/settings')->assertOk()->assertSee('Require two-factor authentication for operator accounts')
+            ->assertSee('Off by default; always enable it for production portals.')
+            ->assertDontSee('name="management_require_mfa" value="1" checked', false);
+        $this->put('/settings/security', ['management_require_mfa' => '1'])->assertRedirect('/settings')
+            ->assertSessionHas('status', 'Security settings saved.');
+        $this->assertTrue(PortalSetting::managementMfaRequired());
+        $this->get('/settings')->assertRedirect('/security');
+    }
+
     public function test_enrollment_requires_a_valid_code_and_blocks_disabling_required_mfa(): void
     {
         $manager = $this->signInManager();
-        config(['aeris.management_require_mfa' => true]);
+        $this->requireManagementMfa(true);
         $this->withSession(['auth.password_confirmed_at' => time()]);
 
         $this->post('/security/two-factor')->assertRedirect('/security')
@@ -277,7 +297,7 @@ class ManagementAuthenticationTest extends TestCase
     public function test_optional_mfa_can_be_disabled_after_verified_login(): void
     {
         $manager = $this->enrolledManager();
-        config(['aeris.management_require_mfa' => false]);
+        $this->requireManagementMfa(false);
         $this->actingAs($manager, 'web')->withSession([
             'management_mfa_proof' => $manager->mfaSessionProof(),
             'auth.password_confirmed_at' => time(),
@@ -314,9 +334,10 @@ class ManagementAuthenticationTest extends TestCase
 
     public function test_optional_policy_can_be_enabled_for_an_existing_session(): void
     {
+        $this->requireManagementMfa(false);
         $this->signInManager();
         $this->get('/settings')->assertOk();
-        config(['aeris.management_require_mfa' => true]);
+        $this->requireManagementMfa(true);
         $this->get('/settings')->assertRedirect('/security');
         $this->postJson('/livewire/update', [])->assertRedirect('/security');
     }

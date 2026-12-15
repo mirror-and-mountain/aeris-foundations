@@ -79,7 +79,7 @@ class WorkerResourceController extends Controller
         $workerClient = AerisWorker::forConnection($connection);
         $status = ResourcePlans::status($workerClient);
         $placementSupported = $site === null || $sameWorker;
-        if ($site !== null && ! $sameWorker && $site->organization_id !== null) {
+        if ($site !== null && ! $sameWorker) {
             try {
                 if ($site->rootEnvironment === null || $site->rootEnvironment->worker_connection_id === null) {
                     throw new RuntimeException('The source environment has no assigned worker.');
@@ -92,7 +92,7 @@ class WorkerResourceController extends Controller
             }
         }
         $sizes = EnvironmentSizes::withCapacity($environment, $status);
-        $assigned = $site?->organization_id === null ? null
+        $assigned = $site === null ? null
             : $site->organization->workerAssignments()->where('worker_connection_id', $worker)->exists();
 
         return response()->json([

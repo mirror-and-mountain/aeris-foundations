@@ -14,13 +14,8 @@ use MM\Aeris\Organizations\Controllers\OrganizationSiteController;
 use MM\Aeris\Organizations\Controllers\OrganizationWorkerController;
 use MM\Aeris\Organizations\Services\OrganizationAccess;
 use MM\Aeris\Organizations\Services\OrganizationLifecycle;
-use MM\Aeris\Portal\Models\PortalSetting;
-use MM\Aeris\Sites\Controllers\SiteController;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Sites\Models\SiteSyncRun;
-use MM\Aeris\Sites\Services\CreateLocalSite;
-use MM\Aeris\Sites\Services\LocalSiteOperations;
-use MM\Aeris\Sites\Services\LocalSiteRegistry;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Sites\Services\SiteRecoveries;
 use MM\Aeris\Support\Models;
@@ -270,7 +265,7 @@ class PortalApiController extends Controller
     }
 
     /**
-     * Provision a site using existing worker, ownership and complete-plan admission.
+     * Provision an organization site using existing worker, ownership and complete-plan admission.
      *
      * @param  Request  $request  The sites-write request.
      * @param  OrganizationSiteController  $organizations  Shared organization provisioning.
@@ -279,21 +274,15 @@ class PortalApiController extends Controller
      */
     public function createSite(Request $request, OrganizationSiteController $organizations, OrganizationAccess $access): JsonResponse
     {
-        $data = $request->validate(['organization_id' => ['nullable', 'integer', 'min:1']]);
         $token = $this->token($request);
+        $data = $request->validate(['organization_id' => [$token->organization_id === null ? 'required' : 'nullable', 'integer', 'min:1']]);
         $id = isset($data['organization_id']) ? (int) $data['organization_id'] : $token->organization_id;
         if ($token->organization_id !== null) {
             abort_unless($id === $token->organization_id, 404);
         }
-        if ($id !== null) {
-            abort_unless(PortalSetting::current()->organizationsEnabled(), 404);
-            $token->organizationsQuery()->findOrFail($id);
+        $token->organizationsQuery()->findOrFail($id);
 
-            return $organizations->store($request, $id, $access);
-        }
-        $site = app(CreateLocalSite::class)->create($request->all(), app(LocalSiteRegistry::class));
-
-        return response()->json(['data' => ApiResources::site($site)], 202);
+        return $organizations->store($request, $id, $access);
     }
 
     /**
@@ -336,12 +325,9 @@ class PortalApiController extends Controller
      */
     public function deleteSite(Request $request, int $site): JsonResponse
     {
-        $current = $this->token($request)->sitesQuery()->with('rootEnvironment')->findOrFail($site);
-        if ($current->organization_id !== null) {
-            return app(OrganizationSiteController::class)->destroy($request, $current->organization_id, $site, app(OrganizationAccess::class));
-        }
+        $current = $this->token($request)->sitesQuery()->findOrFail($site);
 
-        return app(SiteController::class)->destroy($request, $current, app(LocalSiteOperations::class));
+        return app(OrganizationSiteController::class)->destroy($request, $current->organization_id, $site, app(OrganizationAccess::class));
     }
 
     /**

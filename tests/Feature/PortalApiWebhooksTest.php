@@ -30,7 +30,7 @@ class PortalApiWebhooksTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true,
+        config(['services.aeris_worker.local_portal_enabled' => true,
             'aeris.webhook_queue_connection' => 'database', 'queue.connections.database.retry_after' => 90]);
         Http::preventStrayRequests();
         Queue::fake();

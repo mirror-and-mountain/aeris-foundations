@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
@@ -14,37 +15,62 @@ use MM\Aeris\Demos\Exceptions\DemoCredentialsUnavailable;
 use MM\Aeris\Demos\Models\DemoCredential;
 use MM\Aeris\Demos\Models\DemoRequest;
 use MM\Aeris\Demos\Services\DemoCredentials;
+use MM\Aeris\Demos\Services\DemoFeature;
 use MM\Aeris\Demos\Services\DemoRequests;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
-use MM\Aeris\Sites\Services\CreateLocalSite;
-use MM\Aeris\Sites\Services\LocalSiteRegistry;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 
 class DemoSettingsController extends Controller
 {
     /**
-     * Provision the singleton source outside the authorization transaction.
+     * Select an existing organization site as the singleton demo source.
      *
-     * @param  Request  $request  Source creation request.
-     * @param  CreateLocalSite  $creator  Site creation service.
-     * @param  LocalSiteRegistry  $registry  Worker confirmation service.
-     * @return RedirectResponse
+     * @param  Request  $request  Source selection request.
+     * @return RedirectResponse Demo settings with the selection result.
      */
-    public function createSource(Request $request, CreateLocalSite $creator, LocalSiteRegistry $registry): RedirectResponse
+    public function createSource(Request $request): RedirectResponse
     {
-        $input = $request->all();
-        $request->request->remove('theme_repository');
+        $data = $request->validate(['site_id' => ['required', 'integer', 'min:1']]);
         try {
-            $creator->create($input, $registry, true);
+            DB::transaction(function () use ($data): void {
+                app(DemoFeature::class)->assertCloudflareReady();
+                $settings = PortalSetting::query()->lockForUpdate()->findOrFail(1);
+                abort_unless($settings->demo_site_enabled, 404);
+                if ($settings->demo_source_site_id !== null) {
+                    throw ValidationException::withMessages(['site_id' => Copy::text('pages.settings.demo.source-exists')]);
+                }
+                $site = Site::query()->lockForUpdate()->find($data['site_id']);
+                if ($site === null || ! $this->eligibleSource($site)) {
+                    throw ValidationException::withMessages(['site_id' => Copy::text('pages.settings.demo.source-invalid')]);
+                }
+                $settings->demo_source_site_id = $site->id;
+                $settings->saveOrFail();
+            });
         } catch (ValidationException $exception) {
             return redirect()->route('settings.demo')->withErrors($exception->errors());
         }
 
-        return redirect()->route('settings.demo')->with('status', Copy::text('messages.shared.runtime.site-provisioning-started'));
+        return redirect()->route('settings.demo')->with('status', Copy::text('pages.settings.demo.source-selected'));
+    }
+
+    /**
+     * Accept only organization sites whose development root is ready behind managed routing.
+     *
+     * @param  Site  $site  Candidate demo source.
+     * @return bool Whether the site can be cloned into disposable demos.
+     */
+    private function eligibleSource(Site $site): bool
+    {
+        $environment = $site->rootEnvironment;
+
+        return $site->organization_id !== null && $environment !== null && $environment->name === 'development'
+            && $environment->worker_connection_id !== null && $environment->worker_site_slug === $site->slug
+            && $environment->worker_claim_confirmed && $environment->status === 'ready'
+            && str_starts_with((string) $environment->url, 'https://');
     }
 
     /**
@@ -61,6 +87,8 @@ class DemoSettingsController extends Controller
         return view('aeris::settings.demo', [
             'settings' => $settings,
             'source' => $settings->demo_source_site_id ? Site::findOrFail($settings->demo_source_site_id) : null,
+            'sourceCandidates' => $settings->demo_source_site_id ? collect() : Site::with('organization', 'rootEnvironment')->orderBy('title')->get()
+                ->filter(fn (Site $site): bool => $this->eligibleSource($site))->values(),
             'demoTokens' => ApiToken::whereNull('organization_id')->orderBy('label')->get()->filter(fn ($token) => $token->allows('demos:write')),
             'demoRequests' => $requests,
             'claimableDemoIds' => DemoCredential::whereNotNull('available_at')->whereNotNull('ciphertext')

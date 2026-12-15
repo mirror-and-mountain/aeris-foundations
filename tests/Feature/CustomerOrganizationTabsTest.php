@@ -33,7 +33,7 @@ class CustomerOrganizationTabsTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true]);
+        config(['services.aeris_worker.local_portal_enabled' => true]);
         $setting = PortalSetting::current();
         $setting->id = 1;
         $setting->customer_portals_enabled = true;
@@ -498,7 +498,7 @@ class CustomerOrganizationTabsTest extends TestCase
      */
     private function paymentMethods(bool $subscription, bool $invoice): void
     {
-        FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator'], [
+        FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-services', 'scope_key' => 'operator'], [
             'settings' => ['allow_pay_by_subscription' => $subscription, 'allow_pay_by_invoice' => $invoice],
         ]);
     }

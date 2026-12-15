@@ -12,9 +12,11 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
+use MM\Aeris\CustomerPortal\Services\Stripe;
 use MM\Aeris\Demos\Services\DemoFeature;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Portal\Models\PortalSetting;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -104,6 +106,27 @@ class PortalSettingsController extends Controller
     }
 
     /**
+     * Save portal-wide security requirements for management users.
+     *
+     * @param  Request  $request  The security choices.
+     * @return RedirectResponse The result notice.
+     */
+    public function updateSecurity(Request $request): RedirectResponse
+    {
+        try {
+            $data = $request->validate(['management_require_mfa' => ['required', 'boolean']]);
+        } catch (ValidationException $exception) {
+            throw $exception->redirectTo(route('settings.edit'));
+        }
+        $settings = PortalSetting::current();
+        $settings->id = 1;
+        $settings->management_require_mfa = (bool) $data['management_require_mfa'];
+        $settings->saveOrFail();
+
+        return redirect()->route('settings.edit')->with('status', Copy::text('messages.settings.security-saved'));
+    }
+
+    /**
      * Save the portal-wide feature overrides.
      *
      * @param  Request  $request  The management feature choices.
@@ -113,31 +136,21 @@ class PortalSettingsController extends Controller
     {
         try {
             $data = $request->validate([
-                'organizations_enabled' => ['required', Rule::in(['default', 'enabled', 'disabled'])],
-                'local_site_creation_enabled' => ['sometimes', 'required', Rule::in(['default', 'enabled', 'disabled'])],
                 'demo_site_enabled' => ['sometimes', 'required', Rule::in(['enabled', 'disabled'])],
                 'customer_portals_enabled' => ['sometimes', 'required', Rule::in(['enabled', 'disabled'])],
             ]);
             if (($data['demo_site_enabled'] ?? null) === 'enabled') {
                 app(DemoFeature::class)->assertCloudflareReady();
             }
+            if (($data['customer_portals_enabled'] ?? null) === 'enabled' && ! PortalSetting::current()->customer_portals_enabled
+                && ! app(Stripe::class)->configured()) {
+                throw ValidationException::withMessages(['customer_portals_enabled' => Copy::text('messages.customer-portals.stripe-required')]);
+            }
         } catch (ValidationException $exception) {
             throw $exception->redirectTo(route('settings.features'));
         }
         $settings = PortalSetting::current();
         $settings->id = 1;
-        $settings->organizations_enabled = match ($data['organizations_enabled']) {
-            'enabled' => true,
-            'disabled' => false,
-            'default' => null,
-        };
-        if (array_key_exists('local_site_creation_enabled', $data)) {
-            $settings->local_site_creation_enabled = match ($data['local_site_creation_enabled']) {
-                'enabled' => true,
-                'disabled' => false,
-                'default' => null,
-            };
-        }
         if (array_key_exists('demo_site_enabled', $data)) {
             $settings->demo_site_enabled = $data['demo_site_enabled'] === 'enabled';
         }
@@ -159,7 +172,7 @@ class PortalSettingsController extends Controller
                 }
             }
             if ($failed) {
-                return redirect()->route('settings.features')->withErrors(['ssh' => 'Customer portals were disabled, but SSH revocation is still pending on one or more workers.']);
+                return redirect()->route('settings.features')->withErrors(['ssh' => 'Customer Services were disabled, but SSH revocation is still pending on one or more workers.']);
             }
         }
 

@@ -13,6 +13,7 @@ use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Services\ResourcePlans;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\AerisWorker;
@@ -74,7 +75,8 @@ class CustomerCheckout
                 $requestRecord = PortalSiteRequest::create(['organization_id' => $organization, 'portal_user_id' => $request->user('customer')->id,
                     'portal_plan_id' => $plan->id, 'slug' => $data['slug'], 'title' => $data['title'],
                     'admin_user' => null, 'admin_email' => null, 'plan_snapshot' => $terms,
-                    'status' => 'checkout', 'payment_method' => $data['payment_method'] ?? 'subscription']);
+                    'status' => 'checkout']);
+                $requestRecord->subscription->update(['payment_method' => $data['payment_method'] ?? 'subscription']);
                 $root = collect(['development', 'production', 'staging'])->first(fn ($name) => isset($terms['environments'][$name]));
                 $environments = [];
                 foreach ($terms['environments'] as $name => $size) {
@@ -186,9 +188,10 @@ class CustomerCheckout
     {
         $root = collect($purchase->hold_environments)->search(fn (array $held): bool => $held['slug'] === $slug);
         $routing = app(CloudflareRouting::class);
-        if (is_string($root) && $routing->siteUrl($slug, $root, $workerId) !== null) {
-            $routing->ensureWorkerTunnel($workerId);
+        if (! is_string($root) || $routing->siteUrl($slug, $root, $workerId) === null) {
+            throw new RuntimeException(Copy::text('messages.users.site-creation.cloudflare-required'));
         }
+        $routing->ensureWorkerTunnel($workerId);
     }
 
     /**
@@ -249,7 +252,8 @@ class CustomerCheckout
             'cancel_url' => route('customer.organizations.show', $purchase->organization_id).'?checkout=cancelled',
             'expires_at' => $purchase->stripe_session_expires_at->timestamp,
             'line_items' => [['quantity' => 1] + $line],
-            'subscription_data' => ['description' => $product['name'], 'metadata' => ['aeris_request_id' => (string) $request->id,
+            'subscription_data' => ['description' => $product['name'], 'metadata' => ['aeris_subscription_id' => (string) $request->subscription->id,
+                'aeris_service_type' => $request->subscription->service_type, 'aeris_request_id' => (string) $request->id,
                 'aeris_organization_id' => (string) $purchase->organization_id, 'aeris_plan_id' => (string) $request->portal_plan_id]],
         ], 'aeris-checkout-'.$purchase->reference);
         $live = str_starts_with(app(Stripe::class)->credentials()['secret_key'], 'sk_live_');

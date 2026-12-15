@@ -5,6 +5,7 @@ namespace MM\Aeris\Auth\Middleware;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use MM\Aeris\Portal\Models\PortalSetting;
 use Symfony\Component\HttpFoundation\Response;
 
 class RequireManagementMfa
@@ -30,7 +31,7 @@ class RequireManagementMfa
             return redirect()->route('login')->withErrors(['email' => 'Please sign in again using two-factor authentication.']);
         }
 
-        if (config('aeris.management_require_mfa') && ! $user->hasEnabledTwoFactorAuthentication()
+        if (PortalSetting::managementMfaRequired() && ! $user->hasEnabledTwoFactorAuthentication()
             && ! $request->routeIs('management.security', 'management.security.*')) {
             return redirect()->route('management.security');
         }

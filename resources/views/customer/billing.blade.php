@@ -40,21 +40,21 @@
         <button type="submit">@copy('pages.customer-portals.billing-contact-save')</button>
     </form>
     <h2>@copy('pages.customer-portals.billing-subscriptions')</h2>
-    <div class="card table-scroll"><table><thead><tr><th scope="col">@copy('pages.customer-portals.billing-site')</th><th scope="col">@copy('pages.customer-portals.billing-status')</th><th scope="col">@copy('pages.customer-portals.billing-cancellation')</th><th scope="col">@copy('pages.customer-portals.billing-actions')</th></tr></thead><tbody>
+    <div class="card table-scroll"><table><thead><tr><th scope="col">@copy('pages.customer-portals.billing-site')</th><th scope="col">@copy('pages.customer-portals.request-plan')</th><th scope="col">@copy('pages.customer-portals.billing-status')</th><th scope="col">@copy('pages.customer-portals.billing-cancellation')</th><th scope="col">@copy('pages.customer-portals.billing-actions')</th></tr></thead><tbody>
         @forelse ($subscriptions as $subscription)
-            <tr><td>{{ $subscription['title'] }}</td><td>{{ str_replace('_', ' ', $subscription['status']) }}</td>
+            <tr><td>{{ $subscription['title'] }}</td><td>{{ $subscription['plan'] ?? '—' }}</td><td>{{ str_replace('_', ' ', $subscription['status']) }}</td>
                 <td>@if ($subscription['cancellation_requested']) {{ $subscription['cancel_at'] }} @else — @endif</td>
                 <td>@if (! $subscription['cancellation_requested'])<form method="post" action="{{ route('customer.billing.cancel', [$organization->id, $subscription['request_id']]) }}">@csrf<button type="submit">@copy('pages.customer-portals.billing-cancel-at-period-end')</button></form>@else — @endif</td></tr>
-        @empty <tr><td colspan="4">@copy('pages.customer-portals.billing-no-active-subscriptions')</td></tr> @endforelse
+        @empty <tr><td colspan="5">@copy('pages.customer-portals.billing-no-active-subscriptions')</td></tr> @endforelse
     </tbody></table></div>
     <h2>Invoices</h2>
     @if ($error)<p class="notice">{{ $error }}</p>@endif
     @if (! $error)
-    <div class="card table-scroll"><table><thead><tr><th scope="col">Invoice</th><th scope="col">Amount due (minor units)</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead><tbody>
+    <div class="card table-scroll"><table><thead><tr><th scope="col">Invoice</th><th scope="col">@copy('pages.customer-portals.request-plan')</th><th scope="col">Amount due (minor units)</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead><tbody>
         @forelse ($invoices as $invoice)
-            <tr><td>@if ($invoice['url'])<a href="{{ $invoice['url'] }}" target="_blank" rel="noopener noreferrer">{{ $invoice['number'] }}</a>@else {{ $invoice['number'] }} @endif</td><td>{{ $invoice['currency'] }} {{ $invoice['amount_due'] }}</td><td>@if ($invoice['overdue']) @copy('pages.customer-portals.invoices-overdue') @else {{ $invoice['status'] }} @endif</td>
+            <tr><td>@if ($invoice['url'])<a href="{{ $invoice['url'] }}" target="_blank" rel="noopener noreferrer">{{ $invoice['number'] }}</a>@else {{ $invoice['number'] }} @endif</td><td>{{ $invoice['plan'] ?? '—' }}</td><td>{{ $invoice['currency'] }} {{ $invoice['amount_due'] }}</td><td>@if ($invoice['overdue']) @copy('pages.customer-portals.invoices-overdue') @else {{ $invoice['status'] }} @endif</td>
                 <td>@if ($invoice['url'])<a class="icon-action" href="{{ $invoice['url'] }}" target="_blank" rel="noopener noreferrer" aria-label="Open invoice {{ $invoice['number'] }}" title="Open invoice {{ $invoice['number'] }}"><svg class="action-icon" aria-hidden="true"><use href="#icon-open-site"></use></svg></a>@else — @endif</td></tr>
-        @empty <tr><td colspan="4">No invoices available.</td></tr> @endforelse
+        @empty <tr><td colspan="5">No invoices available.</td></tr> @endforelse
     </tbody></table></div>
     @endif
 @endsection

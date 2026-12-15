@@ -28,4 +28,14 @@ class PortalBillingInvoice extends Model
     {
         return $this->belongsTo(PortalSiteRequest::class, 'portal_site_request_id');
     }
+
+    /**
+     * Resolve the service subscription that issued this invoice.
+     *
+     * @return BelongsTo
+     */
+    public function subscription(): BelongsTo
+    {
+        return $this->belongsTo(ServiceSubscription::class, 'service_subscription_id');
+    }
 }

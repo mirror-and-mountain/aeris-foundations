@@ -3,8 +3,8 @@
 namespace MM\Aeris\Features;
 
 use Illuminate\Contracts\Filesystem\Filesystem;
-use Illuminate\Http\Request;
 use MM\Aeris\CustomerPortal\Rules\AtLeastOnePaymentMethod;
+use MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareEmail;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
 use MM\Aeris\Integrations\Models\Integration as IntegrationRecord;
@@ -25,13 +25,13 @@ class NativeFeatures
         $pages = [];
         foreach ([
             'general' => ['settings.edit', 'pages.settings.navigation.general'],
-            'mail' => ['settings.mail', 'pages.settings.navigation.mail'],
-            'backups' => ['settings.backups', 'pages.settings.navigation.backups'],
-            'integrations' => ['settings.integrations', 'pages.settings.navigation.integrations'],
             'features' => ['settings.features', 'pages.settings.navigation.features'],
-            'demo' => ['settings.demo', 'pages.settings.demo.title'],
+            'mail' => ['settings.mail', 'pages.settings.navigation.mail'],
+            'integrations' => ['settings.integrations', 'pages.settings.navigation.integrations'],
+            'backups' => ['settings.backups', 'pages.settings.navigation.backups'],
             'logs' => ['settings.logs', 'pages.settings.logs.navigation'],
             'api' => ['settings.api', 'pages.settings.api.title'],
+            'demo' => ['settings.demo', 'pages.settings.demo.title'],
         ] as $id => [$route, $label]) {
             $pages[] = new Page($id, Copy::text($label), route: $route,
                 visible: $id === 'demo' ? fn (): bool => (bool) PortalSetting::current()->demo_site_enabled : null);
@@ -39,11 +39,8 @@ class NativeFeatures
         $features->register(new Feature('aeris.core', 'Aeris', pages: $pages, forms: [
             new Form('user', Copy::text('pages.layout.text-users')),
             new Form('organization', Copy::text('pages.layout.text-organizations')),
-            new Form('site', Copy::text('forms.sites.local-creation.create-a-development-site')),
+            new Form('site', Copy::text('forms.sites.organization-creation.create-a-site')),
         ]));
-        $features->addFilter('forms.site', fn (Form $form, Request $request): Form => new Form($form->id,
-            Copy::text($request->routeIs('organizations.*') ? 'forms.sites.organization-creation.create-a-site'
-                : 'forms.sites.local-creation.create-a-development-site'), $form->fields), 0, 'aeris.core');
         $features->register(new Feature('aeris.cloudflare', Copy::text('pages.integrations.index.a-cloudflare'), integrations: [
             new Integration('cloudflare', Copy::text('pages.integrations.index.a-cloudflare'), 'aeris::integrations.cloudflare.card',
                 function (IntegrationRecord $record): bool {
@@ -73,11 +70,18 @@ class NativeFeatures
                     app(CloudflareR2Storage::class)->assertPrivate($handle);
                 }),
         ]));
-        $features->register(new Feature('aeris.customer-portals', Copy::text('pages.customer-portals.feature-title'),
+        $features->register(new Feature('aeris.stripe', 'Stripe', integrations: [
+            new Integration('stripe', 'Stripe', 'aeris::customer.stripe-card',
+                fn (IntegrationRecord $record): bool => $record->enabled && filled($record->credentials['secret_key'] ?? null)
+                    && filled($record->credentials['webhook_secret'] ?? null)),
+        ]));
+        $features->register(new Feature('aeris.customer-services', Copy::text('pages.customer-portals.feature-title'),
             pages: [
-                new Page('plans', Copy::text('pages.customer-portals.plans'), section: 'workspace', route: 'customer-plans.index'),
-                new Page('orders', Copy::text('pages.customer-portals.orders'), section: 'workspace', route: 'customer-orders.index'),
+                new Page('plans', Copy::text('pages.customer-portals.plans'), section: 'services', route: 'customer-plans.home'),
+                new Page('orders', Copy::text('pages.customer-portals.orders'), section: 'services', route: 'customer-orders.index'),
+                new Page('subscriptions', Copy::text('pages.customer-portals.subscriptions'), section: 'services', route: 'customer-subscriptions.index'),
             ],
+            serviceTypes: [WordPressHosting::definition()],
             settings: [
                 new Setting('self_registration', Copy::text('pages.customer-portals.self-registration'), ['boolean'], default: false, type: 'checkbox'),
                 new Setting('allow_pay_by_subscription', Copy::text('pages.customer-portals.allow-pay-by-subscription'), ['boolean'],
@@ -86,13 +90,6 @@ class NativeFeatures
                     default: false, type: 'checkbox', help: Copy::text('pages.customer-portals.allow-pay-by-invoice-help')),
                 new Setting('invoice_due_days', Copy::text('pages.customer-portals.invoice-due-days'), ['required', 'integer', 'min:1', 'max:90'],
                     default: 14, type: 'number', help: Copy::text('pages.customer-portals.invoice-due-days-help')),
-                new Setting('retention_days', Copy::text('pages.customer-portals.retention-days'), ['required', 'integer', 'min:1', 'max:365'],
-                    default: 30, type: 'number', help: Copy::text('pages.customer-portals.retention-days-help')),
-            ],
-            integrations: [
-                new Integration('stripe', 'Stripe', 'aeris::customer.stripe-card',
-                    fn (IntegrationRecord $record): bool => $record->enabled && filled($record->credentials['secret_key'] ?? null)
-                        && filled($record->credentials['webhook_secret'] ?? null)),
             ],
             enabled: fn (): bool => (bool) PortalSetting::current()->customer_portals_enabled));
     }

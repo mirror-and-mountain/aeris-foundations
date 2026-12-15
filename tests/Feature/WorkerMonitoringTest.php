@@ -13,8 +13,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
+use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Sites\Jobs\CheckEnvironmentStatus;
-use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Services\EnvironmentStatusMonitor;
 use MM\Aeris\Workers\Jobs\CheckWorkerStatus;
@@ -75,7 +75,9 @@ class WorkerMonitoringTest extends TestCase
 
     private function environment(WorkerConnection $worker): SiteEnvironment
     {
-        $site = Site::create(['title' => 'Example', 'slug' => 'example']);
+        $organization = Organization::create(['name' => 'Example organization', 'slug' => 'example-org']);
+        $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
+        $site = $organization->sites()->create(['title' => 'Example', 'slug' => 'example']);
 
         return $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'example',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true,
@@ -107,7 +109,7 @@ class WorkerMonitoringTest extends TestCase
         $this->assertSame('v1.0.0-beta.3', $environment->fresh()->runtime_version);
         $this->assertNotNull($environment->fresh()->status_checked_at);
         $this->assertNull($environment->fresh()->status_check_lease);
-        $this->get("/sites/{$environment->site_id}")->assertOk()
+        $this->get("/organizations/{$environment->site->organization_id}/sites/{$environment->site_id}")->assertOk()
             ->assertSee('status-ready')->assertSee('Refresh environment status')
             ->assertSee('Runtime version')->assertSee('v1.0.0-beta.3')
             ->assertSee('data-environment-list', false)->assertSee('setInterval(() => this.check(), 10000)', false);
@@ -154,7 +156,7 @@ class WorkerMonitoringTest extends TestCase
         $this->assertSame('ready', $environment->fresh()->status);
         $this->assertSame('v1.0.0-beta.3', $environment->fresh()->runtime_version);
         $this->assertStringContainsString('Could not check', $environment->fresh()->status_check_error);
-        $this->get("/sites/{$environment->site_id}")->assertSee('The status shown is the last recorded state')
+        $this->get("/organizations/{$environment->site->organization_id}/sites/{$environment->site_id}")->assertSee('The status shown is the last recorded state')
             ->assertDontSee('private credentials')->assertSee('class="status status-unknown"', false)->assertDontSee('class="status status-ready"', false);
         $this->assertSame('unknown', $environment->fresh()->statusLabel());
         $this->assertNull($environment->fresh()->browserUrl());
@@ -172,7 +174,7 @@ class WorkerMonitoringTest extends TestCase
         $environment->update(['status' => 'ready', 'status_checked_at' => now()]);
         $this->assertSame('running', $environment->fresh()->statusLabel());
         $this->travel(301)->seconds();
-        $page = $this->get("/sites/{$environment->site_id}")->assertOk();
+        $page = $this->get("/organizations/{$environment->site->organization_id}/sites/{$environment->site_id}")->assertOk();
         $page->assertSee('class="status status-unknown"', false)->assertDontSee('class="status status-ready"', false);
         $this->assertNull($environment->fresh()->browserUrl());
         Http::fake(['worker.example.test:8443/v1/sites/example' => Http::response([
@@ -182,7 +184,7 @@ class WorkerMonitoringTest extends TestCase
         app(EnvironmentStatusMonitor::class)->dispatchDue();
         $this->processCheck();
         $this->assertSame('stopped', $environment->fresh()->status);
-        $this->get("/sites/{$environment->site_id}")->assertOk()
+        $this->get("/organizations/{$environment->site->organization_id}/sites/{$environment->site_id}")->assertOk()
             ->assertSee('class="status status-stopped"', false)->assertDontSee('class="status status-ready"', false)->assertSee('Start containers');
     }
 

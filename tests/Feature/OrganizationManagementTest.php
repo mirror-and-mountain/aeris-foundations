@@ -7,12 +7,9 @@ use Livewire\Livewire;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Organizations\Livewire\OrganizationManager;
 use MM\Aeris\Organizations\Models\Organization;
-use MM\Aeris\Portal\Models\PortalSetting;
-use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Users\Models\User;
 use MM\Aeris\Workers\Models\WorkerConnection;
-use Symfony\Component\Process\Process;
 use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
 
@@ -28,37 +25,30 @@ class OrganizationManagementTest extends TestCase
         config([
             'services.aeris_worker.local_portal_enabled' => true,
             'services.aeris_worker.url' => 'http://127.0.0.1:8081',
-            'aeris.organizations_enabled' => false,
         ]);
         $this->signInManager();
     }
 
-    public function test_feature_defaults_off_and_can_be_enabled_and_disabled_without_deleting_data(): void
+    /**
+     * Keep organizations available without any feature flag or portal override.
+     *
+     * @return void
+     */
+    public function test_organizations_are_always_available(): void
     {
-        $this->get('/settings')->assertOk()->assertDontSee('href="http://localhost/organizations"', false);
-        $this->get('/organizations')->assertNotFound();
-
-        $this->put('/settings/features', ['organizations_enabled' => 'enabled'])->assertRedirect('/settings/features');
-        $this->assertTrue(PortalSetting::current()->organizationsEnabled());
         $this->get('/settings')->assertOk()->assertSee('Organizations');
         $this->get('/organizations')->assertOk()->assertSee('Create an organization');
         Organization::create(['name' => 'Existing organization', 'slug' => 'existing']);
-
-        $this->put('/settings/features', ['organizations_enabled' => 'disabled'])->assertRedirect();
-        $this->get('/organizations')->assertNotFound();
-        $this->assertDatabaseHas('organizations', ['slug' => 'existing']);
-        $this->put('/settings/features', ['organizations_enabled' => 'enabled'])->assertRedirect();
         $this->get('/organizations')->assertOk()->assertSee('Existing organization');
     }
 
     public function test_management_dashboard_tracks_feature_flags_and_organization_site_scope(): void
     {
-        config(['aeris.organizations_enabled' => true, 'aeris.users_enabled' => true]);
+        config(['aeris.users_enabled' => true]);
         $first = Organization::create(['name' => 'First', 'slug' => 'first']);
         $second = Organization::create(['name' => 'Second', 'slug' => 'second']);
         $first->sites()->create(['title' => 'First site', 'slug' => 'first-site']);
         $second->sites()->create(['title' => 'Other site', 'slug' => 'other-site']);
-        Site::create(['title' => 'Local site', 'slug' => 'local-site']);
         User::factory()->create();
 
         $this->get('/')->assertOk()->assertSee('Management dashboard')
@@ -66,21 +56,18 @@ class OrganizationManagementTest extends TestCase
             ->assertDontSee('Development sites');
         $this->withSession(['auth.password_confirmed_at' => time()])
             ->get("/organizations/{$first->id}")->assertOk()
-            ->assertSee('First site')->assertDontSee('Other site')->assertDontSee('>Local site</a>', false)
+            ->assertSee('First site')->assertDontSee('Other site')
             ->assertSee('>Services</a>', false)->assertDontSee('class="card stat-card"', false)
             ->assertSee(route('organizations.sites.create', $first))->assertSee(route('organizations.domains', $first))
             ->assertSee('<table class="data-table organization-sites-table">', false)->assertSee('Search sites');
 
     }
 
-    public function test_worker_dashboard_card_respects_management_access_in_both_profiles(): void
+    public function test_worker_dashboard_card_respects_management_access(): void
     {
         WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('a', 32)]);
-        foreach ([false, true] as $enabled) {
-            config(['aeris.organizations_enabled' => $enabled]);
-            $this->get('/')->assertOk()->assertSee('Worker connections:')->assertSee('Manage workers')
-                ->assertSee(route('workers.index'));
-        }
+        $this->get('/')->assertOk()->assertSee('Worker connections:')->assertSee('Manage workers')
+            ->assertSee(route('workers.index'));
         $this->get('/workers')->assertRedirect('/confirm-password');
         $this->withSession(['auth.password_confirmed_at' => time()])->get('/workers')->assertOk()
             ->assertSee('Retire a worker')->assertSee('sudo aeris decommission');
@@ -89,33 +76,9 @@ class OrganizationManagementTest extends TestCase
         $this->get('/workers')->assertForbidden();
     }
 
-    public function test_feature_profiles_set_defaults_without_overriding_explicit_flags(): void
-    {
-        $script = 'require "vendor/autoload.php"; echo json_encode(require "config/aeris.php");';
-        foreach ([
-            ['local', false, false, false, false],
-            ['hosting', false, false, true, true],
-            ['hosting', 'false', 'true', false, true],
-        ] as [$profile, $organizations, $users, $expectedOrganizations, $expectedUsers]) {
-            $process = new Process([PHP_BINARY, '-r', $script], dirname(__DIR__, 2), [
-                'AERIS_FEATURE_PROFILE' => $profile,
-                'AERIS_ORGANIZATIONS_ENABLED' => $organizations,
-                'AERIS_USERS_ENABLED' => $users,
-            ]);
-            $process->mustRun();
-            $config = json_decode($process->getOutput(), true, 512, JSON_THROW_ON_ERROR);
-            $this->assertSame($expectedOrganizations, $config['organizations_enabled']);
-            $this->assertArrayNotHasKey('users_enabled', $config);
-        }
-        $invalid = new Process([PHP_BINARY, '-d', 'display_errors=stderr', '-r', $script], dirname(__DIR__, 2), ['AERIS_FEATURE_PROFILE' => 'invalid']);
-        $invalid->run();
-        $this->assertFalse($invalid->isSuccessful());
-        $this->assertStringContainsString('AERIS_FEATURE_PROFILE must be local or hosting', $invalid->getErrorOutput());
-    }
-
     public function test_user_overview_paginates_accounts(): void
     {
-        config(['aeris.organizations_enabled' => true, 'aeris.users_enabled' => true]);
+        config(['aeris.users_enabled' => true]);
         User::factory()->count(51)->create();
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $this->get('/users')->assertOk()->assertSee('Page 1 of 2')->assertSee('Next');
@@ -124,7 +87,7 @@ class OrganizationManagementTest extends TestCase
 
     public function test_organization_directory_filters_results(): void
     {
-        config(['aeris.organizations_enabled' => true, 'aeris.users_enabled' => true]);
+        config(['aeris.users_enabled' => true]);
         $first = Organization::create(['name' => 'Acme', 'slug' => 'acme']);
         $second = Organization::create(['name' => 'Bravo', 'slug' => 'bravo']);
         $first->sites()->create(['title' => 'Site', 'slug' => 'test-site']);
@@ -132,36 +95,8 @@ class OrganizationManagementTest extends TestCase
         Livewire::test(OrganizationManager::class)->set('siteFilter', 'without')->assertSee('Bravo')->assertDontSee('Acme');
     }
 
-    public function test_environment_default_and_portal_overrides_have_clear_precedence(): void
-    {
-        config(['aeris.organizations_enabled' => true]);
-        $this->get('/organizations')->assertOk();
-        $this->put('/settings/features', ['organizations_enabled' => 'disabled'])->assertRedirect();
-        $this->get('/organizations')->assertNotFound();
-        config(['aeris.organizations_enabled' => false]);
-        $this->put('/settings/features', ['organizations_enabled' => 'enabled'])->assertRedirect();
-        $this->get('/organizations')->assertOk();
-        $this->put('/settings/features', ['organizations_enabled' => 'default'])->assertRedirect();
-        $this->assertNull(PortalSetting::current()->organizations_enabled);
-        $this->get('/organizations')->assertNotFound();
-        config(['aeris.organizations_enabled' => true]);
-        $this->get('/organizations')->assertOk();
-    }
-
-    public function test_feature_setting_is_validated_and_preserves_branding(): void
-    {
-        $this->put('/settings/features', ['organizations_enabled' => 'invalid'])->assertSessionHasErrors('organizations_enabled');
-        $this->assertDatabaseCount('portal_settings', 0);
-        $this->put('/settings', ['portal_name' => 'Example'])->assertRedirect();
-        $this->put('/settings/features', ['organizations_enabled' => 'enabled'])->assertRedirect();
-        $this->assertDatabaseHas('portal_settings', ['portal_name' => 'Example', 'organizations_enabled' => 1]);
-        $this->put('/settings', ['portal_name' => 'Updated'])->assertRedirect();
-        $this->assertTrue(PortalSetting::current()->organizationsEnabled());
-    }
-
     public function test_management_user_can_create_organizations_with_valid_unique_slugs(): void
     {
-        config(['aeris.organizations_enabled' => true]);
         Livewire::test(OrganizationManager::class)
             ->set('name', 'Example & Co')
             ->set('slug', 'example-co')
@@ -184,9 +119,8 @@ class OrganizationManagementTest extends TestCase
         $this->assertDatabaseCount('organizations', 1);
     }
 
-    public function test_real_livewire_updates_create_only_while_feature_is_enabled(): void
+    public function test_real_livewire_updates_create_organizations(): void
     {
-        config(['aeris.organizations_enabled' => true]);
         $page = $this->get('/organizations')->assertOk();
         $this->assertMatchesRegularExpression('/wire:snapshot="([^"]+)"/', $page->getContent());
         preg_match('/wire:snapshot="([^"]+)"/', $page->getContent(), $matches);
@@ -203,27 +137,25 @@ class OrganizationManagementTest extends TestCase
         preg_match('/wire:snapshot="([^"]+)"/', $page->getContent(), $matches);
         $payload['components'][0]['snapshot'] = html_entity_decode($matches[1], ENT_QUOTES | ENT_HTML5);
         $payload['components'][0]['updates'] = ['name' => 'Another', 'slug' => 'another'];
-        $this->put('/settings/features', ['organizations_enabled' => 'disabled'])->assertRedirect();
-        $this->withHeader('X-Livewire', 'true')->postJson('/livewire/update', $payload)->assertNotFound();
-        $this->assertDatabaseCount('organizations', 1);
+        $this->withHeader('X-Livewire', 'true')->postJson('/livewire/update', $payload)->assertOk();
+        $this->assertDatabaseCount('organizations', 2);
     }
 
     public function test_feature_controls_require_management_authentication_and_mfa(): void
     {
         auth('web')->logout();
-        $this->put('/settings/features', ['organizations_enabled' => 'enabled'])->assertRedirect('/login');
+        $this->put('/settings/features', ['demo_site_enabled' => 'disabled'])->assertRedirect('/login');
         $this->get('/organizations')->assertRedirect('/login');
-        $this->assertFalse(PortalSetting::current()->organizationsEnabled());
 
         $this->actingAs(User::firstOrFail(), 'web');
-        config(['aeris.management_require_mfa' => true]);
-        $this->put('/settings/features', ['organizations_enabled' => 'enabled'])->assertRedirect('/security');
-        $this->assertFalse(PortalSetting::current()->organizationsEnabled());
+        $this->requireManagementMfa(true);
+        $this->put('/settings/features', ['demo_site_enabled' => 'disabled'])->assertRedirect('/security');
+        $this->get('/organizations')->assertRedirect('/security');
     }
 
     public function test_manager_can_edit_and_delete_organization_without_user_feature(): void
     {
-        config(['aeris.organizations_enabled' => true, 'aeris.users_enabled' => false]);
+        config(['aeris.users_enabled' => false]);
         $organization = Organization::create(['name' => 'Original', 'slug' => 'original']);
         $this->get("/organizations/{$organization->id}")->assertRedirect('/confirm-password');
         $this->withSession(['auth.password_confirmed_at' => time()]);
@@ -237,7 +169,6 @@ class OrganizationManagementTest extends TestCase
 
     public function test_organization_deletion_preserves_dependencies_and_user_accounts(): void
     {
-        config(['aeris.organizations_enabled' => true]);
         $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
         $user = User::factory()->create();
         $user->organizationAssignments()->create(['organization_id' => $organization->id]);
@@ -257,7 +188,6 @@ class OrganizationManagementTest extends TestCase
 
     public function test_organization_limits_are_not_exposed_or_changeable(): void
     {
-        config(['aeris.organizations_enabled' => true]);
         $organization = Organization::create(['name' => 'Example', 'slug' => 'example', 'domain_limit' => 1, 'site_limit' => 0]);
         $organization->domains()->create(['hostname' => 'example.com', 'verification_token' => str_repeat('a', 64)]);
         $organization->sites()->create(['title' => 'Existing', 'slug' => 'existing']);
@@ -273,7 +203,7 @@ class OrganizationManagementTest extends TestCase
 
     public function test_manager_can_remove_a_domain_claim_only_after_external_resources_are_resolved(): void
     {
-        config(['aeris.organizations_enabled' => true, 'aeris.users_enabled' => false]);
+        config(['aeris.users_enabled' => false]);
         $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
         $domain = $organization->domains()->create(['hostname' => 'example.com', 'verification_token' => str_repeat('a', 64)]);
         $resource = $domain->cloudflareHostname()->create([
@@ -290,7 +220,6 @@ class OrganizationManagementTest extends TestCase
 
     public function test_worker_assignments_can_be_shared_but_guard_deletion_and_url_changes(): void
     {
-        config(['aeris.organizations_enabled' => true]);
         $first = Organization::create(['name' => 'First', 'slug' => 'first']);
         $second = Organization::create(['name' => 'Second', 'slug' => 'second']);
         $worker = WorkerConnection::create(['name' => 'Shared worker', 'url' => 'https://worker.example', 'token' => str_repeat('a', 32), 'server_label' => 'Shared VM']);
@@ -321,7 +250,6 @@ class OrganizationManagementTest extends TestCase
 
     public function test_worker_assignment_removal_form_submits_confirmation(): void
     {
-        config(['aeris.organizations_enabled' => true]);
         $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('a', 32)]);
         $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
@@ -346,7 +274,6 @@ class OrganizationManagementTest extends TestCase
 
     public function test_assignment_cannot_be_removed_while_an_organization_environment_uses_the_worker(): void
     {
-        config(['aeris.organizations_enabled' => true]);
         $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('a', 32)]);
         $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
@@ -367,7 +294,6 @@ class OrganizationManagementTest extends TestCase
 
     public function test_worker_assignment_is_blocked_by_organization_recovery_source_and_destination_only(): void
     {
-        config(['aeris.organizations_enabled' => true]);
         $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
         $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
         $source = WorkerConnection::create(['name' => 'Source', 'url' => 'https://source.example', 'token' => str_repeat('a', 32)]);
@@ -391,7 +317,6 @@ class OrganizationManagementTest extends TestCase
 
     public function test_worker_assignment_removal_is_scoped_to_its_organization(): void
     {
-        config(['aeris.organizations_enabled' => true]);
         $first = Organization::create(['name' => 'First', 'slug' => 'first']);
         $second = Organization::create(['name' => 'Second', 'slug' => 'second']);
         $worker = WorkerConnection::create(['id' => 999, 'name' => 'Assigned worker', 'url' => 'https://worker.example', 'token' => str_repeat('a', 32)]);

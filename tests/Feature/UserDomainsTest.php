@@ -29,9 +29,8 @@ class UserDomainsTest extends TestCase
         config([
             'services.aeris_worker.local_portal_enabled' => true,
             'services.aeris_worker.url' => 'http://127.0.0.1:8081',
-            'aeris.organizations_enabled' => true,
-            'aeris.management_require_mfa' => false,
         ]);
+        $this->requireManagementMfa(false);
         Integration::create(['provider' => 'cloudflare', 'enabled' => true,
             'credentials' => ['token' => 'connected-test-token'],
             'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32), 'domains_enabled' => true]]);
@@ -59,7 +58,7 @@ class UserDomainsTest extends TestCase
             $integration->update($state);
             foreach (['/'] as $prefix) {
                 $path = "$prefix/organizations/{$organization->id}/domains";
-                $this->get($path)->assertOk()->assertSee('local-only mode')->assertDontSee('name="hostname"', false);
+                $this->get($path)->assertOk()->assertSee('Adding domains requires a connected Cloudflare account')->assertDontSee('name="hostname"', false);
                 $this->post($path, ['hostname' => 'example.com'])->assertSessionHasErrors('hostname');
             }
         }

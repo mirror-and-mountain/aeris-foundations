@@ -39,7 +39,6 @@ use MM\Aeris\Sites\Models\SiteSyncRun;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Users\Models\User;
 use MM\Aeris\Workers\Models\WorkerConnection;
-use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\Mailer\Exception\TransportException;
 use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
@@ -59,7 +58,7 @@ class EmailAlertsTest extends TestCase
         parent::setUp();
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
-        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true,
+        config(['services.aeris_worker.local_portal_enabled' => true,
             'aeris.alert_queue_connection' => 'database', 'queue.connections.database.retry_after' => 120]);
     }
 
@@ -247,25 +246,19 @@ class EmailAlertsTest extends TestCase
     }
 
     /**
-     * Alert on confirmed start/stop results and rejected or uncertain requests in both entry points.
+     * Alert on confirmed start/stop results and rejected or uncertain requests.
      *
-     * @param  bool  $organizationScoped  Whether to use the organisation environment controller.
      * @return void
      */
-    #[TestWith([false])]
-    #[TestWith([true])]
-    public function test_start_stop_alerts_follow_operations_not_polling(bool $organizationScoped): void
+    public function test_start_stop_alerts_follow_operations_not_polling(): void
     {
         $types = ['start.succeeded', 'start.failed', 'stop.succeeded', 'stop.failed'];
         $this->put('/settings/alerts', ['events' => $types, 'recipients' => auth('web')->user()->email])->assertSessionHasNoErrors();
-        $organization = $organizationScoped ? Organization::create(['name' => 'Team', 'slug' => 'team']) : null;
-        if ($organization !== null) {
-            $this->put("/organizations/{$organization->id}/alerts", ['events' => $types, 'recipients' => auth('web')->user()->email])->assertSessionHasNoErrors();
-        }
+        $organization = Organization::create(['name' => 'Team', 'slug' => 'team']);
+        $this->put("/organizations/{$organization->id}/alerts", ['events' => $types, 'recipients' => auth('web')->user()->email])->assertSessionHasNoErrors();
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example.test', 'token' => str_repeat('w', 40)]);
-        $organization?->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $site = $organization !== null ? $organization->sites()->create(['slug' => 'example', 'title' => 'Example'])
-            : Site::create(['slug' => 'example', 'title' => 'Example']);
+        $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
+        $site = $organization->sites()->create(['slug' => 'example', 'title' => 'Example']);
         $environment = $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'example',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true,
             'port' => 18082, 'url' => 'http://localhost:18082', 'status' => 'stopped']);
@@ -278,9 +271,7 @@ class EmailAlertsTest extends TestCase
             ->push(['error' => 'synthetic-private-worker-diagnostic'], 500)
             ->push($response + ['status' => 'ready'])
             ->push(['error' => 'insufficient_resources'], 409);
-        $path = $organizationScoped
-            ? "/organizations/{$organization->id}/sites/{$site->id}/environments/{$environment->id}/lifecycle"
-            : "/sites/{$site->id}/lifecycle";
+        $path = "/organizations/{$organization->id}/sites/{$site->id}/environments/{$environment->id}/lifecycle";
         $expected = [];
         foreach ([
             ['start', true], ['stop', true], ['start', false], ['stop', false],
@@ -434,7 +425,7 @@ class EmailAlertsTest extends TestCase
     {
         PortalSetting::create(['portal_name' => 'Branded portal', 'customer_mailer' => 'cloudflare', 'customer_mail_from' => 'customers@example.test'])
             ->forceFill(['customer_portals_enabled' => true])->saveOrFail();
-        FeatureConfiguration::create(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator',
+        FeatureConfiguration::create(['feature' => 'aeris.customer-services', 'scope_key' => 'operator',
             'settings' => ['self_registration' => true]]);
         Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'credentials' => ['token' => 'synthetic-token'],
             'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32)]]);
@@ -473,7 +464,7 @@ class EmailAlertsTest extends TestCase
     public function test_cloudflare_customer_failures_do_not_fall_back(): void
     {
         PortalSetting::create(['portal_name' => 'Aeris', 'customer_mailer' => 'cloudflare', 'customer_mail_from' => 'customers@example.test'])->forceFill(['customer_portals_enabled' => true])->saveOrFail();
-        FeatureConfiguration::create(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator',
+        FeatureConfiguration::create(['feature' => 'aeris.customer-services', 'scope_key' => 'operator',
             'settings' => ['self_registration' => true]]);
         Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'credentials' => ['token' => 'synthetic-token'],
             'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32)]]);
@@ -520,7 +511,7 @@ class EmailAlertsTest extends TestCase
     public function test_customer_mail_uses_default_driver_when_cloudflare_customer_sending_is_disabled(): void
     {
         PortalSetting::create(['portal_name' => 'Aeris', 'operator_mailer' => 'cloudflare', 'operator_mail_from' => 'alerts@example.test'])->forceFill(['customer_portals_enabled' => true])->saveOrFail();
-        FeatureConfiguration::create(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator',
+        FeatureConfiguration::create(['feature' => 'aeris.customer-services', 'scope_key' => 'operator',
             'settings' => ['self_registration' => true]]);
         Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'credentials' => ['token' => 'synthetic-token'],
             'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32)]]);

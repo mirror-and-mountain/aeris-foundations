@@ -29,9 +29,9 @@ class SiteEnvironment extends Model
     }
 
     /**
-     * Resolve a safe browser URL without linking a remote browser to worker-local ports.
+     * Resolve a safe browser URL without linking a browser to worker-local ports.
      *
-     * @return string|null The public URL or a same-host local-development URL.
+     * @return string|null The public HTTPS URL of a ready environment.
      */
     public function browserUrl(): ?string
     {
@@ -39,11 +39,8 @@ class SiteEnvironment extends Model
             || $this->worker_action_pending || ! SiteUrl::valid($this->url, (int) $this->port)) {
             return null;
         }
-        if (str_starts_with($this->url, 'https://')) {
-            return $this->url;
-        }
 
-        return config('aeris.allow_local_site_links', false) ? $this->url : null;
+        return str_starts_with($this->url, 'https://') ? $this->url : null;
     }
 
     /**

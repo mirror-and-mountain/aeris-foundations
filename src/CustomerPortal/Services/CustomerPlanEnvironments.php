@@ -53,7 +53,7 @@ class CustomerPlanEnvironments
         $root = $site->rootEnvironment;
         if ($root === null || $root->status !== 'ready' || ! $root->worker_claim_confirmed || $root->worker_action_pending
             || $root->worker_deletion_pending || $site->emergency_stop_requested_at !== null
-            || $request->billing_stopped_at !== null || $request->cancellation_requested_at !== null
+            || $request->billing_stopped_at !== null || $request->subscription?->cancellation_requested_at !== null
             || SiteRecovery::where('site_id', $site->id)->whereIn('state', ['queued', 'running', 'unknown', 'failed'])->exists()
             || SiteSyncRun::where('site_id', $site->id)->whereIn('state', ['queued', 'running', 'unknown'])->exists()) {
             return;

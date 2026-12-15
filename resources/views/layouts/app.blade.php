@@ -7,7 +7,7 @@
 <body x-data="portalShell()" x-on:keydown.escape.window="closeMobileNavigation()">
     @php
         $managementSignedIn = auth('web')->check();
-        $managementEnrollmentRequired = $managementSignedIn && config('aeris.management_require_mfa') && ! auth('web')->user()->hasEnabledTwoFactorAuthentication();
+        $managementEnrollmentRequired = $managementSignedIn && \MM\Aeris\Portal\Models\PortalSetting::managementMfaRequired() && ! auth('web')->user()->hasEnabledTwoFactorAuthentication();
         $showNavigation = $managementSignedIn && ! $managementEnrollmentRequired;
     @endphp
     @include('aeris::layouts.partials.icons')

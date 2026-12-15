@@ -278,9 +278,9 @@ class WorkerBundleTest extends TestCase
         session()->forget('auth.password_confirmed_at');
         $this->get('/workers/bundle')->assertRedirect('/confirm-password');
         $this->withSession(['auth.password_confirmed_at' => time()]);
-        config(['aeris.management_require_mfa' => true]);
+        $this->requireManagementMfa(true);
         $this->get('/workers/bundle')->assertRedirect('/security');
-        config(['aeris.management_require_mfa' => false]);
+        $this->requireManagementMfa(false);
         $manager = auth('web')->user();
         $manager->role = PortalRole::ViewOnly;
         $manager->save();

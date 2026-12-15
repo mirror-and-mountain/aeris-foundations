@@ -71,7 +71,6 @@ class HostedPortalTest extends TestCase
         config([
             'aeris.onboarding_api_enabled' => true,
             'aeris.onboarding_api_token' => str_repeat('a', 32),
-            'aeris.organizations_enabled' => true,
             'aeris.users_enabled' => true,
         ]);
         $this->withToken(str_repeat('a', 32))

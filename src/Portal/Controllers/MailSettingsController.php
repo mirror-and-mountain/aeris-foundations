@@ -98,10 +98,10 @@ class MailSettingsController extends Controller
     /**
      * List the audiences configurable with the current features.
      *
-     * @return array<int, string> Operator, plus customer when customer portals are enabled.
+     * @return array<int, string> Operator, plus customer when Customer Services are enabled.
      */
     private function audiences(): array
     {
-        return app(Features::class)->enabled('aeris.customer-portals') ? PortalMail::AUDIENCES : ['operator'];
+        return app(Features::class)->enabled('aeris.customer-services') ? PortalMail::AUDIENCES : ['operator'];
     }
 }

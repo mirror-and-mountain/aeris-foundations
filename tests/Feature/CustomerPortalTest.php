@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request as ClientRequest;
@@ -12,6 +13,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Password;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\URL;
 use MM\Aeris\CustomerPortal\Models\PortalInvitation;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
@@ -54,7 +56,8 @@ class CustomerPortalTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.management_require_mfa' => false, 'aeris.organizations_enabled' => true]);
+        config(['services.aeris_worker.local_portal_enabled' => true]);
+        $this->requireManagementMfa(false);
         Mail::fake();
         Http::preventStrayRequests();
     }
@@ -70,30 +73,86 @@ class CustomerPortalTest extends TestCase
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $this->get('/customer-plans')->assertNotFound();
-        $this->get('/settings/extensions/aeris.customer-portals')->assertNotFound();
-        $this->get('/settings')->assertDontSee('href="'.route('customer-plans.index').'"', false);
-        $this->put('/settings/features', ['organizations_enabled' => 'enabled', 'customer_portals_enabled' => 'enabled'])->assertSessionHasNoErrors();
+        $this->get('/settings/extensions/aeris.customer-services')->assertNotFound();
+        $this->get('/settings')->assertDontSee('href="'.route('customer-plans.index', 'wordpress-hosting').'"', false);
+        $this->get('/settings/integrations')->assertSee('href="'.route('settings.integrations.stripe').'"', false);
+        $this->put('/settings/features', ['customer_portals_enabled' => 'enabled'])
+            ->assertSessionHasErrors(['customer_portals_enabled' => 'Configure the Stripe integration under Settings → Integrations before enabling Customer Services.']);
+        $this->assertFalse((bool) PortalSetting::current()->customer_portals_enabled);
+        $this->enableStripeIntegration();
+        $this->put('/settings/features', ['customer_portals_enabled' => 'enabled'])->assertSessionHasNoErrors();
         $this->get('/c/login')->assertOk();
-        $this->get('/customer-plans')->assertOk();
-        $this->get('/settings/extensions/aeris.customer-portals')->assertOk()
-            ->assertSee('Allow pay by card subscription')->assertSee('Allow pay by invoice')
-            ->assertSee('value="14"', false)->assertSee('value="30"', false);
+        $this->get('/customer-plans')->assertRedirect(route('customer-plans.index', 'wordpress-hosting'));
+        $this->get(route('customer-plans.index', 'wordpress-hosting'))->assertOk()
+            ->assertSee('<h2>WordPress Hosting Plans</h2>', false)->assertSee('Create WordPress Hosting Plan')
+            ->assertSee('Services');
+        $this->get(route('customer-plans.create', 'wordpress-hosting'))->assertOk()->assertSee('<h1>Create WordPress Hosting Plan</h1>', false);
+        $this->get('/customer-plans/support')->assertNotFound();
+        $this->get('/settings/extensions/aeris.customer-services')->assertOk()
+            ->assertSee('<h2>Customer Services</h2>', false)
+            ->assertSee('Allow pay by card subscription')->assertSee('Allow pay by invoice')->assertSee('value="14"', false)
+            ->assertDontSee('Site retention after cancellation')
+            ->assertSee('href="'.route('settings.extensions.services.edit', ['aeris.customer-services', 'wordpress-hosting']).'"', false);
         $settings = ['self_registration' => '1', 'allow_pay_by_subscription' => '0', 'allow_pay_by_invoice' => '0',
-            'invoice_due_days' => '14', 'retention_days' => '30'];
-        $this->put('/settings/extensions/aeris.customer-portals', ['feature_settings' => $settings])
-            ->assertSessionHasErrors(['feature_settings.allow_pay_by_invoice' => 'Enable at least one payment method for customer portals.']);
+            'invoice_due_days' => '14'];
+        $this->put('/settings/extensions/aeris.customer-services', ['feature_settings' => $settings])
+            ->assertSessionHasErrors(['feature_settings.allow_pay_by_invoice' => 'Enable at least one payment method for Customer Services.']);
         $settings['allow_pay_by_invoice'] = '1';
         $settings['invoice_due_days'] = '14.5';
-        $this->put('/settings/extensions/aeris.customer-portals', ['feature_settings' => $settings])
+        $this->put('/settings/extensions/aeris.customer-services', ['feature_settings' => $settings])
             ->assertSessionHasErrors('feature_settings.invoice_due_days');
         $settings['invoice_due_days'] = '14';
-        $this->put('/settings/extensions/aeris.customer-portals', ['feature_settings' => $settings])
+        $this->put('/settings/extensions/aeris.customer-services', ['feature_settings' => $settings])
             ->assertSessionHasNoErrors();
-        $values = app(FeatureSettings::class)->values(app(Features::class)->get('aeris.customer-portals'));
+        $values = app(FeatureSettings::class)->values(app(Features::class)->get('aeris.customer-services'));
         $this->assertSame(14, $values['invoice_due_days']);
         $this->assertSame(['invoice'], app(CustomerSettings::class)->paymentMethods());
-        $this->assertSame(30, $values['retention_days']);
+        $this->assertArrayNotHasKey('retention_days', $values);
         $this->get('/c/register')->assertOk();
+    }
+
+    /**
+     * WordPress Hosting owns site retention on its own Customer Services settings tab.
+     *
+     * @return void
+     */
+    public function test_wordpress_hosting_settings_hold_site_retention(): void
+    {
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        PortalSetting::current()->forceFill(['customer_portals_enabled' => true])->save();
+        $route = route('settings.extensions.services.edit', ['aeris.customer-services', 'wordpress-hosting']);
+        $this->assertSame(30, app(CustomerSettings::class)->retentionDays());
+        $this->get($route)->assertOk()->assertSee('Site retention after cancellation or nonpayment (days)')
+            ->assertSee('value="30"', false)->assertDontSee('Allow pay by invoice')
+            ->assertSee('href="'.route('settings.extensions.edit', 'aeris.customer-services').'"', false)
+            ->assertSee('aria-current="page" >WordPress Hosting</a>', false);
+        $this->put(route('settings.extensions.services.update', ['aeris.customer-services', 'wordpress-hosting']), ['feature_settings' => ['retention_days' => '0']])
+            ->assertSessionHasErrors('feature_settings.retention_days');
+        $this->put(route('settings.extensions.services.update', ['aeris.customer-services', 'wordpress-hosting']), ['feature_settings' => ['retention_days' => '45']])
+            ->assertRedirect($route)->assertSessionHasNoErrors();
+        $this->assertSame(45, app(CustomerSettings::class)->retentionDays());
+        $this->get(route('settings.extensions.services.edit', ['aeris.customer-services', 'support']))->assertNotFound();
+        PortalSetting::current()->forceFill(['customer_portals_enabled' => false])->save();
+        $this->get($route)->assertNotFound();
+    }
+
+    /**
+     * Existing Customer Portals configuration is renamed and its retention moves to WordPress Hosting.
+     *
+     * @return void
+     */
+    public function test_customer_services_migration_moves_retention_to_wordpress_hosting(): void
+    {
+        FeatureConfiguration::create(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator',
+            'settings' => ['self_registration' => true, 'retention_days' => 45]]);
+
+        (require __DIR__.'/../../database/migrations/2026_12_20_140000_rename_customer_services_feature.php')->up();
+
+        $this->assertSame(['self_registration' => true],
+            FeatureConfiguration::where('feature', 'aeris.customer-services')->firstOrFail()->settings);
+        $this->assertSame(['retention_days' => 45],
+            FeatureConfiguration::where('feature', 'service:wordpress-hosting')->firstOrFail()->settings);
     }
 
     /**
@@ -104,6 +163,8 @@ class CustomerPortalTest extends TestCase
     public function test_payment_method_migration_translates_encrypted_plan_mode(): void
     {
         $migration = require __DIR__.'/../../database/migrations/2026_12_17_100000_add_order_payment_methods.php';
+        // The column has since moved to service_subscriptions; restore it so this historical migration can roll back.
+        Schema::table('portal_site_requests', fn (Blueprint $table) => $table->string('payment_method', 20)->nullable());
         $migration->down();
         FeatureConfiguration::create(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator',
             'settings' => ['plan_mode' => 'purchase', 'retention_days' => 45]]);
@@ -587,12 +648,13 @@ class CustomerPortalTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $this->enableStripeIntegration();
         $this->fakeStripeCatalog();
-        $this->post('/customer-plans', ['name' => 'Launch', 'enabled' => '1', 'currency' => 'usd',
+        $this->post(route('customer-plans.store', 'wordpress-hosting'), ['name' => 'Launch', 'enabled' => '1', 'currency' => 'usd',
             'monthly_price' => 1200, 'yearly_price' => null, 'environments' => ['production' => 'basic']])->assertSessionHasNoErrors();
         $plan = PortalPlan::firstOrFail();
         $this->assertSame('USD', $plan->currency);
-        $this->get(route('customer-plans.index'))->assertOk()
-            ->assertSee('<a href="'.route('customer-plans.edit', $plan->id).'">Launch</a>', false);
+        $this->assertSame('WP Hosting: Launch', $plan->name);
+        $this->get(route('customer-plans.index', 'wordpress-hosting'))->assertOk()
+            ->assertSee('<a href="'.route('customer-plans.edit', $plan->id).'">WP Hosting: Launch</a>', false);
         $customer = $this->customer('owner@example.test');
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
@@ -602,7 +664,7 @@ class CustomerPortalTest extends TestCase
             'plan_snapshot' => $plan->snapshot() + ['price' => 1200, 'period' => 'monthly']]);
         $plan->update(['monthly_price' => 5000, 'name' => 'Changed']);
         $this->assertSame(1200, $record->fresh()->plan_snapshot['price']);
-        $this->assertSame('Launch', $record->fresh()->plan_snapshot['name']);
+        $this->assertSame('WP Hosting: Launch', $record->fresh()->plan_snapshot['name']);
         $this->settings(['self_registration' => false, 'allow_pay_by_subscription' => false, 'allow_pay_by_invoice' => true]);
         $this->post("/c/organizations/{$org->id}/checkout", ['plan' => $plan->id, 'period' => 'monthly',
             'title' => 'Other', 'slug' => 'other', 'payment_method' => 'subscription'])->assertSessionHasErrors('payment_method');
@@ -626,9 +688,10 @@ class CustomerPortalTest extends TestCase
             'domain_enabled' => ['production' => '1']];
         $this->enableStripeIntegration();
         $this->fakeStripeCatalog();
-        $this->post('/customer-plans', $input)->assertSessionHasNoErrors();
+        $this->post(route('customer-plans.store', 'wordpress-hosting'), $input)->assertSessionHasNoErrors();
         $plan = PortalPlan::firstOrFail();
         $this->get(route('customer-plans.edit', $plan->id))->assertOk()
+            ->assertSee('<h1>Edit WordPress Hosting Plan</h1>', false)->assertSee('value="Launch"', false)
             ->assertSee('Price the plan accordingly.')
             ->assertDontSee('name="domain_prices[production][yearly]"', false);
         $snapshot = $plan->snapshot();
@@ -638,7 +701,7 @@ class CustomerPortalTest extends TestCase
         $this->assertNotSame($plan->checkoutTermsToken($snapshot), $plan->checkoutTermsToken($plan->snapshot()));
 
         $input['domain_enabled'] = ['staging' => '1'];
-        $this->post('/customer-plans', $input)->assertSessionHasErrors('domain_enabled.staging');
+        $this->post(route('customer-plans.store', 'wordpress-hosting'), $input)->assertSessionHasErrors('domain_enabled.staging');
         $this->assertDatabaseCount('portal_plans', 1);
     }
 
@@ -654,16 +717,16 @@ class CustomerPortalTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $input = ['name' => 'Launch', 'enabled' => '1', 'currency' => 'USD', 'monthly_price' => '1200', 'yearly_price' => '',
             'environments' => ['production' => 'basic'], 'domain_enabled' => ['production' => '1']];
-        $this->get(route('customer-plans.index'))->assertOk()->assertSee('Configure and enable Stripe')->assertDontSee('Create plan');
-        $this->post('/customer-plans', $input)->assertSessionHasErrors('stripe');
+        $this->get(route('customer-plans.index', 'wordpress-hosting'))->assertOk()->assertSee('Configure and enable Stripe')->assertDontSee('Create WordPress Hosting Plan');
+        $this->post(route('customer-plans.store', 'wordpress-hosting'), $input)->assertSessionHasErrors('stripe');
         $this->assertDatabaseCount('portal_plans', 0);
 
         $this->enableStripeIntegration();
         $calls = $this->fakeStripeCatalog();
-        $this->post('/customer-plans', $input)->assertSessionHasNoErrors();
+        $this->post(route('customer-plans.store', 'wordpress-hosting'), $input)->assertSessionHasNoErrors();
         $plan = PortalPlan::firstOrFail();
         $this->assertSame(['POST /v1/products', 'POST /v1/prices'], array_column($calls->all(), 0));
-        $this->assertSame('Launch', $calls[0][1]['name']);
+        $this->assertSame('WP Hosting: Launch', $calls[0][1]['name']);
         $this->assertSame('Production: Basic with custom domain', $calls[0][1]['description']);
         $this->assertSame((string) $plan->id, $calls[0][1]['metadata']['aeris_plan_id']);
         $this->assertSame(['prod_1', 'price_2', null, false], [$plan->stripe_product_id, $plan->stripe_monthly_price_id,
@@ -671,7 +734,7 @@ class CustomerPortalTest extends TestCase
         $this->assertSame(['product' => 'prod_1', 'unit_amount' => '1200', 'currency' => 'usd', 'interval' => 'month'],
             ['product' => $calls[1][1]['product'], 'unit_amount' => (string) $calls[1][1]['unit_amount'],
                 'currency' => $calls[1][1]['currency'], 'interval' => $calls[1][1]['recurring']['interval']]);
-        $this->get(route('customer-plans.index'))->assertOk()->assertSee('prod_1')->assertSee('Sync with Stripe');
+        $this->get(route('customer-plans.index', 'wordpress-hosting'))->assertOk()->assertSee('prod_1')->assertSee('Sync with Stripe');
 
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $request = PortalSiteRequest::create(['organization_id' => $org->id, 'portal_plan_id' => $plan->id,
@@ -685,19 +748,19 @@ class CustomerPortalTest extends TestCase
         $this->assertSame(['POST /v1/products/prod_1', 'POST /v1/prices', 'POST /v1/prices', 'POST /v1/prices/price_2'],
             array_column($calls->all(), 0));
         $this->assertSame('false', (string) $calls[3][1]['active']);
-        $this->assertSame(['Launch Plus', 'price_3', 'price_4'], [$plan->name, $plan->stripe_monthly_price_id, $plan->stripe_yearly_price_id]);
+        $this->assertSame(['WP Hosting: Launch Plus', 'price_3', 'price_4'], [$plan->name, $plan->stripe_monthly_price_id, $plan->stripe_yearly_price_id]);
         $this->assertSame(['price_data' => ['currency' => 'usd', 'unit_amount' => 1200, 'recurring' => ['interval' => 'month'],
             'product' => 'prod_1']], app(StripePlanCatalog::class)->lineItem($request->fresh()));
 
         $calls->splice(0);
-        $this->put(route('customer-plans.update', $plan->id), ['name' => 'Renamed', 'monthly_price' => '1500', 'yearly_price' => '15000'] + $input)
+        $this->put(route('customer-plans.update', $plan->id), ['name' => 'WP Hosting: Renamed', 'monthly_price' => '1500', 'yearly_price' => '15000'] + $input)
             ->assertSessionHasNoErrors();
         $this->assertSame(['POST /v1/products/prod_1'], array_column($calls->all(), 0));
 
         $calls->splice(0);
         $this->put(route('customer-plans.update', $plan->id), ['name' => 'Rejected', 'monthly_price' => '999'] + $input)
             ->assertSessionHasErrors('stripe');
-        $this->assertSame(['Renamed', 1500], [$plan->fresh()->name, $plan->fresh()->monthly_price]);
+        $this->assertSame(['WP Hosting: Renamed', 1500], [$plan->fresh()->name, $plan->fresh()->monthly_price]);
         $this->assertNotContains('POST /v1/prices/price_3', array_column($calls->all(), 0));
 
         $legacy = PortalPlan::create(['name' => 'Legacy', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 900,
@@ -705,11 +768,12 @@ class CustomerPortalTest extends TestCase
         $this->assertNull(app(StripePlanCatalog::class)->lineItem(PortalSiteRequest::create(['organization_id' => $org->id,
             'portal_plan_id' => $legacy->id, 'title' => 'Legacy', 'slug' => 'legacy',
             'plan_snapshot' => $legacy->snapshot() + ['price' => 900, 'period' => 'monthly']])));
-        $this->get(route('customer-plans.index'))->assertSee('Link to Stripe')->assertSee('Unlinked plans still sell');
+        $this->get(route('customer-plans.index', 'wordpress-hosting'))->assertSee('Link to Stripe')->assertSee('Unlinked plans still sell');
         $calls->splice(0);
         $this->post(route('customer-plans.stripe', $legacy->id))->assertSessionHasNoErrors();
         $this->assertSame(['POST /v1/products', 'POST /v1/prices'], array_column($calls->all(), 0));
         $this->assertNotNull($legacy->fresh()->stripe_monthly_price_id);
+        $this->assertSame('WP Hosting: Legacy', $legacy->fresh()->name);
 
         $calls->splice(0);
         $this->post(route('customer-plans.archive', $plan->id))->assertSessionHasNoErrors();
@@ -730,7 +794,7 @@ class CustomerPortalTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $plan = PortalPlan::create(['name' => 'Archived plan', 'enabled' => false, 'archived_at' => now(),
             'currency' => 'USD', 'monthly_price' => 1000, 'environments' => ['production' => 'basic']]);
-        $this->get(route('customer-plans.index'))->assertOk()
+        $this->get(route('customer-plans.index', 'wordpress-hosting'))->assertOk()
             ->assertSee('<a href="'.route('customer-plans.edit', $plan->id).'">Archived plan</a>', false);
         $this->get(route('customer-plans.edit', $plan->id))->assertOk()
             ->assertSee('This plan is archived and cannot be changed.')
@@ -868,7 +932,8 @@ class CustomerPortalTest extends TestCase
             'portal_plan_id' => $plan->id, 'site_id' => $site->id, 'title' => 'Example', 'slug' => 'example',
             'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
             'plan_snapshot' => $plan->snapshot() + ['price' => 1200, 'period' => 'monthly'],
-            'status' => 'submitted', 'billing_status' => 'setup_pending', 'invoice_due_days' => 14, 'payment_method' => 'invoice']);
+            'status' => 'submitted']);
+        $record->subscription->update(['billing_status' => 'setup_pending', 'invoice_due_days' => 14, 'payment_method' => 'invoice']);
         $this->enableStripeIntegration();
         $periodEnd = now()->addMonth()->timestamp;
         $subscription = null;
@@ -898,6 +963,7 @@ class CustomerPortalTest extends TestCase
                 $subscription = ['id' => 'sub_testrequest', 'customer' => 'cus_testrequest',
                     'collection_method' => $data['collection_method'], 'days_until_due' => $data['days_until_due'],
                     'status' => 'active', 'livemode' => false, 'metadata' => [
+                        'aeris_subscription_id' => (string) $record->subscription->id, 'aeris_service_type' => 'wordpress-hosting',
                         'aeris_request_id' => (string) $record->id, 'aeris_organization_id' => (string) $org->id,
                         'aeris_site_id' => (string) $site->id],
                     'items' => ['data' => [['current_period_end' => $periodEnd, 'price' => [
@@ -912,23 +978,25 @@ class CustomerPortalTest extends TestCase
         });
         app(CustomerRequestBilling::class)->ensureSubscription($record->id);
 
-        $record->refresh();
-        $this->assertSame('setup_uncertain', $record->billing_status);
-        $this->assertNull($record->stripe_subscription_id);
+        $billing = $record->subscription()->firstOrFail();
+        $this->assertSame('setup_uncertain', $billing->billing_status);
+        $this->assertNull($billing->stripe_subscription_id);
         $record->update(['billing_retry_at' => now()->subMinute()]);
         app(CustomerRequestBilling::class)->ensureSubscription($record->id);
-        $record->refresh();
-        $this->assertSame('sub_testrequest', $record->stripe_subscription_id);
-        $this->assertSame('active', $record->billing_status);
-        $this->assertSame(14, $record->invoice_due_days);
-        $this->assertSame($periodEnd, $record->billing_period_end->timestamp);
+        $billing->refresh();
+        $this->assertSame('sub_testrequest', $billing->stripe_subscription_id);
+        $this->assertSame('active', $billing->billing_status);
+        $this->assertSame(14, $billing->invoice_due_days);
+        $this->assertSame($periodEnd, $billing->billing_period_end->timestamp);
+        $this->assertSame((string) $billing->id, $subscriptionPayload['metadata']['aeris_subscription_id']);
+        $this->assertSame('wordpress-hosting', $subscriptionPayload['metadata']['aeris_service_type']);
         $this->assertSame('send_invoice', $subscriptionPayload['collection_method']);
         $this->assertSame(14, (int) $subscriptionPayload['days_until_due']);
         $this->assertSame(1200, (int) $subscriptionPayload['items'][0]['price_data']['unit_amount']);
         $this->assertSame('month', $subscriptionPayload['items'][0]['price_data']['recurring']['interval']);
         $this->assertSame('prod_testrequest', $subscriptionPayload['items'][0]['price_data']['product']);
         $this->assertSame('Alpha — Example', $productPayload['name']);
-        $this->assertSame('prod_testrequest', $record->stripe_product_id);
+        $this->assertSame('prod_testrequest', $billing->stripe_product_id);
         $this->assertSame(1, $subscriptionPosts);
     }
 
@@ -948,7 +1016,8 @@ class CustomerPortalTest extends TestCase
             'portal_plan_id' => $plan->id, 'site_id' => $site->id, 'title' => 'Example', 'slug' => 'example',
             'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
             'plan_snapshot' => $plan->snapshot() + ['price' => 1200, 'period' => 'monthly'],
-            'status' => 'submitted', 'billing_status' => 'setup_pending', 'invoice_due_days' => 14, 'payment_method' => 'invoice']);
+            'status' => 'submitted']);
+        $record->subscription->update(['billing_status' => 'setup_pending', 'invoice_due_days' => 14, 'payment_method' => 'invoice']);
         $purchase = PortalPurchase::create(['organization_id' => $org->id, 'portal_site_request_id' => $record->id,
             'reference' => str_repeat('a', 32), 'hold_id' => str_repeat('b', 32), 'hold_environments' => [], 'state' => 'ready']);
         $plan->forceFill(['stripe_product_id' => 'prod_plan', 'stripe_monthly_price_id' => 'price_plan', 'stripe_livemode' => false])->save();
@@ -971,16 +1040,16 @@ class CustomerPortalTest extends TestCase
             && $request['metadata']['aeris_plan_id'] === (string) $plan->id);
         Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/v1/products'));
         $record->refresh();
-        $this->assertSame('setup_failed', $record->billing_status);
+        $this->assertSame('setup_failed', $record->subscription->billing_status);
         $this->assertNull($record->billing_retry_at);
-        $this->assertSame('Stripe HTTP 400 — resource_missing: No such customer.', $record->billing_error);
+        $this->assertSame('Stripe HTTP 400 — resource_missing: No such customer.', $record->subscription->billing_error);
         $this->enable();
         $operator = User::factory()->create(['role' => 'super_admin']);
         $this->actingAs($operator)->withSession(['auth.password_confirmed_at' => time()])->get(route('customer-orders.show', $purchase->id))->assertOk()
             ->assertSee('No such customer.')->assertSee('Developers → Logs', false)->assertSee('Retry billing setup');
         $this->get(route('customer-orders.index'))->assertSee('Needs attention');
         $this->post(route('customer-orders.billing.retry', $purchase->id))->assertSessionHas('status');
-        $this->assertSame('setup_pending', $record->refresh()->billing_status);
+        $this->assertSame('setup_pending', $record->subscription()->firstOrFail()->billing_status);
     }
 
     /**
@@ -1059,7 +1128,7 @@ class CustomerPortalTest extends TestCase
      */
     private function settings(array $settings): void
     {
-        FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator'], ['settings' => $settings]);
+        FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-services', 'scope_key' => 'operator'], ['settings' => $settings]);
     }
 
     /**

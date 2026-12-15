@@ -30,7 +30,7 @@ class ResourcePlansTest extends TestCase
         parent::setUp();
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
-        config(['services.aeris_worker.local_portal_enabled' => true, 'aeris.organizations_enabled' => true]);
+        config(['services.aeris_worker.local_portal_enabled' => true]);
         Http::preventStrayRequests();
     }
 
@@ -371,10 +371,10 @@ class ResourcePlansTest extends TestCase
         }]);
         $plan = ResourcePlans::profiles()['lightweight'];
         $plan['development']['wordpress']['memory_mb']--;
-        $this->postJson(route('sites.store'), $this->input($worker, $plan))->assertUnprocessable()->assertJsonValidationErrors('resources');
+        $this->postJson($this->storeUrl($worker), $this->input($worker, $plan))->assertUnprocessable()->assertJsonValidationErrors('resources');
         $plan = ResourcePlans::profiles()['lightweight'];
         $status['remaining']['memory_mb'] = 1;
-        $this->postJson(route('sites.store'), $this->input($worker, $plan))->assertUnprocessable()->assertJsonValidationErrors('resources');
+        $this->postJson($this->storeUrl($worker), $this->input($worker, $plan))->assertUnprocessable()->assertJsonValidationErrors('resources');
         $this->assertSame(0, Site::count());
     }
 
@@ -388,7 +388,7 @@ class ResourcePlansTest extends TestCase
         $worker = $this->worker();
         $input = $this->input($worker, ResourcePlans::profiles()['lightweight']);
         $input['reserve_all_environments'] = true;
-        $this->postJson(route('sites.store'), $input)->assertUnprocessable()->assertJsonValidationErrors('reserve_all_environments');
+        $this->postJson($this->storeUrl($worker), $input)->assertUnprocessable()->assertJsonValidationErrors('reserve_all_environments');
         $this->assertSame(0, Site::count());
     }
 
@@ -447,10 +447,10 @@ class ResourcePlansTest extends TestCase
         $plan = ResourcePlans::profiles()['lightweight'];
         $this->fakeWorkerCapacity();
         Http::fake(['*/v1/sites' => fn ($request) => Http::response([
-            'slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => 'http://localhost:45678',
+            'slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => 'https://example-development.example.test',
             'status' => 'provisioning', 'environment' => 'development', 'resources' => $request['resources'],
         ], 202)]);
-        $this->postJson(route('sites.store'), $this->input($worker, $plan))->assertRedirect()->assertSessionHasNoErrors();
+        $this->postJson($this->storeUrl($worker), $this->input($worker, $plan))->assertAccepted()->assertSessionHasNoErrors();
         $site = Site::firstOrFail();
         $this->assertSame($plan, $site->resource_plan);
         $this->assertSame($plan['development'], $site->rootEnvironment->resource_allocation);
@@ -479,12 +479,12 @@ class ResourcePlansTest extends TestCase
         Http::fake([
             '*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $capacity]),
             '*/v1/sites' => fn ($request) => Http::response([
-                'slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => 'http://localhost:45678',
+                'slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => 'https://example-development.example.test',
                 'status' => 'provisioning', 'environment' => 'development', 'resources' => $request['resources'],
             ], 202),
         ]);
         $this->getJson(route('workers.capacity', $worker))->assertUnprocessable()->assertJsonMissingPath('suggested_plan');
-        $this->postJson(route('sites.store'), $this->input($worker, $plan))->assertRedirect()->assertSessionHasNoErrors();
+        $this->postJson($this->storeUrl($worker), $this->input($worker, $plan))->assertAccepted()->assertSessionHasNoErrors();
         $this->assertSame($plan, Site::firstOrFail()->resource_plan);
     }
 
@@ -496,28 +496,27 @@ class ResourcePlansTest extends TestCase
     public function test_creation_rejects_a_stale_plan_before_creating_a_reservation(): void
     {
         $worker = $this->worker();
-        $plan = ResourcePlans::suggest($this->standardPlan(), $this->capacity(2500, 6000));
+        $plan = ResourcePlans::profiles()['lightweight'];
         $cost = ResourcePlans::total([$plan['development']]);
         $capacity = $this->capacity($cost['cpu_millis'] - 1, $cost['memory_mb']);
         Http::fake(['*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $capacity])]);
-        $this->postJson(route('sites.store'), $this->input($worker, $plan))->assertUnprocessable()->assertJsonValidationErrors('resources');
+        $this->postJson($this->storeUrl($worker), $this->input($worker, $plan))->assertUnprocessable()->assertJsonValidationErrors('resources');
         $this->assertDatabaseCount('sites', 0);
         Http::assertSentCount(1);
     }
 
     /**
-     * Both creation forms expose a complete plan, with no network calls during rendering.
+     * The creation form exposes a complete plan, with no network calls during rendering.
      *
      * @return void
      */
     public function test_forms_render_all_environment_allowances_and_worker_scoped_endpoints(): void
     {
         $worker = $this->worker();
-        $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
-        $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
+        $this->storeUrl($worker);
         config(['aeris-copy.forms.sites.resource-plan.capacity-adjusted' => 'Customized capacity suggestion.']);
         Http::fake();
-        foreach ([route('sites.create'), route('organizations.sites.create', $organization)] as $url) {
+        foreach ([route('organizations.sites.create', Organization::where('slug', 'site-owner')->firstOrFail())] as $url) {
             $this->get($url)->assertOk()->assertSee('Choose an environment size')
                 ->assertDontSee('type="range"', false)
                 ->assertDontSee('>Refresh capacity</button>', false)
@@ -541,7 +540,7 @@ class ResourcePlansTest extends TestCase
         $plan = $this->standardPlan();
         unset($plan['staging']);
         Http::fake();
-        $this->postJson(route('sites.store'), $this->input($worker, $plan))->assertUnprocessable()->assertJsonValidationErrors('resources');
+        $this->postJson($this->storeUrl($worker), $this->input($worker, $plan))->assertUnprocessable()->assertJsonValidationErrors('resources');
         Http::assertNothingSent();
         $capacity = $this->workerCapacity();
         unset($capacity['hybrid_reservations']);
@@ -593,6 +592,21 @@ class ResourcePlansTest extends TestCase
     private function worker(): WorkerConnection
     {
         return WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
+    }
+
+    /**
+     * Assign the worker to a routed site owner and return its creation endpoint.
+     *
+     * @param  WorkerConnection  $worker  Destination worker.
+     * @return string Organization site creation URL.
+     */
+    private function storeUrl(WorkerConnection $worker): string
+    {
+        $organization = Organization::firstOrCreate(['slug' => 'site-owner'], ['name' => 'Site owner']);
+        $organization->workerAssignments()->firstOrCreate(['worker_connection_id' => $worker->id]);
+        $this->fakeCloudflareSiteRouting();
+
+        return route('organizations.sites.store', $organization);
     }
 
     /**

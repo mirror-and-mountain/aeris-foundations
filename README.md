@@ -42,6 +42,20 @@ namespace/view overrides and drain queues before deploying the namespace move.
 Restart long-lived consumers, rebuild caches and republish assets afterward.
 The structure supports future extension; provisioning still targets Meros/WordPress.
 
+**Settings** tabs are ordered General Settings, Features, Mail, Integrations,
+Backups, Logs, API, then Customer Services and Demo Site when those features are
+enabled. **General Settings > Security** controls whether operators must use
+two-factor authentication. It is off by default for development instances;
+always enable it in production. This replaces the former
+`AERIS_MANAGEMENT_REQUIRE_MFA` environment variable. **Infrastructure** has
+**Workers**, **WordPress Hosting Sizes** and **Backups** tabs.
+
+Sites always belong to an organisation, and organisations are always available.
+Creating a site, in the portal or through `POST /api/v1/sites` (portal-wide
+tokens must send `organization_id`), requires the Cloudflare Domains & Tunnels
+integration to be connected and the selected worker to have a working Cloudflare
+tunnel. Until then, Aeris blocks creation and explains what is missing.
+
 Site resource plans may contain a nonempty subset of development, staging and
 production allocations. Missing types cannot be created or cloned, and site
 migrations preserve the set of types. Normal operator creation still requests
@@ -49,10 +63,14 @@ all three; callers accepting a partial plan must explicitly opt in and ensure
 the initial environment is included. Worker capacity is charged for installed
 environments, not for uncreated plan entries.
 
-## Customer portals
+## Customer Services
 
-Customer portals are disabled by default under Settings → Features. When
-enabled, Customer Portals settings control self-registration and plan mode.
+The **Customer Services** feature (id `aeris.customer-services`) is disabled by
+default under Settings → Features. When enabled, it provides the customer
+portal and the services customers can buy. Its settings page has a **General**
+tab for settings shared by every service (self-registration, payment methods
+and invoice terms) and one tab per service type with its own settings. The
+**WordPress Hosting** tab holds the site retention period.
 Customers use `/c/login`, separate identities and password resets; existing
 `/customer` links remain available and email verification is required.
 Organization owners can invite customers, assign
@@ -69,8 +87,18 @@ Owners can require two-factor authentication for their organization's members.
 Members use an authenticator or recovery code; organizations requiring it are
 unavailable until enrollment is complete. Owners and assigned site
 administrators can configure alert recipients for the sites they can access.
-Operators manage the plan catalogue and review orders. Order prices, sizes and
-environment allocations are snapshotted.
+Customer Services can only be enabled once the Stripe integration is configured
+under **Settings > Integrations**. Operators then find **Plans** and **Orders**
+in the **Services** navigation section, between Workspace and Administration.
+Order prices, sizes and environment allocations are snapshotted.
+
+Plans belong to a service type. **Plans** has one tab per registered type;
+WordPress Hosting is the native type, with the **WordPress Hosting Plans** tab
+and **Create WordPress Hosting Plan**. Each type defines its plan fields,
+validation, Stripe product description and name prefix. WordPress Hosting
+plans are saved as `WP Hosting: <name>`, and Stripe shows the same name, so the
+service is clear on products and invoices. Operators enter the name without the
+prefix, which is applied once.
 
 Each plan is a Stripe product, with one recurring Stripe price for its monthly
 and yearly amounts. Plans can only be created or changed while Stripe is
@@ -81,13 +109,13 @@ keep billing at their original price. Archiving a plan deactivates its product.
 Checkout and invoice subscriptions use the plan's current price when the order's
 snapshotted terms match it, otherwise an inline price on the plan's product.
 Subscriptions are described as "Organization — Site" and carry
-`aeris_plan_id` metadata. Plans created before this link, or linked under the
+`aeris_subscription_id`, `aeris_service_type` and `aeris_plan_id` metadata. Plans created before this link, or linked under the
 other Stripe mode (test or live), are marked **Not linked** on **Plans**; they
 still sell with a per-order product until an operator chooses **Link to
 Stripe**. **Sync with Stripe** recreates a product or price that was deleted
 or changed in Stripe.
 
-Customer Portals feature settings choose the payment methods customers may use:
+Customer Services **General** settings choose the payment methods customers may use:
 **Allow pay by subscription** (Stripe Checkout and a recurring card
 subscription) and **Allow pay by invoice** (a recurring Stripe subscription with
 emailed invoices). At least one must be enabled; when both are disabled
@@ -135,13 +163,29 @@ environments. Resolving payment automatically restarts only environments that
 Aeris had stopped. At the end of an effective cancellation, or after a payment
 issue remains unresolved for the retention period, Aeris removes worker
 environments and their owned routing resources, site backups and the site
-record. The invoice due period and retention duration are configurable in
-Customer Portals feature settings; retention defaults to 30 days. Run the
+record. The invoice due period is configured on the Customer Services
+**General** tab and the retention duration on its **WordPress Hosting** tab;
+retention defaults to 30 days. Run the
 Laravel scheduler continuously so reconciliation, stop/restart and cleanup
 policies run promptly. Stripe subscription, payment-method and invoice access
 belongs to organization owners. Billing records prevent organization deletion.
 Webhooks and scheduled billing reconciliation keep working when customer-facing
 features are disabled.
+
+Billing state lives on service subscriptions, not on orders. Each subscription
+records its service type, organization, plan (always required; plans are
+archived, never deleted), subject (for WordPress Hosting, the site order),
+payment method (`subscription` for card, `invoice`, or `complimentary` for a
+plan without Stripe billing), Stripe IDs and status, billing status, period end
+and cancellation dates. Webhooks match a subscription by its recorded Stripe ID
+first, then by the `aeris_subscription_id` metadata. Orders keep only provisioning
+and site-lifecycle state (billing retries, leases, stop/restart and the deletion
+deadline). **Customer Services > Subscriptions** lists every subscription across
+organizations, with search (organization, site, plan or Stripe ID), filters
+(billing status, payment method, service and plan), links to each plan and to the
+subscription in the Stripe dashboard. **Sync** refreshes one Stripe-billed
+subscription's status, period end and cancellation dates with the same rules as
+webhooks; failures are written to **Logs > Stripe**.
 
 Each organization has its own Stripe customer, created at its first purchase
 from the organization's billing contact (name, email and optional address) with
@@ -265,6 +309,25 @@ A feature can advertise capabilities that operators select in core settings:
 
 Sender and storage identifiers must be unique across features; `default`
 (mail) and `aeris` (storage) are reserved for the core options.
+
+### Service types
+
+`serviceTypes: [new ServiceType($id, $title, $plansTitle, $planTitle, $prefix, $planForm, $validate, $describe, $summary, $formData, $settings)]`
+adds a purchasable service with its own plan catalogue tab under **Services >
+Plans**. `$planForm` is a namespaced partial for the type's specification
+fields, which renders inside the shared plan form after name, currency and
+prices. `$validate` receives the request and returns the type's plan
+attributes. `$describe` builds the Stripe product description, and `$summary`
+returns display lines for the plan table. `$prefix` (no colon) is prepended to
+every plan name as `<prefix>: <name>` in Aeris and Stripe. Plans store their
+`service_type`. Types from disabled features are hidden from the catalogue, but
+can still be resolved for existing plans.
+
+`$settings` declares operator-scoped `Setting` fields that apply only to the
+service. They appear as a tab named after the service on the owning feature's
+settings page (`/settings/extensions/{feature}/services/{type}`) and are stored
+separately from the feature's own settings. Read them with
+`app(FeatureSettings::class)->serviceValues($type)`.
 
 ### Pages, cards and forms
 
@@ -631,6 +694,13 @@ no bodies or shared logging context and uses the portal's log-retention setting.
 Laravel's separate log mail transport still writes the complete email
 to its configured normal log channel.
 
+When Customer Services is enabled, **Logs > Stripe** lists every Stripe API call
+and webhook from the dedicated `aeris-stripe` daily channel. API calls record
+the method, path, HTTP status, Stripe `Request-Id` and error, and webhooks
+record whether they were processed, rejected or failed. Use the request ID to
+find the call in the Stripe Dashboard's request logs. The channel holds no
+request bodies or credentials and follows the portal's log-retention setting.
+
 Features can advertise extra senders by registering `MailSender` descriptors
 in a `Feature`'s `mailers` group; available senders appear in both selects.
 If a selected sender becomes unavailable, mail fails rather than falling back
@@ -657,7 +727,7 @@ applied. The portal reconciles the preference at its next scheduled environment
 status check. `AERIS_WORKER_STATUS_ENABLED` must remain enabled.
 
 REST clients with `sites:write` can opt in during provisioning by including
-`"uptime_enabled": true` in `POST /api/v1/sites` (local or organisation sites),
+`"uptime_enabled": true` in `POST /api/v1/sites`,
 `POST /api/v1/sites/{site}/environments`, or
 `POST /api/v1/sites/{site}/environment-seeds` (remote environment preparation).
 Omitting this optional boolean leaves monitoring disabled on the new environment.

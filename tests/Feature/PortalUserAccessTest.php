@@ -25,10 +25,9 @@ class PortalUserAccessTest extends TestCase
         config([
             'services.aeris_worker.local_portal_enabled' => true,
             'services.aeris_worker.url' => 'http://127.0.0.1:8081',
-            'aeris.organizations_enabled' => true,
             'aeris.users_enabled' => true,
-            'aeris.management_require_mfa' => false,
         ]);
+        $this->requireManagementMfa(false);
     }
 
     public function test_backup_inventory_retains_source_details_and_scopes_portal_access(): void
@@ -47,9 +46,9 @@ class PortalUserAccessTest extends TestCase
         }
         SiteBackup::create(['organization_id' => $assigned->id, 'site_slug' => 'running-site',
             'worker_site_slug' => 'running-site', 'environment' => 'production', 'state' => 'running', 'phase' => 'packaging']);
-        $this->get('/backups')->assertRedirect();
+        $this->get('/infrastructure/backups')->assertRedirect();
         $operator = $this->signInManager();
-        $this->get('/backups')->assertOk()->assertSee('retained-site')->assertSee('Production')
+        $this->get('/infrastructure/backups')->assertOk()->assertSee('retained-site')->assertSee('Production')
             ->assertSee('Assigned organization')->assertSee('Site removed')->assertSee('Environment removed')
             ->assertSee('1,234 bytes')->assertSee('other-site')->assertSee('local-site')->assertSee('Packaging')
             ->assertDontSee('role="progressbar"', false)->assertSee('x-ref="confirmDeletion"', false)
@@ -57,11 +56,11 @@ class PortalUserAccessTest extends TestCase
 
         $operator->update(['role' => PortalRole::OrganizationManager]);
         $operator->organizationAssignments()->create(['organization_id' => $assigned->id]);
-        $this->get('/backups')->assertOk()->assertSee('retained-site')
+        $this->get('/infrastructure/backups')->assertOk()->assertSee('retained-site')
             ->assertDontSee('other-site')->assertDontSee('local-site');
 
         $operator->update(['role' => PortalRole::ViewOnly]);
-        $this->get('/backups')->assertOk()->assertSee('retained-site')->assertSee('other-site')
+        $this->get('/infrastructure/backups')->assertOk()->assertSee('retained-site')->assertSee('other-site')
             ->assertDontSee('local-site')->assertDontSee('x-ref="confirmDeletion"', false);
     }
 
@@ -82,7 +81,7 @@ class PortalUserAccessTest extends TestCase
         $this->delete("/backups/{$otherBackup->id}", ['confirmation' => 'delete'])->assertNotFound();
         $this->delete("/backups/{$backup->id}", ['confirmation' => 'incorrect'])->assertSessionHasErrors('confirmation');
         Storage::disk('local')->assertExists('site-backups/'.$backup->id.'.tar.gz');
-        $this->delete("/backups/{$backup->id}", ['confirmation' => 'delete'])->assertRedirect('/backups');
+        $this->delete("/backups/{$backup->id}", ['confirmation' => 'delete'])->assertRedirect('/infrastructure/backups');
         Storage::disk('local')->assertMissing('site-backups/'.$backup->id.'.tar.gz');
         $this->assertDatabaseMissing('site_backups', ['id' => $backup->id]);
         $operator->update(['role' => PortalRole::ViewOnly]);
@@ -101,17 +100,14 @@ class PortalUserAccessTest extends TestCase
         $siteUrl = route('organizations.sites.show', [$organization->id, $site->id]);
         $organizationUrl = route('organizations.show', $organization);
         $environmentUrl = $siteUrl.'#environment-'.$environment->id;
-        $this->get('/backups')->assertOk()->assertSee('href="'.$siteUrl.'"', false)
+        $this->get('/infrastructure/backups')->assertOk()->assertSee('href="'.$siteUrl.'"', false)
             ->assertSee('href="'.$environmentUrl.'"', false)->assertSee('href="'.$organizationUrl.'"', false);
         $environment->delete();
-        $this->get('/backups')->assertOk()->assertSee('href="'.$siteUrl.'"', false)
+        $this->get('/infrastructure/backups')->assertOk()->assertSee('href="'.$siteUrl.'"', false)
             ->assertDontSee('href="'.$environmentUrl.'"', false)->assertSee('Environment removed');
         $site->delete();
-        $this->get('/backups')->assertOk()->assertDontSee('href="'.$siteUrl.'"', false)
+        $this->get('/infrastructure/backups')->assertOk()->assertDontSee('href="'.$siteUrl.'"', false)
             ->assertSee('href="'.$organizationUrl.'"', false)->assertSee('Site removed');
-        PortalSetting::create(['id' => 1, 'portal_name' => 'Aeris', 'organizations_enabled' => false]);
-        $this->get('/backups')->assertOk()->assertDontSee('href="'.$organizationUrl.'"', false)
-            ->assertSee('Example organization');
     }
 
     public function test_global_backup_search_and_filters_stay_within_assigned_organizations(): void
@@ -130,13 +126,13 @@ class PortalUserAccessTest extends TestCase
         $manager = $this->signInManager();
         $manager->update(['role' => PortalRole::OrganizationManager]);
         $manager->organizationAssignments()->create(['organization_id' => $organization->id]);
-        $this->get('/backups?q=match&environment=production&state=ready')->assertOk()
+        $this->get('/infrastructure/backups?q=match&environment=production&state=ready')->assertOk()
             ->assertViewHas('backups', fn ($backups) => $backups->total() === 1)
             ->assertSee('match-site')->assertDontSee('match-staging')->assertDontSee('match-failed')->assertDontSee('match-hidden')
             ->assertSee('class="status status-ready">Complete</span>', false)->assertDontSee('>Ready</span>', false);
-        $this->get('/backups?q=Searchable')->assertOk()
+        $this->get('/infrastructure/backups?q=Searchable')->assertOk()
             ->assertViewHas('backups', fn ($backups) => $backups->total() === 3);
-        $this->get('/backups?environment=invalid')->assertSessionHasErrors('environment');
+        $this->get('/infrastructure/backups?environment=invalid')->assertSessionHasErrors('environment');
     }
 
     public function test_portal_user_directory_filters_by_search_and_role(): void
@@ -156,7 +152,7 @@ class PortalUserAccessTest extends TestCase
         $super = $this->signInManager();
         $this->get('/')->assertOk()->assertSee('Welcome to Aeris')->assertSee('Start setup');
         $this->get('/setup')->assertOk()->assertSee('No worker has been added yet');
-        $this->get('/setup?step=domains')->assertOk()->assertSee('Cloudflare is optional')->assertSee('Configure Cloudflare');
+        $this->get('/setup?step=domains')->assertOk()->assertSee('Cloudflare is required to create sites')->assertSee('Configure Cloudflare');
         $this->post('/setup/finish')->assertRedirect('/');
         $this->assertNotNull(PortalSetting::current()->setup_completed_at);
         $this->get('/')->assertDontSee('Welcome to Aeris');
@@ -179,11 +175,11 @@ class PortalUserAccessTest extends TestCase
     public function test_finishing_setup_preserves_existing_portal_settings(): void
     {
         $this->signInManager();
-        PortalSetting::create(['id' => 1, 'portal_name' => 'Custom portal', 'organizations_enabled' => false]);
+        PortalSetting::query()->updateOrCreate(['id' => 1], ['portal_name' => 'Custom portal', 'support_email' => 'help@example.test']);
         $this->post('/setup/finish')->assertRedirect('/');
         $setting = PortalSetting::current();
         $this->assertSame('Custom portal', $setting->portal_name);
-        $this->assertFalse($setting->organizations_enabled);
+        $this->assertSame('help@example.test', $setting->support_email);
         $this->assertNotNull($setting->setup_completed_at);
     }
 
@@ -267,7 +263,7 @@ class PortalUserAccessTest extends TestCase
         $this->get("/organizations/{$first->id}/sites/{$firstSite->id}")->assertOk()->assertSee('Assigned site')->assertDontSee('Clear operation only');
         $this->get("/organizations/{$first->id}/sites/{$secondSite->id}")->assertNotFound();
         $this->get("/organizations/{$second->id}/sites/{$secondSite->id}")->assertNotFound();
-        $this->get("/sites/{$firstSite->id}")->assertForbidden();
+        $this->get("/sites/{$firstSite->id}")->assertNotFound();
         $this->put("/organizations/{$second->id}/details", ['name' => 'Changed', 'slug' => 'changed'])->assertNotFound();
         $this->put("/organizations/{$first->id}/limits", ['site_limit' => 99])->assertNotFound();
         $this->get('/workers')->assertForbidden();
@@ -297,7 +293,7 @@ class PortalUserAccessTest extends TestCase
         $this->post('/users', [])->assertForbidden();
         $this->get("/organizations/{$organization->id}")->assertOk()->assertSee('Read-only access')->assertDontSee('Delete organization');
         $this->get("/organizations/{$organization->id}/sites/{$site->id}")->assertOk()->assertSee('Read-only site');
-        $this->get("/sites/{$site->id}")->assertForbidden();
+        $this->get("/sites/{$site->id}")->assertNotFound();
         $this->post("/organizations/{$organization->id}/existing-members", [
             'user_email' => 'someone@example.test', 'user_role' => 'owner',
         ])->assertNotFound();

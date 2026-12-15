@@ -3,11 +3,13 @@
 namespace MM\Aeris\CustomerPortal\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use MM\Aeris\Features\Features;
+use MM\Aeris\Features\ServiceType;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
 
 class PortalPlan extends Model
 {
-    protected $fillable = ['name', 'enabled', 'archived_at', 'currency', 'monthly_price', 'yearly_price', 'environments', 'included_domains'];
+    protected $fillable = ['service_type', 'name', 'enabled', 'archived_at', 'currency', 'monthly_price', 'yearly_price', 'environments', 'included_domains'];
 
     /**
      * Cast catalogue terms.
@@ -19,6 +21,17 @@ class PortalPlan extends Model
         return ['enabled' => 'boolean', 'archived_at' => 'datetime', 'monthly_price' => 'integer',
             'yearly_price' => 'integer', 'environments' => 'array', 'included_domains' => 'array',
             'stripe_livemode' => 'boolean', 'stripe_synced_at' => 'datetime'];
+    }
+
+    /**
+     * Resolve the registered service type that defines this plan's specification.
+     *
+     * @return ServiceType
+     */
+    public function serviceType(): ServiceType
+    {
+        return app(Features::class)->serviceType($this->service_type)
+            ?? throw new \RuntimeException('Unknown service type: '.$this->service_type);
     }
 
     /**

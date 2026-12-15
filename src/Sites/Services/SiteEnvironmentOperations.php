@@ -61,7 +61,7 @@ class SiteEnvironmentOperations
             }
         }
         $domains = collect();
-        if ($site->organization_id !== null && array_filter($vanity) !== []) {
+        if (array_filter($vanity) !== []) {
             $domains = $site->organization->domains()->whereNotNull('verified_at')
                 ->whereColumn('verified_hostname', 'hostname')
                 ->whereNotIn('id', Site::whereNotNull('organization_domain_id')->select('organization_domain_id'))
@@ -91,11 +91,9 @@ class SiteEnvironmentOperations
         if ($customer) {
             $site->load('organization');
         }
-        $workers = WorkerConnection::query();
-        if ($site->organization_id !== null) {
-            $workers->whereIn('id', $site->organization->workerAssignments()->select('worker_connection_id'));
-        }
-        $cloneWorkers = $workers->orderBy('name')->get(['id', 'name']);
+        $cloneWorkers = WorkerConnection::query()
+            ->whereIn('id', $site->organization->workerAssignments()->select('worker_connection_id'))
+            ->orderBy('name')->get(['id', 'name']);
         $migrationWorkers = $customer ? collect() : $cloneWorkers->where('id', '!=', $site->rootEnvironment?->worker_connection_id)->values();
         $migrationPlans = $migrationWorkers->mapWithKeys(function (WorkerConnection $worker) use ($site): array {
             try {
@@ -139,8 +137,7 @@ class SiteEnvironmentOperations
     public function canChangeAddress(Site $site): bool
     {
         return $site->rootEnvironment?->worker_connection_id !== null
-            && app(CloudflareApi::class)->workerDomains($site->rootEnvironment->worker_connection_id)
-            && $site->organization_id !== null;
+            && app(CloudflareApi::class)->workerDomains($site->rootEnvironment->worker_connection_id);
     }
 
     /**
@@ -333,8 +330,7 @@ class SiteEnvironmentOperations
             || $environment->worker_connection_id === null || $environment->worker_site_slug === null) {
             throw new RuntimeException(Copy::text('messages.sites.environments.operations.the-environment-does-not-have-a-confirmed'));
         }
-        if ($site->organization_id !== null
-            && ! $site->organization->workerAssignments()->where('worker_connection_id', $environment->worker_connection_id)->exists()) {
+        if (! $site->organization->workerAssignments()->where('worker_connection_id', $environment->worker_connection_id)->exists()) {
             throw new RuntimeException(Copy::text('messages.sites.environments.operations.worker-unassigned'));
         }
 
