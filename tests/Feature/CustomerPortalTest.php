@@ -4,7 +4,9 @@ namespace Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Request as ClientRequest;
 use Illuminate\Mail\Message;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
@@ -21,6 +23,7 @@ use MM\Aeris\CustomerPortal\Notifications\ResetPassword;
 use MM\Aeris\CustomerPortal\Services\CustomerMail;
 use MM\Aeris\CustomerPortal\Services\CustomerRequestBilling;
 use MM\Aeris\CustomerPortal\Services\CustomerSettings;
+use MM\Aeris\CustomerPortal\Services\StripePlanCatalog;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Features\FeatureSettings;
@@ -582,6 +585,8 @@ class CustomerPortalTest extends TestCase
         $this->enable();
         $manager = $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->enableStripeIntegration();
+        $this->fakeStripeCatalog();
         $this->post('/customer-plans', ['name' => 'Launch', 'enabled' => '1', 'currency' => 'usd',
             'monthly_price' => 1200, 'yearly_price' => null, 'environments' => ['production' => 'basic']])->assertSessionHasNoErrors();
         $plan = PortalPlan::firstOrFail();
@@ -591,7 +596,6 @@ class CustomerPortalTest extends TestCase
         $customer = $this->customer('owner@example.test');
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
-        $this->enableStripeIntegration();
         $this->signInCustomer($customer);
         $record = PortalSiteRequest::create(['organization_id' => $org->id, 'portal_plan_id' => $plan->id,
             'title' => 'Example', 'slug' => 'example', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
@@ -620,6 +624,8 @@ class CustomerPortalTest extends TestCase
         $input = ['name' => 'Launch', 'enabled' => '1', 'currency' => 'USD',
             'monthly_price' => 1200, 'yearly_price' => 12000, 'environments' => ['production' => 'basic'],
             'domain_enabled' => ['production' => '1']];
+        $this->enableStripeIntegration();
+        $this->fakeStripeCatalog();
         $this->post('/customer-plans', $input)->assertSessionHasNoErrors();
         $plan = PortalPlan::firstOrFail();
         $this->get(route('customer-plans.edit', $plan->id))->assertOk()
@@ -634,6 +640,82 @@ class CustomerPortalTest extends TestCase
         $input['domain_enabled'] = ['staging' => '1'];
         $this->post('/customer-plans', $input)->assertSessionHasErrors('domain_enabled.staging');
         $this->assertDatabaseCount('portal_plans', 1);
+    }
+
+    /**
+     * Plans are published as Stripe products whose prices follow catalogue changes and bill matching orders.
+     *
+     * @return void
+     */
+    public function test_plans_are_linked_to_stripe_products_and_prices(): void
+    {
+        $this->enable();
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $input = ['name' => 'Launch', 'enabled' => '1', 'currency' => 'USD', 'monthly_price' => '1200', 'yearly_price' => '',
+            'environments' => ['production' => 'basic'], 'domain_enabled' => ['production' => '1']];
+        $this->get(route('customer-plans.index'))->assertOk()->assertSee('Configure and enable Stripe')->assertDontSee('Create plan');
+        $this->post('/customer-plans', $input)->assertSessionHasErrors('stripe');
+        $this->assertDatabaseCount('portal_plans', 0);
+
+        $this->enableStripeIntegration();
+        $calls = $this->fakeStripeCatalog();
+        $this->post('/customer-plans', $input)->assertSessionHasNoErrors();
+        $plan = PortalPlan::firstOrFail();
+        $this->assertSame(['POST /v1/products', 'POST /v1/prices'], array_column($calls->all(), 0));
+        $this->assertSame('Launch', $calls[0][1]['name']);
+        $this->assertSame('Production: Basic with custom domain', $calls[0][1]['description']);
+        $this->assertSame((string) $plan->id, $calls[0][1]['metadata']['aeris_plan_id']);
+        $this->assertSame(['prod_1', 'price_2', null, false], [$plan->stripe_product_id, $plan->stripe_monthly_price_id,
+            $plan->stripe_yearly_price_id, $plan->stripe_livemode]);
+        $this->assertSame(['product' => 'prod_1', 'unit_amount' => '1200', 'currency' => 'usd', 'interval' => 'month'],
+            ['product' => $calls[1][1]['product'], 'unit_amount' => (string) $calls[1][1]['unit_amount'],
+                'currency' => $calls[1][1]['currency'], 'interval' => $calls[1][1]['recurring']['interval']]);
+        $this->get(route('customer-plans.index'))->assertOk()->assertSee('prod_1')->assertSee('Sync with Stripe');
+
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $request = PortalSiteRequest::create(['organization_id' => $org->id, 'portal_plan_id' => $plan->id,
+            'title' => 'Example', 'slug' => 'example', 'plan_snapshot' => $plan->snapshot() + ['price' => 1200, 'period' => 'monthly']]);
+        $this->assertSame(['price' => 'price_2'], app(StripePlanCatalog::class)->lineItem($request));
+
+        $calls->splice(0);
+        $this->put(route('customer-plans.update', $plan->id), ['name' => 'Launch Plus', 'monthly_price' => '1500', 'yearly_price' => '15000'] + $input)
+            ->assertSessionHasNoErrors();
+        $plan->refresh();
+        $this->assertSame(['POST /v1/products/prod_1', 'POST /v1/prices', 'POST /v1/prices', 'POST /v1/prices/price_2'],
+            array_column($calls->all(), 0));
+        $this->assertSame('false', (string) $calls[3][1]['active']);
+        $this->assertSame(['Launch Plus', 'price_3', 'price_4'], [$plan->name, $plan->stripe_monthly_price_id, $plan->stripe_yearly_price_id]);
+        $this->assertSame(['price_data' => ['currency' => 'usd', 'unit_amount' => 1200, 'recurring' => ['interval' => 'month'],
+            'product' => 'prod_1']], app(StripePlanCatalog::class)->lineItem($request->fresh()));
+
+        $calls->splice(0);
+        $this->put(route('customer-plans.update', $plan->id), ['name' => 'Renamed', 'monthly_price' => '1500', 'yearly_price' => '15000'] + $input)
+            ->assertSessionHasNoErrors();
+        $this->assertSame(['POST /v1/products/prod_1'], array_column($calls->all(), 0));
+
+        $calls->splice(0);
+        $this->put(route('customer-plans.update', $plan->id), ['name' => 'Rejected', 'monthly_price' => '999'] + $input)
+            ->assertSessionHasErrors('stripe');
+        $this->assertSame(['Renamed', 1500], [$plan->fresh()->name, $plan->fresh()->monthly_price]);
+        $this->assertNotContains('POST /v1/prices/price_3', array_column($calls->all(), 0));
+
+        $legacy = PortalPlan::create(['name' => 'Legacy', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 900,
+            'environments' => ['production' => 'basic']]);
+        $this->assertNull(app(StripePlanCatalog::class)->lineItem(PortalSiteRequest::create(['organization_id' => $org->id,
+            'portal_plan_id' => $legacy->id, 'title' => 'Legacy', 'slug' => 'legacy',
+            'plan_snapshot' => $legacy->snapshot() + ['price' => 900, 'period' => 'monthly']])));
+        $this->get(route('customer-plans.index'))->assertSee('Link to Stripe')->assertSee('Unlinked plans still sell');
+        $calls->splice(0);
+        $this->post(route('customer-plans.stripe', $legacy->id))->assertSessionHasNoErrors();
+        $this->assertSame(['POST /v1/products', 'POST /v1/prices'], array_column($calls->all(), 0));
+        $this->assertNotNull($legacy->fresh()->stripe_monthly_price_id);
+
+        $calls->splice(0);
+        $this->post(route('customer-plans.archive', $plan->id))->assertSessionHasNoErrors();
+        $this->assertSame([['POST /v1/products/prod_1', ['active' => 'false']]], $calls->all());
+        $this->assertNotNull($plan->fresh()->archived_at);
+        $this->assertNull(app(StripePlanCatalog::class)->lineItem($request->fresh()));
     }
 
     /**
@@ -869,6 +951,7 @@ class CustomerPortalTest extends TestCase
             'status' => 'submitted', 'billing_status' => 'setup_pending', 'invoice_due_days' => 14, 'payment_method' => 'invoice']);
         $purchase = PortalPurchase::create(['organization_id' => $org->id, 'portal_site_request_id' => $record->id,
             'reference' => str_repeat('a', 32), 'hold_id' => str_repeat('b', 32), 'hold_environments' => [], 'state' => 'ready']);
+        $plan->forceFill(['stripe_product_id' => 'prod_plan', 'stripe_monthly_price_id' => 'price_plan', 'stripe_livemode' => false])->save();
         $this->enableStripeIntegration();
         Http::fake(function ($request) use ($record) {
             return match (parse_url($request->url(), PHP_URL_PATH)) {
@@ -883,6 +966,10 @@ class CustomerPortalTest extends TestCase
 
         app(CustomerRequestBilling::class)->ensureSubscription($record->id);
 
+        Http::assertSent(fn ($request) => $request->method() === 'POST' && str_ends_with($request->url(), '/v1/subscriptions')
+            && $request['items'] === [['price' => 'price_plan']] && $request['description'] === 'Alpha — Example'
+            && $request['metadata']['aeris_plan_id'] === (string) $plan->id);
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/v1/products'));
         $record->refresh();
         $this->assertSame('setup_failed', $record->billing_status);
         $this->assertNull($record->billing_retry_at);
@@ -984,6 +1071,42 @@ class CustomerPortalTest extends TestCase
     {
         Integration::create(['provider' => 'stripe', 'enabled' => true,
             'credentials' => ['secret_key' => 'sk_test_123', 'webhook_secret' => 'whsec_123'], 'settings' => []]);
+    }
+
+    /**
+     * Fake Stripe product and price endpoints, recording each call; a monthly price of 999 is rejected.
+     *
+     * @return Collection<int, array{string, array<string, mixed>}>
+     */
+    private function fakeStripeCatalog(): Collection
+    {
+        $calls = new Collection;
+        $next = 0;
+        Http::fake(function (ClientRequest $request) use ($calls, &$next) {
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            $data = $request->data();
+            $calls->push([$request->method().' '.$path, $data]);
+            if (($data['unit_amount'] ?? null) == 999) {
+                return Http::response(['error' => ['code' => 'parameter_invalid', 'message' => 'Rejected']], 400);
+            }
+            if ($path === '/v1/products') {
+                return Http::response(['id' => 'prod_'.++$next, 'livemode' => false, 'metadata' => $data['metadata']]);
+            }
+            if (preg_match('#\A/v1/products/(prod_\d+)\z#', $path, $match)) {
+                return Http::response(['id' => $match[1], 'livemode' => false, 'metadata' => $data['metadata'] ?? ['aeris_plan_id' => '1']]);
+            }
+            if ($path === '/v1/prices') {
+                return Http::response(['id' => 'price_'.++$next, 'active' => true, 'livemode' => false, 'product' => $data['product'],
+                    'unit_amount' => (int) $data['unit_amount'], 'currency' => $data['currency'], 'recurring' => $data['recurring']]);
+            }
+            if (preg_match('#\A/v1/prices/(price_\d+)\z#', $path, $match)) {
+                return Http::response(['id' => $match[1], 'active' => false]);
+            }
+
+            return Http::response(['error' => ['code' => 'unexpected']], 500);
+        });
+
+        return $calls;
     }
 
     /**

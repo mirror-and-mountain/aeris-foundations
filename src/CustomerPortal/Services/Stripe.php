@@ -109,7 +109,7 @@ class Stripe
      */
     public function request(string $method, string $path, #[\SensitiveParameter] array $data = [], ?string $idempotencyKey = null, bool $requireEnabled = true): array
     {
-        if (! in_array($method, ['GET', 'POST'], true) || ! preg_match('#\A/(?:customers|checkout/sessions|billing_portal/sessions|invoices|subscriptions|products)(?:/[A-Za-z0-9_]+(?:/expire)?)?\z#', $path)) {
+        if (! in_array($method, ['GET', 'POST'], true) || ! preg_match('#\A/(?:customers|checkout/sessions|billing_portal/sessions|invoices|subscriptions|products|prices)(?:/[A-Za-z0-9_]+(?:/expire)?)?\z#', $path)) {
             throw new RuntimeException('Invalid Stripe operation.');
         }
         $client = Http::acceptJson()->withToken($this->credentials($requireEnabled)['secret_key'])->asForm()->timeout(20)->withoutRedirecting();

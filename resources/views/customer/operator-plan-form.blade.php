@@ -4,6 +4,10 @@
     <h1>{{ $plan->archived_at ? 'Archived plan' : ($plan->exists ? 'Edit plan' : 'Create plan') }}</h1>
     <p>Choose at least one environment and its configured size. Prices are integer minor units, such as cents. Check worker budgets before offering a plan.</p>
     @if ($plan->archived_at)<p class="notice">This plan is archived and cannot be changed.</p>@endif
+    @unless ($plan->archived_at)
+        <p>@copy('pages.customer-portals.plan-stripe-intro')</p>
+        @unless ($stripeAvailable)<p class="notice">@copy('pages.customer-portals.plan-stripe-unavailable')</p>@endunless
+    @endunless
     <form class="card" method="post" action="{{ $plan->exists ? route('customer-plans.update', $plan->id) : route('customer-plans.store') }}">
         @csrf
         @if ($plan->exists) @method('PUT') @endif
@@ -33,7 +37,7 @@
         <p>@copy('pages.customer-portals.plan-domain-pricing-help')</p>
         <input type="hidden" name="enabled" value="0">
         <label class="checkbox-label"><input type="checkbox" name="enabled" value="1" @checked(old('enabled', $plan->enabled))> Enabled</label>
-        @unless ($plan->archived_at)<button type="submit">Save plan</button>@endunless
+        @unless ($plan->archived_at)<button type="submit" @disabled(! $stripeAvailable)>Save plan</button>@endunless
         </fieldset>
     </form>
 @endsection

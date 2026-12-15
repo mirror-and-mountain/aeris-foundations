@@ -1188,6 +1188,7 @@ class CustomerPurchaseTest extends TestCase
         $longName = str_repeat('A', 151);
         $third = Organization::create(['name' => $longName, 'slug' => 'long-business']);
         PortalMembership::create(['organization_id' => $third->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
+        $plan->forceFill(['stripe_product_id' => 'prod_plan', 'stripe_monthly_price_id' => 'price_plan', 'stripe_livemode' => false])->save();
         $customerCount = 0;
         $sessionCount = 0;
         Http::fake(function (ClientRequest $request) use (&$customerCount, &$sessionCount) {
@@ -1238,6 +1239,10 @@ class CustomerPurchaseTest extends TestCase
         $this->assertSame(['cus_1', 'cus_2', 'cus_3', 'cus_1'], Http::recorded(
             fn (ClientRequest $request) => str_ends_with($request->url(), '/v1/checkout/sessions')
         )->map(fn ($pair) => $pair[0]['customer'])->values()->all());
+        $session = Http::recorded(fn (ClientRequest $request) => str_ends_with($request->url(), '/v1/checkout/sessions'))->first()[0];
+        $this->assertSame([['quantity' => '1', 'price' => 'price_plan']], array_map(fn ($line) => array_map('strval', $line), $session['line_items']));
+        $this->assertSame('Alpha — Example', $session['subscription_data']['description']);
+        $this->assertSame((string) $plan->id, $session['subscription_data']['metadata']['aeris_plan_id']);
         $first->refresh();
         $this->assertSame(['Taylor Example', 'customer@example.test'], [$first->billing_name, $first->billing_email]);
         $this->assertNotNull($first->billing_contact_synced_at);

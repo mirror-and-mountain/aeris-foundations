@@ -226,7 +226,7 @@ class CustomerCheckout
     }
 
     /**
-     * Open or safely replay a subscription checkout using immutable terms.
+     * Open or safely replay a subscription checkout using immutable terms, billed under the plan's Stripe product when linked.
      *
      * @param  PortalPurchase  $purchase  Held order.
      * @return void
@@ -240,16 +240,17 @@ class CustomerCheckout
         if ($purchase->checkout_description !== null) {
             $product['description'] = $purchase->checkout_description;
         }
+        $line = app(StripePlanCatalog::class)->lineItem($request) ?? ['price_data' => ['currency' => strtolower($terms['currency']),
+            'unit_amount' => $terms['price'], 'recurring' => ['interval' => $terms['period'] === 'yearly' ? 'year' : 'month'],
+            'product_data' => $product]];
         $result = app(Stripe::class)->request('POST', '/checkout/sessions', [
             'mode' => 'subscription', 'customer' => $purchase->stripe_customer_id, 'client_reference_id' => $purchase->reference,
             'success_url' => route('customer.organizations.orders', $purchase->organization_id).'?checkout=returned',
             'cancel_url' => route('customer.organizations.show', $purchase->organization_id).'?checkout=cancelled',
             'expires_at' => $purchase->stripe_session_expires_at->timestamp,
-            'line_items' => [['quantity' => 1, 'price_data' => ['currency' => strtolower($terms['currency']),
-                'unit_amount' => $terms['price'], 'recurring' => ['interval' => $terms['period'] === 'yearly' ? 'year' : 'month'],
-                'product_data' => $product]]],
-            'subscription_data' => ['metadata' => ['aeris_request_id' => (string) $request->id,
-                'aeris_organization_id' => (string) $purchase->organization_id]],
+            'line_items' => [['quantity' => 1] + $line],
+            'subscription_data' => ['description' => $product['name'], 'metadata' => ['aeris_request_id' => (string) $request->id,
+                'aeris_organization_id' => (string) $purchase->organization_id, 'aeris_plan_id' => (string) $request->portal_plan_id]],
         ], 'aeris-checkout-'.$purchase->reference);
         $live = str_starts_with(app(Stripe::class)->credentials()['secret_key'], 'sk_live_');
         if (! is_string($result['id'] ?? null) || ! preg_match('/\Acs_'.($live ? 'live' : 'test').'_[A-Za-z0-9]+\z/', $result['id'])

@@ -767,6 +767,14 @@ return [
             ],
         ],
     ],
+    'plans' => [
+        'created' => 'Plan created and published to Stripe.',
+        'updated' => 'Plan updated in Aeris and Stripe. Existing orders and subscriptions keep their original terms.',
+        'archived' => 'Plan archived in Aeris and Stripe. Existing subscriptions continue to bill.',
+        'linked' => 'Plan linked to Stripe.',
+        'stripe-required' => 'Configure and enable Stripe under Settings → Integrations before creating or changing plans.',
+        'stripe-failed' => 'Stripe did not accept the plan, so nothing was saved. :reason',
+    ],
     'organizations' => [
         'lifecycle' => [
             'delete-retained-site-backups-before-deleting-this' => 'Delete retained site backups before deleting this organization.',

@@ -17,7 +17,8 @@ class PortalPlan extends Model
     protected function casts(): array
     {
         return ['enabled' => 'boolean', 'archived_at' => 'datetime', 'monthly_price' => 'integer',
-            'yearly_price' => 'integer', 'environments' => 'array', 'included_domains' => 'array'];
+            'yearly_price' => 'integer', 'environments' => 'array', 'included_domains' => 'array',
+            'stripe_livemode' => 'boolean', 'stripe_synced_at' => 'datetime'];
     }
 
     /**

@@ -72,6 +72,21 @@ administrators can configure alert recipients for the sites they can access.
 Operators manage the plan catalogue and review orders. Order prices, sizes and
 environment allocations are snapshotted.
 
+Each plan is a Stripe product, with one recurring Stripe price for its monthly
+and yearly amounts. Plans can only be created or changed while Stripe is
+configured and enabled: saving updates Stripe first, and nothing is saved in
+Aeris if Stripe refuses. Changing an amount or currency creates a new Stripe
+price and archives the old one after the save succeeds; existing subscriptions
+keep billing at their original price. Archiving a plan deactivates its product.
+Checkout and invoice subscriptions use the plan's current price when the order's
+snapshotted terms match it, otherwise an inline price on the plan's product.
+Subscriptions are described as "Organization — Site" and carry
+`aeris_plan_id` metadata. Plans created before this link, or linked under the
+other Stripe mode (test or live), are marked **Not linked** on **Plans**; they
+still sell with a per-order product until an operator chooses **Link to
+Stripe**. **Sync with Stripe** recreates a product or price that was deleted
+or changed in Stripe.
+
 Customer Portals feature settings choose the payment methods customers may use:
 **Allow pay by subscription** (Stripe Checkout and a recurring card
 subscription) and **Allow pay by invoice** (a recurring Stripe subscription with

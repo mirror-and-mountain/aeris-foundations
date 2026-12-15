@@ -4,12 +4,17 @@ namespace MM\Aeris\CustomerPortal\Controllers;
 
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
+use MM\Aeris\CustomerPortal\Services\StripePlanCatalog;
+use MM\Aeris\CustomerPortal\Services\StripeRequestFailed;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Sites\Services\ResourcePlans;
+use MM\Aeris\Support\Copy;
+use RuntimeException;
 
 class CustomerPlanController extends Controller
 {
@@ -20,7 +25,10 @@ class CustomerPlanController extends Controller
      */
     public function index(): View
     {
-        return view('aeris::customer.operator-plans', ['plans' => PortalPlan::orderBy('name')->get()]);
+        $catalog = app(StripePlanCatalog::class);
+
+        return view('aeris::customer.operator-plans', ['plans' => PortalPlan::orderBy('name')->get(),
+            'stripeAvailable' => $catalog->available(), 'catalog' => $catalog]);
     }
 
     /**
@@ -45,20 +53,27 @@ class CustomerPlanController extends Controller
     }
 
     /**
-     * Save a new plan.
+     * Save a new plan and publish it to Stripe as a product with recurring prices.
      *
      * @param  Request  $request  Catalogue input.
      * @return RedirectResponse
      */
     public function store(Request $request): RedirectResponse
     {
-        PortalPlan::create($this->validatePlan($request));
+        $data = $this->validatePlan($request);
+        $this->requireStripe();
+        $this->publish(function () use ($data): void {
+            DB::transaction(function () use ($data): void {
+                $plan = PortalPlan::create($data);
+                $plan->forceFill(app(StripePlanCatalog::class)->sync($plan, $data))->save();
+            });
+        });
 
-        return redirect()->route('customer-plans.index')->with('status', 'Plan created.');
+        return redirect()->route('customer-plans.index')->with('status', Copy::text('messages.plans.created'));
     }
 
     /**
-     * Update future terms without modifying existing snapshots.
+     * Update future terms in Stripe and Aeris without modifying existing snapshots or subscriptions.
      *
      * @param  Request  $request  Catalogue input.
      * @param  int  $plan  Plan identifier.
@@ -68,22 +83,81 @@ class CustomerPlanController extends Controller
     {
         $record = PortalPlan::findOrFail($plan);
         abort_if($record->archived_at !== null, 409);
-        $record->update($this->validatePlan($request));
+        $data = $this->validatePlan($request);
+        $this->requireStripe();
+        $this->publish(function () use ($record, $data): void {
+            $record->forceFill($data + app(StripePlanCatalog::class)->sync($record, $data))->save();
+        });
 
-        return redirect()->route('customer-plans.index')->with('status', 'Plan updated. Existing requests retain their original terms.');
+        return redirect()->route('customer-plans.index')->with('status', Copy::text('messages.plans.updated'));
     }
 
     /**
-     * Archive a plan while retaining prior requests.
+     * Link an existing plan to Stripe, or repair its product and prices in the configured mode.
+     *
+     * @param  int  $plan  Plan identifier.
+     * @return RedirectResponse
+     */
+    public function link(int $plan): RedirectResponse
+    {
+        $record = PortalPlan::findOrFail($plan);
+        abort_if($record->archived_at !== null, 409);
+        $this->requireStripe();
+        $this->publish(function () use ($record): void {
+            $record->forceFill(app(StripePlanCatalog::class)->sync($record, $record->only(['name', 'currency',
+                'monthly_price', 'yearly_price', 'environments', 'included_domains']), true))->save();
+        });
+
+        return redirect()->route('customer-plans.index')->with('status', Copy::text('messages.plans.linked'));
+    }
+
+    /**
+     * Archive a plan and its Stripe product while retaining prior requests and subscriptions.
      *
      * @param  int  $plan  Plan identifier.
      * @return RedirectResponse
      */
     public function archive(int $plan): RedirectResponse
     {
-        PortalPlan::findOrFail($plan)->update(['enabled' => false, 'archived_at' => now()]);
+        $record = PortalPlan::findOrFail($plan);
+        $catalog = app(StripePlanCatalog::class);
+        if ($catalog->linked($record)) {
+            $this->publish(fn () => $catalog->archive($record));
+        }
+        $record->update(['enabled' => false, 'archived_at' => now()]);
 
-        return redirect()->route('customer-plans.index')->with('status', 'Plan archived.');
+        return redirect()->route('customer-plans.index')->with('status', Copy::text('messages.plans.archived'));
+    }
+
+    /**
+     * Refuse plan changes while Stripe is not configured, so plans and products stay linked.
+     *
+     * @return void
+     */
+    private function requireStripe(): void
+    {
+        if (! app(StripePlanCatalog::class)->available()) {
+            throw ValidationException::withMessages(['stripe' => Copy::text('messages.plans.stripe-required')]);
+        }
+    }
+
+    /**
+     * Run a Stripe catalogue change, reporting Stripe's refusal without saving partial plan changes.
+     *
+     * @param  callable  $change  Catalogue change.
+     * @return void
+     */
+    private function publish(callable $change): void
+    {
+        try {
+            $change();
+        } catch (StripeRequestFailed $exception) {
+            report($exception);
+            throw ValidationException::withMessages(['stripe' => Copy::text('messages.plans.stripe-failed', ['reason' => $exception->summary()])]);
+        } catch (RuntimeException $exception) {
+            report($exception);
+            throw ValidationException::withMessages(['stripe' => Copy::text('messages.plans.stripe-failed', ['reason' => $exception->getMessage()])]);
+        }
     }
 
     /**
@@ -129,6 +203,9 @@ class CustomerPlanController extends Controller
         $data['included_domains'] = $includedDomains;
         unset($data['domain_enabled']);
         $data['currency'] = strtoupper($data['currency']);
+        foreach (['monthly_price', 'yearly_price'] as $field) {
+            $data[$field] = filled($data[$field] ?? null) ? (int) $data[$field] : null;
+        }
 
         return $data;
     }
@@ -142,6 +219,7 @@ class CustomerPlanController extends Controller
     private function form(PortalPlan $plan): View
     {
         return view('aeris::customer.operator-plan-form', ['plan' => $plan,
-            'sizes' => EnvironmentSizes::current(), 'environments' => ResourcePlans::ENVIRONMENTS]);
+            'sizes' => EnvironmentSizes::current(), 'environments' => ResourcePlans::ENVIRONMENTS,
+            'stripeAvailable' => app(StripePlanCatalog::class)->available()]);
     }
 }

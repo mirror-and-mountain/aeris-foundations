@@ -156,9 +156,12 @@ class CustomerRequestBilling
             if ($request->stripe_subscription_id !== null) {
                 $subscription = $stripe->request('GET', '/subscriptions/'.$request->stripe_subscription_id);
             } else {
-                $product = $this->ensureProduct($stripe, $request, $isLive);
-                $subscription = $stripe->request('POST', '/subscriptions', $this->subscriptionPayload($request, $account->stripe_customer_id, $product),
-                    'aeris-request-subscription-'.$request->id.'-'.$product);
+                $line = app(StripePlanCatalog::class)->lineItem($request);
+                if ($line === null) {
+                    $line = ['price_data' => $this->inlinePrice($request, $this->ensureProduct($stripe, $request, $isLive))];
+                }
+                $subscription = $stripe->request('POST', '/subscriptions', $this->subscriptionPayload($request, $account->stripe_customer_id, $line),
+                    'aeris-request-subscription-'.$request->id.'-'.($line['price'] ?? $line['price_data']['product']));
             }
         }
         $this->validateSubscription($subscription, $request, $account->stripe_customer_id, $isLive);
@@ -226,10 +229,40 @@ class CustomerRequestBilling
      *
      * @param  PortalSiteRequest  $request  Request snapshot.
      * @param  string  $customerId  Verified linked customer.
-     * @param  string  $productId  Stripe product for this request's price.
+     * @param  array<string, mixed>  $line  Plan catalogue price or inline price on a product.
      * @return array<string, mixed>
      */
-    private function subscriptionPayload(PortalSiteRequest $request, string $customerId, string $productId): array
+    private function subscriptionPayload(PortalSiteRequest $request, string $customerId, array $line): array
+    {
+        $this->terms($request);
+
+        return ['customer' => $customerId, 'collection_method' => 'send_invoice', 'days_until_due' => $request->invoice_due_days,
+            'description' => mb_substr($request->organization->name.' — '.$request->title, 0, 500),
+            'items' => [$line], 'metadata' => $this->metadata($request)];
+    }
+
+    /**
+     * Build an inline recurring price on a per-request product for plans not linked to Stripe.
+     *
+     * @param  PortalSiteRequest  $request  Request snapshot.
+     * @param  string  $productId  Stripe product for this request.
+     * @return array<string, mixed>
+     */
+    private function inlinePrice(PortalSiteRequest $request, string $productId): array
+    {
+        [$price, $currency, $period] = $this->terms($request);
+
+        return ['currency' => strtolower($currency), 'unit_amount' => $price,
+            'recurring' => ['interval' => $period === 'monthly' ? 'month' : 'year'], 'product' => $productId];
+    }
+
+    /**
+     * Validate the recorded billing terms.
+     *
+     * @param  PortalSiteRequest  $request  Request snapshot.
+     * @return array{int, string, string} Price, currency and period.
+     */
+    private function terms(PortalSiteRequest $request): array
     {
         $terms = $request->plan_snapshot;
         $price = $terms['price'] ?? null;
@@ -241,10 +274,7 @@ class CustomerRequestBilling
             throw new RuntimeException('The recorded request billing terms are invalid.');
         }
 
-        return ['customer' => $customerId, 'collection_method' => 'send_invoice', 'days_until_due' => $request->invoice_due_days,
-            'items' => [['price_data' => ['currency' => strtolower($currency), 'unit_amount' => $price,
-                'recurring' => ['interval' => $period === 'monthly' ? 'month' : 'year'], 'product' => $productId]]],
-            'metadata' => $this->metadata($request)];
+        return [$price, $currency, $period];
     }
 
     /**
@@ -287,7 +317,8 @@ class CustomerRequestBilling
     {
         return ['aeris_request_id' => (string) $request->id,
             'aeris_organization_id' => (string) $request->organization_id,
-            'aeris_site_id' => (string) $request->site_id];
+            'aeris_site_id' => (string) $request->site_id,
+            'aeris_plan_id' => (string) $request->portal_plan_id];
     }
 
     /**

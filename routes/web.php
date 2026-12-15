@@ -100,6 +100,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::post('/customer-plans', [CustomerPlanController::class, 'store'])->name('customer-plans.store');
                     Route::get('/customer-plans/{plan}/edit', [CustomerPlanController::class, 'edit'])->name('customer-plans.edit');
                     Route::put('/customer-plans/{plan}', [CustomerPlanController::class, 'update'])->name('customer-plans.update');
+                    Route::post('/customer-plans/{plan}/stripe', [CustomerPlanController::class, 'link'])->name('customer-plans.stripe');
                     Route::post('/customer-plans/{plan}/archive', [CustomerPlanController::class, 'archive'])->name('customer-plans.archive');
                     Route::get('/customer-orders', [OperatorOrderController::class, 'orders'])->name('customer-orders.index');
                     Route::get('/customer-orders/{purchase}', [OperatorOrderController::class, 'order'])->name('customer-orders.show');
