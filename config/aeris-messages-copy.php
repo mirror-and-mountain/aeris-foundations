@@ -14,6 +14,31 @@
 */
 
 return [
+    'infrastructure-runs' => [
+        'configuration' => 'Check the GitHub App configuration, signing key and workflow target.',
+        'authentication' => 'GitHub App authentication failed. Check the installation and repository access.',
+        'address' => 'Supply a usable private IPv4 host and subnet prefix.',
+        'rejected' => 'GitHub rejected the dispatch. Check Actions permissions, workflow inputs and ref.',
+        'uncertain' => 'GitHub did not confirm the run. Check Actions for the request ID before retrying.',
+        'refresh' => 'Unable to verify this GitHub run. The previous status was retained.',
+        'sent' => 'GitHub accepted the preparation request.',
+    ],
+    'worker-pools' => [
+        'settings-saved' => 'Infrastructure settings saved.',
+        'saved' => 'Worker pool saved.',
+        'plan-pool' => 'Choose a worker from the hosting plan\'s recorded pool.',
+        'disabled' => 'This worker pool is not currently available for new placements.',
+        'organization-required' => 'Dedicated worker pools require an organization-owned site.',
+        'exclusive' => 'This dedicated worker is reserved for another site or organization.',
+        'not-ready' => 'This pool worker has no recent verified capacity and operational routing. Check the worker and its Cloudflare connection.',
+        'shared-headroom' => 'Shared capacity targets must be zero for dedicated pools.',
+        'maximum' => 'The selected workers exceed this pool\'s maximum worker count.',
+        'other-pool' => 'A selected worker belongs to another pool. Remove it there first.',
+        'busy' => 'A worker with retained sites or pending work cannot join or leave a pool.',
+        'mode-fixed' => 'A pool\'s hosting setup cannot be changed after creation. Create another pool instead.',
+        'workers-unavailable' => 'A selected worker is no longer available. Refresh the form and try again.',
+        'unknown-ownership' => 'This dedicated worker has retained work whose site ownership cannot be verified. Resolve that work before placing another site.',
+    ],
     'alerts' => [
         'preferences-saved' => 'Email preferences saved.',
         'subject' => '[:portal] :event',

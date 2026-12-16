@@ -24,6 +24,7 @@ use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\AerisWorker;
+use MM\Aeris\Workers\Services\WorkerPools;
 use RuntimeException;
 use Throwable;
 
@@ -419,7 +420,8 @@ class SiteRecoveries
                                         && $environments->firstWhere('id', $localRoot->id)->worker_site_slug === $localRoot->worker_site_slug
                                         && $environments->firstWhere('id', $localRoot->id)->status === 'ready')))), 409);
                     }
-                    WorkerConnection::lockForUpdate()->findOrFail($workerId);
+                    $placementWorker = WorkerConnection::lockForUpdate()->findOrFail($workerId);
+                    app(WorkerPools::class)->assertPlacement($placementWorker, $current->organization_id, $current->slug);
                     $routes = [];
                     $plan = null;
                     if ($kind === 'migration') {

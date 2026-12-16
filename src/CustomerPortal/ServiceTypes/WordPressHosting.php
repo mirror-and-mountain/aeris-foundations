@@ -3,6 +3,7 @@
 namespace MM\Aeris\CustomerPortal\ServiceTypes;
 
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\Features\Features;
@@ -12,6 +13,8 @@ use MM\Aeris\Features\Setting;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Workers\Models\WorkerPool;
+use MM\Aeris\Workers\Services\WorkerPools;
 use Throwable;
 
 class WordPressHosting
@@ -31,7 +34,9 @@ class WordPressHosting
             fn (Request $request): array => self::validate($request),
             fn (array $terms): string => self::describe($terms),
             fn (PortalPlan $plan): array => self::summary($plan),
-            fn (): array => ['sizes' => EnvironmentSizes::current(), 'environments' => ResourcePlans::ENVIRONMENTS],
+            fn (): array => ['sizes' => EnvironmentSizes::current(), 'environments' => ResourcePlans::ENVIRONMENTS,
+                'workerPoolsEnabled' => app(WorkerPools::class)->enabled(),
+                'workerPools' => app(WorkerPools::class)->enabled() ? WorkerPool::where('enabled', true)->orderBy('name')->get() : collect()],
             [
                 new Setting('enabled', Copy::text('pages.services.wordpress-hosting.customer-enabled'), ['boolean'],
                     default: false, type: 'checkbox', help: Copy::text('pages.services.wordpress-hosting.customer-enabled-help')),
@@ -46,11 +51,12 @@ class WordPressHosting
      * Validate each chosen current size and the environments that include a custom domain.
      *
      * @param  Request  $request  Plan form input.
-     * @return array{environments: array<string, string>, included_domains: array<int, string>}
+     * @return array{environments: array<string, string>, included_domains: array<int, string>, worker_pool_id?: int|null}
      */
     public static function validate(Request $request): array
     {
         $data = $request->validate([
+            'worker_pool_id' => ['sometimes', 'nullable', 'integer', Rule::exists('worker_pools', 'id')],
             'environments' => ['required', 'array:development,staging,production'],
             'environments.*' => ['nullable', 'string', 'max:64'],
             'domain_enabled' => ['sometimes', 'array:development,staging,production'],
@@ -75,7 +81,21 @@ class WordPressHosting
             $includedDomains[] = $environment;
         }
 
-        return ['environments' => $environments, 'included_domains' => $includedDomains];
+        $terms = ['environments' => $environments, 'included_domains' => $includedDomains];
+        if (array_key_exists('worker_pool_id', $data)) {
+            if ($data['worker_pool_id'] !== null) {
+                $pool = WorkerPool::findOrFail($data['worker_pool_id']);
+                $existing = $request->route('plan');
+                $unchanged = is_numeric($existing)
+                    && PortalPlan::whereKey((int) $existing)->where('worker_pool_id', $pool->id)->exists();
+                if ((! $pool->enabled || ! app(WorkerPools::class)->enabled()) && ! $unchanged) {
+                    throw ValidationException::withMessages(['worker_pool_id' => Copy::text('messages.worker-pools.disabled')]);
+                }
+            }
+            $terms['worker_pool_id'] = $data['worker_pool_id'] === null ? null : (int) $data['worker_pool_id'];
+        }
+
+        return $terms;
     }
 
     /**
@@ -109,6 +129,9 @@ class WordPressHosting
     public static function summary(PortalPlan $plan): array
     {
         $lines = [];
+        if ($plan->worker_pool_id !== null) {
+            $lines[] = $plan->workerPool->modeLabel().' — '.$plan->workerPool->name;
+        }
         foreach ($plan->environments ?? [] as $environment => $size) {
             $lines[] = ucfirst($environment).': '.$size;
         }

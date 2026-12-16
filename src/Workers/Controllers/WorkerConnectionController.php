@@ -287,6 +287,9 @@ class WorkerConnectionController extends Controller
                     throw ValidationException::withMessages(['confirmation' => Copy::text('messages.workers.runtime.confirmation-changed')]);
                 }
                 AerisWorker::forConnection($locked)->setRuntimeDefault($data['version'], $data['reference']);
+                if ($locked->worker_pool_id !== null) {
+                    $locked->fill(['pool_runtime_ready' => true, 'pool_runtime_checked_at' => now()])->saveOrFail();
+                }
             });
         } catch (RuntimeException $exception) {
             report($exception);

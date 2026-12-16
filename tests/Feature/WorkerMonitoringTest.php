@@ -19,6 +19,7 @@ use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Services\EnvironmentStatusMonitor;
 use MM\Aeris\Workers\Jobs\CheckWorkerStatus;
 use MM\Aeris\Workers\Models\WorkerConnection;
+use MM\Aeris\Workers\Models\WorkerPool;
 use MM\Aeris\Workers\Services\WorkerStatusMonitor;
 use MM\Aeris\Workers\Services\WorkerUpdates;
 use Tests\Concerns\UsesPortalAuthentication;
@@ -333,6 +334,84 @@ class WorkerMonitoringTest extends TestCase
         } finally {
             $lock->release();
         }
+    }
+
+    /**
+     * Require a verified pinned runtime and keep all monitoring requests within their budgets.
+     *
+     * @return void
+     */
+    public function test_pool_monitoring_records_pinned_runtime_readiness_with_bounded_requests(): void
+    {
+        $worker = $this->worker();
+        $pool = WorkerPool::create(['name' => 'Shared', 'mode' => 'shared']);
+        $worker->forceFill(['worker_pool_id' => $pool->id])->saveOrFail();
+        $runtime = $this->workerRuntimeCandidate();
+        Http::fake(function ($request, $options) use (&$runtime) {
+            $this->assertSame(5, $options['timeout']);
+            if (str_ends_with($request->url(), '/runtime-default')) {
+                return Http::response(['release' => $runtime]);
+            }
+            if (str_ends_with($request->url(), '/updates')) {
+                return Http::response(['state' => 'idle', 'version' => null, 'error' => null]);
+            }
+
+            return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'version' => 'v1.0.0',
+                'updates_supported' => true, 'resources' => $this->workerCapacity()]);
+        });
+        $monitor = app(WorkerStatusMonitor::class);
+        $monitor->dispatchDue();
+        $this->processCheck();
+        $this->assertTrue($worker->fresh()->pool_runtime_ready);
+        $this->assertSame(now()->format('Y-m-d H:i:s'), $worker->fresh()->pool_runtime_checked_at->format('Y-m-d H:i:s'));
+        Http::assertSentCount(3);
+        $runtime = null;
+        $this->travel(61)->seconds();
+        $monitor->dispatchDue();
+        $this->processCheck();
+        $this->assertFalse($worker->fresh()->pool_runtime_ready);
+        $this->assertSame('online', $worker->fresh()->connection_status);
+        $runtime = ['reference' => 'invalid', 'manifest' => []];
+        $this->travel(61)->seconds();
+        $monitor->dispatchDue();
+        $this->processCheck();
+        $this->assertFalse($worker->fresh()->pool_runtime_ready);
+        $this->assertSame(now()->format('Y-m-d H:i:s'), $worker->fresh()->pool_runtime_checked_at->format('Y-m-d H:i:s'));
+    }
+
+    /**
+     * Discard old pool runtime observations when membership changes during a worker check.
+     *
+     * @return void
+     */
+    public function test_pool_membership_changes_fence_background_runtime_observations(): void
+    {
+        $worker = $this->worker();
+        $pool = WorkerPool::create(['name' => 'Shared', 'mode' => 'shared']);
+        $worker->forceFill(['worker_pool_id' => $pool->id])->saveOrFail();
+        $changed = false;
+        Http::fake(function ($request) use ($worker, &$changed) {
+            if (! $changed) {
+                $worker->forceFill(['worker_pool_id' => null])->saveOrFail();
+                $changed = true;
+            }
+            if (str_ends_with($request->url(), '/runtime-default')) {
+                return Http::response(['release' => $this->workerRuntimeCandidate()]);
+            }
+
+            return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'version' => 'v1.0.0', 'updates_supported' => false]);
+        });
+        $monitor = app(WorkerStatusMonitor::class);
+        $monitor->dispatchDue();
+        $this->processCheck();
+        $this->assertNull($worker->fresh()->pool_runtime_ready);
+        $this->assertNull($worker->fresh()->checked_at);
+        $this->travel(61)->seconds();
+        $monitor->dispatchDue();
+        $this->processCheck();
+        $this->assertSame('online', $worker->fresh()->connection_status);
+        $this->assertNull($worker->fresh()->pool_runtime_ready);
+        Http::assertSentCount(3);
     }
 
     public function test_shared_default_queue_backlog_applies_backpressure_and_sync_is_refused(): void

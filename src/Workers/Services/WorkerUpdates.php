@@ -9,10 +9,10 @@ use RuntimeException;
 
 class WorkerUpdates
 {
-    private const OBSERVED_FIELDS = ['installed_version', 'updates_supported', 'updates_unavailable_reason', 'connection_status', 'checked_at', 'last_seen_at', 'connection_error', 'update_state', 'update_version', 'update_checked_at', 'update_error', 'resource_status'];
+    private const OBSERVED_FIELDS = ['installed_version', 'updates_supported', 'updates_unavailable_reason', 'connection_status', 'checked_at', 'last_seen_at', 'connection_error', 'update_state', 'update_version', 'update_checked_at', 'update_error', 'resource_status', 'pool_runtime_ready', 'pool_runtime_checked_at'];
 
     /**
-     * Observe one worker with at most two bounded authenticated API requests.
+     * Observe one worker with bounded API requests, including runtime checks for pool members.
      *
      * @param  WorkerConnection  $worker  Locked connection whose identity is checked.
      * @return bool Whether running identity was reachable.
@@ -48,6 +48,15 @@ class WorkerUpdates
         }
         $worker->fill(['installed_version' => $identity['version'], 'updates_supported' => $identity['updates_supported'], 'updates_unavailable_reason' => $identity['updates_unavailable_reason'],
             'connection_status' => 'online', 'checked_at' => now(), 'last_seen_at' => now(), 'connection_error' => null, 'resource_status' => $identity['resources']]);
+        if ($worker->worker_pool_id !== null) {
+            try {
+                $worker->pool_runtime_ready = $api->runtimeDefault(5) !== null;
+            } catch (RuntimeException $exception) {
+                report($exception);
+                $worker->pool_runtime_ready = false;
+            }
+            $worker->pool_runtime_checked_at = now();
+        }
         if ($identity['updates_supported']) {
             try {
                 $status = $api->updateStatus();

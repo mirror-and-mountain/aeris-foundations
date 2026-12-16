@@ -17,6 +17,16 @@ return [
 
     'name' => env('AERIS_NAME', env('APP_NAME', 'Aeris')),
 
+    'github_infrastructure' => [
+        'app_id' => env('AERIS_GITHUB_APP_ID'),
+        'installation_id' => env('AERIS_GITHUB_INSTALLATION_ID'),
+        'key_path' => env('AERIS_GITHUB_KEY_PATH'),
+        'repository' => env('AERIS_GITHUB_REPOSITORY'),
+        'ref' => env('AERIS_GITHUB_REF'),
+        'environment' => env('AERIS_GITHUB_ENVIRONMENT'),
+        'workflow' => env('AERIS_GITHUB_WORKFLOW', 'provision-worker.yml'),
+    ],
+
     /*
     |--------------------------------------------------------------------------
     | Stylesheet

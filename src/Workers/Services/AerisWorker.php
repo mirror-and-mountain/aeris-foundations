@@ -268,11 +268,12 @@ class AerisWorker
     /**
      * Read the worker's verified default runtime for future environments.
      *
+     * @param  int  $timeout  Request budget in seconds, bounded by the calling job.
      * @return array{reference: string, manifest: array<string, mixed>}|null
      */
-    public function runtimeDefault(): ?array
+    public function runtimeDefault(int $timeout = 10): ?array
     {
-        $data = $this->request('GET', '/v1/worker/runtime-default', timeout: 10)->json();
+        $data = $this->request('GET', '/v1/worker/runtime-default', timeout: $timeout)->json();
         if (! is_array($data) || ! array_key_exists('release', $data)) {
             throw new RuntimeException(Copy::text('messages.workers.runtime.invalid-default'));
         }

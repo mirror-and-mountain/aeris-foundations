@@ -50,7 +50,61 @@ enabled. **General Settings > Security** controls whether operators must use
 two-factor authentication. It is off by default for development instances;
 always enable it in production. This replaces the former
 `AERIS_MANAGEMENT_REQUIRE_MFA` environment variable. **Infrastructure** has
-**Workers**, **WordPress Hosting Sizes** and **Backups** tabs.
+**Workers**, **WordPress Hosting Sizes**, **Backups** and hosting-gated
+**General settings** tabs.
+
+### Infrastructure policies
+
+With WordPress Hosting enabled, super administrators can opt into **Infrastructure
+> General settings > Infrastructure policies**. This setting is off by default, preserving
+the existing manual-worker setup. Run `php artisan migrate` when updating an
+existing application; no workers or plans are assigned to pools automatically.
+
+Enabling the setting adds **Worker pools** and a pool selector to hosting plans.
+Pools support shared hosting, one logical site per worker (including all its
+environments), or multiple sites from one organization per worker. Isolation mode
+is fixed at creation. Plans record the pool in order snapshots; future plan edits
+do not change existing orders. Unpooled plans use only unpooled workers.
+
+Operators set a minimum unused-ready-worker target and maximum registered-worker
+inventory. Shared pools can also target aggregate spare CPU, memory and disk.
+Reports use recent capacity, pinned-runtime and operational Cloudflare observations;
+they are estimates, not guaranteed capacity. Shared reports can lag new resource
+holds and resource capacity may be fragmented across workers. Checkout verifies
+live capacity and the pinned runtime and reserves all plan environments before
+payment. Organization-dedicated placement prefers workers already owned by that
+organization.
+
+Membership changes require idle workers, including no retained sites, checkout
+claims, recoveries, sync runs, backups or maintenance. Disabling a pool or the
+setting pauses new pooled orders without reassigning sites or removing their
+isolation. Existing owned work can finish. Pool policies have no delete action.
+Workers are still registered manually. No automatic replenishment or destruction.
+
+#### GitHub Actions preparation
+
+Install a GitHub App with **Actions: read and write** only on the reviewed private
+connector repository. Configure the portal environment, then refresh cached config:
+
+```dotenv
+AERIS_GITHUB_APP_ID=123
+AERIS_GITHUB_INSTALLATION_ID=456
+AERIS_GITHUB_KEY_PATH=/run/secrets/infrastructure-app.pem
+AERIS_GITHUB_REPOSITORY=example/private-connector
+AERIS_GITHUB_REF=reviewed-release
+AERIS_GITHUB_ENVIRONMENT=katapult-test
+AERIS_GITHUB_WORKFLOW=provision-worker.yml
+```
+
+Mount the RSA private key read-only outside the web root. Use a protected branch
+or tag; the workflow must also exist on the default branch. Configure the connector
+Variables and read-only Katapult Secret in its protected GitHub Environment.
+The configured workflow is trusted code: review it before granting access.
+Run migrations, then open **Worker pools > GitHub Actions**. Enter a reserved
+private address with prefix and choose preview or preflight. The portal generates
+a request UUID, records the attempt, dispatches once and links to GitHub. Refresh
+status manually. If unconfirmed, check GitHub by request ID before submitting again.
+Workflow success does not mean a VM was created or a worker is ready.
 
 Sites always belong to an organisation, and organisations are always available.
 Organisations and sites use ULID primary keys, including in browser/API URLs and

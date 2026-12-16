@@ -30,6 +30,7 @@ use MM\Aeris\Features\Models\FeatureConfiguration;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerCompatibility;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
@@ -37,6 +38,7 @@ use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Services\OrganizationSiteProvisioner;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Models\WorkerConnection;
+use MM\Aeris\Workers\Models\WorkerPool;
 use Mockery;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\Concerns\UsesPortalAuthentication;
@@ -984,6 +986,9 @@ class CustomerPurchaseTest extends TestCase
         $sites = [];
         Http::fake(function (ClientRequest $request) use (&$held, &$sites) {
             $url = $request->url();
+            if (str_ends_with($url, '/v1/worker/runtime-default')) {
+                return Http::response(['release' => $this->workerRuntimeCandidate()]);
+            }
             if (str_ends_with($url, '/v1/worker')) {
                 return Http::response(['service' => 'aeris-worker', 'api_version' => '1',
                     'resources' => $this->workerCapacity() + ['resource_holds_supported' => true]]);
@@ -1036,6 +1041,89 @@ class CustomerPurchaseTest extends TestCase
         $this->post("/customer/organizations/{$org->id}/checkout", $this->input($plan))->assertSessionHasErrors('plan');
         $this->assertSame('unavailable', PortalPurchase::firstOrFail()->state);
         Http::assertNotSent(fn (ClientRequest $request) => str_contains($request->url(), 'api.stripe.com'));
+    }
+
+    /**
+     * Restrict checkout to the recorded pool and protect a dedicated worker before payment.
+     *
+     * @return void
+     */
+    public function test_pool_checkout_selects_only_its_pool_and_retains_dedicated_claims(): void
+    {
+        [$org, $plan] = $this->setupPurchase();
+        $this->allowPaymentMethods(['allow_pay_by_subscription' => true, 'allow_pay_by_invoice' => true]);
+        $pool = WorkerPool::create(['name' => 'Dedicated', 'mode' => 'dedicated-site']);
+        $worker = WorkerConnection::create(['name' => 'Pooled', 'url' => 'https://pooled.example', 'token' => str_repeat('p', 32)]);
+        $this->readyPoolWorker($worker, $pool);
+        $plan->update(['worker_pool_id' => $pool->id]);
+        $this->fakeInvoiceOrderWorker();
+        $purchase = $this->placeInvoiceOrder($org, $plan);
+        $this->assertSame($worker->id, $purchase->worker_connection_id);
+        $this->assertSame($pool->id, $purchase->siteRequest->plan_snapshot['worker_pool']['id']);
+        $this->post("/customer/organizations/{$org->id}/checkout", array_replace($this->input($plan), [
+            'slug' => 'second', 'payment_method' => 'invoice',
+        ]))->assertSessionHasErrors('plan');
+        $this->assertSame('unavailable', PortalPurchase::latest('id')->firstOrFail()->state);
+        $this->assertSame(1, Http::recorded(fn (ClientRequest $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/v1/resource-holds'))->count());
+        Http::assertNotSent(fn (ClientRequest $request): bool => str_starts_with($request->url(), 'https://worker.example/'));
+        Http::assertNotSent(fn (ClientRequest $request): bool => str_contains($request->url(), 'api.stripe.com'));
+    }
+
+    /**
+     * Consolidate an organization's dedicated sites before consuming its unused workers.
+     *
+     * @return void
+     */
+    public function test_organization_pool_checkout_prefers_an_existing_organization_worker(): void
+    {
+        [$org, $plan] = $this->setupPurchase();
+        $this->allowPaymentMethods(['allow_pay_by_subscription' => true, 'allow_pay_by_invoice' => true]);
+        $pool = WorkerPool::create(['name' => 'Organization', 'mode' => 'dedicated-organization']);
+        $unused = WorkerConnection::firstOrFail();
+        $this->readyPoolWorker($unused, $pool);
+        $owned = WorkerConnection::create(['name' => 'Owned', 'url' => 'https://owned.example', 'token' => str_repeat('o', 32)]);
+        $this->readyPoolWorker($owned, $pool);
+        $site = $org->sites()->create(['slug' => 'existing', 'title' => 'Existing']);
+        $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'existing',
+            'worker_connection_id' => $owned->id, 'status' => 'ready', 'worker_claim_confirmed' => true]);
+        $plan->update(['worker_pool_id' => $pool->id]);
+        $this->fakeInvoiceOrderWorker();
+        $purchase = $this->placeInvoiceOrder($org, $plan);
+        $this->assertSame($owned->id, $purchase->worker_connection_id);
+        Http::assertNotSent(fn (ClientRequest $request): bool => str_starts_with($request->url(), 'https://worker.example/'));
+    }
+
+    /**
+     * Keep unpooled plans from borrowing pooled inventory even with spare capacity.
+     *
+     * @return void
+     */
+    public function test_unpooled_plan_cannot_borrow_a_pool_worker(): void
+    {
+        [$org, $plan] = $this->setupPurchase();
+        $pool = WorkerPool::create(['name' => 'Shared', 'mode' => 'shared']);
+        $this->readyPoolWorker(WorkerConnection::firstOrFail(), $pool);
+        Http::fake();
+        $this->post("/customer/organizations/{$org->id}/checkout", $this->input($plan))->assertSessionHasErrors('plan');
+        $this->assertSame('unavailable', PortalPurchase::firstOrFail()->state);
+        Http::assertNothingSent();
+    }
+
+    /**
+     * Supply recent observations without bypassing the real checkout placement guards.
+     *
+     * @param  WorkerConnection  $worker  Pool member.
+     * @param  WorkerPool  $pool  Hosting policy.
+     * @return void
+     */
+    private function readyPoolWorker(WorkerConnection $worker, WorkerPool $pool): void
+    {
+        PortalSetting::current()->update(['worker_pools_enabled' => true]);
+        $this->mock(CloudflareWorkerCompatibility::class)->shouldReceive('status')->andReturn(['operational' => true]);
+        $worker->forceFill(['worker_pool_id' => $pool->id])->saveOrFail();
+        $worker->update(['connection_status' => 'online', 'checked_at' => now(),
+            'pool_runtime_ready' => true, 'pool_runtime_checked_at' => now(),
+            'resource_status' => $this->workerCapacity() + ['resource_holds_supported' => true]]);
     }
 
     /**

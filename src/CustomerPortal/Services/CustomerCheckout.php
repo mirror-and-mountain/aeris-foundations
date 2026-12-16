@@ -20,6 +20,8 @@ use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\AerisWorker;
+use MM\Aeris\Workers\Services\WorkerPools;
+use MM\Aeris\Workers\Services\WorkerUsage;
 use RuntimeException;
 use Throwable;
 
@@ -128,21 +130,37 @@ class CustomerCheckout
         }
         $plan = array_map(fn ($value) => $value['resources'], $purchase->hold_environments);
         $held = false;
-        foreach (WorkerConnection::orderBy('id')->get() as $connection) {
-            $connection = DB::transaction(function () use ($purchase, $connection): WorkerConnection {
-                $current = WorkerConnection::whereKey($connection->id)->lockForUpdate()->firstOrFail();
-                $purchase->update(['worker_connection_id' => $connection->id]);
-
-                return $current;
-            });
+        $poolId = $purchase->siteRequest->plan_snapshot['worker_pool']['id'] ?? null;
+        $connections = WorkerConnection::where('worker_pool_id', $poolId)->orderBy('id')->get();
+        if (($purchase->siteRequest->plan_snapshot['worker_pool']['mode'] ?? null) === 'dedicated-organization') {
+            $connections = $connections->sortBy(fn (WorkerConnection $worker): int => app(WorkerUsage::class)->hasSites($worker->id, $organization) ? 0 : 1);
+        }
+        foreach ($connections as $connection) {
             $worker = AerisWorker::forConnection($connection);
             $attempted = false;
             try {
+                $connection = DB::transaction(function () use ($purchase, $connection, $poolId, $data): WorkerConnection {
+                    $current = WorkerConnection::whereKey($connection->id)->lockForUpdate()->firstOrFail();
+                    if ($current->worker_pool_id !== $poolId) {
+                        throw ValidationException::withMessages(['worker_connection_id' => Copy::text('messages.worker-pools.plan-pool')]);
+                    }
+                    app(WorkerPools::class)->assertPlacement($current, $purchase->organization_id, $data['slug'], $purchase->hold_id);
+                    if ($poolId !== null && ! app(WorkerPools::class)->ready($current)) {
+                        throw ValidationException::withMessages(['worker_connection_id' => Copy::text('messages.worker-pools.not-ready')]);
+                    }
+                    $purchase->update(['worker_connection_id' => $current->id]);
+
+                    return $current;
+                });
+                $worker = AerisWorker::forConnection($connection);
                 $status = ResourcePlans::status($worker);
                 if (($status['resource_holds_supported'] ?? false) !== true) {
                     continue;
                 }
                 ResourcePlans::assertCapacity($status, $plan);
+                if ($poolId !== null && $worker->runtimeDefault() === null) {
+                    throw new RuntimeException(Copy::text('messages.worker-pools.not-ready'));
+                }
                 $this->assertRoutable($purchase, $data['slug'], $connection->id);
                 $attempted = true;
                 $hold = $worker->createResourceHold($purchase->hold_id, $data['slug'], $purchase->hold_environments);

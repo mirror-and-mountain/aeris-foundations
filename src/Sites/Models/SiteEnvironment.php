@@ -9,6 +9,7 @@ use MM\Aeris\Sites\Support\SiteUrl;
 use MM\Aeris\Support\Concerns\TransactionalModelEvents;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Models\WorkerConnection;
+use MM\Aeris\Workers\Services\WorkerPools;
 
 class SiteEnvironment extends Model
 {
@@ -23,6 +24,15 @@ class SiteEnvironment extends Model
      */
     protected static function booted(): void
     {
+        static::saving(function (self $environment): void {
+            if ($environment->isDirty('worker_connection_id') && $environment->worker_connection_id !== null) {
+                $worker = WorkerConnection::whereKey($environment->worker_connection_id)->lockForUpdate()->first();
+                if ($worker !== null) {
+                    $site = $environment->site()->firstOrFail();
+                    app(WorkerPools::class)->assertPlacement($worker, $site->organization_id, $site->slug);
+                }
+            }
+        });
         static::created(fn (self $environment) => app(WebhookEvents::class)->changed($environment, true));
         static::updated(fn (self $environment) => app(WebhookEvents::class)->changed($environment));
         static::deleted(fn (self $environment) => app(WebhookEvents::class)->record($environment, 'environment.deleted'));

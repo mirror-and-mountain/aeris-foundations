@@ -15,6 +15,10 @@ class WorkerUsage
 {
     /**
      * Include retained source workers as well as recovery destinations.
+     *
+     * @param  int  $workerId  Source or destination worker.
+     * @param  string|null  $organizationId  Optional owning organization.
+     * @return bool Whether sites or unfinished purchases retain this worker.
      */
     public function hasSites(int $workerId, ?string $organizationId = null): bool
     {
@@ -26,40 +30,43 @@ class WorkerUsage
         if ($purchases->exists()) {
             return true;
         }
-        $environments = SiteEnvironment::where('worker_connection_id', $workerId);
-        $recoveries = SiteRecovery::whereIn('state', ['queued', 'running', 'unknown', 'failed']);
-        if ($organizationId !== null) {
-            $environments->whereHas('site', fn ($query) => $query->where('organization_id', $organizationId));
-            $recoveries->whereHas('site', fn ($query) => $query->where('organization_id', $organizationId));
-        }
-        if ($environments->exists()) {
-            return true;
-        }
 
+        $ids = $this->siteIds($workerId);
+
+        return $organizationId === null ? $ids !== []
+            : Site::whereIn('id', $ids)->where('organization_id', $organizationId)->exists();
+    }
+
+    /**
+     * Include installed environments and retained recovery or sync placements.
+     *
+     * @param  int  $workerId  Source or destination worker.
+     * @return array<int, string|null> Retained logical sites; null preserves unresolved recovery ownership.
+     */
+    public function siteIds(int $workerId): array
+    {
+        $ids = SiteEnvironment::where('worker_connection_id', $workerId)->pluck('site_id')->all();
+        $recoveries = SiteRecovery::whereIn('state', ['queued', 'running', 'unknown', 'failed']);
         foreach ($recoveries->cursor() as $recovery) {
             if ($recovery->destination_worker_id === $workerId) {
-                return true;
+                $ids[] = $recovery->site_id;
             }
             foreach ($recovery->environments ?? [] as $environment) {
                 if ((int) ($environment['worker_id'] ?? 0) === $workerId) {
-                    return true;
+                    $ids[] = $recovery->site_id;
                 }
             }
         }
-
         $syncs = SiteSyncRun::whereIn('state', ['queued', 'running', 'unknown', 'failed'])->whereNotNull('placement');
-        if ($organizationId !== null) {
-            $syncs->whereIn('site_id', Site::where('organization_id', $organizationId)->select('id'));
-        }
         foreach ($syncs->cursor() as $sync) {
             foreach ($sync->placement ?? [] as $environment) {
                 if ((int) ($environment['worker_connection_id'] ?? 0) === $workerId) {
-                    return true;
+                    $ids[] = $sync->site_id;
                 }
             }
         }
 
-        return false;
+        return array_values(array_unique($ids));
     }
 
     /**

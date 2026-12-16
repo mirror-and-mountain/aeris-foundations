@@ -3,6 +3,7 @@
 namespace MM\Aeris\Workers\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Support\Str;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareTunnel;
@@ -10,7 +11,7 @@ use MM\Aeris\Support\Copy;
 
 class WorkerConnection extends Model
 {
-    protected $fillable = ['name', 'url', 'token', 'server_label', 'tags', 'tls_identity', 'source_version', 'bundle_platform', 'tls_expires_at', 'installed_version', 'updates_supported', 'updates_unavailable_reason', 'connection_status', 'checked_at', 'last_seen_at', 'connection_error', 'update_state', 'update_version', 'update_checked_at', 'update_error', 'resource_status'];
+    protected $fillable = ['name', 'url', 'token', 'server_label', 'tags', 'tls_identity', 'source_version', 'bundle_platform', 'tls_expires_at', 'installed_version', 'updates_supported', 'updates_unavailable_reason', 'connection_status', 'checked_at', 'last_seen_at', 'connection_error', 'update_state', 'update_version', 'update_checked_at', 'update_error', 'resource_status', 'pool_runtime_ready', 'pool_runtime_checked_at'];
 
     protected $hidden = ['token', 'tls_identity', 'pending_tls_renewal', 'status_fence', 'status_check_lease', 'cloudflare_connector_status'];
 
@@ -32,9 +33,14 @@ class WorkerConnection extends Model
                 $worker->forceFill(['cloudflare_compatible' => null, 'cloudflare_checked_at' => null,
                     'cloudflare_connector_status' => null, 'cloudflare_error' => null]);
             }
+            if ($worker->isDirty(['url', 'token', 'tls_identity', 'worker_pool_id'])) {
+                $worker->pool_runtime_ready = null;
+                $worker->pool_runtime_checked_at = null;
+            }
             if ($worker->isDirty(['url', 'token', 'tls_identity', 'installed_version', 'updates_supported', 'updates_unavailable_reason',
                 'connection_status', 'checked_at', 'last_seen_at', 'connection_error',
-                'update_state', 'update_version', 'update_checked_at', 'update_error'])) {
+                'update_state', 'update_version', 'update_checked_at', 'update_error',
+                'worker_pool_id', 'pool_runtime_ready', 'pool_runtime_checked_at'])) {
                 $worker->status_fence = (string) Str::uuid();
             }
         });
@@ -47,7 +53,7 @@ class WorkerConnection extends Model
      */
     protected function casts(): array
     {
-        return ['token' => 'encrypted', 'tags' => 'array', 'tls_identity' => 'encrypted:array', 'pending_tls_renewal' => 'encrypted:array', 'tls_expires_at' => 'datetime',
+        return ['worker_pool_id' => 'integer', 'pool_runtime_ready' => 'boolean', 'pool_runtime_checked_at' => 'datetime', 'token' => 'encrypted', 'tags' => 'array', 'tls_identity' => 'encrypted:array', 'pending_tls_renewal' => 'encrypted:array', 'tls_expires_at' => 'datetime',
             'updates_supported' => 'boolean', 'checked_at' => 'datetime', 'last_seen_at' => 'datetime', 'update_checked_at' => 'datetime',
             'status_check_expires_at' => 'datetime', 'status_check_due_at' => 'datetime', 'status_check_started_at' => 'datetime',
             'cloudflare_enabled' => 'boolean', 'cloudflare_compatible' => 'boolean', 'cloudflare_checked_at' => 'datetime', 'cloudflare_connector_status' => 'array', 'resource_status' => 'array'];
@@ -113,5 +119,15 @@ class WorkerConnection extends Model
     public function cloudflareTunnel(): HasOne
     {
         return $this->hasOne(CloudflareTunnel::class);
+    }
+
+    /**
+     * Get the optional infrastructure pool without interpreting descriptive tags as policy.
+     *
+     * @return BelongsTo
+     */
+    public function workerPool(): BelongsTo
+    {
+        return $this->belongsTo(WorkerPool::class);
     }
 }

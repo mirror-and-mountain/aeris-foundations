@@ -40,17 +40,7 @@ class WorkerRuntimeTest extends TestCase
      */
     private function candidate(): array
     {
-        $digest = 'sha256:'.str_repeat('a', 64);
-        $images = ['mariadb' => 'docker.io/library/mariadb@'.$digest];
-        foreach (['runtime', 'development-tools', 'setup', 'ssh', 'editor'] as $name) {
-            $images[$name] = 'ghcr.io/mirror-and-mountain/aeris-worker-'.$name.'@'.$digest;
-        }
-
-        return [
-            'reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release@'.$digest,
-            'manifest' => ['schema_version' => 1, 'version' => 'v1.0.0', 'source_commit' => str_repeat('b', 40),
-                'site_uid' => 33, 'site_gid' => 33, 'mariadb_series' => '10.11', 'images' => $images],
-        ];
+        return $this->workerRuntimeCandidate();
     }
 
     /**

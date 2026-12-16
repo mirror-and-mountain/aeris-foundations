@@ -43,6 +43,7 @@ class CustomerPlanController extends Controller
         $catalog = app(StripePlanCatalog::class);
 
         return view('aeris::customer.operator-plans', ['plans' => PortalPlan::where('service_type', $type->id)
+            ->with('workerPool')
             ->withExists(['subscriptions', 'orders', 'offers'])->orderBy('name')->get(),
             'serviceType' => $type, 'serviceTypes' => app(Features::class)->serviceTypes(),
             'stripeAvailable' => $catalog->available(), 'catalog' => $catalog]);

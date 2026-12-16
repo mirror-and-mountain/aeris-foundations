@@ -3,14 +3,29 @@
 namespace MM\Aeris\CustomerPortal\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Validation\ValidationException;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Features\ServiceType;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
+use MM\Aeris\Support\Copy;
+use MM\Aeris\Workers\Models\WorkerPool;
+use MM\Aeris\Workers\Services\WorkerPools;
 
 class PortalPlan extends Model
 {
-    protected $fillable = ['service_type', 'name', 'enabled', 'archived_at', 'currency', 'monthly_price', 'yearly_price', 'environments', 'included_domains'];
+    protected $fillable = ['service_type', 'name', 'enabled', 'archived_at', 'currency', 'monthly_price', 'yearly_price', 'environments', 'included_domains', 'worker_pool_id'];
+
+    /**
+     * Get the optional worker placement and isolation policy.
+     *
+     * @return BelongsTo
+     */
+    public function workerPool(): BelongsTo
+    {
+        return $this->belongsTo(WorkerPool::class);
+    }
 
     /**
      * Get subscriptions that retain this plan, including cancelled subscriptions.
@@ -49,7 +64,7 @@ class PortalPlan extends Model
      */
     protected function casts(): array
     {
-        return ['enabled' => 'boolean', 'archived_at' => 'datetime', 'monthly_price' => 'integer',
+        return ['worker_pool_id' => 'integer', 'enabled' => 'boolean', 'archived_at' => 'datetime', 'monthly_price' => 'integer',
             'yearly_price' => 'integer', 'environments' => 'array', 'included_domains' => 'array',
             'stripe_livemode' => 'boolean', 'stripe_synced_at' => 'datetime'];
     }
@@ -72,6 +87,10 @@ class PortalPlan extends Model
      */
     public function snapshot(): array
     {
+        $pool = $this->worker_pool_id === null ? null : $this->workerPool()->firstOrFail();
+        if ($pool !== null && (! app(WorkerPools::class)->enabled() || ! $pool->enabled)) {
+            throw ValidationException::withMessages(['plan' => Copy::text('messages.worker-pools.disabled')]);
+        }
         $environments = [];
         foreach ($this->environments as $environment => $id) {
             $size = EnvironmentSizes::find($environment, $id);
@@ -79,9 +98,10 @@ class PortalPlan extends Model
                 'allocation' => EnvironmentSizes::allocation($size, $environment)];
         }
 
-        return ['name' => $this->name, 'currency' => $this->currency, 'monthly_price' => $this->monthly_price,
-            'yearly_price' => $this->yearly_price, 'environments' => $environments,
-            'included_domains' => array_values(array_intersect($this->included_domains ?? [], array_keys($environments)))];
+        return ($pool === null ? [] : ['worker_pool' => ['id' => $pool->id, 'name' => $pool->name, 'mode' => $pool->mode]])
+            + ['name' => $this->name, 'currency' => $this->currency, 'monthly_price' => $this->monthly_price,
+                'yearly_price' => $this->yearly_price, 'environments' => $environments,
+                'included_domains' => array_values(array_intersect($this->included_domains ?? [], array_keys($environments)))];
     }
 
     /**
@@ -116,6 +136,7 @@ class PortalPlan extends Model
 
         return ['id' => $this->id, 'name' => $this->name, 'currency' => $this->currency,
             'monthly' => $this->monthly_price, 'yearly' => $this->yearly_price, 'environments' => $environments,
-            'available' => ! collect($environments)->contains(fn (array $environment): bool => $environment['size'] === null)];
+            'available' => ! collect($environments)->contains(fn (array $environment): bool => $environment['size'] === null)
+                && ($this->worker_pool_id === null || (app(WorkerPools::class)->enabled() && $this->workerPool?->enabled === true))];
     }
 }
