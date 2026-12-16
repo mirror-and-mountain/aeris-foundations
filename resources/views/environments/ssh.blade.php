@@ -7,7 +7,7 @@
         $sshInitial = $ssh ? ['state' => $sshOpen ? 'ready' : 'stopped'] + \Illuminate\Support\Arr::only($ssh, ['idle_timeout_seconds', 'idle_warning_seconds', 'idle_expires_at']) : null;
         $customer = $customerView ?? false;
     @endphp
-    <nav aria-label="@copy('pages.sites.environments.ssh.breadcrumb')"><a href="{{ $recordUrl }}">{{ $site->title }}</a> / <span aria-current="page">@copy('pages.sites.environments.ssh.open')</span></nav>
+    @include('aeris::sites.partials.breadcrumb', ['breadcrumbLabel' => \MM\Aeris\Support\Copy::text('pages.sites.environments.ssh.breadcrumb'), 'breadcrumbPage' => \MM\Aeris\Support\Copy::text('pages.sites.environments.ssh.open')])
     <h1>@copy('pages.sites.environments.ssh.heading', ['environment' => $environmentLabel]) @include('aeris::guides.trigger', ['guide' => 'applications.meros.theme-editor.connection', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.theme-editor.connection.heading')])</h1>
 
     @include('aeris::components.notice-source', ['noticeSource' => 'ssh', 'modelMessages' => array_filter([
@@ -51,23 +51,26 @@
         @elseif ($ssh && ! $ssh['available'])
             <p class="notice">{{ $ssh['unavailable_reason'] }}</p>
         @endif
-        @if ($sshOpen || $sshError)
-            <form class="form-actions" method="post" action="{{ route($routePrefix.'.ssh.disable', $parameters) }}" x-data="{busy:false}"
-                x-on:submit="if(busy){$event.preventDefault();return};busy=true">
-                @csrf @method('DELETE')
-                <button type="submit" class="button-secondary" :disabled="busy">@copy('pages.sites.environments.ssh.disable')</button>
-            </form>
-        @endif
         @if ($sshOpen && $sshHostname && $cloudflareEnabled)
-            <div x-show="status.state === 'ready'">
+            <div class="mt-5" x-show="status.state === 'ready'">
                 <p><code>ssh -p {{ $ssh['port'] }} {{ $ssh['username'].'@'.$sshHostname }}</code></p>
-                <p><code>{{ $ssh['path'] }}</code></p>
+                <p><code>cd {{ $ssh['path'] }}</code> (@copy('pages.sites.environments.ssh.wordpress-root'))</p>
+                <p><code>cd {{ $ssh['path'] }}/wp-content/themes/{{ $site->slug }}</code> (@copy('pages.sites.environments.ssh.theme-root'))</p>
                 <p>@copy('pages.sites.environments.ssh.idle')</p>
                 <p class="muted">@copy('pages.sites.environments.ssh.public-dns')</p>
-                <div class="form-actions">
-                    <a class="button-secondary" href="{{ route($routePrefix.'.ssh.connection', $parameters + ['kind' => 'config']) }}">@copy('pages.sites.environments.ssh.download-connection-settings')</a>
-                    <a class="button-secondary" href="{{ route($routePrefix.'.ssh.connection', $parameters + ['kind' => 'known-hosts']) }}">@copy('pages.sites.environments.ssh.download-trusted-server-key')</a>
-                </div>
+            </div>
+        @endif
+        @if ($sshOpen || $sshError)
+            <div class="form-actions">
+                <form method="post" action="{{ route($routePrefix.'.ssh.disable', $parameters) }}" x-data="{busy:false}"
+                    x-on:submit="if(busy){$event.preventDefault();return};busy=true">
+                    @csrf @method('DELETE')
+                    <button type="submit" class="button-secondary" :disabled="busy">@copy('pages.sites.environments.ssh.disable')</button>
+                </form>
+                @if ($sshOpen && $sshHostname && $cloudflareEnabled)
+                    <a class="button-secondary" x-show="status.state === 'ready'" href="{{ route($routePrefix.'.ssh.connection', $parameters + ['kind' => 'config']) }}">@copy('pages.sites.environments.ssh.download-connection-settings')</a>
+                    <a class="button-secondary" x-show="status.state === 'ready'" href="{{ route($routePrefix.'.ssh.connection', $parameters + ['kind' => 'known-hosts']) }}">@copy('pages.sites.environments.ssh.download-trusted-server-key')</a>
+                @endif
             </div>
         @endif
     </section>

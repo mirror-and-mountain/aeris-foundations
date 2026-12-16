@@ -1,6 +1,7 @@
 @extends('aeris::layouts.auth')
 
 @section('content')
+    <h1>@copy('pages.auth.login.heading')</h1>
     <form class="card" method="post" action="{{ route('management.login') }}">
         @csrf
         <label for="email">@copy('pages.auth.login.email')</label>

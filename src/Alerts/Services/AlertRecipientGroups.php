@@ -14,6 +14,21 @@ use MM\Aeris\Portal\Models\PortalSetting;
 class AlertRecipientGroups
 {
     /**
+     * Save the shared customer billing group while the organisation is locked.
+     *
+     * @param  string  $organizationId  Organisation identifier.
+     * @param  array{recipients: array<string>, events: array<string>}  $data  Validated preferences.
+     * @return void
+     */
+    public function saveCustomerBilling(string $organizationId, array $data): void
+    {
+        AlertRecipientGroup::updateOrCreate(['scope' => self::customerBillingScope($organizationId)], [
+            'organization_id' => $organizationId, 'portal_membership_id' => null,
+            'audience' => 'customer', 'events' => $data['events'], 'recipients' => $data['recipients'],
+        ]);
+    }
+
+    /**
      * Validate explicit addresses and event selections.
      *
      * @param  Request  $request  Submitted preferences.
@@ -45,11 +60,11 @@ class AlertRecipientGroups
      * @param  string  $audience  Operator or customer delivery.
      * @param  string  $recipient  Explicit email address.
      * @param  AlertType  $type  Event type.
-     * @param  int|null  $organizationId  Event organization.
-     * @param  int|null  $siteId  Event site.
+     * @param  string|null  $organizationId  Event organization.
+     * @param  string|null  $siteId  Event site.
      * @return bool
      */
-    public function wants(string $audience, string $recipient, AlertType $type, ?int $organizationId, ?int $siteId): bool
+    public function wants(string $audience, string $recipient, AlertType $type, ?string $organizationId, ?string $siteId): bool
     {
         $groups = AlertRecipientGroup::where('audience', $audience)->whereJsonContains('events', $type->value)
             ->whereJsonContains('recipients', $recipient)->get();
@@ -68,11 +83,11 @@ class AlertRecipientGroups
      *
      * @param  AlertRecipientGroup  $group  Configured recipient group.
      * @param  AlertType  $type  Event type.
-     * @param  int|null  $organizationId  Event organization.
-     * @param  int|null  $siteId  Event site.
+     * @param  string|null  $organizationId  Event organization.
+     * @param  string|null  $siteId  Event site.
      * @return bool
      */
-    public function allows(AlertRecipientGroup $group, AlertType $type, ?int $organizationId, ?int $siteId): bool
+    public function allows(AlertRecipientGroup $group, AlertType $type, ?string $organizationId, ?string $siteId): bool
     {
         if ($group->audience === 'operator') {
             return $group->organization_id === null || (! $type->administration() && $group->organization_id === $organizationId);
@@ -101,10 +116,10 @@ class AlertRecipientGroups
     /**
      * Check that at least one owner still meets the organisation's verification and MFA policy.
      *
-     * @param  int  $organizationId  Organisation identifier.
+     * @param  string  $organizationId  Organisation identifier.
      * @return bool
      */
-    private function ownerCanReceive(int $organizationId): bool
+    private function ownerCanReceive(string $organizationId): bool
     {
         return PortalMembership::with(['user', 'organization'])->where('organization_id', $organizationId)
             ->where('role', 'owner')->get()->contains(fn (PortalMembership $owner) => $owner->user?->email_verified_at !== null
@@ -115,10 +130,10 @@ class AlertRecipientGroups
     /**
      * Scope for the owners' shared billing alert group.
      *
-     * @param  int  $organizationId  Organisation identifier.
+     * @param  string  $organizationId  Organisation identifier.
      * @return string
      */
-    public static function customerBillingScope(int $organizationId): string
+    public static function customerBillingScope(string $organizationId): string
     {
         return 'customer-billing:'.$organizationId;
     }
@@ -127,10 +142,10 @@ class AlertRecipientGroups
      * Scope for a member's site alerts: shared by owners, personal for site administrators.
      *
      * @param  PortalMembership  $membership  Customer membership saving the preferences.
-     * @param  int  $siteId  Site identifier.
+     * @param  string  $siteId  Site identifier.
      * @return string
      */
-    public static function customerSiteScope(PortalMembership $membership, int $siteId): string
+    public static function customerSiteScope(PortalMembership $membership, string $siteId): string
     {
         return $membership->role === 'owner' ? 'customer-site:'.$siteId : 'customer-site-member:'.$membership->id.':'.$siteId;
     }

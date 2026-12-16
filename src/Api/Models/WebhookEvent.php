@@ -21,6 +21,6 @@ class WebhookEvent extends Model
      */
     protected function casts(): array
     {
-        return ['organization_id' => 'integer', 'payload' => 'array', 'created_at' => 'datetime'];
+        return ['organization_id' => 'string', 'payload' => 'array', 'created_at' => 'datetime'];
     }
 }

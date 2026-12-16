@@ -24,12 +24,12 @@ class CustomerEnvironmentDomainController extends Controller
      * Show plan inclusion, verified choices and DNS instructions for one managed environment.
      *
      * @param  Request  $request  Authenticated owner or assigned site administrator.
-     * @param  int  $organization  Organization identifier.
-     * @param  int  $site  Hosting plan's site.
+     * @param  string  $organization  Organization identifier.
+     * @param  string  $site  Hosting plan's site.
      * @param  int  $environment  Exact environment identifier.
      * @return View Environment-specific domain setup.
      */
-    public function show(Request $request, int $organization, int $site, int $environment): View
+    public function show(Request $request, string $organization, string $site, int $environment): View
     {
         $access = app(CustomerAccess::class);
         $membership = $access->membership($request, $organization);
@@ -37,14 +37,15 @@ class CustomerEnvironmentDomainController extends Controller
         $record = $access->sites($membership)->with('environments', 'rootEnvironment')->findOrFail($site);
         $instance = $record->environments()->findOrFail($environment);
         $billing = PortalSiteRequest::where('organization_id', $organization)->where('site_id', $site)->first();
-        $included = $billing !== null && app(CustomerDomainEntitlements::class)->included($billing->plan_snapshot, $instance->name);
+        $included = $billing === null || app(CustomerDomainEntitlements::class)->included($billing->plan_snapshot, $instance->name);
         $operations = app(SiteEnvironmentOperations::class);
         $resources = CloudflareHostname::with('domain')->where('site_environment_id', $instance->id)->get();
 
         return view('aeris::customer.environment-domain', [
             'organization' => $membership->organization, 'site' => $record, 'environment' => $instance,
             'isOwner' => $membership->role === 'owner',
-            'included' => $included, 'billingActive' => $billing?->subscription?->billing_status === 'active',
+            'complimentarySite' => $billing === null,
+            'included' => $included, 'billingActive' => $billing === null || $billing->subscription?->billing_status === 'active',
             'canChangeAddress' => $operations->canChangeAddress($record),
             'domains' => $operations->availableCustomDomains($record)->filter(fn ($domain) => $domain->cloudflareHostname === null
                 || $domain->cloudflareHostname->site_environment_id === $instance->id),
@@ -56,13 +57,13 @@ class CustomerEnvironmentDomainController extends Controller
      * Remove an unused prepared connection after returning to the managed address.
      *
      * @param  Request  $request  Authenticated owner or assigned site administrator and hostname confirmation.
-     * @param  int  $organization  Organization identifier.
-     * @param  int  $site  Owning site identifier.
+     * @param  string  $organization  Organization identifier.
+     * @param  string  $site  Owning site identifier.
      * @param  int  $environment  Exact environment identifier.
      * @param  int  $domain  Prepared claim identifier.
      * @return RedirectResponse Confirmed cleanup or explicit retained uncertainty.
      */
-    public function destroy(Request $request, int $organization, int $site, int $environment, int $domain): RedirectResponse
+    public function destroy(Request $request, string $organization, string $site, int $environment, int $domain): RedirectResponse
     {
         $data = $request->validate(['confirmation' => ['required', 'string']]);
         $authorize = function () use ($request, $organization, $site, $environment, $domain) {

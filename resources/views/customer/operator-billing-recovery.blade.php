@@ -1,6 +1,7 @@
 @extends('aeris::layouts.app')
 @section('title', \MM\Aeris\Support\Copy::text('pages.customer-portals.recovery-title'))
 @section('content')
+    <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')">@if (\MM\Aeris\Portal\Models\PortalSetting::current()->customer_portals_enabled)<a href="{{ route('customer-orders.index') }}">@copy('pages.customer-portals.orders')</a> / <a href="{{ route('customer-orders.show', $purchase->id) }}">{{ $purchase->siteRequest->title }}</a>@else<a href="{{ route('organizations.show', $purchase->organization_id) }}">{{ $purchase->organization->name }}</a>@endif / <span aria-current="page">@copy('pages.customer-portals.recovery-title')</span></nav>
     <h1>@copy('pages.customer-portals.recovery-title')</h1>
     <section class="card">
         @if ($purchase->recovery_note)<p class="notice">{{ $purchase->recovery_note }}</p>@endif

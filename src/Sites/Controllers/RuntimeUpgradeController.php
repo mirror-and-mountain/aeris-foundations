@@ -205,7 +205,7 @@ class RuntimeUpgradeController extends Controller
     private function environment(Request $request): SiteEnvironment
     {
         $site = Site::findOrFail($request->route('site'));
-        abort_unless($site->organization_id === (int) $request->route('organization'), 404);
+        abort_unless($site->organization_id === (string) $request->route('organization'), 404);
 
         return $site->environments()->findOrFail($request->route('environment'));
     }
@@ -227,10 +227,10 @@ class RuntimeUpgradeController extends Controller
      * Recheck the actor and organization assignment inside each durable transaction.
      *
      * @param  Request  $request  Authenticated browser request.
-     * @param  int|null  $organizationId  Expected owner.
+     * @param  string|null  $organizationId  Expected owner.
      * @return Closure Authorization check.
      */
-    private function authorize(Request $request, ?int $organizationId): Closure
+    private function authorize(Request $request, ?string $organizationId): Closure
     {
         return app(RuntimeUpgrades::class)->authorizeActor($request->user('web')->id, $organizationId);
     }
@@ -251,11 +251,11 @@ class RuntimeUpgradeController extends Controller
      *
      * @param  Request  $request  Scoped route.
      * @param  SiteEnvironment  $environment  Authorized environment.
-     * @return array<string, int> Route parameters.
+     * @return array<string, int|string> Route parameters with organization and site ULIDs.
      */
     private function parameters(Request $request, SiteEnvironment $environment): array
     {
-        return ['organization' => (int) $request->route('organization'), 'site' => $environment->site_id, 'environment' => $environment->id];
+        return ['organization' => (string) $request->route('organization'), 'site' => $environment->site_id, 'environment' => $environment->id];
     }
 
     /**

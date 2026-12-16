@@ -5,7 +5,7 @@
         @foreach ($members as $member)
             @php($isSelf = (int) $member->portal_user_id === (int) auth('customer')->id())
             <tr>
-                <td>{{ $member->user->name }}</td><td>{{ $member->user->email }}</td>
+                <td><a href="{{ route('customer.members.show', [$organization->id, $member->id]) }}">{{ $member->user->name }}</a></td><td>{{ $member->user->email }}</td>
                 <td>
                     @if ($isSelf)
                         @copy('pages.customer-portals.owner')
@@ -24,7 +24,7 @@
                     @unless ($isSelf)
                         <button class="icon-action" type="submit" form="member-{{ $member->id }}" title="Save {{ $member->user->name }}" aria-label="Save {{ $member->user->name }}"><svg class="action-icon" aria-hidden="true"><use href="#icon-edit"></use></svg></button>
                     @endunless
-                    @unless ($member->role === 'owner' && $ownerCount <= 1)
+                    @unless ($isSelf || ($member->role === 'owner' && $ownerCount <= 1))
                         <form method="post" action="{{ route('customer.members.destroy', [$organization->id, $member->id]) }}">@csrf @method('DELETE')<button class="icon-action danger" type="submit" title="Remove {{ $member->user->name }}" aria-label="Remove {{ $member->user->name }}"><svg class="action-icon" aria-hidden="true"><use href="#icon-delete"></use></svg></button></form>
                     @endunless
                 </div></td>

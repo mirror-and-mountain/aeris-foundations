@@ -34,7 +34,7 @@ class DemoSettingsController extends Controller
      */
     public function createSource(Request $request): RedirectResponse
     {
-        $data = $request->validate(['site_id' => ['required', 'integer', 'min:1']]);
+        $data = $request->validate(['site_id' => ['required', 'ulid']]);
         try {
             DB::transaction(function () use ($data): void {
                 app(DemoFeature::class)->assertCloudflareReady();

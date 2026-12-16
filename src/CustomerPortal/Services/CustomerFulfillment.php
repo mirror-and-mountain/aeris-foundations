@@ -17,6 +17,7 @@ use MM\Aeris\Sites\Services\OrganizationSiteProvisioner;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Sites\Services\SiteProvisioningFailed;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\AerisWorker;
@@ -418,9 +419,10 @@ class CustomerFulfillment
     {
         $routing = app(CloudflareRouting::class);
         $url = $routing->siteUrl($site->slug, $name, $purchase->worker_connection_id);
-        if ($url !== null) {
-            $routing->ensureWorkerTunnel($purchase->worker_connection_id);
+        if ($url === null) {
+            throw new RuntimeException(Copy::text('messages.users.site-creation.cloudflare-required'));
         }
+        $routing->ensureWorkerTunnel($purchase->worker_connection_id);
 
         return DB::transaction(function () use ($purchase, $site, $name, $held, $routing, $url): SiteEnvironment {
             Models::organization()::whereKey($purchase->organization_id)->lockForUpdate()->firstOrFail();

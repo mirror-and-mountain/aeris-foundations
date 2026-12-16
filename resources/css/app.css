@@ -44,6 +44,8 @@
 @import './components/details.css';
 
 @import './pages/auth.css';
+@import './pages/dashboard.css';
+@import './pages/customers.css';
 @import './pages/sites.css';
 @import './pages/environments.css';
 @import './pages/theme-editor.css';

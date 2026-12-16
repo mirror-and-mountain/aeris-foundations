@@ -5,16 +5,25 @@ namespace MM\Aeris\Organizations\Controllers;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use MM\Aeris\Alerts\AlertType;
+use MM\Aeris\Alerts\Models\AlertRecipientGroup;
+use MM\Aeris\Alerts\Services\AlertRecipientGroups;
+use MM\Aeris\CustomerPortal\Models\PortalBillingAccount;
 use MM\Aeris\CustomerPortal\Models\PortalInvitation;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
+use MM\Aeris\CustomerPortal\Services\StripeCustomerForOrganization;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Organizations\Models\Organization;
+use MM\Aeris\Organizations\Services\BillingContact;
 use MM\Aeris\Organizations\Services\OrganizationAccess;
 use MM\Aeris\Organizations\Services\OrganizationLifecycle;
 use MM\Aeris\Organizations\Services\RemoveOrganizationDomain;
+use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Support\Copy;
@@ -32,6 +41,10 @@ class OrganizationManagementController extends Controller
      */
     public function show(Request $request, Organization $organization, WorkerUsage $workerUsage): View
     {
+        $customerSettings = $request->routeIs('organizations.settings') && PortalSetting::current()->customer_portals_enabled;
+        $billingAlerts = $customerSettings
+            ? AlertRecipientGroup::where('scope', AlertRecipientGroups::customerBillingScope($organization->id))->first() : null;
+
         return view($request->user('web')->role === PortalRole::ViewOnly ? 'aeris::organizations.readonly' : 'aeris::organizations.show', [
             'organization' => $organization,
             'domains' => $organization->domains()->with('cloudflareHostname')->orderBy('hostname')->get(),
@@ -47,6 +60,28 @@ class OrganizationManagementController extends Controller
                 ? PortalMembership::where('organization_id', $organization->id)->with(['user', 'sites'])->get() : collect(),
             'customerInvitations' => $request->routeIs('organizations.users')
                 ? PortalInvitation::where('organization_id', $organization->id)->whereNull('accepted_at')->where('expires_at', '>', now())->orderBy('email')->get() : collect(),
+            'billingAlertEvents' => $billingAlerts?->events ?? [],
+            'billingAlertRecipients' => $billingAlerts?->recipients ?? ($organization->billing_email ? [$organization->billing_email] : []),
+            'billingContactPending' => $customerSettings && PortalBillingAccount::where('organization_id', $organization->id)->exists()
+                && app(StripeCustomerForOrganization::class)->pending($organization->id),
+        ]);
+    }
+
+    /**
+     * Show a customer record only through an organization the operator can access.
+     *
+     * @param  Organization  $organization  Scoped organization.
+     * @param  int  $customer  Customer identifier.
+     * @return View
+     */
+    public function showCustomer(Organization $organization, int $customer): View
+    {
+        $membership = PortalMembership::query()->where('organization_id', $organization->id)
+            ->where('portal_user_id', $customer)->with(['user', 'sites'])->firstOrFail();
+
+        return view('aeris::organizations.customer', [
+            'organization' => $organization,
+            'membership' => $membership,
         ]);
     }
 
@@ -54,10 +89,10 @@ class OrganizationManagementController extends Controller
      * Show a site belonging to an organization accessible to the user.
      *
      * @param  Organization  $organization
-     * @param  int  $site
+     * @param  string  $site
      * @return View
      */
-    public function showSite(Organization $organization, int $site): View
+    public function showSite(Organization $organization, string $site): View
     {
         return view('aeris::sites.show', [
             'organization' => $organization,
@@ -126,6 +161,67 @@ class OrganizationManagementController extends Controller
             ->forceFill(['allow_customer_vscode' => (bool) $data['allow_customer_vscode']])->saveOrFail());
 
         return back()->with('status', Copy::text('pages.customer-portals.customer-vscode-saved'));
+    }
+
+    /**
+     * Update customer MFA policy after confirming the operator's password.
+     *
+     * @param  Request  $request  Policy choice and operator password.
+     * @param  Organization  $organization  Managed organization.
+     * @param  OrganizationAccess  $access  Operator authorization boundary.
+     * @return RedirectResponse Confirmation.
+     */
+    public function updateCustomerMfa(Request $request, Organization $organization, OrganizationAccess $access): RedirectResponse
+    {
+        $data = $request->validate([
+            'require_customer_mfa' => ['required', 'boolean'],
+            'current_password' => ['required', 'string'],
+        ]);
+        if (! Hash::check($data['current_password'], $request->user('web')->password)) {
+            throw ValidationException::withMessages(['current_password' => 'The current password was incorrect.']);
+        }
+        DB::transaction(fn () => $access->lockForManagement($organization->id, null)
+            ->forceFill(['require_customer_mfa' => (bool) $data['require_customer_mfa']])->saveOrFail());
+
+        return back()->with('status', 'Two-factor policy updated.');
+    }
+
+    /**
+     * Save the customer billing contact and synchronize it with Stripe.
+     *
+     * @param  Request  $request  Billing contact form.
+     * @param  Organization  $organization  Managed organization.
+     * @param  OrganizationAccess  $access  Operator authorization boundary.
+     * @param  BillingContact  $contact  Contact validation and normalization.
+     * @return RedirectResponse Synchronization result.
+     */
+    public function updateCustomerBillingContact(Request $request, Organization $organization, OrganizationAccess $access, BillingContact $contact): RedirectResponse
+    {
+        $data = $request->validate($contact->rules());
+        DB::transaction(fn () => $access->lockForManagement($organization->id, null)
+            ->forceFill($contact->normalize($data) + ['billing_contact_updated_at' => now()])->saveOrFail());
+
+        return back()->with('status', app(StripeCustomerForOrganization::class)->syncContactMessage($organization->id));
+    }
+
+    /**
+     * Save the owners' shared customer billing alert preferences.
+     *
+     * @param  Request  $request  Billing alert preferences.
+     * @param  Organization  $organization  Managed organization.
+     * @param  OrganizationAccess  $access  Operator authorization boundary.
+     * @param  AlertRecipientGroups  $groups  Recipient validation and persistence.
+     * @return RedirectResponse Confirmation.
+     */
+    public function updateCustomerBillingAlerts(Request $request, Organization $organization, OrganizationAccess $access, AlertRecipientGroups $groups): RedirectResponse
+    {
+        $data = $groups->validate($request, AlertType::billingEvents());
+        DB::transaction(function () use ($organization, $access, $groups, $data): void {
+            $access->lockForManagement($organization->id, null);
+            $groups->saveCustomerBilling($organization->id, $data);
+        });
+
+        return back()->with('status', Copy::text('messages.alerts.preferences-saved'));
     }
 
     /**

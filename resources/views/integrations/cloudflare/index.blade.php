@@ -25,10 +25,9 @@
     @endphp
     @include('aeris::components.notice-source', ['modelMessages' => $messages, 'noticeSource' => 'cloudflare'])
     @include('aeris::settings.navigation', ['activeTab' => 'integrations'])
-    <p><a href="{{ route('settings.integrations') }}">@copy('pages.integrations.cloudflare.a-back-to-integrations')</a></p>
+    <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('settings.integrations') }}">@copy('pages.integrations.index.text-integrations')</a> / <span aria-current="page">@copy('pages.integrations.cloudflare.text-cloudflare')</span></nav>
     <h2>@copy('pages.integrations.cloudflare.text-cloudflare') @include('aeris::guides.trigger', ['guide' => 'integrations.cloudflare.overview', 'title' => \MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.text-cloudflare')])</h2>
     <div class="cloudflare-integration" x-data="cloudflareIntegration(@js([
-            'domainsEnabled' => (string) old('enabled', (int) ($integration?->settings['domains_enabled'] ?? $integration?->enabled ?? false)),
             'storageEnabled' => (string) old('storage_enabled', (int) ($integration?->settings['storage_enabled'] ?? false)),
             'disconnectCleanup' => '0',
             'testConnectionUrl' => route('integrations.cloudflare.connection.test'),
@@ -60,15 +59,15 @@
         @endif
         </section>
         @if (! $connected)<p class="notice">@copy('pages.integrations.cloudflare.p-connect-your-cloudflare-account-above-before-configuring')</p>@endif
-        <form class="card cloudflare-settings-card" method="post" action="{{ route('integrations.cloudflare.save') }}" x-data="{busy:false,dirty:false}" x-on:submit="if(busy){$event.preventDefault();return};$refs.operation.value=$event.submitter?.value || 'save';busy=true">
+        <form class="card cloudflare-settings-card" method="post" action="{{ route('integrations.cloudflare.save') }}" x-data="{busy:false,dirty:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
         @csrf @method('PUT')
         <input type="hidden" name="service" value="domains">
-        <input type="hidden" name="operation" value="save" x-ref="operation">
+        <input type="hidden" name="operation" value="test">
         <fieldset class="mt-0" @disabled(! $connected)>
         <legend><h2>@copy('pages.integrations.cloudflare.text-domains-and-tunnels') @include('aeris::guides.trigger', ['guide' => 'integrations.cloudflare.domains', 'title' => \MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.text-domains-and-tunnels')])</h2></legend>
         <div class="cloudflare-configuration-fields" x-on:input="dirty=true">
         <label for="zone_id">@copy('pages.integrations.cloudflare.label-zone-id')</label>
-        <input id="zone_id" name="zone_id" value="{{ $zoneLocked ? ($integration?->settings['zone_id'] ?? '') : old('zone_id', $integration?->settings['zone_id'] ?? '') }}" maxlength="32" @readonly($zoneLocked) @if($zoneLocked) aria-describedby="cloudflare-zone-lock" @endif>
+        <input id="zone_id" name="zone_id" value="{{ $zoneLocked ? ($integration?->settings['zone_id'] ?? '') : old('zone_id', $integration?->settings['zone_id'] ?? '') }}" maxlength="32" required @readonly($zoneLocked) @if($zoneLocked) aria-describedby="cloudflare-zone-lock" @endif>
         </div>
         @if ($zoneLocked)<p class="configuration-notice" id="cloudflare-zone-lock">@copy('pages.integrations.cloudflare.zone-locked')</p>@endif
         <div class="form-actions"><button type="submit" value="test" :disabled="busy" x-text="busy ? @js(\MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.action-working')) : @js(\MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.action-test-and-save-configuration'))">@copy('pages.integrations.cloudflare.action-test-and-save-configuration')</button></div>
@@ -76,13 +75,6 @@
         @if ($zoneReady)
         <div class="cloudflare-service-settings" x-show="!dirty">
             <p class="configuration-notice">@copy('pages.integrations.cloudflare.p-zone-access-verified-tunnel-and-dns-write')</p>
-            <label for="enabled">@copy('pages.integrations.cloudflare.label-domains-and-tunnel-provisioning')</label>
-            <select id="enabled" name="enabled" x-model="domainsEnabled">
-                <option value="0" @disabled($domainsInUse)>@copy('pages.integrations.cloudflare.option-disabled')</option>
-                <option value="1" @selected(old('enabled', $integration?->settings['domains_enabled'] ?? $integration?->enabled) == 1)>@copy('pages.integrations.cloudflare.option-enabled')</option>
-            </select>
-            @if ($domainsInUse)<p class="configuration-notice">@copy('pages.workers.routing.in-use-notice')</p>@endif
-            <div class="form-actions"><button type="submit" value="save" :disabled="busy || dirty">@copy('pages.integrations.cloudflare.button-save-domains-settings')</button></div>
         </div>
         @endif
         </fieldset>
@@ -173,85 +165,6 @@
                 </form>
             @endif
         </section>
-    <h2>@copy('pages.integrations.cloudflare.text-workers-and-domain-readiness') @include('aeris::guides.trigger', ['guide' => 'integrations.cloudflare.workers', 'title' => \MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.text-workers-and-domain-readiness')])</h2>
-    <p class="muted">@copy('pages.workers.routing.readiness-note')</p>
-    <div class="card table-scroll">
-    <table class="data-table">
-        <thead><tr><th>@copy('pages.integrations.cloudflare.th-worker')</th><th>@copy('pages.workers.routing.heading')</th><th>@copy('pages.workers.routing.status-heading')</th><th>@copy('pages.integrations.cloudflare.th-managed-tunnel')</th><th>@copy('pages.integrations.cloudflare.th-last-checked')</th><th>@copy('pages.integrations.cloudflare.th-actions')</th></tr></thead>
-        <tbody>
-        @forelse ($workers as $worker)
-            @php
-                $capability = app(\MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerCompatibility::class)->status($worker);
-                $deployment = $deployments->firstWhere('worker_connection_id', $worker->id);
-                $connector = $worker->cloudflare_connector_status ?? [];
-                $hasConnector = ($connector['running'] ?? false) || filled($connector['tunnel_id'] ?? null);
-                $canSetUp = $connected && $zoneReady && ($integration?->settings['domains_enabled'] ?? $integration?->enabled);
-            @endphp
-            <tr>
-                <td><a href="{{ route('workers.show', $worker->id) }}">{{ $worker->name }}</a></td>
-                <td>{{ \MM\Aeris\Support\Copy::text($worker->cloudflare_enabled ? 'pages.workers.routing.cloudflare-label' : 'pages.workers.routing.local-label') }}</td>
-                <td><span class="status status-{{ $capability['operational'] ? 'ready' : 'stopped' }}">{{ \MM\Aeris\Support\Copy::text('pages.workers.routing.states.'.($capability['mode'] === 'local' ? 'local' : ($capability['operational'] ? 'operational' : 'not-operational'))) }}</span><small>{{ $capability['routing_message'] }}</small><small>{{ $capability['message'] }}</small></td>
-                <td>
-                    @if ($deployment)
-                        @if (! in_array($deployment->state, ['configured', 'running'], true))
-                            @copy('pages.integrations.cloudflare.td-needs-attention') {{ $deployment->state }}@copy('pages.integrations.cloudflare.td-inspect-worker-and-cloudflare')
-                        @elseif (($connector['running'] ?? false) && ($connector['tunnel_id'] ?? null) === $deployment->tunnel_id)
-                            @copy('pages.integrations.cloudflare.td-running-at-last-check')
-                        @elseif (filled($connector['tunnel_id'] ?? null) && $connector['tunnel_id'] !== $deployment->tunnel_id)
-                            @copy('pages.integrations.cloudflare.td-different-connector-needs-review')
-                        @else
-                            @copy('pages.integrations.cloudflare.td-configured-connector-not-confirmed-running')
-                        @endif
-                    @elseif ($hasConnector)
-                        @copy('pages.integrations.cloudflare.td-existing-connector-needs-review-before-setup')
-                    @else
-                        @copy('pages.integrations.cloudflare.td-no-managed-tunnel')
-                    @endif
-                </td>
-                <td>{{ $worker->cloudflare_checked_at?->diffForHumans() ?? \MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.text-never') }}</td>
-                <td x-data="{busy:false,mode:@js($worker->cloudflare_enabled ? 'cloudflare' : 'local')}" x-on:pageshow.window="if ($event.persisted) busy=false">
-                    <div class="action-bar worker-routing-actions">
-                    <form method="post" action="{{ route('integrations.cloudflare.workers.check', $worker) }}" x-data="{busy:false}" x-on:submit="busy=true">
-                        @csrf <button type="submit" class="icon-action" :disabled="busy" title="@copy('pages.integrations.cloudflare.action-test-compatibility')" aria-label="@copy('pages.workers.routing.test-worker', ['worker' => $worker->name])">
-                            <svg class="action-icon" aria-hidden="true" x-show="!busy"><use href="#icon-refresh"></use></svg>
-                            <span class="action-spinner" role="status" x-cloak x-show="busy"><span class="sr-only">@copy('pages.integrations.cloudflare.action-testing')</span></span>
-                        </button>
-                    </form>
-                    <button type="button" class="icon-action" x-cloak x-on:click="$refs.modeDialog.showModal()" title="@copy('pages.workers.routing.change-mode')" aria-label="@copy('pages.workers.routing.change-mode-for', ['worker' => $worker->name])"><svg class="action-icon" aria-hidden="true"><use href="#icon-settings"></use></svg></button>
-                    </div>
-                    <x-aeris::modal class="dialog-sm" x-ref="modeDialog" aria-labelledby="worker-mode-heading-{{ $worker->id }}" x-on:cancel="if(busy) $event.preventDefault()" x-on:click="if($event.target === $el && !busy) $el.close()">
-                        <div class="dialog-header">
-                            <h3 id="worker-mode-heading-{{ $worker->id }}">@copy('pages.workers.routing.change-mode-for', ['worker' => $worker->name])</h3>
-                            <button type="button" class="dialog-close" aria-label="@copy('pages.sites.show.environment-card.close')" x-on:click="$refs.modeDialog.close()" :disabled="busy">×</button>
-                        </div>
-                    <form method="post" action="{{ route('integrations.cloudflare.workers.save', $worker) }}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
-                        @csrf @method('PUT')
-                        <p>@copy('pages.workers.routing.mode-effect')</p>
-                        <label for="worker-mode-{{ $worker->id }}">@copy('pages.workers.routing.heading')</label>
-                        <select id="worker-mode-{{ $worker->id }}" name="mode" x-model="mode" aria-describedby="worker-mode-impact-{{ $worker->id }}">
-                            <option value="local" @selected(! $worker->cloudflare_enabled)>@copy('pages.workers.routing.local-label')</option>
-                            <option value="cloudflare" @selected($worker->cloudflare_enabled) @disabled(! $canSetUp || $capability['compatible'] !== true)>@copy('pages.workers.routing.cloudflare-label')</option>
-                        </select>
-                        <div id="worker-mode-impact-{{ $worker->id }}" aria-live="polite">
-                            @if (($workerEnvironmentCounts[$worker->id] ?? 0) > 0)
-                                <p class="notice" x-cloak x-show="mode !== @js($worker->cloudflare_enabled ? 'cloudflare' : 'local')">@copy('pages.workers.routing.existing-environments', ['count' => $workerEnvironmentCounts[$worker->id]])</p>
-                            @endif
-                            <p class="notice" x-cloak x-show="mode === 'local' && mode !== @js($worker->cloudflare_enabled ? 'cloudflare' : 'local')">@copy('pages.workers.routing.local-warning')</p>
-                        </div>
-                        <div class="dialog-actions">
-                            <button type="button" class="button-secondary" autofocus :disabled="busy" x-on:click="$refs.modeDialog.close()">@copy('pages.integrations.cloudflare.button-cancel')</button>
-                            <button type="submit" :disabled="busy || mode === @js($worker->cloudflare_enabled ? 'cloudflare' : 'local')">@copy('pages.workers.routing.save')</button>
-                        </div>
-                    </form>
-                    </x-aeris::modal>
-                </td>
-            </tr>
-        @empty
-            <tr><td colspan="6">@copy('pages.integrations.cloudflare.td-no-registered-workers')</td></tr>
-        @endforelse
-        </tbody>
-    </table>
-    </div>
     <x-aeris::modal x-ref="disconnect" x-on:cancel="if(disconnecting) $event.preventDefault()" x-on:click="if($event.target === $el && !disconnecting) $el.close()" aria-labelledby="disconnect-cloudflare-title">
         <div class="dialog-header">
             <h3 id="disconnect-cloudflare-title">@copy('pages.integrations.cloudflare.h2-disconnect-cloudflare')</h3>

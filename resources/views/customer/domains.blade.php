@@ -1,7 +1,11 @@
 @extends('aeris::layouts.customer')
 @section('title', \MM\Aeris\Support\Copy::text('pages.organizations.domains.domains'))
 @section('content')
-    <nav aria-label="@copy('pages.organizations.domains.breadcrumb')"><a href="{{ route('customer.organizations.show', $organization->id) }}">{{ $organization->name }}</a> / <span aria-current="page">@copy('pages.organizations.domains.domains')</span></nav>
+    <nav class="breadcrumb" aria-label="@copy('pages.organizations.domains.breadcrumb')">
+        <a href="{{ route('customer.organizations.index') }}">@copy('pages.organizations.show.organizations')</a> /
+        <a href="{{ route('customer.organizations.show', $organization->id) }}">{{ $organization->name }}</a> /
+        <span aria-current="page">@copy('pages.organizations.domains.domains')</span>
+    </nav>
     <h1>@copy('pages.organizations.domains.heading')</h1>
     @include('aeris::customer.organization.navigation')
     <p>@copy('pages.customer-portals.domain-verification-only')</p>

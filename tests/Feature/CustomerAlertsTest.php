@@ -186,14 +186,19 @@ class CustomerAlertsTest extends TestCase
         $ownerMembership = PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $admin->id, 'role' => 'site_admin']);
         $url = "/c/organizations/{$org->id}/alerts";
+        $settingsUrl = route('customer.organizations.settings', ['organization' => $org->id, 'section' => 'billing']);
         $this->signIn($admin);
         $this->get($url)->assertForbidden();
         $this->put($url, ['events' => ['billing.payment_failed'], 'recipients' => 'admin@example.test'])->assertForbidden();
         $this->signIn($owner);
-        $this->get($url)->assertOk()->assertSee('accounts@example.test')->assertSee('Payment failed')->assertDontSee('Environment created');
+        $this->get($url)->assertRedirect($settingsUrl.'#billing-alerts');
+        $this->get($settingsUrl)->assertOk()->assertSee('id="billing-alerts"', false)
+            ->assertSee('accounts@example.test')->assertSee('Payment failed')->assertDontSee('Environment created');
         $this->putJson($url, ['events' => ['environment.created'], 'recipients' => 'owner@example.test'])->assertUnprocessable();
         $this->put($url, ['events' => ['billing.payment_failed'], 'recipients' => 'accounts@example.test'])->assertSessionHasNoErrors();
         $this->assertSame("customer-billing:{$org->id}", AlertRecipientGroup::sole()->scope);
+        $this->get($settingsUrl)->assertOk()->assertSee('accounts@example.test')
+            ->assertSee('value="billing.payment_failed" checked', false);
         app(AlertEvents::class)->billing($org->id, AlertType::BillingInvoiceIssued, 'in_1', ['site' => 'Site']);
         $this->assertSame(0, AlertDelivery::count());
         app(AlertEvents::class)->billing($org->id, AlertType::BillingPaymentFailed, 'in_1:1', ['site' => 'Site', 'invoice' => 'INV-1', 'amount' => 'GBP 12.00']);
@@ -204,6 +209,7 @@ class CustomerAlertsTest extends TestCase
         $this->assertSame('sent', $delivery->fresh()->state);
         $message = quoted_printable_decode(Mail::mailer()->getSymfonyTransport()->messages()->first()->getOriginalMessage()->toString());
         $this->assertStringContainsString("/c/organizations/{$org->id}/billing", $message);
+        $this->assertStringContainsString("/c/organizations/{$org->id}/settings?section=billing#billing-alerts", $message);
         $this->assertStringContainsString('INV-1', $message);
         app(AlertEvents::class)->billing($org->id, AlertType::BillingPaymentFailed, 'in_1:2', ['site' => 'Site']);
         $pending = AlertDelivery::where('state', 'pending')->sole();
@@ -262,11 +268,13 @@ class CustomerAlertsTest extends TestCase
         $this->get($url)->assertRedirect(route('customer.mfa.show'));
         $this->put($siteUrl, ['events' => ['backup.failed'], 'recipients' => 'owner@example.test'])->assertRedirect(route('customer.mfa.show'));
         $this->assertDatabaseCount('alert_recipient_groups', 0);
-        $this->get("/c/organizations/{$optional->id}/alerts")->assertOk();
+        $this->get("/c/organizations/{$optional->id}/alerts")
+            ->assertRedirect(route('customer.organizations.settings', ['organization' => $optional->id, 'section' => 'billing']).'#billing-alerts');
         $customer->forceFill(['two_factor_secret' => 'test-secret', 'two_factor_confirmed_at' => now()])->save();
         $this->signIn($customer);
         $this->withSession(['customer_mfa_proof' => $customer->mfaSessionProof()]);
-        $this->get($url)->assertOk()->assertSee('aria-current="page"', false);
+        $this->get($url)->assertRedirect(route('customer.organizations.settings', ['organization' => $required->id, 'section' => 'billing']).'#billing-alerts');
+        $this->get(route('customer.organizations.settings', ['organization' => $required->id, 'section' => 'billing']))->assertOk()->assertSee('id="billing-alerts"', false);
         $this->put($siteUrl, ['events' => ['backup.failed'], 'recipients' => 'owner@example.test'])->assertSessionHasNoErrors();
         $this->assertDatabaseCount('alert_recipient_groups', 1);
         $this->withSession(['customer_mfa_proof' => 'stale'])->get($url)->assertRedirect(route('customer.mfa.challenge'));

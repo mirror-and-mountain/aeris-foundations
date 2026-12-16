@@ -1,9 +1,9 @@
 @extends('aeris::layouts.app')
 @section('title', $organization->name)
 @section('content')
+    <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('organizations.index') }}">@copy('pages.organizations.show.organizations')</a> / <span aria-current="page">{{ $organization->name }}</span></nav>
     <h1>{{ $organization->name }}</h1>
     @include('aeris::organizations.navigation')
-    <p><a href="{{ route('organizations.index') }}">@copy('pages.organizations.readonly.all-organizations')</a></p>
     <p>@copy('pages.organizations.readonly.read-only-access')</p>
     <h2>@copy('pages.organizations.readonly.sites-and-environments')</h2>
     @include('aeris::sites.partials.organization-table', ['siteTableMode' => 'readonly', 'canManageInfrastructure' => false])

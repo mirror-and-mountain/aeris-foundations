@@ -4,14 +4,16 @@
 
 @section('content')
     @php($canManageInfrastructure = auth('web')->user()->role === \MM\Aeris\Enums\PortalRole::SuperAdmin)
-    <nav aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('organizations.index') }}">@copy('pages.organizations.show.organizations')</a> / <span aria-current="page">{{ $organization->name }}</span></nav>
+    <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('organizations.index') }}">@copy('pages.organizations.show.organizations')</a> / <span aria-current="page">{{ $organization->name }}</span></nav>
     <h1>{{ $organization->name }}</h1>
     @include('aeris::organizations.navigation')
 
     @if (request()->routeIs('organizations.show'))
     <h2>@copy('pages.organizations.show.sites-and-environments')</h2>
     <div class="mb-4 flex flex-wrap gap-2">
-        <a class="button" href="{{ route('organizations.sites.create', $organization) }}">@copy('pages.organizations.show.create-a-site')</a>
+        @if (app(\MM\Aeris\Features\Features::class)->enabled('aeris.wordpress-hosting'))
+            <a class="button" href="{{ route('organizations.sites.create', $organization) }}">@copy('pages.organizations.show.create-a-site')</a>
+        @endif
         @include('aeris::customer.partials.provision-buttons', ['inline' => true])
     </div>
     @include('aeris::sites.partials.organization-table', ['siteTableMode' => 'management'])
@@ -23,7 +25,13 @@
             <thead><tr><th scope="col">@copy('pages.customer-portals.operator-user')</th><th scope="col">@copy('pages.customer-portals.email')</th><th scope="col">@copy('pages.customer-portals.role')</th><th scope="col">@copy('pages.customer-portals.sites')</th></tr></thead>
             <tbody>
                 @forelse ($customerMembers as $member)
-                    <tr><td>{{ $member->user->name }}</td><td>{{ $member->user->email }}</td><td>{{ match ($member->role) { 'owner' => \MM\Aeris\Support\Copy::text('pages.customer-portals.owner'), 'site_admin' => \MM\Aeris\Support\Copy::text('pages.customer-portals.site-administrator'), default => \MM\Aeris\Support\Copy::text('pages.customer-portals.reader') } }}</td><td>{{ $member->sites->pluck('title')->join(', ') ?: '—' }}</td></tr>
+                    <tr><td>
+                        @if (auth('web')->user()->role === \MM\Aeris\Enums\PortalRole::SuperAdmin)
+                            <a href="{{ route('management.customers.edit', $member->user->id) }}">{{ $member->user->name }}</a>
+                        @else
+                            <a href="{{ route('organizations.users.customer', [$organization, $member->user->id]) }}">{{ $member->user->name }}</a>
+                        @endif
+                    </td><td>{{ $member->user->email }}</td><td>{{ match ($member->role) { 'owner' => \MM\Aeris\Support\Copy::text('pages.customer-portals.owner'), 'site_admin' => \MM\Aeris\Support\Copy::text('pages.customer-portals.site-administrator'), default => \MM\Aeris\Support\Copy::text('pages.customer-portals.reader') } }}</td><td>{{ $member->sites->pluck('title')->join(', ') ?: '—' }}</td></tr>
                 @empty <tr><td colspan="4">@copy('pages.customer-portals.operator-customer-empty')</td></tr> @endforelse
             </tbody>
         </table></div>
@@ -72,8 +80,7 @@
         <button class="button" type="submit">@copy('pages.organizations.show.save-details')</button>
     </form>
 
-    @if ($canManageInfrastructure)
-    @if (\MM\Aeris\Portal\Models\PortalSetting::current()->customer_portals_enabled)
+    @if (\MM\Aeris\Portal\Models\PortalSetting::current()->customer_portals_enabled && $sites->contains(fn ($site) => $site->hasProvisionedEnvironment()))
     <form class="card" method="post" action="{{ route('organizations.customer-ssh.update', $organization) }}">
         @csrf @method('PUT')
         <h2>@copy('pages.customer-portals.customer-ssh-policy') @include('aeris::guides.trigger', ['guide' => 'customer.ssh', 'title' => \MM\Aeris\Support\Copy::text('pages.customer-portals.customer-ssh-policy')])</h2>
@@ -97,6 +104,8 @@
             <ul>@foreach ($sshPending as $environment)<li><a href="{{ route('organizations.sites.show', [$organization->id, $environment->site_id]) }}">{{ $environment->site->title }}</a>: {{ $environment->ssh_reconcile_error }}</li>@endforeach</ul>
         </section>
     @endif
+    @if (\MM\Aeris\Portal\Models\PortalSetting::current()->customer_portals_enabled)
+        @include('aeris::customer.organization.settings', ['operatorSettings' => true])
     @endif
     <form class="card" method="post" action="{{ route('organizations.destroy', $organization) }}">
         @csrf @method('DELETE')

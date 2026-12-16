@@ -3,6 +3,7 @@
 namespace MM\Aeris\Portal\Services;
 
 use DirectoryIterator;
+use Illuminate\Support\Str;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Services\WorkerVersion;
 use RuntimeException;
@@ -180,7 +181,8 @@ class PortalLogs
                         }
                     }
                     foreach (['site_id' => 'Site', 'environment_id' => 'Environment', 'worker_id' => 'Worker'] as $key => $label) {
-                        if (is_int($context[$key] ?? null) && $context[$key] > 0) {
+                        if ((is_int($context[$key] ?? null) && $context[$key] > 0)
+                            || ($key === 'site_id' && Str::isUlid($context[$key] ?? null))) {
                             $reference[] = $label.' #'.$context[$key];
                         }
                     }

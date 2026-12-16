@@ -40,7 +40,7 @@ class ManagementAuthenticationTest extends TestCase
         $this->postJson(route('default-livewire.update'), ['components' => []], ['X-Livewire' => 'true'])->assertNotFound();
         $this->get('/login')->assertOk()->assertSee('<span>Aeris</span>', false)
             ->assertSee('<form class="card"', false)->assertSee('name="email"', false)->assertSee('name="password"', false)->assertSee('Sign in')
-            ->assertDontSee('<h1', false)
+            ->assertSee('<h1>Sign In</h1>', false)
             ->assertDontSee('User sign in')->assertDontSee('Sign in to Aeris.');
         $this->withServerVariables(['REMOTE_ADDR' => '192.0.2.1'])
             ->get('/login')->assertForbidden();
@@ -170,7 +170,7 @@ class ManagementAuthenticationTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time() - config('auth.password_timeout') - 1]);
         $this->get('/security')->assertRedirect('/confirm-password');
         $this->post('/security/two-factor')->assertRedirect('/confirm-password');
-        $this->get('/confirm-password')->assertOk();
+        $this->get('/confirm-password')->assertOk()->assertSee('<h1>Confirm your password</h1>', false);
         $this->post('/confirm-password', ['password' => 'wrong'])->assertSessionHasErrors();
         $this->post('/confirm-password', ['password' => 'example-password'])->assertRedirect('/security');
         $this->get('/security')->assertOk()->assertSee('Set up two-factor authentication');

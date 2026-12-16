@@ -2,7 +2,7 @@
 @section('title', \MM\Aeris\Support\Copy::text('forms.sites.organization-creation.create-site'))
 @section('content')
     @php($siteRoutePrefix = 'organizations')
-    <nav aria-label="@copy('forms.sites.organization-creation.breadcrumb')"><a href="{{ route($siteRoutePrefix.'.show', $organization->id) }}">{{ $organization->name }}</a> / <span aria-current="page">@copy('forms.sites.organization-creation.create-a-site')</span></nav>
+    <nav class="breadcrumb" aria-label="@copy('forms.sites.organization-creation.breadcrumb')"><a href="{{ route($siteRoutePrefix.'.show', $organization->id) }}">{{ $organization->name }}</a> / <span aria-current="page">@copy('forms.sites.organization-creation.create-a-site')</span></nav>
     <h1>{{ $creationForm->title }} @include('aeris::guides.trigger', ['guide' => 'organizations.site-create.create-a-site', 'title' => \MM\Aeris\Support\Copy::text('forms.sites.organization-creation.create-a-site')])</h1>
 
     @if ($workers->isEmpty())
@@ -50,7 +50,6 @@
     <form class="card" method="post" action="{{ route($siteRoutePrefix.'.sites.store', $organization->id) }}"
         x-on:submit.prevent="submit($el)" x-show="!complete">
         @csrf
-        <h2>@copy('forms.sites.organization-creation.site-provisioning') @include('aeris::guides.trigger', ['guide' => 'organizations.site-create.site-provisioning', 'title' => \MM\Aeris\Support\Copy::text('forms.sites.organization-creation.site-provisioning')])</h2>
         <label for="environment">@copy('forms.sites.organization-creation.first-environment')</label>
         <select id="environment" name="environment" x-model="environment" required>
             @foreach (['development', 'staging', 'production'] as $environment)

@@ -1,0 +1,9 @@
+@layer components {
+    .dashboard-integration-status {
+        @apply mb-4;
+    }
+
+    .dashboard-integration-status p {
+        @apply my-1;
+    }
+}

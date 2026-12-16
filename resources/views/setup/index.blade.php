@@ -1,7 +1,7 @@
 @extends('aeris::layouts.app')
 @section('title', \MM\Aeris\Support\Copy::text('pages.setup.portal-setup'))
 @section('content')
-    <nav aria-label="@copy('pages.setup.breadcrumb')"><a href="{{ route('sites.index') }}">@copy('pages.setup.dashboard')</a> / <span aria-current="page">@copy('pages.setup.setup')</span></nav>
+    <nav class="breadcrumb" aria-label="@copy('pages.setup.breadcrumb')"><a href="{{ route('sites.index') }}">@copy('pages.setup.dashboard')</a> / <span aria-current="page">@copy('pages.setup.setup')</span></nav>
     <h1>@copy('pages.setup.set-up-your-portal')</h1>
     <p class="muted">@copy('pages.setup.you-can-leave-this-guide-and-return')</p>
     <nav class="section-nav" aria-label="@copy('pages.setup.setup-steps')">

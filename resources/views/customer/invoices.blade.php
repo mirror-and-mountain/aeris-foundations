@@ -1,8 +1,9 @@
 @extends('aeris::layouts.customer')
 @section('title', \MM\Aeris\Support\Copy::text('pages.customer-portals.invoices-title'))
 @section('content')
-    <nav class="mb-4 text-fg-muted" aria-label="@copy('pages.customer-portals.invoices-breadcrumb-label')">
+    <nav class="breadcrumb" aria-label="@copy('pages.customer-portals.invoices-breadcrumb-label')">
         <a href="{{ route('customer.organizations.index') }}">@copy('pages.customer-portals.invoices-back-to-organizations')</a>
+        / <span aria-current="page">@copy('pages.customer-portals.invoices-title')</span>
     </nav>
     <h1>@copy('pages.customer-portals.invoices-title')</h1>
     <p class="mb-5 text-fg-muted">@copy('pages.customer-portals.invoices-description')</p>

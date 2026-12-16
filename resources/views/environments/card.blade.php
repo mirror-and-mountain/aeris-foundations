@@ -59,33 +59,24 @@
                             </button>
                         </form>
                     @endif
-                    @if ($environment->status === 'ready')
-                        @if ($environment->name === 'development' && (! $customerView || $site->organization?->allow_customer_vscode))
-                            <a class="icon-action" href="{{ route($routePrefix.'.theme.edit', $parameters) }}" title="@copy('pages.sites.show.environment-card.edit-theme')" aria-label="@copy('pages.sites.show.environment-card.edit-theme-value', ['value' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-code"></use></svg></a>
-                        @endif
-                        @if (! $customerView || $site->organization?->allow_customer_ssh)
-                            <a class="icon-action" href="{{ route($routePrefix.'.ssh.show', $parameters) }}" title="@copy('pages.sites.environments.ssh.open')" aria-label="@copy('pages.sites.show.environment-card.action-label', ['action' => \MM\Aeris\Support\Copy::text('pages.sites.environments.ssh.open'), 'environment' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-terminal"></use></svg></a>
-                        @endif
-                        <button class="icon-action" type="button" x-cloak :disabled="busy !== null" x-on:click="$refs.confirmBackup.showModal()" title="@copy('pages.sites.show.environment-card.create-backup')" aria-label="@copy('pages.sites.show.environment-card.create-backup-value', ['value' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-backup"></use></svg></button>
-                        @if ($cloneTargets->isNotEmpty())
-                        <button class="icon-action" type="button" x-cloak :disabled="busy !== null" x-on:click="$refs.confirmClone.showModal()" title="@copy('pages.sites.show.environment-card.clone-environment')" aria-label="@copy('pages.sites.show.environment-card.clone-environment-value', ['value' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-clone"></use></svg></button>
-                        @endif
-                        <form method="post" action="{{ route($routePrefix.'.information', $parameters) }}" x-on:submit="if (busy) $event.preventDefault(); else busy = 'information'">
-                            @csrf<button class="icon-action" type="submit" :disabled="busy !== null" title="@copy('pages.sites.show.environment-card.update-site-information')" aria-label="@copy('pages.sites.show.environment-card.update-site-information-value', ['value' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])">
-                                <svg class="action-icon" aria-hidden="true" x-show="busy !== 'information'"><use href="#icon-information"></use></svg>
-                                <span class="action-spinner" role="status" x-cloak x-show="busy === 'information'"><span class="sr-only">@copy('pages.sites.show.environment-card.updating-site-information')</span></span>
-                            </button>
-                        </form>
-                    @endif
                     <form method="post" action="{{ route($routePrefix.'.refresh', $parameters) }}" x-on:submit="if (busy) $event.preventDefault(); else busy = 'refresh'">
                         @csrf<button class="icon-action" type="submit" :disabled="busy !== null" title="@copy('pages.sites.show.environment-card.refresh-environment-status')" aria-label="@copy('pages.sites.show.environment-card.refresh-environment-status-value', ['value' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])">
                             <svg class="action-icon" aria-hidden="true" x-show="busy !== 'refresh'"><use href="#icon-refresh"></use></svg>
                             <span class="action-spinner" role="status" x-cloak x-show="busy === 'refresh'"><span class="sr-only">@copy('pages.sites.show.environment-card.refreshing-environment-status')</span></span>
                         </button>
                     </form>
-                @endif
-                @if ($customerView && ($canManageSites ?? false) && $environment->status === 'ready')
-                    <a class="icon-action" href="{{ route('customer.environment-domain.show', $parameters) }}" title="@copy('pages.customer-portals.domain-manage')" aria-label="@copy('pages.sites.show.environment-card.action-label', ['action' => \MM\Aeris\Support\Copy::text('pages.customer-portals.domain-manage'), 'environment' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-domain"></use></svg></a>
+                    @if ($environment->status === 'ready')
+                        <button class="icon-action" type="button" x-cloak :disabled="busy !== null" x-on:click="$refs.confirmBackup.showModal()" title="@copy('pages.sites.show.environment-card.create-backup')" aria-label="@copy('pages.sites.show.environment-card.create-backup-value', ['value' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-backup"></use></svg></button>
+                        @if ($cloneTargets->isNotEmpty())
+                        <button class="icon-action" type="button" x-cloak :disabled="busy !== null" x-on:click="$refs.confirmClone.showModal()" title="@copy('pages.sites.show.environment-card.clone-environment')" aria-label="@copy('pages.sites.show.environment-card.clone-environment-value', ['value' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-clone"></use></svg></button>
+                        @endif
+                        @if (! $customerView || $site->organization?->allow_customer_ssh)
+                            <a class="icon-action" href="{{ route($routePrefix.'.ssh.show', $parameters) }}" title="@copy('pages.sites.environments.ssh.open')" aria-label="@copy('pages.sites.show.environment-card.action-label', ['action' => \MM\Aeris\Support\Copy::text('pages.sites.environments.ssh.open'), 'environment' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-terminal"></use></svg></a>
+                        @endif
+                        @if ($environment->name === 'development' && (! $customerView || $site->organization?->allow_customer_vscode))
+                            <a class="icon-action" href="{{ route($routePrefix.'.theme.edit', $parameters) }}" title="@copy('pages.sites.show.environment-card.edit-theme')" aria-label="@copy('pages.sites.show.environment-card.edit-theme-value', ['value' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-code"></use></svg></a>
+                        @endif
+                    @endif
                 @endif
                 @if ($canManageSites)
                     @if ($operatorControls && (($idle && $environment->status === 'ready') || str_starts_with($environment->worker_action_pending ?? '', 'runtime:')))
@@ -93,6 +84,9 @@
                     @endif
                     @if ($idle && ! $syncActive && $environment->status === 'ready')
                         <a class="icon-action" href="{{ route($routePrefix.'.wordpress-administrators.create', $parameters) }}" title="@copy('pages.sites.show.environment-card.add-wordpress-administrator')" aria-label="@copy('pages.sites.show.environment-card.add-wordpress-administrator-value', ['value' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-users"></use></svg></a>
+                    @endif
+                    @if ($environment->status === 'ready')
+                        <a class="icon-action" href="{{ route($customerView ? 'customer.environment-domain.show' : $routePrefix.'.domain', $parameters) }}" title="@copy('pages.customer-portals.domain-manage')" aria-label="@copy('pages.sites.show.environment-card.action-label', ['action' => \MM\Aeris\Support\Copy::text('pages.customer-portals.domain-manage'), 'environment' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-domain"></use></svg></a>
                     @endif
                     @if ($customerView)
                         {{-- Plan environments can only be removed by cancelling the plan. --}}

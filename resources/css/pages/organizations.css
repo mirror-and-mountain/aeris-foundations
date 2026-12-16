@@ -6,7 +6,7 @@
     }
 
     .organization-sites-table :is(th, td) {
-        @apply px-3 py-2 align-middle;
+        @apply px-3 py-2 align-top;
     }
 
     .organization-site-heading {

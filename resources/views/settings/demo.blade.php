@@ -17,7 +17,7 @@
             <label for="demo_source_site_id">@copy('pages.settings.demo.source')</label>
             <select id="demo_source_site_id" name="site_id" required>
                 @foreach ($sourceCandidates as $candidate)
-                    <option value="{{ $candidate->id }}" @selected((int) old('site_id') === $candidate->id)>{{ $candidate->organization->name }} / {{ $candidate->title }}</option>
+                    <option value="{{ $candidate->id }}" @selected(old('site_id') === $candidate->id)>{{ $candidate->organization->name }} / {{ $candidate->title }}</option>
                 @endforeach
             </select>
             <p class="muted">@copy('pages.settings.demo.source-warning')</p>

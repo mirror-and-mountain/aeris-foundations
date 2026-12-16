@@ -176,8 +176,10 @@ class UserSiteProvisioningTest extends TestCase
         $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
 
         $response = $this->get("/organizations/{$org->id}/sites/create")->assertOk()
+            ->assertDontSee('<h2>Site provisioning', false)
+            ->assertDontSee('Help with Site provisioning')
             ->assertSeeInOrder([
-                'Site provisioning', 'name="environment"', 'name="size"', 'name="worker_connection_id"',
+                'First environment', 'name="environment"', 'name="size"', 'name="worker_connection_id"',
                 'Site information', 'name="title"', 'name="slug"',
                 'WordPress administrator', 'name="admin_user"',
             ], false);

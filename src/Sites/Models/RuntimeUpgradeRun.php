@@ -20,6 +20,6 @@ class RuntimeUpgradeRun extends Model
      */
     protected function casts(): array
     {
-        return ['organization_id' => 'integer', 'worker_connection_id' => 'integer', 'placement' => 'array'];
+        return ['organization_id' => 'string', 'worker_connection_id' => 'integer', 'placement' => 'array'];
     }
 }

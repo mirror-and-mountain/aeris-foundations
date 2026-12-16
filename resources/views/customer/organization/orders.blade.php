@@ -1,8 +1,5 @@
-<h2>@copy('pages.customer-portals.orders')</h2>
+<h2 id="orders">@copy('pages.customer-portals.orders')</h2>
 <p class="mb-5 text-fg-muted">@copy('pages.customer-portals.orders-description')</p>
-@if ($paymentMethods !== [])
-    <a class="button" href="{{ route('customer.checkout.create', $organization->id) }}">@copy('pages.customer-portals.purchase-new-site')</a>
-@endif
 @if ($offers->isNotEmpty())
     <section class="card" aria-labelledby="offers-heading">
         <h3 id="offers-heading">@copy('pages.customer-portals.offers.customer-title')</h3>
@@ -17,7 +14,7 @@
         </ul>
     </section>
 @endif
-<form method="get" action="{{ route('customer.organizations.orders', $organization->id) }}" class="card filter-bar">
+<form method="get" action="{{ route('customer.billing.show', $organization->id) }}#orders" class="card filter-bar">
     <div>
         <label for="order-search">@copy('pages.customer-portals.orders-search')</label>
         <input id="order-search" type="search" name="q" maxlength="100" value="{{ $orderSearch }}" placeholder="@copy('pages.customer-portals.orders-search-placeholder')">
@@ -46,8 +43,8 @@
                         @if ($purchase->state === 'refund_required')<p class="notice warning">@if ($purchase->siteRequest->subscription?->isComplimentary()) @copy('pages.customer-portals.order-attention-complimentary') @elseif ($purchase->siteRequest->paysByInvoice()) @copy('pages.customer-portals.order-attention-invoice') @else @copy('pages.customer-portals.order-attention') @endif</p>
                         @elseif ($purchase->recovery_note && ! in_array($purchase->state, ['ready', 'cancelled', 'released'], true))<p class="notice">@copy('pages.customer-portals.order-confirming')</p>@endif
                     </td>
-                    <td class="py-1 align-middle">
-                        <div class="flex flex-wrap items-center gap-2">
+                    <td>
+                        <div class="flex flex-wrap items-start gap-2">
                             @if ($purchase->state === 'awaiting_setup')
                                 <a class="button" href="{{ route('customer.checkout.setup', [$organization->id, $purchase->id]) }}">@copy('pages.customer-portals.order-setup')</a>
                             @endif

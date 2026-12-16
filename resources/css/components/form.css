@@ -7,6 +7,7 @@
 |   .checkbox-label  inline label that wraps a checkbox or radio
 |   .field-heading   label row with a help trigger
 |   .field-error     validation message under a field
+|   .field-help      help text separated from its field by other elements
 |   .form-section    consistent spacing between form sections
 |   .form-grid       responsive multi-column field layout
 */
@@ -93,6 +94,13 @@
         @apply mt-0;
     }
 
+    form :is(input:not([type='radio'], [type='checkbox'], [type='hidden'], [type='range']), select, textarea) + :is(p, small),
+    form :is(input:not([type='radio'], [type='checkbox'], [type='hidden'], [type='range']), select, textarea) + :is(.field-error, .error) + :is(p, small),
+    form label.checkbox-label + p.muted,
+    .field-help {
+        @apply max-w-xl [overflow-wrap:anywhere];
+    }
+
     input + small,
     select + small,
     textarea + small {
@@ -105,6 +113,11 @@
 
     .form-grid > :where(div, label) input,
     .form-grid > :where(div, label) select {
+        @apply max-w-none;
+    }
+
+    .form-grid > :where(div, label) :is(input:not([type='radio'], [type='checkbox'], [type='hidden'], [type='range']), select) + :is(p, small),
+    .form-grid > :where(div, label) :is(input:not([type='radio'], [type='checkbox'], [type='hidden'], [type='range']), select) + :is(.field-error, .error) + :is(p, small) {
         @apply max-w-none;
     }
 

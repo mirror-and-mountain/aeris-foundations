@@ -161,7 +161,7 @@ class SiteRecoveryController extends Controller
      */
     private function authorizedSite(Request $request): Site
     {
-        $organizationId = (int) $request->route('organization');
+        $organizationId = (string) $request->route('organization');
         if ($request->routeIs('customer.*')) {
             return app(CustomerAccess::class)->managedSite($request, $organizationId, $request->route('site'));
         }

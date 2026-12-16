@@ -7,6 +7,7 @@ use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
+use MM\Aeris\Features\Features;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareHostnameConflict;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
@@ -35,6 +36,9 @@ class OrganizationSiteProvisioner
      */
     public function create(Organization $organization, #[\SensitiveParameter] array $data, array $plan, array $size, array $extensions = [], ?Closure $reserved = null, ?string $resourceHoldId = null): Site
     {
+        if (! app(Features::class)->enabled('aeris.wordpress-hosting')) {
+            throw ValidationException::withMessages(['site' => Copy::text('pages.services.wordpress-hosting.portal-required')]);
+        }
         app(SiteBackupLocation::class)->fromInput($data);
         $workerId = (int) $data['worker_connection_id'];
         $environmentName = $data['environment'];

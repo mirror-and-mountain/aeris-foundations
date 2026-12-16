@@ -26,7 +26,7 @@ class ApiToken extends Model
      */
     protected function casts(): array
     {
-        return ['organization_id' => 'integer', 'abilities' => 'array', 'last_used_at' => 'datetime', 'rotated_at' => 'datetime'];
+        return ['organization_id' => 'string', 'abilities' => 'array', 'last_used_at' => 'datetime', 'rotated_at' => 'datetime'];
     }
 
     /**
@@ -47,10 +47,10 @@ class ApiToken extends Model
      *
      * @param  string  $label  The editable display label.
      * @param  array<string>  $abilities  Explicitly selected resource permissions.
-     * @param  int|null  $organizationId  Null for a portal-wide credential.
+     * @param  string|null  $organizationId  Null for a portal-wide credential.
      * @return array{token: ApiToken, secret: string}
      */
-    public static function issue(string $label, array $abilities, ?int $organizationId = null): array
+    public static function issue(string $label, array $abilities, ?string $organizationId = null): array
     {
         Validator::make(compact('label', 'abilities'), [
             'label' => ['required', 'string', 'max:100'],

@@ -16,11 +16,11 @@ class CustomerMfaPolicyController extends Controller
      * Update the MFA policy for an organization owned by the customer.
      *
      * @param  Request  $request  Authenticated customer request.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  CustomerAccess  $access  Owner authorization service.
      * @return RedirectResponse
      */
-    public function update(Request $request, int $organization, CustomerAccess $access): RedirectResponse
+    public function update(Request $request, string $organization, CustomerAccess $access): RedirectResponse
     {
         $data = $request->validate([
             'require_customer_mfa' => ['required', 'boolean'],

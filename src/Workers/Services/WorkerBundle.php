@@ -67,15 +67,21 @@ class WorkerBundle
         $this->compile($source, $files, $data);
         $installer = $source.'/internal/cli/install.go';
         $supportsSizing = false;
+        $supportsCloudflared = false;
         if (! is_link($installer) && is_file($installer)) {
             $installerSource = file_get_contents($installer);
             if ($installerSource === false) {
-                throw new WorkerBundleFailure('Could not read the selected worker installer to verify sizing support.');
+                throw new WorkerBundleFailure('Could not read the selected worker installer to verify bundle compatibility.');
             }
             $supportsSizing = str_contains($installerSource, 'const bundleResourceSizingVersion = 1');
+            $supportsCloudflared = preg_match('/\bCloudflaredRequired\s+bool\s+`json:"cloudflared_required(?:,omitempty)?"`/', $installerSource) === 1
+                && str_contains($installerSource, 'if bundle.CloudflaredRequired && !connectors.Available()');
         }
         if (isset($data['resource_defaults']) && ! $supportsSizing) {
             throw new WorkerBundleFailure('The selected worker version does not support bundle resource defaults. Select a newer worker release or omit host resources.');
+        }
+        if (! $supportsCloudflared) {
+            throw new WorkerBundleFailure('The selected worker version does not enforce the required cloudflared installation. Select a newer worker release.');
         }
         $bundle = $files->path.'/bundle';
         mkdir($bundle, 0700);
@@ -87,6 +93,7 @@ class WorkerBundle
             }
         }
         $this->copyFile($source.'/deploy/bundle/install.sh', $bundle.'/install.sh', 0700);
+        $this->copyFile($source.'/deploy/bundle/install-cloudflared.sh', $bundle.'/install-cloudflared.sh', 0700);
         $templates = $source.'/deploy/wordpress';
         if (! is_dir($templates) || is_link($templates)) {
             throw new WorkerBundleFailure(Copy::text('messages.workers.installer.build.the-source-tag-does-not-contain-wordpress'));
@@ -115,7 +122,8 @@ class WorkerBundle
             $files->write('bundle/credentials/'.$name, $contents);
         }
         $metadata = [
-            'listen' => '0.0.0.0:'.(parse_url($data['url'], PHP_URL_PORT) ?? 443), 'version' => $data['version'],
+            'listen' => '0.0.0.0:'.(parse_url($data['url'], PHP_URL_PORT) ?? 443),
+            'version' => $data['version'], 'cloudflared_required' => true,
         ];
         if (isset($data['resource_defaults'])) {
             $metadata['resources'] = $data['resource_defaults'];
@@ -125,7 +133,7 @@ class WorkerBundle
         }
         $files->write('bundle/bundle.json', json_encode($metadata, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
         $archive = $files->path.'/worker.tar.gz';
-        $entries = ['aeris', 'install.sh', 'deploy', 'bundle.json', 'credentials'];
+        $entries = ['aeris', 'install.sh', 'install-cloudflared.sh', 'deploy', 'bundle.json', 'credentials'];
         if ($supportsSizing) {
             $entries[] = 'RESOURCE-SIZING.txt';
         }

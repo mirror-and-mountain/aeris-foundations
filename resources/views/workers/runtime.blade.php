@@ -3,7 +3,7 @@
 @section('title', \MM\Aeris\Support\Copy::text('pages.workers.runtime.title'))
 
 @section('content')
-    <p><a href="{{ route('workers.show', $worker) }}" wire:navigate>@copy('pages.workers.runtime.back')</a></p>
+    <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('workers.index') }}" wire:navigate>@copy('pages.workers.show.a-worker-connections')</a> / <a href="{{ route('workers.show', $worker) }}" wire:navigate>{{ $worker->name }}</a> / <span aria-current="page">@copy('pages.workers.runtime.title')</span></nav>
     <h1>@copy('pages.workers.runtime.title') — {{ $worker->name }}</h1>
     <article class="card">
         <h2>@copy('pages.workers.runtime.current')</h2>

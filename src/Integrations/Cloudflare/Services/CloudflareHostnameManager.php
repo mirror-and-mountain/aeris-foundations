@@ -85,14 +85,14 @@ class CloudflareHostnameManager
     /**
      * Prepare an organization's verified hostname for a specific site environment.
      *
-     * @param  int  $organizationId  The authorized organization.
+     * @param  string  $organizationId  The authorized organization.
      * @param  int  $domainId  The verified domain.
      * @param  int  $environmentId  The environment selected by the organization.
      * @param  User|null  $actor  The organization administrator, or an authorized operator.
      * @param  Closure|null  $authorize  Recheck an independently authorized owner and return the locked organization.
      * @return void
      */
-    public function prepare(int $organizationId, int $domainId, int $environmentId, ?User $actor, ?Closure $authorize = null): void
+    public function prepare(string $organizationId, int $domainId, int $environmentId, ?User $actor, ?Closure $authorize = null): void
     {
         if (! $this->api->automaticDomains()) {
             throw ValidationException::withMessages(['domain' => Copy::text('messages.cloudflare.hostnames.management.enable-automatic-cloudflare-domains-before-preparing-a')]);
@@ -184,11 +184,11 @@ class CloudflareHostnameManager
     /**
      * Reserve a verified hostname and request a Cloudflare for SaaS resource.
      *
-     * @param  int  $organizationId
+     * @param  string  $organizationId
      * @param  int  $domainId
      * @return void
      */
-    public function create(int $organizationId, int $domainId): void
+    public function create(string $organizationId, int $domainId): void
     {
         $zone = $this->api->identifier($this->api->setting('zone_id'), '/\A[a-f0-9]{32}\z/i');
         $this->api->token(true);
@@ -253,14 +253,14 @@ class CloudflareHostnameManager
     /**
      * Delete a known Cloudflare resource while retaining uncertain outcomes.
      *
-     * @param  int  $organizationId
+     * @param  string  $organizationId
      * @param  int  $domainId
      * @param  string  $confirmation
      * @param  User|null  $actor  The organization administrator, or an authorized operator.
      * @param  Closure|null  $authorize  Recheck the authorized customer and exact environment association.
      * @return void
      */
-    public function delete(int $organizationId, int $domainId, string $confirmation, ?User $actor = null, ?Closure $authorize = null): void
+    public function delete(string $organizationId, int $domainId, string $confirmation, ?User $actor = null, ?Closure $authorize = null): void
     {
         $this->api->token(true);
         $record = DB::transaction(function () use ($organizationId, $domainId, $confirmation, $actor, $authorize): CloudflareHostname {
@@ -423,12 +423,12 @@ class CloudflareHostnameManager
     /**
      * Forget a reservation only after an operator has inspected Cloudflare.
      *
-     * @param  int  $organizationId
+     * @param  string  $organizationId
      * @param  int  $domainId
      * @param  string  $confirmation
      * @return void
      */
-    public function release(int $organizationId, int $domainId, string $confirmation): void
+    public function release(string $organizationId, int $domainId, string $confirmation): void
     {
         DB::transaction(function () use ($organizationId, $domainId, $confirmation): void {
             $organization = $this->access->lockForManagement($organizationId, null);

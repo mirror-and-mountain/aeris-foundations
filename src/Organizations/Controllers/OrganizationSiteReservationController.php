@@ -19,11 +19,11 @@ class OrganizationSiteReservationController extends Controller
      *
      * @param  Request  $request  The confirmed inspection.
      * @param  Organization  $organization  The scoped organization.
-     * @param  int  $site  The logical site identifier.
+     * @param  string  $site  The logical site identifier.
      * @param  OrganizationAccess  $access  The organization authorization service.
      * @return RedirectResponse The recovery result.
      */
-    public function releaseAction(Request $request, Organization $organization, int $site, OrganizationAccess $access): RedirectResponse
+    public function releaseAction(Request $request, Organization $organization, string $site, OrganizationAccess $access): RedirectResponse
     {
         $data = $request->validate(['confirmation' => ['required', 'string'], 'inspected' => ['accepted']]);
         DB::transaction(function () use ($organization, $site, $access, $data): void {
@@ -54,11 +54,11 @@ class OrganizationSiteReservationController extends Controller
      *
      * @param  Request  $request  The confirmed inspection.
      * @param  Organization  $organization  The scoped organization.
-     * @param  int  $site  The logical site identifier.
+     * @param  string  $site  The logical site identifier.
      * @param  OrganizationAccess  $access  The organization authorization service.
      * @return RedirectResponse The organization site listing.
      */
-    public function destroy(Request $request, Organization $organization, int $site, OrganizationAccess $access): RedirectResponse
+    public function destroy(Request $request, Organization $organization, string $site, OrganizationAccess $access): RedirectResponse
     {
         $data = $request->validate(['confirmation' => ['required', 'string'], 'inspected' => ['accepted']]);
         DB::transaction(function () use ($organization, $site, $access, $data): void {

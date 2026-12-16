@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Organizations\Models\Organization;
@@ -197,7 +198,7 @@ class PortalUserAccessTest extends TestCase
         $manager = User::where('email', 'rm@example.test')->firstOrFail();
         $this->assertSame(PortalRole::OrganizationManager, $manager->role);
         $this->put("/users/{$super->id}", ['role' => 'view_only'])->assertSessionHasErrors('role');
-        $this->post("/users/{$manager->id}/organizations", ['organization_id' => 99999])->assertNotFound();
+        $this->post("/users/{$manager->id}/organizations", ['organization_id' => (string) Str::ulid()])->assertNotFound();
         $this->post("/users/{$manager->id}/organizations", ['organization_id' => $organization->id])->assertRedirect();
         $this->post("/users/{$manager->id}/organizations", ['organization_id' => $organization->id])->assertSessionHasErrors('organization_id');
         $this->assertCount(1, $manager->organizationAssignments()->get());

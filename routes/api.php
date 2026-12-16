@@ -12,8 +12,8 @@ use MM\Aeris\Users\Controllers\OperatorUserController;
 use MM\Aeris\Workers\Controllers\WorkerResourceController;
 
 Route::prefix('api/v1')->name('api.v1.')->where(array_fill_keys(
-    ['user', 'organization', 'worker', 'site', 'environment', 'assignment', 'domain', 'webhook'], '[1-9][0-9]*',
-))->group(function (): void {
+    ['user', 'worker', 'environment', 'assignment', 'domain', 'webhook'], '[1-9][0-9]*',
+))->whereUlid(['organization', 'site'])->group(function (): void {
     Route::middleware(RequireApiAbility::class.':demos:read')->group(function (): void {
         Route::get('/demos/{demo}', [DemoApiController::class, 'show'])->whereUuid('demo')->name('demos.show');
     });

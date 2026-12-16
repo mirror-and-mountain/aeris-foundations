@@ -6,7 +6,7 @@
         $canOpen = $environment->worker_claim_confirmed && ! $environment->worker_action_pending
             && ! $environment->worker_deletion_pending && $environment->displayStatus() === 'ready';
     @endphp
-    <nav aria-label="@copy('pages.sites.environments.theme-editor.breadcrumb')"><a href="{{ $recordUrl }}">{{ $site->title }}</a> / <span aria-current="page">@copy('pages.sites.environments.theme-editor.edit-theme-2')</span></nav>
+    @include('aeris::sites.partials.breadcrumb', ['breadcrumbLabel' => \MM\Aeris\Support\Copy::text('pages.sites.environments.theme-editor.breadcrumb'), 'breadcrumbPage' => \MM\Aeris\Support\Copy::text('pages.sites.environments.theme-editor.edit-theme-2')])
     <h1>@copy('pages.sites.environments.theme-editor.edit-your-development-theme') @include('aeris::guides.trigger', ['guide' => 'applications.meros.theme-editor.overview', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.theme-editor.overview.heading')])</h1>
 
     @include('aeris::components.notice-source', ['noticeSource' => 'theme-editor', 'modelMessages' => array_filter([

@@ -9,7 +9,7 @@
     @if ($organization === null)
         @include('aeris::settings.navigation', ['activeTab' => 'api'])
     @else
-        <p><a href="{{ route('organizations.show', $organization) }}">{{ $organization->name }}</a> / @copy('pages.settings.api.title')</p>
+        <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('organizations.show', $organization) }}">{{ $organization->name }}</a> / <span aria-current="page">@copy('pages.settings.api.title')</span></nav>
         <h1>{{ $organization->name }}: @copy('pages.settings.api.title')</h1>
         @include('aeris::organizations.navigation')
     @endif

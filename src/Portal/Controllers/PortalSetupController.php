@@ -6,6 +6,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 use MM\Aeris\Http\Controllers\Controller;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareApi;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Support\Copy;
@@ -22,11 +23,15 @@ class PortalSetupController extends Controller
     public function show(Request $request): View
     {
         $data = $request->validate(['step' => ['nullable', 'in:worker,domains']]);
+        $integration = Integration::where('provider', 'cloudflare')->first();
+        $settings = $integration?->settings ?? [];
+        $zoneReady = filled($settings['zone_id'] ?? null) && filled($settings['zone_name'] ?? null)
+            && ($settings['zone_verified'] ?? ($settings['domains_enabled'] ?? $integration?->enabled ?? false)) === true;
 
         return view('aeris::setup.index', [
             'step' => $data['step'] ?? 'worker',
             'hasWorker' => WorkerConnection::query()->exists(),
-            'cloudflareEnabled' => Integration::query()->where('provider', 'cloudflare')->where('enabled', true)->exists(),
+            'cloudflareEnabled' => app(CloudflareApi::class)->automaticDomains() && $zoneReady,
         ]);
     }
 

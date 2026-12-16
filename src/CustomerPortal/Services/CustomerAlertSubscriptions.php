@@ -15,11 +15,11 @@ class CustomerAlertSubscriptions
      *
      * @param  PortalUser  $user  Intended customer recipient.
      * @param  AlertType  $type  Environment event.
-     * @param  int|null  $organizationId  Event organization.
-     * @param  int|null  $siteId  Event site.
+     * @param  string|null  $organizationId  Event organization.
+     * @param  string|null  $siteId  Event site.
      * @return bool
      */
-    public function wants(PortalUser $user, AlertType $type, ?int $organizationId, ?int $siteId): bool
+    public function wants(PortalUser $user, AlertType $type, ?string $organizationId, ?string $siteId): bool
     {
         if ($type->administration() || $organizationId === null || $siteId === null
             || ! $user->email_verified_at || ! PortalSetting::current()->customer_portals_enabled) {

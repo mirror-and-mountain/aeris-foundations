@@ -3,7 +3,7 @@
 @section('title', $worker->name)
 
 @section('content')
-    <p><a href="{{ route('workers.index') }}" wire:navigate>@copy('pages.workers.show.a-worker-connections')</a></p>
+    <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('workers.index') }}" wire:navigate>@copy('pages.workers.show.a-worker-connections')</a> / <span aria-current="page">{{ $worker->name }}</span></nav>
     <h1>{{ $worker->name }}</h1>
 
         <article class="card">
@@ -167,6 +167,27 @@
                     <button type="submit">@copy('pages.workers.show.button-update-worker')</button>
                 </form>
             @endif
+        </article>
+        @php($cloudflareReadiness = app(\MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerCompatibility::class)->status($worker))
+        <article class="card">
+            <h2>@copy('pages.workers.routing.status-heading')</h2>
+            <p>@copy('pages.workers.routing.required-help')</p>
+            <p><span class="status status-{{ $cloudflareReadiness['operational'] ? 'ready' : 'stopped' }}">@copy('pages.workers.routing.states.'.($cloudflareReadiness['operational'] ? 'operational' : 'not-operational'))</span>@unless ($cloudflareReadiness['operational']) {{ $cloudflareReadiness['message'] }} @endunless</p>
+            <p>{{ $cloudflareReadiness['routing_message'] }}</p>
+            <div class="action-bar">
+                <form method="post" action="{{ route('integrations.cloudflare.workers.check', $worker) }}">
+                    @csrf
+                    <button type="submit" class="button-secondary">@copy('pages.integrations.cloudflare.action-test-compatibility')</button>
+                </form>
+                @if ($cloudflareReadiness['can_create_tunnel'])
+                <form method="post" action="{{ route('integrations.cloudflare.workers.save', $worker) }}">
+                    @csrf @method('PUT')
+                    <input type="hidden" name="mode" value="cloudflare">
+                    <button type="submit">@copy('pages.workers.routing.setup')</button>
+                </form>
+                @endif
+            </div>
+            <p><a href="{{ route('settings.integrations.cloudflare') }}">@copy('pages.integrations.cloudflare.text-cloudflare-integration')</a></p>
         </article>
         @if ($worker->cloudflareTunnel || config('aeris.cloudflare_provisioning_enabled'))
         <article class="card">

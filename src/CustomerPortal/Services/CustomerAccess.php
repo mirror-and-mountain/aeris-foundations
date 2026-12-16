@@ -16,11 +16,11 @@ class CustomerAccess
      * Resolve membership without revealing other organizations.
      *
      * @param  Request  $request  Authenticated customer.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  bool  $owner  Require the owner role.
      * @return PortalMembership
      */
-    public function membership(Request $request, int $organization, bool $owner = false): PortalMembership
+    public function membership(Request $request, string $organization, bool $owner = false): PortalMembership
     {
         $membership = PortalMembership::where('organization_id', $organization)
             ->where('portal_user_id', $request->user('customer')->id)->firstOrFail();
@@ -33,10 +33,10 @@ class CustomerAccess
      * Lock the organization before checking owner permissions in a mutation.
      *
      * @param  Request  $request  Authenticated customer.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @return Organization
      */
-    public function lockOwner(Request $request, int $organization): Organization
+    public function lockOwner(Request $request, string $organization): Organization
     {
         $org = Models::organization()::query()->lockForUpdate()->findOrFail($organization);
         $this->membership($request, $organization, true);
@@ -48,18 +48,18 @@ class CustomerAccess
      * Lock the organization and resolve a site the customer may operate.
      *
      * @param  Request  $request  Authenticated customer.
-     * @param  int  $organization  Organization identifier.
-     * @param  int|string  $site  Site identifier.
+     * @param  string  $organization  Organization identifier.
+     * @param  string  $site  Site identifier.
      * @param  bool  $owner  Require the owner role instead of owner or site administrator.
      * @return Site
      */
-    public function managedSite(Request $request, int $organization, int|string $site, bool $owner = false): Site
+    public function managedSite(Request $request, string $organization, string $site, bool $owner = false): Site
     {
         Models::organization()::query()->lockForUpdate()->findOrFail($organization);
         $membership = $this->membership($request, $organization, $owner);
         abort_unless($this->canManage($membership), 403);
 
-        return $this->sites($membership)->whereKey((int) $site)->lockForUpdate()->firstOrFail();
+        return $this->sites($membership)->whereKey($site)->lockForUpdate()->firstOrFail();
     }
 
     /**
@@ -97,11 +97,11 @@ class CustomerAccess
      * @param  Organization  $organization  Locked organization.
      * @param  string  $role  Requested role.
      * @param  array<int, mixed>  $siteIds  Requested site identifiers.
-     * @return array<int, int>
+     * @return array<int, string>
      */
     public function validateSites(Organization $organization, string $role, array $siteIds): array
     {
-        $ids = array_values(array_unique(array_map('intval', $siteIds)));
+        $ids = array_values(array_unique($siteIds));
         if (! in_array($role, ['owner', 'reader', 'site_admin'], true)
             || ($role !== 'site_admin' && $ids !== [])
             || count($ids) !== $organization->sites()->whereIn('id', $ids)

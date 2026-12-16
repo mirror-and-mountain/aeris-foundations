@@ -1,7 +1,11 @@
 @extends('aeris::layouts.customer')
 @section('title', 'Billing')
 @section('content')
-    <nav aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('customer.organizations.index') }}">@copy('pages.organizations.show.organizations')</a> / <span aria-current="page">{{ $organization->name }}</span></nav>
+    <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')">
+        <a href="{{ route('customer.organizations.index') }}">@copy('pages.organizations.show.organizations')</a> /
+        <a href="{{ route('customer.organizations.show', $organization->id) }}">{{ $organization->name }}</a> /
+        <span aria-current="page">@copy('pages.customer-portals.billing')</span>
+    </nav>
     <h1>{{ $organization->name }}</h1>
     @include('aeris::customer.organization.navigation')
     <h2>@copy('pages.customer-portals.billing')</h2>
@@ -11,34 +15,6 @@
     @else
         <p>No billing account has been created for this organization.</p>
     @endif
-    <form class="card" id="billing-contact" method="post" action="{{ route('customer.billing.contact.update', $organization->id) }}">
-        @csrf @method('PUT')
-        <h2>@copy('pages.customer-portals.billing-contact')</h2>
-        <p class="muted">@copy('pages.customer-portals.billing-contact-help')</p>
-        @if ($billingContactPending)<p class="notice warning">@copy('pages.customer-portals.billing-contact-pending')</p>@endif
-        <div class="form-grid items-start">
-            @foreach ([
-                'billing_name' => ['billing-name', 'text', 100, 'name', true],
-                'billing_email' => ['billing-email', 'email', 254, 'email', true],
-                'billing_address_line1' => ['billing-address-line1', 'text', 200, 'address-line1', false],
-                'billing_address_line2' => ['billing-address-line2', 'text', 200, 'address-line2', false],
-                'billing_city' => ['billing-city', 'text', 100, 'address-level2', false],
-                'billing_state' => ['billing-state', 'text', 100, 'address-level1', false],
-                'billing_postal_code' => ['billing-postal-code', 'text', 20, 'postal-code', false],
-                'billing_country' => ['billing-country', 'text', 2, 'country', false],
-            ] as $field => [$label, $type, $max, $autocomplete, $required])
-                <div>
-                    <label for="{{ $field }}">{{ \MM\Aeris\Support\Copy::text('pages.customer-portals.'.$label) }}</label>
-                    <input id="{{ $field }}" name="{{ $field }}" type="{{ $type }}" maxlength="{{ $max }}" autocomplete="{{ $autocomplete }}"
-                        value="{{ old($field, $organization->{$field}) }}" @required($required)
-                        @if ($field === 'billing_country') aria-describedby="billing-country-help" @endif>
-                    @if ($field === 'billing_country')<p class="muted" id="billing-country-help">@copy('pages.customer-portals.billing-country-help')</p>@endif
-                    @error($field)<p class="error" role="alert">{{ $message }}</p>@enderror
-                </div>
-            @endforeach
-        </div>
-        <button type="submit">@copy('pages.customer-portals.billing-contact-save')</button>
-    </form>
     <h2>@copy('pages.customer-portals.billing-subscriptions')</h2>
     <div class="card table-scroll"><table><thead><tr><th scope="col">@copy('pages.customer-portals.billing-site')</th><th scope="col">@copy('pages.customer-portals.request-plan')</th><th scope="col">@copy('pages.customer-portals.billing-status')</th><th scope="col">@copy('pages.customer-portals.billing-cancellation')</th><th scope="col">@copy('pages.customer-portals.billing-actions')</th></tr></thead><tbody>
         @forelse ($subscriptions as $subscription)
@@ -57,4 +33,5 @@
         @empty <tr><td colspan="5">No invoices available.</td></tr> @endforelse
     </tbody></table></div>
     @endif
+    @include('aeris::customer.organization.orders')
 @endsection

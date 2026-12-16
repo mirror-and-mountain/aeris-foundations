@@ -5,7 +5,6 @@ namespace MM\Aeris\CustomerPortal\Controllers;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\View\View;
 use MM\Aeris\Alerts\AlertType;
 use MM\Aeris\Alerts\Models\AlertRecipientGroup;
 use MM\Aeris\Alerts\Services\AlertRecipientGroups;
@@ -17,45 +16,35 @@ use MM\Aeris\Support\Models;
 class CustomerAlertController extends Controller
 {
     /**
-     * Show the owners' shared billing alert preferences.
+     * Redirect the former billing alert page to organization settings.
      *
      * @param  Request  $request  Authenticated customer request.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  CustomerAccess  $access  Membership authorization.
-     * @return View
+     * @return RedirectResponse
      */
-    public function show(Request $request, int $organization, CustomerAccess $access): View
+    public function show(Request $request, string $organization, CustomerAccess $access): RedirectResponse
     {
-        $membership = $access->membership($request, $organization, true);
-        $group = AlertRecipientGroup::where('scope', AlertRecipientGroups::customerBillingScope($organization))->first();
-        $billingEmail = $membership->organization->billing_email;
+        $access->membership($request, $organization, true);
 
-        return view('aeris::customer.alerts', [
-            'organization' => $membership->organization,
-            'membership' => $membership,
-            'selectedEvents' => $group?->events ?? [],
-            'recipients' => $group?->recipients ?? ($billingEmail ? [$billingEmail] : []),
-        ]);
+        return redirect(route('customer.organizations.settings', ['organization' => $organization, 'section' => 'billing']).'#billing-alerts');
     }
 
     /**
      * Save the owners' billing alert recipients and events.
      *
      * @param  Request  $request  Preference form.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  CustomerAccess  $access  Membership authorization.
      * @return RedirectResponse
      */
-    public function update(Request $request, int $organization, CustomerAccess $access): RedirectResponse
+    public function update(Request $request, string $organization, CustomerAccess $access): RedirectResponse
     {
         $data = app(AlertRecipientGroups::class)->validate($request, AlertType::billingEvents());
         DB::transaction(function () use ($request, $organization, $access, $data): void {
             Models::organization()::whereKey($organization)->lockForUpdate()->firstOrFail();
             $access->membership($request, $organization, true);
-            AlertRecipientGroup::updateOrCreate(['scope' => AlertRecipientGroups::customerBillingScope($organization)], [
-                'organization_id' => $organization, 'portal_membership_id' => null,
-                'audience' => 'customer', 'events' => $data['events'], 'recipients' => $data['recipients'],
-            ]);
+            app(AlertRecipientGroups::class)->saveCustomerBilling($organization, $data);
         });
 
         return back()->with('status', Copy::text('messages.alerts.preferences-saved'));
@@ -65,12 +54,12 @@ class CustomerAlertController extends Controller
      * Save site alerts: shared between owners, personal for site administrators.
      *
      * @param  Request  $request  Preference form.
-     * @param  int  $organization  Organization identifier.
-     * @param  int  $site  Site identifier.
+     * @param  string  $organization  Organization identifier.
+     * @param  string  $site  Site identifier.
      * @param  CustomerAccess  $access  Membership and site authorization.
      * @return RedirectResponse
      */
-    public function updateSite(Request $request, int $organization, int $site, CustomerAccess $access): RedirectResponse
+    public function updateSite(Request $request, string $organization, string $site, CustomerAccess $access): RedirectResponse
     {
         $data = app(AlertRecipientGroups::class)->validate($request, AlertType::environments());
         DB::transaction(function () use ($request, $organization, $site, $access, $data): void {

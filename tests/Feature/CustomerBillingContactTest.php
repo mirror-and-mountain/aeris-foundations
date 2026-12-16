@@ -117,8 +117,40 @@ class CustomerBillingContactTest extends TestCase
         $this->put($url, ['billing_name' => 'Finance'] + $contact)->assertSessionHas('status', fn ($status) => str_contains($status, 'could not be updated'));
         $this->assertSame('Finance', $this->organization->fresh()->billing_name);
         $stripeUp = true;
-        $this->get("/c/organizations/{$this->organization->id}/billing")->assertOk()
+        $this->get("/c/organizations/{$this->organization->id}/settings?section=billing")->assertOk()
             ->assertSee('The latest billing contact change has not reached Stripe yet.')->assertSee('Finance');
+        $this->get("/c/organizations/{$this->organization->id}/billing")->assertOk()->assertDontSee('id="billing-contact"', false);
+    }
+
+    /**
+     * Operator billing contact changes use the same Stripe sync and pending warning as customer changes.
+     *
+     * @return void
+     */
+    public function test_operator_updates_customer_billing_contact_and_reports_sync_failures(): void
+    {
+        $operator = User::create(['name' => 'Operator', 'email' => 'operator@example.test',
+            'password' => 'operator-password', 'role' => 'super_admin']);
+        $this->actingAs($operator, 'web')->withSession(['auth.password_confirmed_at' => time()]);
+        $up = true;
+        Http::fake(function (ClientRequest $request) use (&$up) {
+            return $up ? Http::response(['id' => 'cus_1']) : Http::response(['error' => ['message' => 'unavailable']], 503);
+        });
+        $url = route('organizations.customer-billing-contact.update', $this->organization);
+        $this->put($url, ['billing_name' => 'Finance', 'billing_email' => 'FINANCE@example.test', 'billing_country' => 'gb'])
+            ->assertSessionHasNoErrors()->assertSessionHas('status', 'Billing contact saved and updated in Stripe.');
+        Http::assertSent(fn (ClientRequest $request) => $request->url() === 'https://api.stripe.com/v1/customers/cus_1'
+            && $request['name'] === 'Finance' && $request['email'] === 'finance@example.test' && $request['address']['country'] === 'GB');
+        $this->travel(5)->seconds();
+        $up = false;
+        $this->put($url, ['billing_name' => 'Accounts', 'billing_email' => 'accounts@example.test'])
+            ->assertSessionHas('status', fn ($status) => str_contains($status, 'could not be updated'));
+        $this->assertSame('accounts@example.test', $this->organization->fresh()->billing_email);
+        $this->get(route('organizations.settings', $this->organization))->assertOk()
+            ->assertSee('The latest billing contact change has not reached Stripe yet.')->assertSee('Accounts');
+        $this->signIn($this->owner);
+        $this->get(route('customer.organizations.settings', ['organization' => $this->organization, 'section' => 'billing']))->assertOk()
+            ->assertSee('The latest billing contact change has not reached Stripe yet.')->assertSee('Accounts');
     }
 
     /**

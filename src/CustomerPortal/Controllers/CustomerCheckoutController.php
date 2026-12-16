@@ -26,11 +26,11 @@ class CustomerCheckoutController extends Controller
      * Show the order form to an authorized organization owner.
      *
      * @param  Request  $request  Authenticated customer.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @return View
      */
-    public function create(Request $request, int $organization, CustomerAccess $access): View
+    public function create(Request $request, string $organization, CustomerAccess $access): View
     {
         $membership = $access->membership($request, $organization, true);
         $methods = app(CustomerSettings::class)->paymentMethods();
@@ -38,7 +38,7 @@ class CustomerCheckoutController extends Controller
 
         return view('aeris::customer.purchase', [
             'organization' => $membership->organization, 'membership' => $membership, 'paymentMethods' => $methods,
-            'plans' => PortalPlan::where('enabled', true)->whereNull('archived_at')->orderBy('name')->get(),
+            'plans' => PortalPlan::whereIn('service_type', array_keys(app(\MM\Aeris\Features\Features::class)->serviceTypes()))->where('enabled', true)->whereNull('archived_at')->orderBy('name')->get(),
             'environmentSizes' => EnvironmentSizes::current(),
         ]);
     }
@@ -49,12 +49,12 @@ class CustomerCheckoutController extends Controller
      * Card orders continue to Stripe Checkout; invoice orders continue to administrator setup.
      *
      * @param  Request  $request  Customer input.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @param  CustomerCheckout  $checkout  Durable checkout service.
      * @return RedirectResponse Stripe Checkout, administrator setup or a visible error.
      */
-    public function store(Request $request, int $organization, CustomerAccess $access, CustomerCheckout $checkout): RedirectResponse
+    public function store(Request $request, string $organization, CustomerAccess $access, CustomerCheckout $checkout): RedirectResponse
     {
         $access->membership($request, $organization, true);
         $methods = app(CustomerSettings::class)->paymentMethods();
@@ -90,7 +90,7 @@ class CustomerCheckoutController extends Controller
         }
 
         if ($purchase->state !== 'checkout' || ! $purchase->checkout_url) {
-            return redirect()->route('customer.organizations.orders', $organization)
+            return redirect()->route('customer.billing.show', $organization)
                 ->with('status', 'Checkout status is being reconciled. Check the order before retrying.');
         }
 
@@ -101,12 +101,12 @@ class CustomerCheckoutController extends Controller
      * Show administrator setup for an owned, payment-confirmed card order or a held invoice order.
      *
      * @param  Request  $request  Authenticated owner.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  int  $purchase  Paid order identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @return View Administrator credential form.
      */
-    public function setup(Request $request, int $organization, int $purchase, CustomerAccess $access): View
+    public function setup(Request $request, string $organization, int $purchase, CustomerAccess $access): View
     {
         $membership = $access->membership($request, $organization, true);
         $order = PortalPurchase::where('organization_id', $organization)->with('siteRequest')->findOrFail($purchase);
@@ -120,13 +120,13 @@ class CustomerCheckoutController extends Controller
      * Accept credentials after payment and resume the existing fulfillment safeguards.
      *
      * @param  Request  $request  Administrator credentials, never flashed to the session.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  int  $purchase  Paid order identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @param  CustomerFulfillment  $fulfillment  Leased provisioning service.
      * @return RedirectResponse Order progress or validation errors.
      */
-    public function completeSetup(Request $request, int $organization, int $purchase, CustomerAccess $access, CustomerFulfillment $fulfillment): RedirectResponse
+    public function completeSetup(Request $request, string $organization, int $purchase, CustomerAccess $access, CustomerFulfillment $fulfillment): RedirectResponse
     {
         $access->membership($request, $organization, true);
         $order = PortalPurchase::where('organization_id', $organization)->findOrFail($purchase);
@@ -145,11 +145,11 @@ class CustomerCheckoutController extends Controller
         $fulfillment->completeSetup($order->id, $data, fn () => $access->lockOwner($request, $organization));
         $state = $order->fresh()->state;
         if (in_array($state, ['release_pending', 'released'], true)) {
-            return redirect()->route('customer.organizations.orders', $organization)
+            return redirect()->route('customer.billing.show', $organization)
                 ->withErrors(['checkout' => Copy::text('pages.customer-portals.order-setup-invoice-expired')]);
         }
 
-        return redirect()->route('customer.organizations.orders', $organization)
+        return redirect()->route('customer.billing.show', $organization)
             ->with('status', Copy::text($state === 'refund_required'
                 ? ($order->siteRequest->paysByInvoice() ? 'pages.customer-portals.order-attention-invoice' : 'pages.customer-portals.order-attention')
                 : 'pages.customer-portals.order-setup-saved'));
@@ -159,12 +159,12 @@ class CustomerCheckoutController extends Controller
      * Review current plan terms before starting a replacement checkout.
      *
      * @param  Request  $request  Authenticated owner.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  int  $purchase  Previous order attempt.
      * @param  CustomerAccess  $access  Membership boundary.
      * @return View
      */
-    public function retry(Request $request, int $organization, int $purchase, CustomerAccess $access): View
+    public function retry(Request $request, string $organization, int $purchase, CustomerAccess $access): View
     {
         $membership = $access->membership($request, $organization, true);
         $methods = app(CustomerSettings::class)->paymentMethods();
@@ -175,7 +175,7 @@ class CustomerCheckoutController extends Controller
 
         return view('aeris::customer.retry-checkout', [
             'organization' => $membership->organization, 'retry' => $retry,
-            'plans' => PortalPlan::where('enabled', true)->whereNull('archived_at')->orderBy('name')->get(),
+            'plans' => PortalPlan::whereIn('service_type', array_keys(app(\MM\Aeris\Features\Features::class)->serviceTypes()))->where('enabled', true)->whereNull('archived_at')->orderBy('name')->get(),
             'environmentSizes' => EnvironmentSizes::current(), 'paymentMethods' => $methods,
         ]);
     }
@@ -184,12 +184,12 @@ class CustomerCheckoutController extends Controller
      * Reopen only an organization's own still-active hosted checkout.
      *
      * @param  Request  $request  Customer session.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  int  $purchase  Order identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @return RedirectResponse
      */
-    public function show(Request $request, int $organization, int $purchase, CustomerAccess $access): RedirectResponse
+    public function show(Request $request, string $organization, int $purchase, CustomerAccess $access): RedirectResponse
     {
         $access->membership($request, $organization, true);
         $order = PortalPurchase::where('organization_id', $organization)->findOrFail($purchase);
@@ -202,13 +202,13 @@ class CustomerCheckoutController extends Controller
      * Expire an owned checkout before releasing its worker hold.
      *
      * @param  Request  $request  Authenticated owner.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  int  $purchase  Order identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @param  CustomerFulfillment  $fulfillment  Durable cancellation service.
      * @return RedirectResponse Confirmed cancellation or explicit pending state.
      */
-    public function cancel(Request $request, int $organization, int $purchase, CustomerAccess $access, CustomerFulfillment $fulfillment): RedirectResponse
+    public function cancel(Request $request, string $organization, int $purchase, CustomerAccess $access, CustomerFulfillment $fulfillment): RedirectResponse
     {
         $access->membership($request, $organization, true);
         $order = PortalPurchase::where('organization_id', $organization)->findOrFail($purchase);

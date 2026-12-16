@@ -17,6 +17,6 @@ class FeatureConfiguration extends Model
      */
     protected function casts(): array
     {
-        return ['settings' => 'encrypted:array', 'organization_id' => 'integer'];
+        return ['settings' => 'encrypted:array', 'organization_id' => 'string'];
     }
 }

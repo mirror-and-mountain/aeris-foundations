@@ -5,10 +5,13 @@ namespace Tests\Feature;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
+use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\Enums\PortalRole;
+use MM\Aeris\Features\Models\FeatureConfiguration;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareStatus;
 use MM\Aeris\Integrations\Models\Integration;
+use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
 use Mockery;
 use RuntimeException;
@@ -41,6 +44,92 @@ class PortalSettingsTest extends TestCase
             ->assertSee('<link rel="icon" href="'.asset('favicon.ico').'">', false);
         $this->assertDatabaseCount('portal_settings', 0);
         $this->get('/branding/logo')->assertNotFound();
+    }
+
+    /**
+     * Turning off hosting hides infrastructure and does not require Cloudflare setup.
+     *
+     * @return void
+     */
+    public function test_wordpress_hosting_can_be_disabled_without_cloudflare(): void
+    {
+        $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->put('/settings/features', ['wordpress_hosting_enabled' => 'disabled'])->assertSessionHasNoErrors();
+        $this->assertFalse(PortalSetting::current()->wordpress_hosting_enabled);
+        $this->get('/')->assertOk()->assertDontSee('href="'.route('workers.index').'"', false)
+            ->assertDontSee(route('settings.integrations.cloudflare'));
+        $this->get('/settings/features')->assertOk()->assertSee('WordPress Hosting')
+            ->assertSee('name="wordpress_hosting_enabled"', false);
+        $this->get(route('organizations.show', $organization))->assertOk()
+            ->assertDontSee(route('organizations.sites.create', $organization));
+        $this->put('/settings/features', ['wordpress_hosting_enabled' => 'enabled'])->assertSessionHasNoErrors();
+        $this->assertTrue(PortalSetting::current()->wordpress_hosting_enabled);
+        $this->get('/')->assertOk()->assertSee(route('settings.integrations.cloudflare'));
+        $this->get(route('organizations.show', $organization))->assertOk()
+            ->assertSee(route('organizations.sites.create', $organization));
+    }
+
+    /**
+     * Integration cards remain on the dashboard without organization or worker summary cards.
+     *
+     * @return void
+     */
+    public function test_dashboard_shows_integration_status_without_organization_or_worker_cards(): void
+    {
+        PortalSetting::current()->forceFill(['customer_portals_enabled' => true])->saveOrFail();
+        Integration::create([
+            'provider' => 'cloudflare', 'enabled' => true, 'credentials' => [],
+            'settings' => ['connected' => true, 'zone_id' => 'example-zone', 'zone_verified' => true, 'domains_enabled' => true],
+        ]);
+
+        $this->get('/')->assertOk()
+            ->assertSee('class="dashboard-integration-status"', false)
+            ->assertSee('Cloudflare account connected.')
+            ->assertSee('Site zone verification recorded.')
+            ->assertSee('Domains and tunnels are enabled.')
+            ->assertSee(route('settings.integrations.cloudflare'))
+            ->assertSee(route('settings.integrations.stripe'))
+            ->assertDontSee('Worker connections:')
+            ->assertDontSee('organization-owned sites');
+    }
+
+    /**
+     * Existing hosting customers remain enabled when upgrading without losing retention settings.
+     *
+     * @return void
+     */
+    public function test_hosting_feature_upgrade_preserves_existing_customer_service(): void
+    {
+        $configuration = FeatureConfiguration::create([
+            'feature' => 'service:wordpress-hosting', 'scope_key' => 'operator', 'settings' => ['retention_days' => 45],
+        ]);
+        PortalPlan::create([
+            'name' => 'Existing', 'service_type' => 'wordpress-hosting', 'enabled' => true,
+            'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic'],
+        ]);
+        $migration = require __DIR__.'/../../database/migrations/2026_12_21_000000_add_wordpress_hosting_feature.php';
+        $migration->down();
+        $migration->up();
+        $this->assertSame(['retention_days' => 45, 'enabled' => true], $configuration->fresh()->settings);
+        $this->assertTrue(PortalSetting::current()->wordpress_hosting_enabled ?? true);
+    }
+
+    /**
+     * A demo cannot remain enabled when its hosting feature is switched off.
+     *
+     * @return void
+     */
+    public function test_hosting_disable_requires_disabling_the_demo(): void
+    {
+        PortalSetting::current()->forceFill(['demo_site_enabled' => true])->saveOrFail();
+        $this->withSession(['auth.password_confirmed_at' => time()])
+            ->put('/settings/features', ['wordpress_hosting_enabled' => 'disabled'])
+            ->assertSessionHasErrors('wordpress_hosting_enabled');
+        $this->put('/settings/features', ['wordpress_hosting_enabled' => 'disabled', 'demo_site_enabled' => 'disabled'])
+            ->assertSessionHasNoErrors();
+        $this->assertFalse(PortalSetting::current()->wordpress_hosting_enabled);
+        $this->assertFalse(PortalSetting::current()->demo_site_enabled);
     }
 
     /**
@@ -240,9 +329,13 @@ class PortalSettingsTest extends TestCase
             '/integrations/cloudflare' => ['settings.integrations', 'name="account_id"', 'name="portal_name"'],
             '/cloudflare' => ['settings.integrations', 'name="type"', 'name="portal_name"'],
         ] as $url => [$activeRoute, $visible, $absent]) {
-            $this->get($url)->assertOk()
-                ->assertSee('href="'.route($activeRoute).'"  aria-current="page"', false)
+            $response = $this->get($url)->assertOk()
                 ->assertSee($visible, false)->assertDontSee($absent, false);
+            $document = new \DOMDocument;
+            $document->loadHTML($response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+            $current = (new \DOMXPath($document))->query('//nav[@aria-label="Settings sections"]/a[@aria-current="page"]');
+            $this->assertCount(1, $current, $url);
+            $this->assertSame(route($activeRoute), $current->item(0)->getAttribute('href'));
         }
     }
 

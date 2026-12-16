@@ -94,8 +94,13 @@
         @apply my-2;
     }
 
-    td button {
-        @apply mt-2;
+    td > :is(button, .button, .button-secondary, .button-danger, .icon-action) {
+        @apply mt-0 align-top;
+    }
+
+    .data-table .icon-action:not(:where(dialog *)),
+    table .icon-action:not(:where(dialog *)) {
+        @apply items-start pt-0 align-top;
     }
 
     td .action-bar button,

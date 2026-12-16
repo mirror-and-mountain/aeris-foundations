@@ -1,7 +1,7 @@
 @extends($layout ?? 'aeris::layouts.app')
 @section('title', \MM\Aeris\Support\Copy::text('pages.sites.environments.administrator.title', ['site' => $site->title]))
 @section('content')
-    <nav aria-label="@copy('pages.sites.environments.administrator.breadcrumb')"><a href="{{ $recordUrl }}">{{ $site->title }}</a> / <a href="{{ $recordUrl }}#environment-{{ $environment->id }}">{{ config('aeris-copy.pages.sites.environments.administrator.environment-names.'.$environment->name, ucfirst($environment->name)) }}</a> / <span aria-current="page">@copy('pages.sites.environments.administrator.add-wordpress-administrator-2')</span></nav>
+    @include('aeris::sites.partials.breadcrumb', ['breadcrumbLabel' => \MM\Aeris\Support\Copy::text('pages.sites.environments.administrator.breadcrumb'), 'breadcrumbPage' => \MM\Aeris\Support\Copy::text('pages.sites.environments.administrator.add-wordpress-administrator-2')])
     <h1>@copy('pages.sites.environments.administrator.add-a-wordpress-administrator') @include('aeris::guides.trigger', ['guide' => 'environments.administrator.account', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.administrator.account.heading')])</h1>
 
     @php($ready = $environment->status === 'ready' && $environment->worker_claim_confirmed && ! $environment->worker_action_pending && ! $environment->worker_deletion_pending && ! $syncActive)

@@ -125,7 +125,7 @@ class EmailAlertsTest extends TestCase
         $organization = Organization::create(['name' => 'Visible', 'slug' => 'visible']);
         $user = User::create(['name' => 'Viewer', 'email' => 'viewer@example.test', 'password' => 'viewer-password', 'role' => 'view_only']);
         $this->actingAs($user);
-        $this->get("/organizations/{$organization->id}")->assertSee('Email alerts');
+        $this->get("/organizations/{$organization->id}")->assertSee('>Mail</a>', false);
         $this->put("/organizations/{$organization->id}/alerts", ['events' => ['environment.down'], 'recipients' => 'viewer@example.test'])->assertForbidden();
         $this->put("/organizations/{$organization->id}/details", ['name' => 'Changed', 'slug' => 'changed'])->assertForbidden();
         $this->putJson("/organizations/{$organization->id}/alerts", ['events' => ['user.created']])->assertForbidden();

@@ -51,6 +51,7 @@ foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $n
             Route::post('/security/two-factor/recovery', [CustomerMfaController::class, 'regenerate'])->name('mfa.recovery');
             Route::put('/account', [CustomerAccountController::class, 'update'])->name('account.update');
             Route::put('/account/password', [CustomerAccountController::class, 'password'])->middleware('throttle:6,1')->name('account.password');
+            Route::get('/organizations/create', [CustomerOrganizationController::class, 'create'])->name('organizations.create');
             Route::post('/organizations', [CustomerOrganizationController::class, 'store'])->middleware('throttle:10,1')->name('organizations.store');
             Route::get('/organizations/{organization}', [CustomerOrganizationController::class, 'show'])->name('organizations.show');
             Route::get('/organizations/{organization}/orders', [CustomerOrganizationController::class, 'show'])->name('organizations.orders');
@@ -58,6 +59,8 @@ foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $n
             Route::get('/organizations/{organization}/offers/{offer}', [CustomerOfferController::class, 'show'])->whereNumber('offer')->name('offers.show');
             Route::post('/organizations/{organization}/offers/{offer}/accept', [CustomerOfferController::class, 'accept'])->whereNumber('offer')->middleware('throttle:5,1')->name('offers.accept');
             Route::get('/organizations/{organization}/users', [CustomerOrganizationController::class, 'show'])->name('organizations.users');
+            Route::get('/organizations/{organization}/members/{membership}', [CustomerOrganizationController::class, 'showMember'])
+                ->whereNumber('membership')->name('members.show');
             Route::get('/organizations/{organization}/settings', [CustomerOrganizationController::class, 'show'])->name('organizations.settings');
             Route::put('/organizations/{organization}/ssh', [CustomerOrganizationController::class, 'updateCustomerSsh'])->name('organizations.ssh.update');
             Route::put('/organizations/{organization}/vscode', [CustomerOrganizationController::class, 'updateCustomerVscode'])->name('organizations.vscode.update');

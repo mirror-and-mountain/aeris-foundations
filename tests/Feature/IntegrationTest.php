@@ -130,7 +130,7 @@ class IntegrationTest extends TestCase
         $this->assertStringNotContainsString($data['token'], $raw);
         $this->get('/integrations/cloudflare')->assertOk()->assertDontSee($data['token']);
         $this->put('/integrations/cloudflare', ['enabled' => '0'])
-            ->assertSessionHasNoErrors();
+            ->assertSessionHasErrors('enabled');
         $this->assertSame($data['token'], $record->fresh()->credentials['token']);
         $this->put('/integrations/cloudflare', $data + ['zone_id' => 'invalid'])
             ->assertSessionHasErrors('zone_id');
@@ -268,7 +268,7 @@ class IntegrationTest extends TestCase
         ]])]);
         $data = [
             'operation' => 'test',
-            'enabled' => '0', 'token' => 'read-token', 'account_id' => str_repeat('a', 32),
+            'token' => 'read-token', 'account_id' => str_repeat('a', 32),
             'zone_id' => str_repeat('b', 32), 'automatic_domains' => '1',
         ];
         $this->put('/integrations/cloudflare', $data)->assertSessionHasNoErrors();
@@ -464,14 +464,13 @@ class IntegrationTest extends TestCase
         }
     }
 
-    public function test_cloudflare_setup_guide_explains_configuration_and_disabling(): void
+    public function test_cloudflare_setup_guide_explains_required_configuration(): void
     {
         $this->get('/integrations/cloudflare')->assertOk()
             ->assertSee('data-aeris-guide', false)->assertSee('Zone ID')
             ->assertSee('Cloudflare Tunnel')->assertSee('SSL and Certificates')
             ->assertSee('tunnel and DNS write permissions are checked when those operations run')
-            ->assertSee('Workers default to local-only addressing')
-            ->assertSee('first move or delete the sites and environments using its public addresses');
+            ->assertSee('Cloudflare is required for site domains and tunnels');
     }
 
     /**
@@ -706,11 +705,11 @@ class IntegrationTest extends TestCase
     }
 
     /**
-     * Verify the zone separately before exposing and accepting the service enable switch.
+     * Verify the zone before enabling the required service in a single step.
      *
      * @return void
      */
-    public function test_zone_must_be_verified_before_enabling_automatic_domains(): void
+    public function test_zone_test_enables_automatic_domains_only_after_successful_verification(): void
     {
         $record = $this->connectedAccount();
         $zone = str_repeat('b', 32);
@@ -725,10 +724,8 @@ class IntegrationTest extends TestCase
         $this->assertArrayNotHasKey('zone_id', $record->fresh()->settings);
         $this->put('/integrations/cloudflare', ['zone_id' => $zone, 'operation' => 'test'])->assertSessionHasNoErrors();
         $this->assertTrue($record->fresh()->settings['zone_verified']);
-        $this->assertFalse($record->fresh()->settings['domains_enabled']);
-        $this->get('/integrations/cloudflare')->assertSee('id="enabled"', false);
-        $this->put('/integrations/cloudflare', ['enabled' => '1', 'zone_id' => $zone, 'automatic_domains' => '0'])
-            ->assertSessionHasNoErrors();
+        $this->assertTrue($record->fresh()->settings['domains_enabled']);
+        $this->get('/integrations/cloudflare')->assertDontSee('id="enabled"', false);
         $this->assertTrue(app(CloudflareApi::class)->automaticDomains());
         $this->assertTrue($record->fresh()->settings['automatic_domains']);
         Http::assertSentCount(2);
@@ -799,11 +796,8 @@ class IntegrationTest extends TestCase
             ->assertSee('<p class="configuration-notice">Zone access verified', false)
             ->assertSee('class="notice error page-notice"', false)
             ->assertSee('class="notice success page-notice"', false)
-            ->assertSee('value="'.str_repeat('b', 32).'" maxlength="32" readonly', false)
+            ->assertSee('value="'.str_repeat('b', 32).'" maxlength="32" required readonly', false)
             ->assertDontSee('value="'.str_repeat('c', 32).'"', false);
-        if ($dependency !== 'tunnel') {
-            $page->assertSee('<p class="configuration-notice">Domains cannot be disabled', false);
-        }
         Http::assertNothingSent();
     }
 
@@ -846,7 +840,7 @@ class IntegrationTest extends TestCase
         $environment->delete();
         $this->put('/integrations/cloudflare', [
             'service' => 'domains', 'enabled' => '0', 'zone_id' => str_repeat('b', 32),
-        ])->assertSessionHasNoErrors();
+        ])->assertSessionHasErrors('enabled');
         $this->get('/integrations/cloudflare')->assertOk()
             ->assertDontSee('id="cloudflare-zone-lock"', false);
         $this->put('/integrations/cloudflare', [

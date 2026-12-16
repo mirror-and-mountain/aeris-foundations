@@ -33,6 +33,21 @@ class WorkerRegistryTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
     }
 
+    /**
+     * Worker pages link their parent and identify the current page in the breadcrumb.
+     *
+     * @return void
+     */
+    public function test_worker_pages_show_consistent_breadcrumbs(): void
+    {
+        $worker = WorkerConnection::create(['name' => 'Local Development Worker', 'url' => 'https://worker.example', 'token' => str_repeat('a', 32)]);
+        $breadcrumb = '<nav class="breadcrumb" aria-label="Breadcrumb"><a href="'.route('workers.index').'" wire:navigate>Worker connections</a> / <span aria-current="page">Local Development Worker</span></nav>';
+
+        $this->get(route('workers.show', $worker))->assertOk()->assertSee($breadcrumb, false);
+        $this->get(route('workers.edit', $worker))->assertOk()->assertSee($breadcrumb, false);
+        $this->get(route('workers.create'))->assertOk()->assertSee('<span aria-current="page">Add a worker</span>', false);
+    }
+
     public function test_multiple_connections_are_encrypted_in_the_shared_database_and_never_displayed(): void
     {
         $token = str_repeat('secret-A', 6);

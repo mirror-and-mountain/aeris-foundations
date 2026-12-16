@@ -17,4 +17,4 @@
     </div>
     </div>
 @endforeach
-<p>@copy('pages.customer-portals.plan-domain-pricing-help')</p>
+<p class="field-help">@copy('pages.customer-portals.plan-domain-pricing-help')</p>

@@ -84,7 +84,7 @@ class ServiceSubscription extends Model
     }
 
     /**
-     * Get the plan the subscription was ordered on; plans are archived, never deleted, so it is always present.
+     * Get the plan the subscription was ordered on; subscribed plans cannot be deleted.
      *
      * @return BelongsTo
      */

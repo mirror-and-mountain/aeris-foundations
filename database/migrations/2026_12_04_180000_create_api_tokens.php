@@ -15,7 +15,7 @@ return new class extends Migration
     {
         Schema::create('api_tokens', function (Blueprint $table): void {
             $table->id();
-            $table->foreignId('organization_id')->nullable()->constrained()->cascadeOnDelete();
+            $table->foreignUlid('organization_id')->nullable()->constrained()->cascadeOnDelete();
             $table->string('label', 100);
             $table->string('token_hash', 64)->unique();
             $table->string('prefix', 14);

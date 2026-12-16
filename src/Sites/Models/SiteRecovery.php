@@ -25,7 +25,7 @@ class SiteRecovery extends Model
      */
     protected function casts(): array
     {
-        return ['site_id' => 'integer', 'destination_worker_id' => 'integer', 'environments' => 'array',
+        return ['site_id' => 'string', 'destination_worker_id' => 'integer', 'environments' => 'array',
             'routing' => 'array', 'manual_routing_confirmed' => 'boolean', 'finished_at' => 'datetime',
             'operation_generation' => 'integer'];
     }

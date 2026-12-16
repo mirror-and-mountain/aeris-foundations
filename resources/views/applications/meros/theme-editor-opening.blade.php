@@ -2,6 +2,7 @@
 @section('title', \MM\Aeris\Support\Copy::text('pages.sites.environments.theme-editor-opening.opening-your-theme'))
 @section('content')
     @php($parameters = $routeParameters + ['environment' => $environment->id])
+    @include('aeris::sites.partials.breadcrumb', ['breadcrumbLabel' => \MM\Aeris\Support\Copy::text('pages.organizations.show.breadcrumb'), 'breadcrumbPage' => \MM\Aeris\Support\Copy::text('pages.sites.environments.theme-editor-opening.opening-your-theme')])
     <h1>@copy('pages.sites.environments.theme-editor-opening.opening-your-theme')</h1>
     @if ($handoff)
         <div x-data x-init="$nextTick(() => $refs.editor.submit())">

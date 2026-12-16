@@ -5,6 +5,8 @@ namespace MM\Aeris\CustomerPortal\ServiceTypes;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
+use MM\Aeris\Features\Features;
+use MM\Aeris\Features\FeatureSettings;
 use MM\Aeris\Features\ServiceType;
 use MM\Aeris\Features\Setting;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
@@ -31,9 +33,13 @@ class WordPressHosting
             fn (PortalPlan $plan): array => self::summary($plan),
             fn (): array => ['sizes' => EnvironmentSizes::current(), 'environments' => ResourcePlans::ENVIRONMENTS],
             [
+                new Setting('enabled', Copy::text('pages.services.wordpress-hosting.customer-enabled'), ['boolean'],
+                    default: false, type: 'checkbox', help: Copy::text('pages.services.wordpress-hosting.customer-enabled-help')),
                 new Setting('retention_days', Copy::text('pages.services.wordpress-hosting.retention-days'), ['required', 'integer', 'min:1', 'max:365'],
                     default: 30, type: 'number', help: Copy::text('pages.services.wordpress-hosting.retention-days-help')),
-            ], 'customer-services.wordpress-hosting.create');
+            ], 'customer-services.wordpress-hosting.create',
+            fn (): bool => app(Features::class)->enabled('aeris.wordpress-hosting')
+                && app(FeatureSettings::class)->serviceValues(self::definition())['enabled'] === true);
     }
 
     /**

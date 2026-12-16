@@ -82,7 +82,7 @@ class BackupController extends Controller
      */
     public function destroyForSite(Request $request, SiteBackups $backups, OrganizationAccess $access): RedirectResponse
     {
-        $organizationId = (int) $request->route('organization');
+        $organizationId = (string) $request->route('organization');
         $customer = $request->routeIs('customer.*');
         if ($customer) {
             $site = app(CustomerAccess::class)->managedSite($request, $organizationId, $request->route('site'));

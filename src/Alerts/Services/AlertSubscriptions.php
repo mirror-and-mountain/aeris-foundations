@@ -13,10 +13,10 @@ class AlertSubscriptions
     /**
      * Derive a unique subscription scope, including the nullable portal scope.
      *
-     * @param  int|null  $organizationId  Null selects portal-wide alerts.
+     * @param  string|null  $organizationId  Null selects portal-wide alerts.
      * @return string
      */
-    public static function scope(?int $organizationId): string
+    public static function scope(?string $organizationId): string
     {
         return $organizationId === null ? 'portal' : 'organization:'.$organizationId;
     }
@@ -25,10 +25,10 @@ class AlertSubscriptions
      * Recheck access for personal subscriptions without granting management access.
      *
      * @param  User  $user  Current account.
-     * @param  int|null  $organizationId  Requested subscription scope.
+     * @param  string|null  $organizationId  Requested subscription scope.
      * @return bool
      */
-    public function canSubscribe(User $user, ?int $organizationId): bool
+    public function canSubscribe(User $user, ?string $organizationId): bool
     {
         if ($organizationId === null) {
             return true;
@@ -47,10 +47,10 @@ class AlertSubscriptions
      *
      * @param  User  $user  Intended recipient.
      * @param  AlertType  $type  Triggered event.
-     * @param  int|null  $organizationId  Event ownership.
+     * @param  string|null  $organizationId  Event ownership.
      * @return bool
      */
-    public function wants(User $user, AlertType $type, ?int $organizationId): bool
+    public function wants(User $user, AlertType $type, ?string $organizationId): bool
     {
         if ($type->administration() && $user->role !== PortalRole::SuperAdmin) {
             return false;

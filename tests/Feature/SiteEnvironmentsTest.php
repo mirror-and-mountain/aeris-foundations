@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Testing\TestResponse;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Applications\Meros\Exceptions\ThemeEditingOpen;
@@ -23,6 +24,7 @@ use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareSSHHostname;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareApi;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareEditorAccess;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Integrations\Models\Integration;
@@ -460,10 +462,11 @@ class SiteEnvironmentsTest extends TestCase
     public function test_new_environment_updates_the_hybrid_desired_plan_with_its_confirmed_size(): void
     {
         $site = $this->site();
+        $this->mockManagedRouting();
         $this->fakeWorkerCapacity();
         Http::fake(['*/v1/sites' => fn ($request) => Http::response([
             'slug' => $request['slug'], 'title' => 'Example', 'port' => 45679,
-            'url' => 'http://localhost:45679', 'status' => 'provisioning',
+            'url' => $request['public_url'], 'status' => 'provisioning',
             'environment' => $request['environment'], 'resources' => $request['resources'],
         ], 202)]);
         $allocation = ResourceAllocations::profiles('staging')['lightweight'];
@@ -554,14 +557,16 @@ class SiteEnvironmentsTest extends TestCase
         Http::fake(['*/theme-editor' => Http::response($this->themeEditorStatus()),
             '*/development-ssh' => Http::response($this->nativeSSHStatus())]);
         $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()
-            ->assertSee('aria-label="Edit theme: Development"', false)
-            ->assertDontSee('aria-label="Edit theme: Staging"', false);
+            ->assertSee('aria-label="Open in VS Code: Development"', false)
+            ->assertDontSee('aria-label="Open in VS Code: Staging"', false);
         $this->get("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$stage->id}/theme")->assertNotFound();
-        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/theme")->assertOk()
+        $theme = $this->get("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/theme")->assertOk()
             ->assertSee('Edit your development theme')->assertSee('Open browser editor')->assertDontSee('Enable SSH access')
             ->assertSee("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/ssh", false)
             ->assertDontSee('Open theme in VS Code')->assertDontSee('vscode://', false);
-        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/ssh")->assertOk()->assertSee('Enable SSH access');
+        $this->assertSiteSubpageBreadcrumb($theme, $site, 'Edit theme');
+        $ssh = $this->get("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/ssh")->assertOk()->assertSee('Enable SSH access');
+        $this->assertSiteSubpageBreadcrumb($ssh, $site, 'SSH access');
         Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
     }
 
@@ -578,7 +583,9 @@ class SiteEnvironmentsTest extends TestCase
         $stage->update(['runtime_version' => 'v1.0.0-beta.4']);
         $path = "/organizations/{$site->organization_id}/sites/{$site->id}";
         $this->get($path)->assertOk()->assertSee('Not recorded');
-        Http::fake(['*/v1/sites/'.$development->worker_site_slug => Http::response([
+        Http::fake(['*/v1/sites/'.$development->worker_site_slug.'/refresh-wordpress' => Http::response(array_replace($this->workerSite(), [
+            'title' => 'Updated WordPress title', 'url' => $development->url, 'port' => $development->port,
+        ])), '*/v1/sites/'.$development->worker_site_slug => Http::response([
             'slug' => $development->worker_site_slug, 'title' => 'Example', 'port' => $development->port,
             'url' => $development->url, 'status' => 'ready', 'error' => null,
             'runtime_version' => 'v1.0.0-beta.3', 'mariadb_series' => '10.11',
@@ -586,6 +593,8 @@ class SiteEnvironmentsTest extends TestCase
         ])]);
         $this->post("{$path}/environments/{$development->id}/refresh")->assertRedirect()->assertSessionHasNoErrors();
         $this->assertSame('v1.0.0-beta.3', $development->fresh()->runtime_version);
+        $this->assertSame('Updated WordPress title', $development->fresh()->title);
+        $this->assertSame('Example', $site->fresh()->title);
         $response = $this->get($path)->assertOk();
         $document = new \DOMDocument;
         $previous = libxml_use_internal_errors(true);
@@ -599,7 +608,46 @@ class SiteEnvironmentsTest extends TestCase
         foreach ([$development->id => 'v1.0.0-beta.3', $stage->id => 'v1.0.0-beta.4'] as $id => $version) {
             $this->assertSame($version, $xpath->evaluate('string(//section[@id="environment-'.$id.'"]//dt[text()="Runtime version"]/following-sibling::dd[1])'));
         }
+        Http::assertSentCount(2);
+    }
+
+    /**
+     * Do not read WordPress information when the worker reports a stopped environment.
+     *
+     * @return void
+     */
+    public function test_manual_refresh_skips_wordpress_information_when_not_running(): void
+    {
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        Http::fake(['*/v1/sites/example' => Http::response(array_replace($this->workerSite(), [
+            'status' => 'stopped', 'url' => $environment->url, 'port' => $environment->port,
+        ]))]);
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/refresh")
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame('stopped', $environment->fresh()->status);
         Http::assertSentCount(1);
+    }
+
+    /**
+     * Surface a failed WordPress refresh without discarding the refreshed environment status.
+     *
+     * @return void
+     */
+    public function test_manual_refresh_reports_wordpress_information_errors(): void
+    {
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $environment->update(['status' => 'stopped']);
+        Http::fake(['*/v1/sites/example/refresh-wordpress' => Http::response(['message' => 'WordPress unavailable'], 409),
+            '*/v1/sites/example' => Http::response(array_replace($this->workerSite(), [
+                'url' => $environment->url, 'port' => $environment->port,
+            ]))]);
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/refresh")
+            ->assertRedirect()->assertSessionHasErrors('worker')->assertSessionMissing('status');
+        $this->assertSame('ready', $environment->fresh()->status);
+        $this->assertNotNull($environment->fresh()->status_checked_at);
+        Http::assertSentCount(2);
     }
 
     /**
@@ -650,8 +698,9 @@ class SiteEnvironmentsTest extends TestCase
 
             return Http::response($this->themeEditorStatus($state));
         });
-        $this->post($path.'/browser')->assertOk()->assertSee('Getting your theme ready')
+        $opening = $this->post($path.'/browser')->assertOk()->assertSee('Getting your theme ready')
             ->assertHeader('Cache-Control', 'no-store, private');
+        $this->assertSiteSubpageBreadcrumb($opening, $site, 'Opening your theme');
         $this->getJson($path.'/status')->assertOk()->assertJson(['state' => 'starting', 'error' => null]);
         Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/browser'));
         $state = 'ready';
@@ -736,9 +785,13 @@ class SiteEnvironmentsTest extends TestCase
         $path = $base.'/ssh';
         $public = 'ssh-ed25519 '.base64_encode(str_repeat('a', 51));
         $enabled = false;
+        $statusUnavailable = false;
         Http::fake([
             '*/theme-editor*' => Http::response($this->themeEditorStatus('ready')),
-            '*/development-ssh' => function ($request) use (&$enabled) {
+            '*/development-ssh' => function ($request) use (&$enabled, &$statusUnavailable) {
+                if ($request->method() === 'GET' && $statusUnavailable) {
+                    return Http::response([], 500);
+                }
                 if ($request->method() === 'PUT') {
                     $enabled = true;
                 }
@@ -764,9 +817,22 @@ class SiteEnvironmentsTest extends TestCase
             ->assertDontSee('StrictHostKeyChecking no')->assertHeader('Content-Type', 'text/plain; charset=UTF-8');
         $this->get($base.'/ssh/connection/known-hosts')->assertOk()
             ->assertSee('[ssh.example.com]:18090 ssh-ed25519')->assertHeader('X-Content-Type-Options', 'nosniff');
-        $this->get($path)->assertOk()->assertDontSee('vscode://', false)
-            ->assertSee('Turn off SSH access')->assertSee('ssh -p 18090 www-data@ssh.example.com')
-            ->assertSee('/var/www/html/public', false);
+        $page = $this->get($path)->assertOk()->assertDontSee('vscode://', false)
+            ->assertSeeInOrder(['Turn off SSH access', 'Download connection settings', 'Download trusted server key'])
+            ->assertSee('ssh -p 18090 www-data@ssh.example.com')
+            ->assertSeeInOrder(['<code>cd /var/www/html/public</code> (WordPress Root)',
+                '<code>cd /var/www/html/public/wp-content/themes/example</code> (Theme Root)'], false);
+        $document = new \DOMDocument;
+        $document->loadHTML($page->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+        $xpath = new \DOMXPath($document);
+        $actions = $xpath->query('//div[@class="form-actions"][form/button[contains(., "Turn off SSH access")]]')->item(0);
+        $this->assertNotNull($actions);
+        $this->assertSame(2, $xpath->query('./a', $actions)->length);
+        CloudflareSSHHostname::where('site_environment_id', $environment->id)->delete();
+        $this->get($path)->assertOk()->assertSee('Turn off SSH access')->assertDontSee('Download connection settings');
+        $statusUnavailable = true;
+        $this->get($path)->assertOk()->assertSee('Turn off SSH access')->assertDontSee('Download connection settings');
+        $statusUnavailable = false;
         $this->delete($base.'/ssh')->assertSessionHasNoErrors();
         $this->assertSame([$public], $environment->fresh()->ssh_public_keys);
         Http::assertNotSent(fn ($request) => $request->method() === 'DELETE' && str_ends_with($request->url(), '/theme-editor'));
@@ -1959,6 +2025,7 @@ class SiteEnvironmentsTest extends TestCase
 
     public function test_new_environment_copies_only_the_theme_on_the_existing_worker_and_is_not_imported_as_a_separate_site(): void
     {
+        $this->mockManagedRouting();
         $this->fakeWorkerCapacity();
         $site = $this->site();
         $childResult = null;
@@ -1974,7 +2041,7 @@ class SiteEnvironmentsTest extends TestCase
                 $childResult = [
                     'slug' => $request['slug'], 'theme_slug' => 'example', 'source_site_slug' => 'example',
                     'environment' => 'staging', 'title' => 'Example', 'port' => 45679,
-                    'url' => 'http://localhost:45679', 'status' => 'provisioning', 'error' => null, 'resources' => $request['resources'],
+                    'url' => $request['public_url'], 'status' => 'provisioning', 'error' => null, 'resources' => $request['resources'],
                 ];
 
                 return Http::response($childResult, 202);
@@ -1996,31 +2063,25 @@ class SiteEnvironmentsTest extends TestCase
         $this->assertDatabaseCount('site_environments', 2);
     }
 
-    public function test_organization_environment_can_use_worker_localhost_without_cloudflare(): void
+    public function test_organization_environment_requires_cloudflare_before_contacting_the_worker(): void
     {
-        $this->fakeWorkerCapacity();
         [$site, $user] = $this->organizationSite();
-        Http::fake(['worker.example/v1/sites' => fn ($request) => Http::response([
-            'slug' => $request['slug'], 'title' => 'Example', 'port' => 45679,
-            'url' => 'http://localhost:45679', 'status' => 'provisioning', 'environment' => $request['environment'], 'resources' => $request['resources'],
-        ], 202)]);
         $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
         $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments", [
             'name' => 'staging', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
             'password' => 'example-password', 'password_confirmation' => 'example-password', 'resource_disk_mb' => 0,
-        ])->assertRedirect()->assertSessionHasNoErrors();
-        $child = $site->environments()->where('name', 'staging')->firstOrFail();
-        $this->assertSame('http://localhost:45679', $child->url);
-        $this->assertFalse(SiteAddressClaim::where('site_environment_id', $child->id)->exists());
-        Http::assertSent(fn ($request) => $request->method() === 'POST' && ! isset($request['public_url']) && $request['managed_ingress'] === false);
+        ])->assertRedirect()->assertSessionHasErrors('public_url');
+        $this->assertDatabaseCount('site_environments', 1);
+        Http::assertNothingSent();
     }
 
-    public function test_environment_creation_shows_a_localhost_label_without_automatic_domains(): void
+    public function test_environment_creation_shows_an_unavailable_address_without_cloudflare(): void
     {
         [$site, $user] = $this->organizationSite();
         $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
         $this->get("/organizations/{$site->organization_id}/sites/{$site->id}/environments/create")->assertOk()
-            ->assertSee('http://localhost (port assigned when created)')
+            ->assertSee('Site address:')->assertSee('unavailable')
+            ->assertDontSee('http://localhost (port assigned when created)')
             ->assertDontSee('name="public_url"', false)->assertDontSee('https://user.example');
         Http::assertNothingSent();
     }
@@ -2093,6 +2154,9 @@ class SiteEnvironmentsTest extends TestCase
         $this->fakeWorkerCapacity();
         [$site, $user, $domain] = $this->organizationSite();
         $this->enableDomainRouting($site);
+        $routing = Mockery::mock(CloudflareRouting::class, [app(CloudflareApi::class)])->makePartial();
+        $routing->shouldReceive('ensureWorkerTunnel')->once()->with($site->rootEnvironment->worker_connection_id);
+        $this->app->instance(CloudflareRouting::class, $routing);
         $this->dns($domain);
         Http::fake(['worker.example/v1/sites' => fn ($request) => Http::response([
             'slug' => $request['slug'], 'title' => 'Example', 'port' => 45679,
@@ -2284,8 +2348,9 @@ class SiteEnvironmentsTest extends TestCase
         $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
         $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()
             ->assertSee('aria-label="Add WordPress administrator: Staging"', false);
-        $this->get("$path/create")->assertOk()->assertSee('Example / Staging')->assertSee('full control')
+        $administrator = $this->get("$path/create")->assertOk()->assertSee('Example / Staging')->assertSee('full control')
             ->assertSee('name="password_confirmation"', false);
+        $this->assertSiteSubpageBreadcrumb($administrator, $site, 'Add WordPress administrator');
         $this->post($path, $credentials)->assertRedirect("/organizations/{$site->organization_id}/sites/{$site->id}#environment-{$child->id}")
             ->assertSessionHas('status')->assertSessionHasNoErrors();
         Http::assertSentCount(1);
@@ -3109,6 +3174,62 @@ class SiteEnvironmentsTest extends TestCase
         (new AerisWorker('http://127.0.0.1:8081', str_repeat('w', 32)))->sites();
     }
 
+    /**
+     * Keep environment actions ordered, titled and limited to one refresh control.
+     *
+     * @return void
+     */
+    public function test_environment_action_order_and_titles(): void
+    {
+        $site = $this->site();
+        $response = $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk();
+        $document = new \DOMDocument;
+        $document->loadHTML($response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+        $xpath = new \DOMXPath($document);
+        $actions = $xpath->query('//section[@id="environment-'.$site->developmentEnvironment->id.'"]//div[contains(@class, "environment-actions")]/*[self::a or self::button or self::form]');
+        $titles = [];
+        foreach ($actions as $action) {
+            $control = $action->nodeName === 'form' ? $xpath->query('./button', $action)->item(0) : $action;
+            $this->assertNotNull($control);
+            $this->assertNotSame('', $control->getAttribute('title'));
+            $titles[] = $control->getAttribute('title');
+        }
+        $this->assertSame(['Open', 'Open WP Admin', 'Stop containers', 'Refresh Status', 'Create backup',
+            'Clone environment', 'SSH access', 'Open in VS Code', 'Environment runtime',
+            'Add WordPress administrator', 'Manage custom domain', 'Delete site'], $titles);
+        $response->assertDontSee('/information"', false);
+    }
+
+    /**
+     * Offer scoped operator domain setup without customer membership or billing gates.
+     *
+     * @return void
+     */
+    public function test_operator_can_manage_custom_domains_for_a_scoped_environment(): void
+    {
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $this->enableDomainRouting($site);
+        $domain = $site->organization->domains()->create(['hostname' => 'custom.example',
+            'verification_token' => str_repeat('a', 64)]);
+        $domain->forceFill(['verified_at' => now(), 'verified_hostname' => $domain->hostname])->saveOrFail();
+        $parameters = [$site->organization_id, $site->id, $environment->id];
+        $path = route('organizations.sites.environments.domain', $parameters);
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()
+            ->assertSee('href="'.$path.'"', false)->assertSee('title="Manage custom domain"', false);
+        $response = $this->get($path)->assertOk()->assertSee('custom.example')
+            ->assertSee('action="'.route('organizations.sites.environments.address.prepare', $parameters).'"', false)
+            ->assertSee('href="'.route('organizations.domains', $site->organization_id).'"', false)
+            ->assertDontSee('One custom domain is included')->assertDontSee('customer.environment-domain', false);
+        $this->assertSiteSubpageBreadcrumb($response, $site, 'Development custom domain');
+        $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
+        $this->get(route('organizations.sites.environments.domain', [$other->id, $site->id, $environment->id]))
+            ->assertNotFound();
+        $this->get(route('organizations.sites.environments.domain', [$site->organization_id, $site->id, 99999]))
+            ->assertNotFound();
+        Http::assertNothingSent();
+    }
+
     public function test_collection_navigation_has_contextual_actions_and_separate_creation_page(): void
     {
         $site = $this->site();
@@ -3117,7 +3238,7 @@ class SiteEnvironmentsTest extends TestCase
         $this->get("/organizations/{$site->organization_id}")->assertOk()->assertDontSee('Stop containers')
             ->assertDontSee('Update site information')->assertSee('Staging');
         $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()->assertDontSee('<h2>Site record</h2>', false)
-            ->assertSee("environments/{$child->id}/information")->assertDontSee("environments/{$child->id}/ssh\"")
+            ->assertSee("environments/{$child->id}/refresh")->assertDontSee("environments/{$child->id}/information")
             ->assertSee('aria-label="Stop containers: Staging"', false)
             ->assertDontSee('aria-label="SSH settings: Staging"', false)
             ->assertSee('name="action" value="stop"', false)
@@ -3126,10 +3247,11 @@ class SiteEnvironmentsTest extends TestCase
             ->assertSee('Environment sync')->assertDontSee('Managed synchronization policy')->assertDontSee('name="sync_templates"', false)
             ->assertDontSee('name="public_keys"', false)
             ->assertDontSee('name="admin_user"', false);
-        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}/environments/create")->assertOk()->assertSee('Breadcrumb')
+        $creation = $this->get("/organizations/{$site->organization_id}/sites/{$site->id}/environments/create")->assertOk()->assertSee('Breadcrumb')
             ->assertSee('name="admin_user"', false)->assertDontSee('name="public_keys"', false)
             ->assertSee('name="size"', false)->assertSee('Choose an environment size')
             ->assertDontSee('<option value="staging"', false)->assertSee('<option value="production"', false);
+        $this->assertSiteSubpageBreadcrumb($creation, $site, 'Create environment');
     }
 
     public function test_legacy_invalid_policy_does_not_restore_the_removed_json_editor(): void
@@ -3646,6 +3768,7 @@ class SiteEnvironmentsTest extends TestCase
      */
     public function test_production_root_can_add_development_without_changing_collection_ownership(): void
     {
+        $this->mockManagedRouting();
         $this->fakeWorkerCapacity();
         $site = $this->site();
         $root = $site->rootEnvironment;
@@ -3658,7 +3781,7 @@ class SiteEnvironmentsTest extends TestCase
             return Http::response([
                 'slug' => $request['slug'], 'title' => 'Example', 'environment' => 'development',
                 'source_site_slug' => 'example', 'theme_slug' => 'example', 'status' => 'provisioning',
-                'port' => 18083, 'url' => 'http://localhost:18083', 'error' => null, 'resources' => $request['resources'],
+                'port' => 18083, 'url' => $request['public_url'], 'error' => null, 'resources' => $request['resources'],
             ], 202);
         });
         $path = "/organizations/{$site->organization_id}/sites/{$site->id}";
@@ -3789,6 +3912,20 @@ class SiteEnvironmentsTest extends TestCase
             'settings' => ['account_id' => str_repeat('a', 32), 'zone_id' => str_repeat('b', 32),
                 'zone_name' => $zoneName, 'instance_id' => 'test'],
         ]);
+    }
+
+    /**
+     * Provide managed addresses without contacting Cloudflare in unrelated provisioning tests.
+     *
+     * @return void
+     */
+    private function mockManagedRouting(): void
+    {
+        $routing = Mockery::mock(CloudflareRouting::class);
+        $routing->shouldReceive('siteUrl')->andReturnUsing(fn ($slug, $name) => "https://{$slug}-{$name}.example.test");
+        $routing->shouldReceive('ensureWorkerTunnel')->zeroOrMoreTimes();
+        $routing->shouldReceive('publishSite')->zeroOrMoreTimes();
+        $this->app->instance(CloudflareRouting::class, $routing);
     }
 
     /**
@@ -3966,6 +4103,21 @@ class SiteEnvironmentsTest extends TestCase
     {
         return ['enabled' => $enabled, 'port' => 45680, 'username' => 'www-data', 'path' => '/var/www/html/public',
             'host_key' => 'ssh-ed25519 host-public-key', 'fingerprints' => []];
+    }
+
+    /**
+     * Verify the operator site's complete subpage hierarchy.
+     *
+     * @param  TestResponse  $response  Rendered subpage.
+     * @param  Site  $site  Owning site.
+     * @param  string  $page  Current subpage label.
+     * @return void
+     */
+    private function assertSiteSubpageBreadcrumb(TestResponse $response, Site $site, string $page): void
+    {
+        $organizationUrl = route('organizations.show', $site->organization_id);
+        $siteUrl = route('organizations.sites.show', [$site->organization_id, $site->id]);
+        $response->assertSee('<nav class="breadcrumb" aria-label="Breadcrumb"><a href="'.$organizationUrl.'">'.e($site->organization->name).'</a> / <a href="'.$organizationUrl.'">Sites</a> / <a href="'.$siteUrl.'">'.e($site->title).'</a> / <span aria-current="page">'.e($page).'</span></nav>', false);
     }
 
     private function site(): Site

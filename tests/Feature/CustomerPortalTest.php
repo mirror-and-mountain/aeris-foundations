@@ -21,6 +21,8 @@ use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
+use MM\Aeris\CustomerPortal\Models\ServiceOffer;
+use MM\Aeris\CustomerPortal\Models\ServiceSubscription;
 use MM\Aeris\CustomerPortal\Notifications\ResetPassword;
 use MM\Aeris\CustomerPortal\Services\CustomerMail;
 use MM\Aeris\CustomerPortal\Services\CustomerRequestBilling;
@@ -82,6 +84,10 @@ class CustomerPortalTest extends TestCase
         $this->enableStripeIntegration();
         $this->put('/settings/features', ['customer_portals_enabled' => 'enabled'])->assertSessionHasNoErrors();
         $this->get('/c/login')->assertOk();
+        $this->get('/customer-plans')->assertNotFound();
+        $this->put(route('settings.extensions.services.update', ['aeris.customer-services', 'wordpress-hosting']), [
+            'feature_settings' => ['enabled' => '1', 'retention_days' => '30'],
+        ])->assertSessionHasNoErrors();
         $this->get('/customer-plans')->assertRedirect(route('customer-plans.index', 'wordpress-hosting'));
         $this->get(route('customer-plans.index', 'wordpress-hosting'))->assertOk()
             ->assertSee('<h2>WordPress Hosting Plans</h2>', false)->assertSee('Create WordPress Hosting Plan')
@@ -90,6 +96,7 @@ class CustomerPortalTest extends TestCase
         $this->get('/customer-plans/support')->assertNotFound();
         $this->get('/settings/extensions/aeris.customer-services')->assertOk()
             ->assertSee('<h2>Customer Services</h2>', false)
+            ->assertSee('<nav class="section-nav" aria-label="Customer Services settings sections">', false)
             ->assertSee('Allow pay by card subscription')->assertSee('Allow pay by invoice')->assertSee('value="14"', false)
             ->assertDontSee('Site retention after cancellation')
             ->assertSee('href="'.route('settings.extensions.services.edit', ['aeris.customer-services', 'wordpress-hosting']).'"', false);
@@ -108,7 +115,8 @@ class CustomerPortalTest extends TestCase
         $this->assertSame(14, $values['invoice_due_days']);
         $this->assertSame(['invoice'], app(CustomerSettings::class)->paymentMethods());
         $this->assertArrayNotHasKey('retention_days', $values);
-        $this->get('/c/register')->assertOk();
+        $this->get('/c/register')->assertOk()->assertSee('Already have an account?')
+            ->assertSee('<a href="'.route('customer.login').'">Sign in</a>', false);
     }
 
     /**
@@ -125,6 +133,7 @@ class CustomerPortalTest extends TestCase
         $this->assertSame(30, app(CustomerSettings::class)->retentionDays());
         $this->get($route)->assertOk()->assertSee('Site retention after cancellation or nonpayment (days)')
             ->assertSee('value="30"', false)->assertDontSee('Allow pay by invoice')
+            ->assertSee('<nav class="section-nav" aria-label="Customer Services settings sections">', false)
             ->assertSee('href="'.route('settings.extensions.edit', 'aeris.customer-services').'"', false)
             ->assertSee('aria-current="page" >WordPress Hosting</a>', false);
         $this->put(route('settings.extensions.services.update', ['aeris.customer-services', 'wordpress-hosting']), ['feature_settings' => ['retention_days' => '0']])
@@ -135,6 +144,36 @@ class CustomerPortalTest extends TestCase
         $this->get(route('settings.extensions.services.edit', ['aeris.customer-services', 'support']))->assertNotFound();
         PortalSetting::current()->forceFill(['customer_portals_enabled' => false])->save();
         $this->get($route)->assertNotFound();
+    }
+
+    /**
+     * Customer hosting is opt-in and cannot be enabled while portal hosting is disabled.
+     *
+     * @return void
+     */
+    public function test_customer_hosting_requires_portal_hosting_and_can_be_enabled_separately(): void
+    {
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $settings = PortalSetting::current();
+        $settings->forceFill(['customer_portals_enabled' => true, 'wordpress_hosting_enabled' => false])->saveOrFail();
+        $path = route('settings.extensions.services.edit', ['aeris.customer-services', 'wordpress-hosting']);
+        $update = route('settings.extensions.services.update', ['aeris.customer-services', 'wordpress-hosting']);
+        $this->get($path)->assertOk()->assertSee('Enable WordPress Hosting in portal features')
+            ->assertSee('x-show="hostingEnabled"', false);
+        $this->put($update, ['feature_settings' => ['enabled' => '1', 'retention_days' => '30']])
+            ->assertSessionHasErrors('feature_settings.enabled');
+        $this->assertArrayNotHasKey('wordpress-hosting', app(Features::class)->serviceTypes());
+        $settings->update(['wordpress_hosting_enabled' => true]);
+        $this->assertArrayNotHasKey('wordpress-hosting', app(Features::class)->serviceTypes());
+        $this->put($update, ['feature_settings' => ['enabled' => '1', 'retention_days' => '45']])
+            ->assertSessionHasNoErrors();
+        $this->assertArrayHasKey('wordpress-hosting', app(Features::class)->serviceTypes());
+        $this->assertSame(45, app(CustomerSettings::class)->retentionDays());
+        $this->put($update, ['feature_settings' => ['enabled' => '0', 'retention_days' => '45']])
+            ->assertSessionHasNoErrors();
+        $this->assertArrayNotHasKey('wordpress-hosting', app(Features::class)->serviceTypes());
+        $this->assertSame(45, app(CustomerSettings::class)->retentionDays());
     }
 
     /**
@@ -204,6 +243,33 @@ class CustomerPortalTest extends TestCase
         $this->post('/c/login', ['email' => $customer->email, 'password' => 'new-customer-password'])->assertRedirect('/c');
         $this->post('/c/logout')->assertRedirect('/c/login');
         $this->assertAuthenticatedAs($operator, 'web');
+    }
+
+    /**
+     * Organization creation has a dedicated authenticated page and retains validation input.
+     *
+     * @return void
+     */
+    public function test_organization_creation_has_a_dedicated_page(): void
+    {
+        $this->enable();
+        $this->get(route('customer.organizations.create'))->assertRedirect(route('customer.login'));
+        $owner = $this->customer('owner@example.test');
+        $this->signInCustomer($owner);
+
+        $this->get(route('customer.organizations.index'))->assertOk()
+            ->assertSee(route('customer.organizations.create'))
+            ->assertDontSee('name="billing_name"', false);
+        $this->get(route('customer.organizations.create'))->assertOk()
+            ->assertSee(route('customer.organizations.index'))
+            ->assertSee('name="billing_name"', false)
+            ->assertSee('value="'.$owner->email.'"', false);
+        $this->get(route('customer.legacy.organizations.create'))->assertOk();
+        $this->from(route('customer.organizations.create'))
+            ->post(route('customer.organizations.store'), ['name' => 'Alpha', 'billing_name' => 'Accounts', 'billing_email' => 'invalid'])
+            ->assertRedirect(route('customer.organizations.create'))->assertSessionHasErrors('billing_email');
+        $this->get(route('customer.organizations.create'))->assertSee('value="Alpha"', false)
+            ->assertSee('value="Accounts"', false)->assertSee('value="invalid"', false);
     }
 
     /**
@@ -797,8 +863,133 @@ class CustomerPortalTest extends TestCase
         $this->get(route('customer-plans.index', 'wordpress-hosting'))->assertOk()
             ->assertSee('<a href="'.route('customer-plans.edit', $plan->id).'">Archived plan</a>', false);
         $this->get(route('customer-plans.edit', $plan->id))->assertOk()
+            ->assertSee('<nav class="breadcrumb" aria-label="Breadcrumb"><a href="'.route('customer-plans.index', 'wordpress-hosting').'">WordPress Hosting Plans</a> / <span aria-current="page">Archived plan</span></nav>', false)
             ->assertSee('This plan is archived and cannot be changed.')
-            ->assertSee('<fieldset disabled>', false)->assertDontSee('Save plan');
+            ->assertSee('<fieldset class="mt-0" disabled>', false)->assertDontSee('Save plan');
+    }
+
+    /**
+     * Plan actions distinguish syncing, archiving and deleting without duplicating the plan link.
+     *
+     * @return void
+     */
+    public function test_plan_actions_use_distinct_accessible_icons(): void
+    {
+        $this->enable();
+        $this->enableStripeIntegration();
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $active = PortalPlan::create(['name' => 'Active plan', 'currency' => 'USD', 'environments' => []]);
+        $active->forceFill(['stripe_product_id' => 'prod_1', 'stripe_livemode' => false])->save();
+        $archived = PortalPlan::create(['name' => 'Archived plan', 'currency' => 'USD', 'environments' => [], 'archived_at' => now()]);
+        $unlinked = PortalPlan::create(['name' => 'Unlinked plan', 'currency' => 'USD', 'environments' => []]);
+
+        $response = $this->get(route('customer-plans.index', 'wordpress-hosting'))->assertOk();
+        $document = new \DOMDocument;
+        $document->loadHTML($response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+        $xpath = new \DOMXPath($document);
+
+        foreach ([
+            [route('customer-plans.stripe', $active->id), 'Sync with Stripe: Active plan', '#icon-refresh'],
+            [route('customer-plans.stripe', $unlinked->id), 'Link to Stripe: Unlinked plan', '#icon-refresh'],
+            [route('customer-plans.archive', $active->id), 'Archive Active plan', '#icon-archive'],
+            [route('customer-plans.destroy', $active->id), 'Delete Active plan', '#icon-delete'],
+            [route('customer-plans.destroy', $archived->id), 'Delete Archived plan', '#icon-delete'],
+        ] as [$action, $label, $icon]) {
+            $buttons = $xpath->query('//form[@action="'.$action.'"]/button[@aria-label="'.$label.'" and @title="'.$label.'"]//*[local-name()="use" and @href="'.$icon.'"]');
+            $this->assertCount(1, $buttons);
+        }
+
+        $this->assertCount(0, $xpath->query('//form[@action="'.route('customer-plans.archive', $archived->id).'"]'));
+        $this->assertCount(0, $xpath->query('//form[@action="'.route('customer-plans.stripe', $archived->id).'"]'));
+        $this->assertCount(1, $xpath->query('//a[@href="'.route('customer-plans.edit', $active->id).'"]'));
+        $this->assertCount(0, $xpath->query('//td//a[contains(@class, "icon-action")]'));
+    }
+
+    /**
+     * Unused active and archived plans can be deleted while their Stripe products are retained inactive.
+     *
+     * @return void
+     */
+    public function test_operator_deletes_unused_plans_and_archives_their_stripe_products(): void
+    {
+        $this->enable();
+        $this->enableStripeIntegration();
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $calls = $this->fakeStripeCatalog();
+        foreach ([false, true] as $archived) {
+            $plan = PortalPlan::create(['name' => 'Unused plan', 'enabled' => ! $archived,
+                'archived_at' => $archived ? now() : null, 'currency' => 'USD', 'monthly_price' => 1000,
+                'environments' => ['production' => 'basic']]);
+            $plan->forceFill(['stripe_product_id' => 'prod_1', 'stripe_livemode' => false])->save();
+            $this->get(route('customer-plans.index', 'wordpress-hosting'))->assertSee('aria-label="Delete Unused plan"', false);
+            $this->delete(route('customer-plans.destroy', $plan->id))->assertSessionHasNoErrors()
+                ->assertRedirect(route('customer-plans.index', 'wordpress-hosting'));
+            $this->assertModelMissing($plan);
+        }
+        $this->assertSame([
+            ['POST /v1/products/prod_1', ['active' => 'false']],
+            ['POST /v1/products/prod_1', ['active' => 'false']],
+        ], $calls->all());
+        $unlinked = PortalPlan::create(['name' => 'Unlinked', 'currency' => 'USD', 'environments' => []]);
+        $this->delete(route('customer-plans.destroy', $unlinked->id))->assertSessionHasNoErrors();
+        $this->assertModelMissing($unlinked);
+    }
+
+    /**
+     * Subscription history and outstanding plan references prevent deletion in the UI and endpoint.
+     *
+     * @return void
+     */
+    public function test_plan_deletion_rejects_subscriptions_orders_and_offers(): void
+    {
+        $this->enable();
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        foreach (['active', 'cancelled', 'order', 'offer'] as $reference) {
+            $plan = PortalPlan::create(['name' => 'Used '.$reference, 'currency' => 'USD', 'environments' => []]);
+            $fields = ['organization_id' => $org->id, 'portal_plan_id' => $plan->id];
+            if ($reference === 'order') {
+                PortalSiteRequest::create($fields + ['title' => 'Pending', 'slug' => 'pending', 'plan_snapshot' => []]);
+            } elseif ($reference === 'offer') {
+                ServiceOffer::create($fields + ['service_type' => 'wordpress-hosting', 'period' => 'monthly', 'details' => []]);
+            } else {
+                ServiceSubscription::create($fields + ['service_type' => 'wordpress-hosting', 'title' => 'Service',
+                    'billing_status' => $reference]);
+            }
+            $this->get(route('customer-plans.index', 'wordpress-hosting'))
+                ->assertDontSee('aria-label="Delete '.$plan->name.'"', false);
+            $this->delete(route('customer-plans.destroy', $plan->id))->assertSessionHasErrors('plan');
+            $this->assertModelExists($plan);
+        }
+        Http::assertNothingSent();
+    }
+
+    /**
+     * Stripe failures, wrong modes and unauthorized operators cannot remove a plan.
+     *
+     * @return void
+     */
+    public function test_plan_deletion_preserves_plan_when_stripe_or_authorization_rejects_it(): void
+    {
+        $this->enable();
+        $this->enableStripeIntegration();
+        $operator = $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $plan = PortalPlan::create(['name' => 'Retained', 'currency' => 'USD', 'environments' => []]);
+        $plan->forceFill(['stripe_product_id' => 'prod_retained', 'stripe_livemode' => true])->save();
+        $url = route('customer-plans.destroy', $plan->id);
+        $this->delete($url)->assertSessionHasErrors('stripe');
+        Http::assertNothingSent();
+        $plan->forceFill(['stripe_livemode' => false])->save();
+        Http::fake(['api.stripe.com/*' => Http::response(['error' => ['message' => 'Refused']], 400)]);
+        $this->delete($url)->assertSessionHasErrors('stripe');
+        $this->assertModelExists($plan);
+        $operator->update(['role' => PortalRole::ViewOnly]);
+        $this->delete($url)->assertForbidden();
+        $this->assertModelExists($plan);
     }
 
     /**
@@ -1118,6 +1309,7 @@ class CustomerPortalTest extends TestCase
         $portal->customer_portals_enabled = true;
         $portal->saveOrFail();
         $this->settings($settings);
+        FeatureConfiguration::updateOrCreate(['feature' => 'service:wordpress-hosting', 'scope_key' => 'operator'], ['settings' => ['enabled' => true]]);
     }
 
     /**

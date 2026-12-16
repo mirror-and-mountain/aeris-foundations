@@ -20,7 +20,7 @@ class SiteTransferCancellationController extends Controller
     {
         abort_unless($request->user('web')?->role === PortalRole::SuperAdmin, 403);
         $site = Site::findOrFail($request->route('site'));
-        abort_unless($site->organization_id === (int) $request->route('organization'), 404);
+        abort_unless($site->organization_id === (string) $request->route('organization'), 404);
         $request->validate(['confirmation' => ['required', 'string', Rule::in([$site->slug])]]);
         if (! Schema::hasColumn('site_backups', 'transfer_cancel_requested_at')
             || ! Schema::hasColumn('site_recoveries', 'operation_generation')) {

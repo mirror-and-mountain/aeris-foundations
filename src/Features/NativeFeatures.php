@@ -75,11 +75,15 @@ class NativeFeatures
                 fn (IntegrationRecord $record): bool => $record->enabled && filled($record->credentials['secret_key'] ?? null)
                     && filled($record->credentials['webhook_secret'] ?? null)),
         ]));
+        $features->register(new Feature('aeris.wordpress-hosting', Copy::text('pages.services.wordpress-hosting.title'),
+            enabled: fn (): bool => PortalSetting::current()->wordpress_hosting_enabled ?? true));
         $features->register(new Feature('aeris.customer-services', Copy::text('pages.customer-portals.feature-title'),
             pages: [
-                new Page('plans', Copy::text('pages.customer-portals.plans'), section: 'services', route: 'customer-plans.home'),
-                new Page('orders', Copy::text('pages.customer-portals.orders'), section: 'services', route: 'customer-orders.index'),
-                new Page('subscriptions', Copy::text('pages.customer-portals.subscriptions'), section: 'services', route: 'customer-subscriptions.index'),
+                new Page('customers', Copy::text('pages.customers.title'), section: 'services', route: 'management.customers.index', icon: 'users'),
+                new Page('plans', Copy::text('pages.customer-portals.plans'), section: 'services', route: 'customer-plans.home',
+                    visible: fn (): bool => app(Features::class)->serviceTypes() !== [], icon: 'plans'),
+                new Page('orders', Copy::text('pages.customer-portals.orders'), section: 'services', route: 'customer-orders.index', icon: 'orders'),
+                new Page('subscriptions', Copy::text('pages.customer-portals.subscriptions'), section: 'services', route: 'customer-subscriptions.index', icon: 'subscriptions'),
             ],
             serviceTypes: [WordPressHosting::definition()],
             settings: [

@@ -64,7 +64,11 @@ class WorkerBundleQueueTest extends TestCase
                 ($this->onCompile)();
                 mkdir($source.'/deploy/bundle', 0700, true);
                 mkdir($source.'/deploy/wordpress', 0700);
+                mkdir($source.'/internal/cli', 0700, true);
+                file_put_contents($source.'/internal/cli/install.go',
+                    'CloudflaredRequired bool `json:"cloudflared_required,omitempty"`; if bundle.CloudflaredRequired && !connectors.Available()');
                 file_put_contents($source.'/deploy/bundle/install.sh', "#!/bin/sh\nexit 0\n");
+                file_put_contents($source.'/deploy/bundle/install-cloudflared.sh', "#!/bin/sh\nexit 0\n");
                 file_put_contents($source.'/deploy/wordpress/compose.yml', "services: {}\n");
                 $files->write('aeris', 'database queue fixture binary', 0700);
             }

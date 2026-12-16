@@ -1,0 +1,27 @@
+@layer components {
+    .customer-account-card > p + form > button,
+    form.customer-account-card > p + button {
+        @apply mt-0;
+    }
+
+    .customer-membership-table select,
+    .customer-membership-table fieldset {
+        @apply mt-0;
+    }
+
+    .customer-membership-table {
+        @apply min-w-[40rem];
+    }
+
+    .customer-membership-table :is(th, td):first-child {
+        @apply min-w-40;
+    }
+
+    .customer-membership-table select {
+        @apply min-w-40;
+    }
+
+    .customer-membership-table .checkbox-label:first-of-type {
+        @apply mt-0;
+    }
+}

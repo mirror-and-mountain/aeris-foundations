@@ -30,7 +30,7 @@ class OperatorCustomerController extends Controller
     public function store(Request $request, Organization $organization, OrganizationAccess $organizations, CustomerAccess $access, CustomerInvitations $invitations): RedirectResponse
     {
         $data = $request->validate(['email' => ['required', 'email:rfc', 'max:254'], 'role' => ['required', 'in:owner,reader,site_admin'],
-            'site_ids' => ['sometimes', 'array'], 'site_ids.*' => ['required', 'integer', 'distinct']]);
+            'site_ids' => ['sometimes', 'array'], 'site_ids.*' => ['required', 'ulid', 'distinct']]);
         $email = strtolower($data['email']);
         $token = bin2hex(random_bytes(32));
         $invitation = DB::transaction(function () use ($request, $organization, $organizations, $access, $data, $email, $token): ?PortalInvitation {

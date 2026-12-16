@@ -2,7 +2,12 @@
 @section('title', \MM\Aeris\Support\Copy::text('pages.customer-portals.offer.title'))
 @section('content')
     @php($plan = $offer->plan)
-    <nav class="mb-4"><a href="{{ route('customer.organizations.orders', $organization->id) }}">@copy('pages.customer-portals.back-orders')</a></nav>
+    <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')">
+        <a href="{{ route('customer.organizations.index') }}">@copy('pages.organizations.show.organizations')</a> /
+        <a href="{{ route('customer.organizations.show', $organization->id) }}">{{ $organization->name }}</a> /
+        <a href="{{ route('customer.billing.show', $organization->id) }}#orders">@copy('pages.customer-portals.back-orders')</a> /
+        <span aria-current="page">@copy('pages.customer-portals.offer.title')</span>
+    </nav>
     <h1>@copy('pages.customer-portals.offer.title')</h1>
     <p class="text-fg-muted">@copy('pages.customer-portals.offer.description', ['organization' => $organization->name])</p>
     @if ($offer->state !== 'open')
@@ -30,7 +35,7 @@
                         <button type="submit">@copy('pages.customer-portals.continue-checkout')</button>
                     </form>
                 @elseif ($offer->state === 'accepted')
-                    <a class="button" href="{{ route('customer.organizations.orders', $organization->id) }}">@copy('pages.customer-portals.back-orders')</a>
+                    <a class="button" href="{{ route('customer.billing.show', $organization->id) }}#orders">@copy('pages.customer-portals.back-orders')</a>
                 @endif
             </div>
             @include('aeris::customer.partials.plan-summary')

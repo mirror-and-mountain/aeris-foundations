@@ -49,7 +49,7 @@ class AlertMessage extends Mailable
         $customer = $this->delivery->audience === 'customer' || $this->delivery->portal_user_id !== null;
         $type = AlertType::from($this->delivery->type);
         $organizationId = $this->delivery->organization_id;
-        $siteId = isset($this->delivery->context['site_id']) ? (int) $this->delivery->context['site_id'] : null;
+        $siteId = isset($this->delivery->context['site_id']) ? $this->delivery->context['site_id'] : null;
 
         return new Content(markdown: 'aeris::alerts.email', with: [
             'heading' => $type->label(),
@@ -63,7 +63,7 @@ class AlertMessage extends Mailable
             },
             'preferencesUrl' => match (true) {
                 ! $customer => $organizationId === null ? route('settings.mail').'#email-alerts' : route('organizations.alerts', $organizationId),
-                $type->billing() || $siteId === null => route('customer.alerts.show', $organizationId),
+                $type->billing() || $siteId === null => route('customer.organizations.settings', ['organization' => $organizationId, 'section' => 'billing']).'#billing-alerts',
                 default => route('customer.sites.show', [$organizationId, $siteId]).'#site-alerts',
             },
         ]);

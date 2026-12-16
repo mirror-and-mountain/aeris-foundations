@@ -42,7 +42,8 @@ class CustomerPlanController extends Controller
         $type = $this->serviceType($serviceType);
         $catalog = app(StripePlanCatalog::class);
 
-        return view('aeris::customer.operator-plans', ['plans' => PortalPlan::where('service_type', $type->id)->orderBy('name')->get(),
+        return view('aeris::customer.operator-plans', ['plans' => PortalPlan::where('service_type', $type->id)
+            ->withExists(['subscriptions', 'orders', 'offers'])->orderBy('name')->get(),
             'serviceType' => $type, 'serviceTypes' => app(Features::class)->serviceTypes(),
             'stripeAvailable' => $catalog->available(), 'catalog' => $catalog]);
     }
@@ -147,6 +148,35 @@ class CustomerPlanController extends Controller
         $record->update(['enabled' => false, 'archived_at' => now()]);
 
         return redirect()->route('customer-plans.index', $record->service_type)->with('status', Copy::text('messages.plans.archived'));
+    }
+
+    /**
+     * Delete an unused plan after deactivating its linked Stripe product.
+     *
+     * @param  int  $plan  Plan identifier.
+     * @return RedirectResponse
+     */
+    public function destroy(int $plan): RedirectResponse
+    {
+        $type = DB::transaction(function () use ($plan): string {
+            $record = PortalPlan::lockForUpdate()->findOrFail($plan);
+            if ($record->subscriptions()->exists() || $record->orders()->exists() || $record->offers()->exists()) {
+                throw ValidationException::withMessages(['plan' => Copy::text('messages.plans.in-use')]);
+            }
+            if ($record->stripe_product_id !== null) {
+                $this->requireStripe();
+                $catalog = app(StripePlanCatalog::class);
+                if (! $catalog->linked($record)) {
+                    throw ValidationException::withMessages(['stripe' => Copy::text('messages.plans.delete-stripe-mode')]);
+                }
+                $this->publish(fn () => $catalog->archive($record));
+            }
+            $record->delete();
+
+            return $record->service_type;
+        });
+
+        return redirect()->route('customer-plans.index', $type)->with('status', Copy::text('messages.plans.deleted'));
     }
 
     /**

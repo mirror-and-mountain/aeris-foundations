@@ -29,7 +29,7 @@
     @forelse ($organizations as $organization)
         <tr wire:key="organization-{{ $organization->id }}">
             <td><a href="{{ route('organizations.show', $organization) }}">{{ $organization->name }}</a></td><td>{{ $organization->slug }}</td><td>{{ $organization->sites_count }}</td>
-            <td><a href="{{ route('organizations.show', $organization) }}">@copy('pages.organizations.manager.manage-organization')</a></td>
+            <td><a href="{{ route('organizations.show', $organization) }}" aria-label="{{ \MM\Aeris\Support\Copy::text('pages.organizations.manager.manage-organization-label', ['organization' => $organization->name]) }}">@copy('pages.organizations.manager.manage-organization')</a></td>
         </tr>
     @empty
         <tr><td colspan="4">@copy('pages.organizations.manager.no-organizations-found')</td></tr>

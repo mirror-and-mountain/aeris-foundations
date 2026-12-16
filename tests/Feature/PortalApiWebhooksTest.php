@@ -234,10 +234,10 @@ class PortalApiWebhooksTest extends TestCase
     /**
      * Create an independent subscription without making HTTP requests.
      *
-     * @param  int|null  $organizationId  Null for portal-wide delivery.
+     * @param  string|null  $organizationId  Organization ULID, or null for portal-wide delivery.
      * @return WebhookEndpoint
      */
-    private function endpoint(?int $organizationId = null): WebhookEndpoint
+    private function endpoint(?string $organizationId = null): WebhookEndpoint
     {
         $endpoint = new WebhookEndpoint(['organization_id' => $organizationId, 'label' => 'Client',
             'url' => 'https://1.1.1.1/callback', 'events' => WebhookEndpoint::EVENTS, 'enabled' => true]);

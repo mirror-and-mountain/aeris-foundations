@@ -47,6 +47,23 @@ class CustomerPurchaseTest extends TestCase
     use RefreshDatabase;
 
     /**
+     * Disabled customer hosting cannot be ordered even with a forged plan identifier.
+     *
+     * @return void
+     */
+    public function test_checkout_rejects_disabled_customer_hosting_before_reserving_resources(): void
+    {
+        [$organization, $plan] = $this->setupPurchase();
+        FeatureConfiguration::where('feature', 'service:wordpress-hosting')->firstOrFail()
+            ->update(['settings' => ['enabled' => false]]);
+        Http::fake();
+        $this->post("/customer/organizations/{$organization->id}/checkout", $this->input($plan))
+            ->assertSessionHasErrors('plan');
+        $this->assertDatabaseCount('portal_purchases', 0);
+        Http::assertNothingSent();
+    }
+
+    /**
      * Refuse nested fulfillment before acquiring the settings lock out of order.
      *
      * @return void
@@ -177,7 +194,7 @@ class CustomerPurchaseTest extends TestCase
         $this->assertSame('awaiting_setup', $purchase->fresh()->state);
         Http::assertNothingSent();
         $this->post(route('customer.checkout.setup.store', [$organization->id, $purchase->id]), $this->credentials())
-            ->assertRedirect(route('customer.organizations.orders', $organization->id));
+            ->assertRedirect(route('customer.billing.show', $organization->id));
         $this->assertSame('refund_required', $purchase->fresh()->state);
         $this->assertNull($purchase->fresh()->admin_password);
         $this->assertNull($purchase->fresh()->setup_completed_at);
@@ -355,6 +372,7 @@ class CustomerPurchaseTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
 
         $this->get(route('billing-recovery.show', $purchase->id))->assertOk()
+            ->assertSee('<a href="'.route('customer-orders.show', $purchase->id).'">'.$purchase->siteRequest->title.'</a>', false)
             ->assertSee('<th scope="row">Stripe customer</th><td>cus_123</td>', false)
             ->assertSee('<th scope="row">Stripe checkout</th><td>Not confirmed</td>', false)
             ->assertSee('<th scope="row">Capacity release</th><td>Pending retry</td>', false)
@@ -362,6 +380,11 @@ class CustomerPurchaseTest extends TestCase
             ->assertSee('Review the payment.')
             ->assertSee('This payment arrived after the worker reservation was released')
             ->assertSee(route('organizations.sites.show', [$organization->id, $site->id]));
+
+        PortalSetting::current()->forceFill(['customer_portals_enabled' => false])->saveOrFail();
+        $this->get(route('billing-recovery.show', $purchase->id))->assertOk()
+            ->assertSee('<nav class="breadcrumb" aria-label="Breadcrumb"><a href="'.route('organizations.show', $organization->id).'">'.$organization->name.'</a>', false)
+            ->assertDontSee(route('customer-orders.show', $purchase->id));
     }
 
     /**
@@ -463,7 +486,7 @@ class CustomerPurchaseTest extends TestCase
         $setting->customer_portals_enabled = true;
         $setting->saveOrFail();
         $this->get($setup)->assertOk()->assertSee('name="password"', false);
-        $this->post($setup, $this->credentials())->assertRedirect(route('customer.organizations.orders', $org->id));
+        $this->post($setup, $this->credentials())->assertRedirect(route('customer.billing.show', $org->id));
         $this->post($setup, $this->credentials())->assertStatus(409);
         $purchase->refresh();
         $this->assertSame('ready', $purchase->state);
@@ -642,13 +665,13 @@ class CustomerPurchaseTest extends TestCase
         $this->assertSame('awaiting_setup', $purchase->state);
         $this->assertNull($purchase->payment_confirmed_at);
         $this->assertTrue($purchase->siteRequest->paysByInvoice());
-        $this->get(route('customer.organizations.orders', $org->id))->assertOk()->assertSee('Pay by invoice')
+        $this->get(route('customer.billing.show', $org->id))->assertOk()->assertSee('Pay by invoice')
             ->assertSee(route('customer.checkout.setup', [$org->id, $purchase->id]))
             ->assertSee(route('customer.checkout.cancel', [$org->id, $purchase->id]));
         $this->get(route('customer.checkout.setup', [$org->id, $purchase->id]))->assertOk()
             ->assertSee('Stripe emails the first invoice once the site is ready.');
         $this->post(route('customer.checkout.setup.store', [$org->id, $purchase->id]), $this->credentials())
-            ->assertRedirect(route('customer.organizations.orders', $org->id))->assertSessionHasNoErrors();
+            ->assertRedirect(route('customer.billing.show', $org->id))->assertSessionHasNoErrors();
 
         $purchase->refresh();
         $record = $purchase->siteRequest;
@@ -685,7 +708,7 @@ class CustomerPurchaseTest extends TestCase
 
         $purchase = $this->placeInvoiceOrder($org, $plan);
         $this->post(route('customer.checkout.setup.store', [$org->id, $purchase->id]), $this->credentials())
-            ->assertRedirect(route('customer.organizations.orders', $org->id))
+            ->assertRedirect(route('customer.billing.show', $org->id))
             ->assertSessionHas('status', Copy::text('pages.customer-portals.order-setup-saved'));
 
         $purchase->refresh();
@@ -694,7 +717,7 @@ class CustomerPurchaseTest extends TestCase
         $this->assertNotSame('ready', $purchase->state);
         $this->assertSame('not_configured', $purchase->siteRequest->subscription->billing_status);
         $site = Site::findOrFail($purchase->siteRequest->site_id);
-        $this->get(route('customer.organizations.orders', $org->id))->assertOk()
+        $this->get(route('customer.billing.show', $org->id))->assertOk()
             ->assertDontSee('Inspect the worker')->assertDontSee(Copy::text('pages.customer-portals.order-attention-invoice'), false);
         $this->get(route('customer.sites.show', [$org->id, $site->id]))->assertOk()->assertSee('Not started');
 
@@ -742,11 +765,11 @@ class CustomerPurchaseTest extends TestCase
     }
 
     /**
-     * Operators provision WordPress Hosting on invoice or complimentary billing, with immediate setup.
+     * Operators provision WordPress Hosting on invoice billing, without a complimentary payment option.
      *
      * @return void
      */
-    public function test_operator_provisions_wordpress_hosting_on_invoice_and_complimentary_billing(): void
+    public function test_operator_provisions_wordpress_hosting_on_invoice_billing(): void
     {
         [$org, $plan] = $this->setupPurchase();
         $this->allowPaymentMethods(['allow_pay_by_subscription' => false, 'allow_pay_by_invoice' => true]);
@@ -755,9 +778,11 @@ class CustomerPurchaseTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $create = route('customer-services.wordpress-hosting.create');
         $this->get(route('organizations.show', $org))->assertOk()->assertSee($create.'?organization='.$org->id, false)
-            ->assertSee('Provision WordPress Hosting');
+            ->assertSee('Provision WordPress Hosting')->assertSee(route('organizations.sites.create', $org->id), false);
         $this->get($create.'?organization='.$org->id)->assertOk()->assertSee(Copy::text('pages.customer-portals.provision.title'))
-            ->assertSee('Pay by invoice')->assertSee('Complimentary')->assertDontSee('Email a checkout link');
+            ->assertSee('<nav class="breadcrumb" aria-label="Breadcrumb"><a href="'.route('customer-orders.index').'">Orders</a> / <span aria-current="page">'.Copy::text('pages.customer-portals.provision.title').'</span></nav>', false)
+            ->assertSeeInOrder(['WordPress Hosting plan', 'id="period"', '<h2>Site Information</h2>', 'id="title"', 'id="slug"', '<legend class="mb-0"><h2 class="m-0">Billing</h2></legend>', 'WordPress administrator', '<div class="form-actions">'], false)
+            ->assertSee('Pay by invoice')->assertDontSee('Complimentary')->assertDontSee('Email a checkout link');
         $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $org->id, 'billing' => 'checkout_link']
             + $this->input($plan))->assertSessionHasErrors('billing');
 
@@ -771,17 +796,14 @@ class CustomerPurchaseTest extends TestCase
 
         $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $org->id, 'billing' => 'complimentary',
             'slug' => 'gift', 'title' => 'Gift'] + $this->input($plan) + $this->credentials())
-            ->assertRedirect(route('customer-orders.show', $invoice->id + 1))->assertSessionHasNoErrors();
-        $gift = PortalPurchase::findOrFail($invoice->id + 1);
-        $this->assertSame('ready', $gift->state);
-        $this->assertSame('complimentary', $gift->siteRequest->subscription->payment_method);
-        $this->assertSame('active', $gift->siteRequest->subscription->billing_status);
-        $this->assertCount(2, $sites());
+            ->assertSessionHasErrors('billing');
+        $this->assertDatabaseCount('portal_purchases', 1);
+        $this->assertCount(1, $sites());
         Http::assertNotSent(fn (ClientRequest $request) => str_contains($request->url(), '/v1/checkout/sessions'));
     }
 
     /**
-     * Invoices and checkout links need a customer owner, while complimentary services do not.
+     * All provisioned hosting plans need a customer owner and a supported payment method.
      *
      * @return void
      */
@@ -802,8 +824,29 @@ class CustomerPurchaseTest extends TestCase
         $this->assertDatabaseCount('service_offers', 0);
 
         $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $other->id, 'billing' => 'complimentary']
-            + $this->input($plan) + $this->credentials())->assertSessionHasNoErrors();
-        $this->assertNull(PortalPurchase::firstOrFail()->siteRequest->portal_user_id);
+            + $this->input($plan) + $this->credentials())->assertSessionHasErrors('billing');
+        $this->assertDatabaseCount('portal_purchases', 0);
+    }
+
+    /**
+     * Explain why hosting-plan provisioning is unavailable when no paid billing methods are enabled.
+     *
+     * @return void
+     */
+    public function test_operator_provisioning_requires_an_enabled_billing_method(): void
+    {
+        [$organization, $plan] = $this->setupPurchase();
+        $this->allowPaymentMethods(['allow_pay_by_subscription' => false, 'allow_pay_by_invoice' => false]);
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->get(route('customer-services.wordpress-hosting.create', ['organization' => $organization->id]))
+            ->assertOk()->assertSee(Copy::text('pages.customer-portals.provision.no-billing-methods'))
+            ->assertDontSee('name="billing"', false);
+        $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $organization->id, 'billing' => 'complimentary']
+            + $this->input($plan) + $this->credentials())->assertSessionHasErrors('billing');
+        $this->assertDatabaseCount('portal_purchases', 0);
+        $this->assertDatabaseCount('service_offers', 0);
+        Http::assertNothingSent();
     }
 
     /**
@@ -833,7 +876,7 @@ class CustomerPurchaseTest extends TestCase
         $this->get(route('customer-orders.index'))->assertOk()->assertSee(Copy::text('pages.customer-portals.offers.title'))
             ->assertSee(route('customer-offers.cancel', $offer->id));
 
-        $this->get(route('customer.organizations.orders', $org->id))->assertOk()->assertSee($url);
+        $this->get(route('customer.billing.show', $org->id))->assertOk()->assertSee($url);
         $this->get($url)->assertOk()->assertSee('Example')->assertSee($plan->name)
             ->assertSee(route('customer.offers.accept', [$org->id, $offer->id]));
         $this->post(route('customer.offers.accept', [$org->id, $offer->id]))
@@ -871,7 +914,7 @@ class CustomerPurchaseTest extends TestCase
         $purchase = $this->placeInvoiceOrder($org, $plan);
         $purchase->update(['state' => 'refund_required', 'recovery_note' => 'Inspect the worker and recover or cancel this invoice order.']);
 
-        $this->get(route('customer.organizations.orders', $org->id))->assertOk()
+        $this->get(route('customer.billing.show', $org->id))->assertOk()
             ->assertDontSee('Inspect the worker')
             ->assertSee(Copy::text('pages.customer-portals.order-attention-invoice'), false);
     }
@@ -890,7 +933,7 @@ class CustomerPurchaseTest extends TestCase
 
         $this->travel(31)->minutes();
         $this->post(route('customer.checkout.setup.store', [$org->id, $purchase->id]), $this->credentials())
-            ->assertRedirect(route('customer.organizations.orders', $org->id))
+            ->assertRedirect(route('customer.billing.show', $org->id))
             ->assertSessionHasErrors(['checkout' => 'This order has expired and its reserved capacity has been released. No invoice has been issued. Place a new order to continue.']);
         $purchase->refresh();
         $this->assertContains($purchase->state, ['release_pending', 'released']);
@@ -1020,7 +1063,7 @@ class CustomerPurchaseTest extends TestCase
         [$org, $plan] = $this->setupPurchase();
         $this->fakeFailedCheckout(true);
         $this->post("/customer/organizations/{$org->id}/checkout", $this->input($plan))
-            ->assertRedirect(route('customer.organizations.orders', $org))->assertSessionHas('status');
+            ->assertRedirect(route('customer.billing.show', $org))->assertSessionHas('status');
         $this->assertSame('paid', PortalPurchase::firstOrFail()->state);
     }
 
@@ -1789,7 +1832,7 @@ class CustomerPurchaseTest extends TestCase
         $this->reserveSiteSlot($org, $plan);
         $purchase = PortalPurchase::firstOrFail();
         $purchase->update(['checkout_url' => 'https://checkout.stripe.com/c/pay/cs_test_123', 'checkout_expires_at' => now()->addMinutes(10)]);
-        $this->get(route('customer.organizations.orders', $org->id))->assertOk()
+        $this->get(route('customer.billing.show', $org->id))->assertOk()
             ->assertSee(route('customer.checkout.show', [$org->id, $purchase->id]))
             ->assertSee('aria-label="Resume checkout: Existing"', false)->assertSee('href="#icon-open-site"', false);
         $purchase->update(['state' => 'unavailable', 'reserved_slug' => null]);
@@ -1802,7 +1845,7 @@ class CustomerPurchaseTest extends TestCase
         $this->assertSame('unavailable', $purchase->fresh()->state);
         $owner = PortalUser::where('email', 'customer@example.test')->firstOrFail();
         $this->actingAs($owner, 'customer')->withSession(['customer_password_version' => hash_hmac('sha256', $owner->password, config('app.key'))]);
-        $this->get(route('customer.organizations.orders', $org->id))->assertOk()->assertSee($url)
+        $this->get(route('customer.billing.show', $org->id))->assertOk()->assertSee($url)
             ->assertSee('aria-label="Cancel order: Existing"', false)->assertSee('href="#icon-delete"', false);
         $this->post($url)->assertSessionHasNoErrors();
         $this->assertSame('cancelled', $purchase->fresh()->state);
@@ -1824,7 +1867,7 @@ class CustomerPurchaseTest extends TestCase
         PortalBillingAccount::create(['organization_id' => $org->id, 'stripe_customer_id' => 'cus_123']);
         $plan->update(['monthly_price' => 1800]);
         $retryUrl = route('customer.checkout.retry', [$org->id, $previous->id]);
-        $this->get(route('customer.organizations.orders', $org->id))->assertOk()->assertSee('Awaiting payment')->assertSee($retryUrl)
+        $this->get(route('customer.billing.show', $org->id))->assertOk()->assertSee('Awaiting payment')->assertSee($retryUrl)
             ->assertSee('aria-label="Start checkout again: Existing"', false)->assertSee('href="#icon-refresh"', false);
         $this->get($retryUrl)->assertOk()->assertSee('Review the current plan and price')->assertSee('name="retry_of_purchase_id"', false)
             ->assertSee($plan->checkoutTermsToken($plan->snapshot()), false);
@@ -1965,10 +2008,10 @@ class CustomerPurchaseTest extends TestCase
      *
      * @param  Organization  $organization  Owning organization.
      * @param  PortalPlan  $plan  Selected plan.
-     * @param  int|null  $siteId  Retained site identifier.
+     * @param  string|null  $siteId  Retained site ULID.
      * @return void
      */
-    private function reserveSiteSlot(Organization $organization, PortalPlan $plan, ?int $siteId = null): void
+    private function reserveSiteSlot(Organization $organization, PortalPlan $plan, ?string $siteId = null): void
     {
         $record = PortalSiteRequest::create(['organization_id' => $organization->id, 'portal_plan_id' => $plan->id,
             'slug' => 'existing', 'title' => 'Existing', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
@@ -2053,6 +2096,7 @@ class CustomerPurchaseTest extends TestCase
         $setting->customer_portals_enabled = true;
         $setting->saveOrFail();
         FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-services', 'scope_key' => 'operator'], ['settings' => ['allow_pay_by_subscription' => true, 'allow_pay_by_invoice' => false, 'self_registration' => false]]);
+        FeatureConfiguration::updateOrCreate(['feature' => 'service:wordpress-hosting', 'scope_key' => 'operator'], ['settings' => ['enabled' => true]]);
         Integration::create(['provider' => 'stripe', 'enabled' => true, 'credentials' => ['secret_key' => 'sk_test_123', 'webhook_secret' => 'whsec_123'], 'settings' => []]);
         WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);

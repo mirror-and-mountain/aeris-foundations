@@ -2,6 +2,7 @@
 
 namespace MM\Aeris\Organizations\Models;
 
+use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
@@ -9,6 +10,8 @@ use MM\Aeris\Sites\Models\Site;
 
 class Organization extends Model
 {
+    use HasUlids;
+
     protected $table = 'organizations';
 
     protected $fillable = ['name', 'slug', 'domain_limit', 'site_limit', 'billing_name', 'billing_email',

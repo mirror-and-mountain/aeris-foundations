@@ -2,6 +2,7 @@
 
 namespace MM\Aeris\Sites\Models;
 
+use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -13,6 +14,8 @@ use MM\Aeris\Support\Models;
 
 class Site extends Model
 {
+    use HasUlids;
+
     protected $fillable = ['slug', 'title', 'resource_plan', 'backup_location'];
 
     /**
@@ -89,6 +92,17 @@ class Site extends Model
     public function environments(): HasMany
     {
         return $this->hasMany(SiteEnvironment::class);
+    }
+
+    /**
+     * Determine whether a confirmed, non-deleting environment is running or stopped.
+     *
+     * @return bool Whether the site has a provisioned environment.
+     */
+    public function hasProvisionedEnvironment(): bool
+    {
+        return $this->environments->contains(fn (SiteEnvironment $environment): bool => $environment->worker_claim_confirmed
+            && ! $environment->worker_deletion_pending && in_array($environment->status, ['ready', 'stopped'], true));
     }
 
     /**

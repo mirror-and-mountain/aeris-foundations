@@ -22,11 +22,11 @@ class CustomerDomainController extends Controller
      * Show an owner's organization-wide ownership challenges.
      *
      * @param  Request  $request  Authenticated customer.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @return View Domain verification page.
      */
-    public function index(Request $request, int $organization, CustomerAccess $access): View
+    public function index(Request $request, string $organization, CustomerAccess $access): View
     {
         $membership = $access->membership($request, $organization, true);
 
@@ -42,12 +42,12 @@ class CustomerDomainController extends Controller
      * Start an ownership challenge for the customer's organization.
      *
      * @param  Request  $request  Submitted domain name.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @param  OrganizationDomainClaims  $claims  Shared ownership challenge service.
      * @return RedirectResponse Domain verification page.
      */
-    public function store(Request $request, int $organization, CustomerAccess $access, OrganizationDomainClaims $claims): RedirectResponse
+    public function store(Request $request, string $organization, CustomerAccess $access, OrganizationDomainClaims $claims): RedirectResponse
     {
         $access->membership($request, $organization, true);
         $data = $request->validate(['hostname' => ['required', 'string', 'max:233']]);
@@ -61,14 +61,14 @@ class CustomerDomainController extends Controller
      * Verify ownership without implying DNS routing or certificate readiness.
      *
      * @param  Request  $request  Authenticated customer.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  int  $domain  Organization-scoped claim identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @param  OrganizationDomainClaims  $claims  Shared ownership challenge service.
      * @param  DomainDns  $dns  DNS resolver.
      * @return RedirectResponse Ownership check result.
      */
-    public function verify(Request $request, int $organization, int $domain, CustomerAccess $access, OrganizationDomainClaims $claims, DomainDns $dns): RedirectResponse
+    public function verify(Request $request, string $organization, int $domain, CustomerAccess $access, OrganizationDomainClaims $claims, DomainDns $dns): RedirectResponse
     {
         $access->membership($request, $organization, true);
         try {
@@ -95,13 +95,13 @@ class CustomerDomainController extends Controller
      * Remove an unused claim without touching an existing provider resource.
      *
      * @param  Request  $request  Authenticated customer.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  int  $domain  Organization-scoped claim identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @param  RemoveOrganizationDomain  $remover  Domain removal service.
      * @return RedirectResponse Removal result.
      */
-    public function destroy(Request $request, int $organization, int $domain, CustomerAccess $access, RemoveOrganizationDomain $remover): RedirectResponse
+    public function destroy(Request $request, string $organization, int $domain, CustomerAccess $access, RemoveOrganizationDomain $remover): RedirectResponse
     {
         $access->membership($request, $organization, true);
         $remover->removeUnprepared($domain, fn () => $access->lockOwner($request, $organization));

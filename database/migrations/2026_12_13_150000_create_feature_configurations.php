@@ -17,7 +17,7 @@ return new class extends Migration
             $table->id();
             $table->string('feature', 120);
             $table->string('scope_key', 48);
-            $table->foreignId('organization_id')->nullable()->constrained()->cascadeOnDelete();
+            $table->foreignUlid('organization_id')->nullable()->constrained()->cascadeOnDelete();
             $table->text('settings');
             $table->timestamps();
             $table->unique(['feature', 'scope_key']);

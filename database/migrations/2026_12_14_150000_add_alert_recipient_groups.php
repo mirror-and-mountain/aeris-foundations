@@ -17,7 +17,7 @@ return new class extends Migration
         Schema::create('alert_recipient_groups', function (Blueprint $table): void {
             $table->id();
             $table->string('scope')->unique();
-            $table->foreignId('organization_id')->nullable()->constrained()->cascadeOnDelete();
+            $table->foreignUlid('organization_id')->nullable()->constrained()->cascadeOnDelete();
             $table->foreignId('portal_membership_id')->nullable()->constrained('portal_memberships')->cascadeOnDelete();
             $table->string('audience', 20);
             $table->json('recipients');
@@ -26,7 +26,7 @@ return new class extends Migration
         });
         Schema::create('alert_recipient_group_sites', function (Blueprint $table): void {
             $table->foreignId('alert_recipient_group_id')->constrained('alert_recipient_groups', 'id', 'alert_group_sites_group_fk')->cascadeOnDelete();
-            $table->foreignId('site_id')->constrained()->cascadeOnDelete();
+            $table->foreignUlid('site_id')->constrained()->cascadeOnDelete();
             $table->primary(['alert_recipient_group_id', 'site_id'], 'alert_recipient_group_sites_primary');
         });
         Schema::table('alert_deliveries', function (Blueprint $table): void {

@@ -19,7 +19,7 @@ class AlertRecipientGroup extends Model
      */
     protected function casts(): array
     {
-        return ['recipients' => 'array', 'events' => 'array', 'organization_id' => 'integer'];
+        return ['recipients' => 'array', 'events' => 'array', 'organization_id' => 'string'];
     }
 
     /**

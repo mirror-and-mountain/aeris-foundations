@@ -28,6 +28,7 @@ use MM\Aeris\CustomerPortal\Services\CustomerDomainEntitlements;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
 use MM\Aeris\Demos\Models\DemoRequest;
 use MM\Aeris\Enums\PortalRole;
+use MM\Aeris\Features\Features;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareHostnameConflict;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareHostname;
@@ -599,6 +600,7 @@ class SiteEnvironmentController extends Controller
      */
     public function store(Request $request, SiteEnvironmentOperations $operations, CloudflareRouting $routing, SiteThemeSeeds $seeds): RedirectResponse|JsonResponse
     {
+        abort_unless(app(Features::class)->enabled('aeris.wordpress-hosting'), 404);
         $site = $this->site($request);
         $operations->assertSyncIdle($site);
         $api = $request->attributes->get(ApiToken::class) instanceof ApiToken;
@@ -647,10 +649,11 @@ class SiteEnvironmentController extends Controller
                 throw ValidationException::withMessages(['public_url' => Copy::text('messages.sites.environments.actions.choose-one-of-the-available-site-addresses')]);
             }
             $url = $automatic ? $addresses['vanity'][$data['name']] : $this->address($site, $data['public_url']);
-            ResourcePlans::checkEnvironment($worker, $allocation, $data['name'], requireSize: $commercial === null);
-            if ($automatic && $url !== null) {
-                $routing->ensureWorkerTunnel($root->worker_connection_id);
+            if ($url === null) {
+                throw ValidationException::withMessages(['public_url' => Copy::text('messages.users.site-creation.cloudflare-required')]);
             }
+            ResourcePlans::checkEnvironment($worker, $allocation, $data['name'], requireSize: $commercial === null);
+            $routing->ensureWorkerTunnel($root->worker_connection_id);
         } catch (RuntimeException $exception) {
             report($exception);
 
@@ -749,6 +752,7 @@ class SiteEnvironmentController extends Controller
      */
     public function prepareRemote(Request $request, SiteThemeSeeds $seeds, SiteEnvironmentOperations $operations, CloudflareRouting $routing): RedirectResponse|JsonResponse
     {
+        abort_unless(app(Features::class)->enabled('aeris.wordpress-hosting'), 404);
         $site = $this->site($request);
         $data = $request->validate([
             'name' => ['required', 'in:development,staging,production'],
@@ -772,12 +776,10 @@ class SiteEnvironmentController extends Controller
             throw ValidationException::withMessages(['public_url' => Copy::text('messages.sites.environments.actions.choose-one-of-the-available-site-addresses')]);
         }
         $url = $automatic ? $routing->siteUrl($site->slug, $data['name'], $workerId) : $this->address($site, $data['public_url']);
-        if (! $automatic && $routing->siteUrl($site->slug, $data['name'], $workerId) === null) {
-            throw ValidationException::withMessages(['public_url' => Copy::text('pages.workers.routing.errors.policy-changed')]);
+        if ($url === null || (! $automatic && $routing->siteUrl($site->slug, $data['name'], $workerId) === null)) {
+            throw ValidationException::withMessages(['public_url' => Copy::text('messages.users.site-creation.cloudflare-required')]);
         }
-        if ($automatic && $url !== null) {
-            $routing->ensureWorkerTunnel($workerId);
-        }
+        $routing->ensureWorkerTunnel($workerId);
         try {
             $recovery = $seeds->reserve($site, $data['name'], $workerId, $allocation, $url, $automatic,
                 (bool) ($data['uptime_enabled'] ?? false), $request->input('size'));
@@ -907,7 +909,7 @@ class SiteEnvironmentController extends Controller
     }
 
     /**
-     * Refresh a scoped environment without changing its identity or address.
+     * Refresh a scoped environment's status and its WordPress information when running.
      *
      * @param  Request  $request  The scoped request.
      * @param  SiteEnvironmentOperations  $operations  The worker operations service.
@@ -917,7 +919,10 @@ class SiteEnvironmentController extends Controller
     {
         $environment = $this->environment($request);
         try {
-            $operations->refresh($environment);
+            $environment = $operations->refresh($environment);
+            if ($environment->status === 'ready') {
+                $operations->updateInformation($environment);
+            }
         } catch (DeadlockException $exception) {
             throw $exception;
         } catch (RuntimeException $exception) {
@@ -948,14 +953,14 @@ class SiteEnvironmentController extends Controller
      * Repeat a safe customer-visible failed action: a refused start, or SSH access that could not be updated.
      *
      * @param  Request  $request  Authenticated customer owner or site administrator.
-     * @param  int  $organization  Organization identifier.
-     * @param  int  $site  Site identifier.
+     * @param  string  $organization  Organization identifier.
+     * @param  string  $site  Site identifier.
      * @param  int  $environment  Environment identifier.
      * @param  SiteEnvironmentOperations  $operations  The worker operations service.
      * @param  CustomerBillingGate  $billingGate  Billing restart guard.
      * @return RedirectResponse The confirmed outcome or a plain explanation.
      */
-    public function retryIssue(Request $request, int $organization, int $site, int $environment, SiteEnvironmentOperations $operations, CustomerBillingGate $billingGate): RedirectResponse
+    public function retryIssue(Request $request, string $organization, string $site, int $environment, SiteEnvironmentOperations $operations, CustomerBillingGate $billingGate): RedirectResponse
     {
         $access = app(CustomerAccess::class);
         $membership = $access->membership($request, $organization);
@@ -1499,6 +1504,30 @@ class SiteEnvironmentController extends Controller
     }
 
     /**
+     * Show scoped custom-domain setup using the operator's existing address permissions.
+     *
+     * @param  Request  $request  Authorized operator environment request.
+     * @param  SiteEnvironmentOperations  $operations  Available domains and managed addresses.
+     * @return View Environment-specific domain management.
+     */
+    public function domain(Request $request, SiteEnvironmentOperations $operations): View
+    {
+        $environment = $this->environment($request);
+        $site = $environment->site;
+
+        return view('aeris::customer.environment-domain', [
+            'layout' => 'aeris::layouts.app', 'customerView' => false,
+            'organization' => $site->organization, 'site' => $site, 'environment' => $environment,
+            'isOwner' => true, 'included' => true, 'billingActive' => true,
+            'canChangeAddress' => $operations->canChangeAddress($site),
+            'domains' => $operations->availableCustomDomains($site)->filter(fn ($domain) => $domain->cloudflareHostname === null
+                || $domain->cloudflareHostname->site_environment_id === $environment->id),
+            'resources' => CloudflareHostname::with('domain')->where('site_environment_id', $environment->id)->get(),
+            'addresses' => $operations->managedAddressOptions($environment, true),
+        ]);
+    }
+
+    /**
      * Prepare an unused verified domain without changing the environment's current address.
      *
      * @param  Request  $request  The selected domain and current address.
@@ -1778,7 +1807,7 @@ class SiteEnvironmentController extends Controller
         if ($token instanceof ApiToken) {
             return $token->sitesQuery()->with('environments', 'rootEnvironment')->findOrFail($request->route('site'));
         }
-        $organization = (int) $request->route('organization');
+        $organization = (string) $request->route('organization');
         if ($request->routeIs('customer.*')) {
             return app(CustomerAccess::class)->managedSite($request, $organization, $request->route('site'))
                 ->load('environments', 'rootEnvironment');
@@ -1854,11 +1883,11 @@ class SiteEnvironmentController extends Controller
      *
      * @param  Request  $request  The scoped route.
      * @param  Site  $site  The authorized site.
-     * @return array<string, int> The organization and site identifiers.
+     * @return array<string, string> The organization and site ULIDs.
      */
     private function parameters(Request $request, Site $site): array
     {
-        return ['organization' => (int) $site->organization_id, 'site' => $site->id];
+        return ['organization' => $site->organization_id, 'site' => $site->id];
     }
 
     /**

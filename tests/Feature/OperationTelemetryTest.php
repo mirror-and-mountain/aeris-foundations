@@ -76,7 +76,7 @@ class OperationTelemetryTest extends TestCase
         $content = $this->operations();
         foreach (['"event":"requested"', '"event":"started"', '"phase":"packaging"', '"event":"cancellation_requested"',
             '"event":"failed"', '"event":"succeeded"', '"event":"monitoring_failed"', '"state":"unknown"',
-            '"operation":"migration"', '"operation":"fresh"', '"phase":"awaiting_credentials"', '"operation":"sync"', '"site_id":'.$site->id, $backup->id] as $expected) {
+            '"operation":"migration"', '"operation":"fresh"', '"phase":"awaiting_credentials"', '"operation":"sync"', '"site_id":"'.$site->id.'"', $backup->id] as $expected) {
             $this->assertStringContainsString($expected, $content);
         }
         $this->assertStringNotContainsString('synthetic-secret', $content);
@@ -136,7 +136,7 @@ class OperationTelemetryTest extends TestCase
         $run->update(['state' => 'succeeded', 'phase' => 'complete', 'outcome' => 'upgraded']);
         $this->assertSame($content, $this->operations());
         foreach (['"previous_version":"'.$previous.'"', '"version":"'.$target.'"', '"outcome":"upgraded"',
-            '"state":"reserved"', '"state":"submitted"', '"site_id":'.$run->site_id,
+            '"state":"reserved"', '"state":"submitted"', '"site_id":"'.$run->site_id.'"',
             '"environment_id":'.$run->site_environment_id, '"worker_id":'.$run->worker_connection_id, $run->id] as $expected) {
             $this->assertStringContainsString($expected, $content);
         }

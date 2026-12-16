@@ -101,10 +101,10 @@ class AlertDeliveries
         }
         $authorized = $delivery->audience !== null
             ? app(AlertRecipientGroups::class)->wants($delivery->audience, $delivery->recipient, AlertType::from($delivery->type),
-                $delivery->organization_id, isset($delivery->context['site_id']) ? (int) $delivery->context['site_id'] : null)
+                $delivery->organization_id, isset($delivery->context['site_id']) ? $delivery->context['site_id'] : null)
             : ($user !== null && $user->email === $delivery->recipient && ($customerDelivery
                 ? app(CustomerAlertSubscriptions::class)->wants($user, AlertType::from($delivery->type),
-                    $delivery->organization_id, isset($delivery->context['site_id']) ? (int) $delivery->context['site_id'] : null)
+                    $delivery->organization_id, isset($delivery->context['site_id']) ? $delivery->context['site_id'] : null)
                 : app(AlertSubscriptions::class)->wants($user, AlertType::from($delivery->type), $delivery->organization_id)));
         if (! $monitoringActive || ! $authorized) {
             $delivery->update(['state' => 'cancelled', 'lease' => null, 'leased_until' => null, 'next_attempt_at' => null,

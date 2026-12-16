@@ -4,6 +4,7 @@
 
 @section('content')
     @include('aeris::settings.navigation', ['activeTab' => 'demo'])
+    <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('settings.demo') }}">@copy('pages.settings.demo.title')</a> / <span aria-current="page">@copy('pages.settings.demo.credentials-title')</span></nav>
     <h2>@copy('pages.settings.demo.credentials-title')</h2>
     <p class="notice">@copy('pages.settings.demo.credentials-warning')</p>
     <section class="card">

@@ -68,14 +68,13 @@ class ApiTokenController extends Controller
      * Rename a scoped credential without modifying its secret or permissions.
      *
      * @param  Request  $request  The new label.
-     * @param  int  $token  The credential identifier.
      * @return RedirectResponse
      */
-    public function update(Request $request, int $token): RedirectResponse
+    public function update(Request $request): RedirectResponse
     {
         $owner = $this->owner($request);
         $data = $request->validate(['label' => ['required', 'string', 'max:100']]);
-        $this->tokens($owner)->findOrFail($token)->update($data);
+        $this->tokens($owner)->findOrFail($request->route('token'))->update($data);
 
         return back()->with('status', Copy::text('pages.settings.api.label-updated'));
     }
@@ -84,14 +83,13 @@ class ApiTokenController extends Controller
      * Invalidate the previous secret and display its replacement exactly once.
      *
      * @param  Request  $request  The explicit rotation request.
-     * @param  int  $token  The scoped credential identifier.
      * @return JsonResponse
      */
-    public function rotate(Request $request, int $token): JsonResponse
+    public function rotate(Request $request): JsonResponse
     {
         $owner = $this->owner($request);
         $request->validate(['confirmation' => ['required', 'accepted']]);
-        $secret = $this->tokens($owner)->findOrFail($token)->rotate();
+        $secret = $this->tokens($owner)->findOrFail($request->route('token'))->rotate();
 
         return response()->json(['secret' => $secret])->header('Cache-Control', 'no-store');
     }
@@ -100,14 +98,13 @@ class ApiTokenController extends Controller
      * Revoke a scoped credential without deleting its owner.
      *
      * @param  Request  $request  The explicit revocation request.
-     * @param  int  $token  The scoped credential identifier.
      * @return RedirectResponse
      */
-    public function destroy(Request $request, int $token): RedirectResponse
+    public function destroy(Request $request): RedirectResponse
     {
         $owner = $this->owner($request);
         $request->validate(['confirmation' => ['required', 'accepted']]);
-        $this->tokens($owner)->findOrFail($token)->deleteOrFail();
+        $this->tokens($owner)->findOrFail($request->route('token'))->deleteOrFail();
 
         return back()->with('status', Copy::text('pages.settings.api.deleted'));
     }
@@ -128,7 +125,7 @@ class ApiTokenController extends Controller
 
             return null;
         }
-        $id = $id instanceof Organization ? $id->id : (int) $id;
+        $id = $id instanceof Organization ? $id->id : $id;
         abort_unless($user->role === PortalRole::SuperAdmin
             || ($user->role === PortalRole::OrganizationManager && $user->organizationAssignments()->where('organization_id', $id)->exists()), 404);
 

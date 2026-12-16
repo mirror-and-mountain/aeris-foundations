@@ -3,7 +3,7 @@
 @section('title', $worker->exists ? \MM\Aeris\Support\Copy::text('forms.workers.connection.text-edit-worker') : \MM\Aeris\Support\Copy::text('forms.workers.connection.text-add-a-worker'))
 
 @section('content')
-    <p><a href="{{ route('workers.index') }}" wire:navigate>@copy('forms.workers.connection.a-worker-connections')</a></p>
+    <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('workers.index') }}" wire:navigate>@copy('pages.workers.show.a-worker-connections')</a> / <span aria-current="page">{{ $worker->exists ? $worker->name : \MM\Aeris\Support\Copy::text('forms.workers.connection.text-add-a-worker') }}</span></nav>
     <h1>{{ $worker->exists ? \MM\Aeris\Support\Copy::text('forms.workers.connection.text-edit-worker') : \MM\Aeris\Support\Copy::text('forms.workers.connection.text-add-a-worker') }}</h1>
     <form class="card" method="post" action="{{ $worker->exists ? route('workers.update', $worker) : route('workers.store') }}">
         @csrf

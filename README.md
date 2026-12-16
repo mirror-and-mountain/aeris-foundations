@@ -51,6 +51,12 @@ always enable it in production. This replaces the former
 **Workers**, **WordPress Hosting Sizes** and **Backups** tabs.
 
 Sites always belong to an organisation, and organisations are always available.
+Organisations and sites use ULID primary keys, including in browser/API URLs and
+foreign keys. Other resource identifiers (such as environments and workers) remain
+unchanged. The pre-beta ULID upgrade migration requires empty organisation and site
+tables with no retained references; it preserves portal settings, users and
+integrations instead of resetting the database. Back up the database before running
+`php artisan migrate`; conversion to ULIDs cannot be rolled back to numeric IDs.
 Creating a site, in the portal or through `POST /api/v1/sites` (portal-wide
 tokens must send `organization_id`), requires the Cloudflare Domains & Tunnels
 integration to be connected and the selected worker to have a working Cloudflare
@@ -85,8 +91,13 @@ Users tab; resending creates a new one-time link and invalidates the old one.
 At least one owner must remain, and owners cannot change their own role.
 Owners can require two-factor authentication for their organization's members.
 Members use an authenticator or recovery code; organizations requiring it are
-unavailable until enrollment is complete. Owners and assigned site
+unavailable until enrollment is complete. Super administrators and assigned
+organization managers can also manage the customer MFA policy, billing contact,
+billing alerts, and WordPress SSH and VS Code policies from organization settings.
+Changing the customer MFA policy requires the operator's password. Owners and assigned site
 administrators can configure alert recipients for the sites they can access.
+When WordPress Hosting is no longer offered to customers, existing accessible
+sites remain visible, but customers cannot start a new site from Services.
 Customer Services can only be enabled once the Stripe integration is configured
 under **Settings > Integrations**. Operators then find **Plans** and **Orders**
 in the **Services** navigation section, between Workspace and Administration.
@@ -106,6 +117,9 @@ configured and enabled: saving updates Stripe first, and nothing is saved in
 Aeris if Stripe refuses. Changing an amount or currency creates a new Stripe
 price and archives the old one after the save succeeds; existing subscriptions
 keep billing at their original price. Archiving a plan deactivates its product.
+Operators can delete unused plans with no subscriptions, orders or checkout offers;
+plans with any such history must be archived instead. Deletion archives the linked
+Stripe product first and retains the plan if Stripe refuses or its configured mode differs.
 Checkout and invoice subscriptions use the plan's current price when the order's
 snapshotted terms match it, otherwise an inline price on the plan's product.
 Subscriptions are described as "Organization — Site" and carry
@@ -174,7 +188,7 @@ features are disabled.
 
 Billing state lives on service subscriptions, not on orders. Each subscription
 records its service type, organization, plan (always required; plans are
-archived, never deleted), subject (for WordPress Hosting, the site order),
+retained whenever referenced by a subscription), subject (for WordPress Hosting, the site order),
 payment method (`subscription` for card, `invoice`, or `complimentary` for a
 plan without Stripe billing), Stripe IDs and status, billing status, period end
 and cancellation dates. Webhooks match a subscription by its recorded Stripe ID
@@ -202,9 +216,9 @@ Hosting plan, period, site title and short name, and billing:
   the order then follows the normal card flow. Capacity is held only when the
   owner accepts, because worker holds last at most an hour. Open offers are
   listed on **Orders**, where operators can cancel them.
-- **Complimentary** provisions immediately with no Stripe billing; the
-  subscription becomes active once the site is ready. It needs no customer
-  owner.
+
+For a complimentary site, use **Create site** on the organization's **Services**
+page instead of provisioning a billed hosting plan.
 
 Operator-provisioned orders appear in the organization's orders and
 subscriptions like customer orders. Service types opt in with `$provisionRoute`.
@@ -214,7 +228,7 @@ from the organization's billing contact (name, email and optional address) with
 the organization name as the business name. Customers must enter a billing
 contact when creating an organization; operators must too while Customer
 Portals are enabled. Older organizations without a contact fall back to the
-purchasing owner's name and email. Owners edit the contact under **Billing**;
+purchasing owner's name and email. Owners edit the contact under **Settings**;
 changes are pushed to Stripe immediately (a failed push is shown as pending and
 retried at the next billing action), and `customer.updated` webhooks copy changes
 made in Stripe back to Aeris unless a newer Aeris edit exists. Stripe emails
@@ -228,9 +242,9 @@ also cancel it. After checkout expiry, owners can review current plan terms and
 start a new checkout after Aeris confirms the previous session expired unpaid.
 Each attempt remains recorded for late-payment recovery. If Stripe cannot
 confirm the previous outcome, the owner must contact support before retrying.
-Owners can start an order from the Orders page, choosing a payment method when
-more than one is enabled,
-and search orders by site or plan. All orders are shown by default and can be
+Owners can start an order from **Services**, choosing a payment method when
+more than one is enabled. Under **Billing**, owners
+can search orders by site or plan. All orders are shown by default and can be
 filtered by status. Superseded retry attempts remain hidden unless they require
 recovery.
 
@@ -245,9 +259,11 @@ DNS TXT challenge. Owners, and site administrators on their assigned sites, can
 then use **Manage custom domain** on a site's environment. It prepares
 an unused verified domain for that environment and displays the Cloudflare
 routing and certificate records. DNS and TLS must be confirmed before changing
-the WordPress address. The environment must belong to the same site and active
-hosting subscription that includes the domain; inclusion cannot be borrowed
-from another plan, site or environment. Return to the managed address before
+the WordPress address. For plan-linked sites, the environment must belong to the
+same site and active hosting subscription that includes the domain; inclusion
+cannot be borrowed from another plan, site or environment. Complimentary sites
+created without a hosting-plan link can also connect one verified organization
+domain per environment, without a subscription. Return to the managed address before
 removing a prepared connection. Unconfirmed cutovers retain their reservation
 and offer a status check without repeating content changes. Uncertain provider
 cleanup requires operator inspection rather than silently freeing a hostname.
@@ -363,6 +379,7 @@ enabled.
 The generated page keeps the Aeris shell. `data` and `visible` callbacks receive
 the current request and optional organization; data is resolved only after
 authorization. Use `route` only to link an existing, independently guarded route.
+Set `icon` to a shared SVG sprite name for navigation; it defaults to `settings`.
 
 Operator pages require a super administrator. Organization pages require a
 super administrator or an organization manager explicitly assigned to that
@@ -664,7 +681,7 @@ monitoring are **off by default**.
   group per site; site administrators keep personal settings for each assigned
   site. Upgrading moves existing organisation-wide customer selections into
   per-site groups.
-- Customer owners manage **Billing alerts** for invoice issued, payment
+- Customer owners and authorized operators manage the shared customer **Billing alerts** for invoice issued, payment
   succeeded, payment failed, invoice overdue, subscription cancelled or ending,
   and card expiring (checked daily at 09:00 for subscription cards expiring this
   month or next). Recipients default to the billing contact email. These

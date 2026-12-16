@@ -69,7 +69,7 @@
     init() { this.timer = setInterval(() => this.check(), 10000) },
     destroy() { clearInterval(this.timer) }
 }" x-on:input="dirty = true" x-on:change="dirty = true" x-on:submit="dirty = true">
-<nav class="breadcrumb" aria-label="@copy('pages.sites.show.content.breadcrumb')"><a href="{{ $backUrl }}">{{ $organization->name }}</a> / <span aria-current="page">{{ $site->title }}</span></nav>
+@include('aeris::sites.partials.breadcrumb', ['breadcrumbLabel' => \MM\Aeris\Support\Copy::text('pages.sites.show.content.breadcrumb')])
 @include('aeris::sites.partials.operation-notices')
 @unless ($customerView)
     @include('aeris::sites.partials.queue-health')

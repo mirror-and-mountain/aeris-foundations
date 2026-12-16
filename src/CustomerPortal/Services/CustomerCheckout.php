@@ -12,6 +12,7 @@ use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
+use MM\Aeris\Features\Features;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Services\ResourcePlans;
@@ -31,11 +32,11 @@ class CustomerCheckout
      * setup; their emailed-invoice subscription starts once the site is ready.
      *
      * @param  Request  $request  Authenticated owner.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  array<string, mixed>  $data  Validated order input, including payment_method.
      * @return PortalPurchase Durable order.
      */
-    public function start(Request $request, int $organization, #[\SensitiveParameter] array $data): PortalPurchase
+    public function start(Request $request, string $organization, #[\SensitiveParameter] array $data): PortalPurchase
     {
         return $this->place($organization, $request->user('customer'),
             fn () => app(CustomerAccess::class)->lockOwner($request, $organization), $data);
@@ -46,13 +47,13 @@ class CustomerCheckout
      *
      * Card orders open Stripe Checkout for the owner; invoice and complimentary orders move straight to administrator setup.
      *
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  PortalUser|null  $owner  Organization owner billed for the order; required for card and invoice orders.
      * @param  Closure  $authorize  Lock the organization and recheck the actor inside the order transaction.
      * @param  array<string, mixed>  $data  Validated order input, including payment_method.
      * @return PortalPurchase Durable order.
      */
-    public function place(int $organization, ?PortalUser $owner, Closure $authorize, #[\SensitiveParameter] array $data): PortalPurchase
+    public function place(string $organization, ?PortalUser $owner, Closure $authorize, #[\SensitiveParameter] array $data): PortalPurchase
     {
         app(Stripe::class)->credentials();
         $previous = isset($data['retry_of_purchase_id'])
@@ -70,6 +71,9 @@ class CustomerCheckout
                     }
                 }
                 $plan = PortalPlan::whereKey($data['plan'])->where('enabled', true)->whereNull('archived_at')->lockForUpdate()->firstOrFail();
+                if (! isset(app(Features::class)->serviceTypes()[$plan->service_type])) {
+                    throw ValidationException::withMessages(['plan' => 'This service is not currently offered.']);
+                }
                 try {
                     $terms = $plan->snapshot();
                 } catch (ValidationException) {
@@ -216,11 +220,11 @@ class CustomerCheckout
     /**
      * Confirm a previous checkout cannot still be paid before replacing it.
      *
-     * @param  int  $organization  Owning organization.
+     * @param  string  $organization  Owning organization.
      * @param  int  $id  Previous purchase identifier.
      * @return PortalPurchase Verified previous attempt.
      */
-    private function verifyRetry(int $organization, int $id): PortalPurchase
+    private function verifyRetry(string $organization, int $id): PortalPurchase
     {
         $previous = PortalPurchase::where('organization_id', $organization)->with('siteRequest')->findOrFail($id);
         if (! in_array($previous->state, ['released', 'unavailable'], true) || $previous->hold_release_pending
@@ -267,8 +271,8 @@ class CustomerCheckout
             'product_data' => $product]];
         $result = app(Stripe::class)->request('POST', '/checkout/sessions', [
             'mode' => 'subscription', 'customer' => $purchase->stripe_customer_id, 'client_reference_id' => $purchase->reference,
-            'success_url' => route('customer.organizations.orders', $purchase->organization_id).'?checkout=returned',
-            'cancel_url' => route('customer.organizations.show', $purchase->organization_id).'?checkout=cancelled',
+            'success_url' => route('customer.billing.show', $purchase->organization_id).'?checkout=returned',
+            'cancel_url' => route('customer.billing.show', $purchase->organization_id).'?checkout=cancelled',
             'expires_at' => $purchase->stripe_session_expires_at->timestamp,
             'line_items' => [['quantity' => 1] + $line],
             'subscription_data' => ['description' => $product['name'], 'metadata' => ['aeris_subscription_id' => (string) $request->subscription->id,

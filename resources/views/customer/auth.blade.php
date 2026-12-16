@@ -3,6 +3,7 @@
 @section('auth-brand-url', route('customer.organizations.index'))
 @section('content')
     @if ($form === 'login')
+        <h1>@copy('pages.auth.login.heading')</h1>
         <form class="card" method="post" action="{{ route('customer.authenticate') }}">
             @csrf
             <label for="email">@copy('pages.customer-portals.email')</label><input id="email" name="email" type="email" maxlength="254" value="{{ old('email') }}" autocomplete="username" required>
@@ -22,6 +23,10 @@
             <label for="password">@copy('pages.customer-portals.password')</label><input id="password" name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
             <label for="password_confirmation">@copy('pages.customer-portals.confirm-password')</label><input id="password_confirmation" name="password_confirmation" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
             <button type="submit">@copy('pages.customer-portals.create-account')</button>
+            <div class="form-actions">
+                <span>@copy('pages.customer-portals.already-have-account')</span>
+                <a href="{{ route('customer.login') }}">@copy('pages.customer-portals.sign-in')</a>
+            </div>
         </form>
     @elseif ($form === 'verify')
         <h1>@copy('pages.customer-portals.verify-email')</h1>

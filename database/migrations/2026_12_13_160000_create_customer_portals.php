@@ -32,7 +32,7 @@ return new class extends Migration
         });
         Schema::create('portal_memberships', function (Blueprint $table): void {
             $table->id();
-            $table->foreignId('organization_id')->constrained()->cascadeOnDelete();
+            $table->foreignUlid('organization_id')->constrained()->cascadeOnDelete();
             $table->foreignId('portal_user_id')->constrained('portal_users')->cascadeOnDelete();
             $table->string('role', 32);
             $table->timestamps();
@@ -40,12 +40,12 @@ return new class extends Migration
         });
         Schema::create('portal_membership_sites', function (Blueprint $table): void {
             $table->foreignId('portal_membership_id')->constrained('portal_memberships')->cascadeOnDelete();
-            $table->foreignId('site_id')->constrained()->cascadeOnDelete();
+            $table->foreignUlid('site_id')->constrained()->cascadeOnDelete();
             $table->primary(['portal_membership_id', 'site_id']);
         });
         Schema::create('portal_invitations', function (Blueprint $table): void {
             $table->id();
-            $table->foreignId('organization_id')->constrained()->cascadeOnDelete();
+            $table->foreignUlid('organization_id')->constrained()->cascadeOnDelete();
             $table->foreignId('invited_by')->nullable()->constrained('portal_users')->nullOnDelete();
             $table->string('email', 254);
             $table->string('role', 32);
@@ -68,10 +68,10 @@ return new class extends Migration
         });
         Schema::create('portal_site_requests', function (Blueprint $table): void {
             $table->id();
-            $table->foreignId('organization_id')->constrained()->cascadeOnDelete();
+            $table->foreignUlid('organization_id')->constrained()->cascadeOnDelete();
             $table->foreignId('portal_user_id')->nullable()->constrained('portal_users')->nullOnDelete();
             $table->foreignId('portal_plan_id')->nullable()->constrained('portal_plans')->nullOnDelete();
-            $table->foreignId('site_id')->nullable()->unique()->constrained()->nullOnDelete();
+            $table->foreignUlid('site_id')->nullable()->unique()->constrained()->nullOnDelete();
             $table->string('slug', 41);
             $table->string('title', 160);
             $table->string('admin_user', 60);

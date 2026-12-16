@@ -13,6 +13,16 @@ Views use short semantic classes (`.card`, `.button`, `.data-table`, ...). Each
 class is defined once, in the file named below, using Tailwind utilities
 through `@apply` and the design tokens.
 
+Use `.form-actions` for buttons below form fields: it provides the top spacing
+and resets margins on its buttons. Use `.action-bar` for compact inline or table
+actions, not as a form footer. Text-only cards need only the paragraph's normal
+spacing before an action; avoid stacking that with the form-button top margin.
+Table cells and row actions are top-aligned. Table icon actions keep their full
+click target but align the icon to its top; icons outside tables remain centred.
+Do not add middle alignment or remove cell padding for action columns.
+Help text directly below a field follows its width. Use `.field-help` when help
+text is separated from its field by other elements.
+
 ## Where to find a style
 
 | Looking for | File |

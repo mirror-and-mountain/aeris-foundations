@@ -7,6 +7,7 @@ use Illuminate\Database\DeadlockException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareSettingsLock;
 use MM\Aeris\Organizations\Models\Organization;
@@ -98,7 +99,7 @@ class AuthorizePortalUser
             }
             $organization = $request->route('organization');
             $organizationId = $organization instanceof Organization ? $organization->id : $organization;
-            if (! is_numeric($organizationId)) {
+            if (! Str::isUlid($organizationId)) {
                 abort(403);
             }
             if ($user->role === PortalRole::ViewOnly && $request->routeIs('organizations.show', 'organizations.sites.show', 'organizations.alerts', 'organizations.alerts.update')) {
@@ -108,7 +109,9 @@ class AuthorizePortalUser
             abort_unless($user->organizationAssignments()->where('organization_id', $organizationId)->lockForUpdate()->first() !== null, 404);
             abort_unless($request->routeIs(
                 'organizations.show', 'organizations.settings', 'organizations.sites.show', 'organizations.details.update', 'organizations.destroy',
-                'organizations.users', 'organizations.users.store', 'organizations.users.invitations.resend', 'organizations.users.invitations.cancel',
+                'organizations.customer-ssh.update', 'organizations.customer-vscode.update', 'organizations.customer-mfa.update',
+                'organizations.customer-billing-contact.update', 'organizations.customer-billing-alerts.update',
+                'organizations.users', 'organizations.users.customer', 'organizations.users.store', 'organizations.users.invitations.resend', 'organizations.users.invitations.cancel',
                 'organizations.domains.destroy',
                 'organizations.api', 'organizations.api.*',
                 'organizations.alerts', 'organizations.alerts.update',

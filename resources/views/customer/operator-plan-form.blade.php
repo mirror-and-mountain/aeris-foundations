@@ -4,6 +4,7 @@
 @endphp
 @section('title', $heading)
 @section('content')
+    <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('customer-plans.index', $serviceType->id) }}">{{ $serviceType->plansTitle }}</a> / <span aria-current="page">{{ $plan->exists ? $plan->name : $heading }}</span></nav>
     <h1>{{ $heading }}</h1>
     @if ($plan->archived_at)<p class="notice">@copy('pages.services.plans.archived-notice')</p>@endif
     @unless ($plan->archived_at)
@@ -13,8 +14,8 @@
     <form class="card" method="post" action="{{ $plan->exists ? route('customer-plans.update', $plan->id) : route('customer-plans.store', $serviceType->id) }}">
         @csrf
         @if ($plan->exists) @method('PUT') @endif
-        <fieldset @disabled($plan->archived_at)>
-        <label for="name">@copy('pages.services.plans.name')</label>
+        <fieldset class="mt-0" @disabled($plan->archived_at)>
+        <label class="mt-0" for="name">@copy('pages.services.plans.name')</label>
         <input id="name" name="name" maxlength="100" value="{{ old('name', $serviceType->baseName($plan->name)) }}" aria-describedby="name-help" required>
         <p id="name-help" class="muted">@copy('pages.services.plans.name-help', ['prefix' => $serviceType->prefix])</p>
         <label for="currency">@copy('pages.services.plans.currency')</label><input id="currency" name="currency" maxlength="3" value="{{ old('currency', $plan->currency ?? 'USD') }}" required>

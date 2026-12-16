@@ -16,7 +16,7 @@ return new class extends Migration
         Schema::create('service_offers', function (Blueprint $table): void {
             $table->id();
             $table->string('service_type', 120)->index();
-            $table->foreignId('organization_id')->constrained()->cascadeOnDelete();
+            $table->foreignUlid('organization_id')->constrained()->cascadeOnDelete();
             $table->foreignId('portal_plan_id')->constrained('portal_plans')->restrictOnDelete();
             $table->foreignId('portal_user_id')->nullable()->constrained('portal_users')->nullOnDelete();
             $table->foreignId('created_by')->nullable()->constrained('users')->nullOnDelete();

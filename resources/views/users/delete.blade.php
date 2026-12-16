@@ -1,7 +1,7 @@
 @extends('aeris::layouts.app')
 @section('title', \MM\Aeris\Support\Copy::text('pages.users.delete.delete-portal-user'))
 @section('content')
-    <nav aria-label="@copy('pages.users.delete.breadcrumb')"><a href="{{ route('management.users.index') }}">@copy('pages.users.delete.portal-users')</a> / <a href="{{ route('management.users.edit', $portalUser->id) }}">{{ $portalUser->name }}</a> / <span aria-current="page">@copy('pages.users.delete.delete')</span></nav>
+    <nav class="breadcrumb" aria-label="@copy('pages.users.delete.breadcrumb')"><a href="{{ route('management.users.index') }}">@copy('pages.users.delete.portal-users')</a> / <a href="{{ route('management.users.edit', $portalUser->id) }}">{{ $portalUser->name }}</a> / <span aria-current="page">@copy('pages.users.delete.delete')</span></nav>
     <h1>@copy('pages.users.delete.delete-portal-user')</h1>
     <div class="card">
         @if ($portalUser->id === auth('web')->id())

@@ -74,6 +74,12 @@ class CustomerSshTest extends TestCase
         $url = "/customer/organizations/{$org->id}/sites/{$site->id}/environments/{$environment->id}/ssh";
         $this->put($url, ['public_keys' => 'ssh-ed25519 BBBB reader'])->assertForbidden();
         $this->actingAs($customer, 'customer')->withSession(['customer_password_version' => hash_hmac('sha256', $customer->password, config('app.key'))]);
+        $organizationUrl = route('customer.organizations.show', $org->id);
+        $siteUrl = route('customer.sites.show', [$org->id, $site->id]);
+        $breadcrumb = '<nav class="breadcrumb" aria-label="Breadcrumb"><a href="'.$organizationUrl.'">Alpha</a> / <a href="'.$organizationUrl.'">Sites</a> / <a href="'.$siteUrl.'">Example</a> / <span aria-current="page">';
+        $this->get($url)->assertOk()->assertSee($breadcrumb.'SSH access</span></nav>', false);
+        $this->get("/customer/organizations/{$org->id}/sites/{$site->id}/environments/{$environment->id}/wordpress-administrators/create")
+            ->assertOk()->assertSee($breadcrumb.'Add WordPress administrator</span></nav>', false);
         $this->put($url, ['public_keys' => 'ssh-ed25519 CCCC customer'])->assertSessionHasNoErrors();
         $this->assertEqualsCanonicalizing(['ssh-ed25519 AAAA operator', 'ssh-ed25519 CCCC customer'], $applied);
         $fail = true;

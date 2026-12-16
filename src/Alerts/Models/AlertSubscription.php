@@ -17,7 +17,7 @@ class AlertSubscription extends Model
      */
     protected function casts(): array
     {
-        return ['events' => 'array', 'organization_id' => 'integer'];
+        return ['events' => 'array', 'organization_id' => 'string'];
     }
 
     /**

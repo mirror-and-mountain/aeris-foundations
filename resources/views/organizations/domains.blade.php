@@ -4,7 +4,7 @@
     @php
         $domainRoutePrefix = 'organizations';
     @endphp
-    <nav aria-label="@copy('pages.organizations.domains.breadcrumb')"><a href="{{ route($domainRoutePrefix.'.show', $organization->id) }}">{{ $organization->name }}</a> / <span aria-current="page">@copy('pages.organizations.domains.domains')</span></nav>
+    <nav class="breadcrumb" aria-label="@copy('pages.organizations.domains.breadcrumb')"><a href="{{ route($domainRoutePrefix.'.show', $organization->id) }}">{{ $organization->name }}</a> / <span aria-current="page">@copy('pages.organizations.domains.domains')</span></nav>
     <h1>@copy('pages.organizations.domains.heading') @include('aeris::guides.trigger', ['guide' => 'organizations.domains.overview', 'title' => \MM\Aeris\Support\Copy::text('pages.organizations.domains.heading')])</h1>
     @include('aeris::organizations.navigation')
     @if (! $automaticDomains)

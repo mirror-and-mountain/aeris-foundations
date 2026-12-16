@@ -1,7 +1,7 @@
 @extends('aeris::layouts.app')
 @section('title', $portalUser ? \MM\Aeris\Support\Copy::text('forms.users.portal-account.edit-portal-user') : \MM\Aeris\Support\Copy::text('forms.users.portal-account.create-a-portal-user'))
 @section('content')
-    <nav aria-label="@copy('forms.users.portal-account.breadcrumb')"><a href="{{ route('management.users.index') }}">@copy('forms.users.portal-account.portal-users')</a> / <span aria-current="page">{{ $portalUser ? $portalUser->name : \MM\Aeris\Support\Copy::text('forms.users.portal-account.create') }}</span></nav>
+    <nav class="breadcrumb" aria-label="@copy('forms.users.portal-account.breadcrumb')"><a href="{{ route('management.users.index') }}">@copy('forms.users.portal-account.portal-users')</a> / <span aria-current="page">{{ $portalUser ? $portalUser->name : \MM\Aeris\Support\Copy::text('forms.users.portal-account.create') }}</span></nav>
     <h1>{{ $portalUser ? \MM\Aeris\Support\Copy::text('forms.users.portal-account.edit-portal-user') : \MM\Aeris\Support\Copy::text('forms.users.portal-account.create-a-portal-user') }}</h1>
     <form class="card" method="post" action="{{ $portalUser ? route('management.users.update', $portalUser->id) : route('management.users.store') }}">
         @csrf

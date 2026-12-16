@@ -2,13 +2,14 @@
 @section('title', $feature->title)
 @section('content')
     @if ($organization !== null)
+        <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('organizations.show', $organization) }}">{{ $organization->name }}</a> / <span aria-current="page">{{ $feature->title }}</span></nav>
         @include('aeris::organizations.navigation')
     @else
         @include('aeris::settings.navigation', ['activeTab' => null])
     @endif
     <h2>{{ $feature->title }}</h2>
     @if (($tabs ?? []) !== [])
-        <nav class="section-subnav" aria-label="@copy('pages.features.settings-tabs', ['feature' => $feature->title])">
+        <nav class="{{ $feature->id === 'aeris.customer-services' ? 'section-nav' : 'section-subnav' }}" aria-label="@copy('pages.features.settings-tabs', ['feature' => $feature->title])">
             @foreach ($tabs as $tab)
                 <a href="{{ $tab['href'] }}" @if ($tab['current']) aria-current="page" @endif>{{ $tab['label'] }}</a>
             @endforeach
@@ -20,10 +21,17 @@
             $organization !== null => route('organizations.extensions.update', ['organization' => $organization, 'feature' => $feature->id]),
             default => route('settings.extensions.update', $feature->id),
         };
+        $hostingServiceSettings = ($serviceType ?? null)?->id === 'wordpress-hosting';
+        $hostingFeatureEnabled = app(\MM\Aeris\Features\Features::class)->enabled('aeris.wordpress-hosting');
+        $hostingEnabled = $hostingFeatureEnabled && (bool) old('feature_settings.enabled', $values['enabled'] ?? false);
     @endphp
-    <form class="card" method="post" action="{{ $action }}">
+    <form class="card" method="post" action="{{ $action }}"
+        @if ($hostingServiceSettings) x-data="{ hostingEnabled: @js($hostingEnabled) }" @endif>
         @csrf
         @method('PUT')
+        @if ($hostingServiceSettings && ! $hostingFeatureEnabled)
+            <p class="configuration-notice">@copy('pages.services.wordpress-hosting.portal-required') <a href="{{ route('settings.features') }}">@copy('pages.settings.navigation.features')</a></p>
+        @endif
         @foreach ($fields as $key => $field)
             @php
                 $id = 'feature-'.$key;
@@ -31,10 +39,10 @@
                 $errorKey = 'feature_settings.'.$key;
                 $value = $field->secret ? '' : old($errorKey, $values[$key]);
             @endphp
-            <div class="form-field">
+            <div class="form-field" @if ($hostingServiceSettings && $key === 'retention_days') x-cloak x-show="hostingEnabled" @endif>
                 @if ($field->type === 'checkbox' && ! $field->secret)
                     <input type="hidden" name="{{ $name }}" value="0">
-                    <label class="checkbox-label" for="{{ $id }}"><input id="{{ $id }}" name="{{ $name }}" type="checkbox" value="1" @checked($value)> {{ $field->label }}</label>
+                    <label class="checkbox-label" for="{{ $id }}"><input id="{{ $id }}" name="{{ $name }}" type="checkbox" value="1" @checked($value && (! $hostingServiceSettings || $hostingFeatureEnabled)) @if ($hostingServiceSettings && $key === 'enabled') x-model="hostingEnabled" @disabled(! $hostingFeatureEnabled) @endif> {{ $field->label }}</label>
                 @else
                     <label for="{{ $id }}">{{ $field->label }}</label>
                     @if ($field->type === 'textarea' && ! $field->secret)

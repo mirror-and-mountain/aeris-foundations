@@ -42,6 +42,20 @@ class PortalUiTest extends TestCase
     }
 
     /**
+     * Link the site breadcrumb back to the organization's services page.
+     *
+     * @return void
+     */
+    public function test_site_breadcrumb_links_to_organization_services(): void
+    {
+        $site = $this->site();
+        $url = route('organizations.show', $site->organization_id);
+
+        $this->get(route('organizations.sites.show', [$site->organization_id, $site->id]))->assertOk()
+            ->assertSee('<nav class="breadcrumb" aria-label="Breadcrumb"><a href="'.$url.'">Site owner</a> / <a href="'.$url.'">Sites</a> / <span aria-current="page">Example</span></nav>', false);
+    }
+
+    /**
      * Present assignment rows with labelled actions and only unassigned choices.
      *
      * @return void

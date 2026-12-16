@@ -5,8 +5,10 @@ namespace Tests\Feature;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Livewire\Livewire;
 use MM\Aeris\Enums\PortalRole;
+use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Livewire\OrganizationManager;
 use MM\Aeris\Organizations\Models\Organization;
+use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Users\Models\User;
 use MM\Aeris\Workers\Models\WorkerConnection;
@@ -38,8 +40,35 @@ class OrganizationManagementTest extends TestCase
     {
         $this->get('/settings')->assertOk()->assertSee('Organizations');
         $this->get('/organizations')->assertOk()->assertSee('Create an organization');
-        Organization::create(['name' => 'Existing organization', 'slug' => 'existing']);
-        $this->get('/organizations')->assertOk()->assertSee('Existing organization');
+        $organization = Organization::create(['name' => 'Existing organization', 'slug' => 'existing']);
+        $this->get('/organizations')->assertOk()->assertSee('Existing organization')
+            ->assertSee('href="'.route('organizations.show', $organization).'" aria-label="Manage Existing organization">Manage</a>', false);
+    }
+
+    /**
+     * Keep operator organization tabs ordered while preserving role and feature visibility.
+     *
+     * @return void
+     */
+    public function test_organization_tabs_follow_the_management_order(): void
+    {
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $settings = PortalSetting::current();
+        $settings->forceFill(['customer_portals_enabled' => true])->save();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        foreach ([
+            [PortalRole::SuperAdmin, true, ['Services', 'Users', 'Mail', 'Domains', 'API', 'Workers', 'Settings']],
+            [PortalRole::SuperAdmin, false, ['Services', 'Mail', 'Domains', 'API', 'Workers', 'Settings']],
+            [PortalRole::ViewOnly, false, ['Services', 'Mail']],
+        ] as [$role, $enabled, $expected]) {
+            auth('web')->user()->update(['role' => $role]);
+            $settings->forceFill(['customer_portals_enabled' => $enabled])->save();
+            $response = $this->get(route('organizations.show', $org))->assertOk();
+            $document = new \DOMDocument;
+            $document->loadHTML($response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+            $links = (new \DOMXPath($document))->query('//nav[@aria-label="Organization sections"]/a');
+            $this->assertSame($expected, array_map(fn ($link): string => trim($link->textContent), iterator_to_array($links)));
+        }
     }
 
     public function test_management_dashboard_tracks_feature_flags_and_organization_site_scope(): void
@@ -52,7 +81,7 @@ class OrganizationManagementTest extends TestCase
         User::factory()->create();
 
         $this->get('/')->assertOk()->assertSee('Management dashboard')
-            ->assertSee('2 organizations')->assertSee('2 organization-owned sites')
+            ->assertDontSee('2 organizations')->assertDontSee('2 organization-owned sites')
             ->assertDontSee('Development sites');
         $this->withSession(['auth.password_confirmed_at' => time()])
             ->get("/organizations/{$first->id}")->assertOk()
@@ -66,14 +95,71 @@ class OrganizationManagementTest extends TestCase
     public function test_worker_dashboard_card_respects_management_access(): void
     {
         WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('a', 32)]);
-        $this->get('/')->assertOk()->assertSee('Worker connections:')->assertSee('Manage workers')
-            ->assertSee(route('workers.index'));
+        $this->get('/')->assertOk()->assertDontSee('Worker connections:')->assertDontSee('Manage workers');
         $this->get('/workers')->assertRedirect('/confirm-password');
         $this->withSession(['auth.password_confirmed_at' => time()])->get('/workers')->assertOk()
             ->assertSee('Retire a worker')->assertSee('sudo aeris decommission');
         auth('web')->user()->update(['role' => PortalRole::ViewOnly]);
         $this->get('/')->assertRedirect('/organizations');
         $this->get('/workers')->assertForbidden();
+    }
+
+    public function test_dashboard_shows_cloudflare_connection_and_zone_readiness(): void
+    {
+        $this->get('/')->assertOk()->assertSee('Cloudflare account not connected.')
+            ->assertSee(route('settings.integrations.cloudflare'));
+
+        $integration = Integration::create([
+            'provider' => 'cloudflare', 'enabled' => false,
+            'settings' => ['connected' => true, 'zone_id' => 'zone', 'zone_verified' => false, 'domains_enabled' => false],
+        ]);
+        WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('a', 32)]);
+        $this->get('/')->assertOk()->assertDontSee('Start setup')->assertSee('Cloudflare account connected.')
+            ->assertSee('Site zone verification not recorded')->assertSee('Domains and tunnels are not currently enabled.')
+            ->assertDontSee('Site zone verification recorded.');
+
+        $integration->update(['enabled' => true, 'settings' => [
+            'connected' => true, 'zone_id' => 'zone', 'zone_verified' => true, 'domains_enabled' => true,
+        ]]);
+        $this->get('/')->assertOk()->assertSee('Site zone verification recorded.')
+            ->assertSee('Domains and tunnels are enabled.');
+
+        $integration->update(['settings' => [
+            'connected' => true, 'zone_verified' => true, 'domains_enabled' => true, 'cleanup_pending' => true,
+        ]]);
+        $this->get('/')->assertOk()->assertSee('Site zone verification not recorded')
+            ->assertSee('Domains and tunnels are not currently enabled.');
+    }
+
+    public function test_stripe_dashboard_card_requires_customer_services_and_reports_configuration(): void
+    {
+        $this->get('/')->assertOk()->assertDontSee(route('settings.integrations.stripe'));
+        PortalSetting::current()->forceFill(['customer_portals_enabled' => true])->save();
+        $this->get('/')->assertOk()->assertSee(route('settings.integrations.stripe'))
+            ->assertSee('Stripe credentials are missing, invalid, or disabled.');
+
+        $integration = Integration::create(['provider' => 'stripe', 'enabled' => true, 'credentials' => [
+            'secret_key' => 'sk_test_123', 'webhook_secret' => 'whsec_123',
+        ]]);
+        $this->get('/')->assertOk()->assertSee('Stripe credentials are configured.')
+            ->assertSee('Ensure the webhook endpoint is subscribed')->assertDontSee('sk_test_123')
+            ->assertDontSee('whsec_123');
+        $integration->update(['enabled' => false]);
+        $this->get('/')->assertOk()->assertSee('Stripe credentials are missing, invalid, or disabled.');
+    }
+
+    public function test_dashboard_setup_links_are_not_exposed_to_other_roles(): void
+    {
+        PortalSetting::current()->forceFill(['customer_portals_enabled' => true])->save();
+        foreach ([PortalRole::OrganizationManager, PortalRole::ViewOnly] as $role) {
+            auth('web')->user()->update(['role' => $role]);
+            $this->get('/')->assertRedirect('/organizations');
+            $this->get('/organizations')->assertOk()->assertDontSee(route('settings.integrations.cloudflare'))
+                ->assertDontSee(route('settings.integrations.stripe'));
+            $this->withSession(['auth.password_confirmed_at' => time()])
+                ->get(route('settings.integrations.cloudflare'))->assertForbidden();
+            $this->get(route('settings.integrations.stripe'))->assertForbidden();
+        }
     }
 
     public function test_user_overview_paginates_accounts(): void

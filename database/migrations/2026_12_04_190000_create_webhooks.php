@@ -15,7 +15,7 @@ return new class extends Migration
     {
         Schema::create('webhook_endpoints', function (Blueprint $table): void {
             $table->id();
-            $table->foreignId('organization_id')->nullable()->constrained()->cascadeOnDelete();
+            $table->foreignUlid('organization_id')->nullable()->constrained()->cascadeOnDelete();
             $table->string('label', 100);
             $table->string('url', 2048);
             $table->json('events');
@@ -25,7 +25,7 @@ return new class extends Migration
         });
         Schema::create('webhook_events', function (Blueprint $table): void {
             $table->uuid('id')->primary();
-            $table->foreignId('organization_id')->nullable()->constrained()->cascadeOnDelete();
+            $table->foreignUlid('organization_id')->nullable()->constrained()->cascadeOnDelete();
             $table->string('type', 80);
             $table->longText('payload');
             $table->timestamp('created_at');

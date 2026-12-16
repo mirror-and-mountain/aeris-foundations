@@ -10,6 +10,7 @@ use MM\Aeris\CustomerPortal\Models\PortalBillingAccount;
 use MM\Aeris\CustomerPortal\Models\PortalStripeEvent;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\Organizations\Services\BillingContact;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 use RuntimeException;
 use Throwable;
@@ -17,13 +18,34 @@ use Throwable;
 class StripeCustomerForOrganization
 {
     /**
+     * Synchronize a saved contact and return the user-facing result.
+     *
+     * @param  string  $organizationId  Organisation whose contact changed.
+     * @return string Synchronization status message.
+     */
+    public function syncContactMessage(string $organizationId): string
+    {
+        try {
+            $result = $this->syncContact($organizationId);
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return Copy::text('messages.organizations.billing-contact-sync-failed');
+        }
+
+        return Copy::text('messages.organizations.billing-contact-'.match ($result) {
+            'synced' => 'synced', 'shared' => 'shared', default => 'saved',
+        });
+    }
+
+    /**
      * Resolve an organisation's own Stripe customer, creating it from the billing contact when missing.
      *
-     * @param  int  $organizationId  Organisation that owns the billing account.
+     * @param  string  $organizationId  Organisation that owns the billing account.
      * @param  PortalUser  $actor  Verified owner performing the billing action.
      * @return PortalBillingAccount Organisation's billing account.
      */
-    public function resolve(int $organizationId, PortalUser $actor): PortalBillingAccount
+    public function resolve(string $organizationId, PortalUser $actor): PortalBillingAccount
     {
         $account = DB::transaction(function () use ($organizationId, $actor): PortalBillingAccount {
             $user = PortalUser::whereKey($actor->id)->lockForUpdate()->firstOrFail();
@@ -75,10 +97,10 @@ class StripeCustomerForOrganization
     /**
      * Push the organisation's billing contact to its own Stripe customer.
      *
-     * @param  int  $organizationId  Organisation whose contact changed.
+     * @param  string  $organizationId  Organisation whose contact changed.
      * @return string synced, no_customer or shared.
      */
-    public function syncContact(int $organizationId): string
+    public function syncContact(string $organizationId): string
     {
         $organization = Models::organization()::findOrFail($organizationId);
         $account = PortalBillingAccount::where('organization_id', $organizationId)->first();
@@ -144,10 +166,10 @@ class StripeCustomerForOrganization
     /**
      * Whether a local billing contact change has not reached Stripe yet.
      *
-     * @param  int  $organizationId  Organisation to inspect.
+     * @param  string  $organizationId  Organisation to inspect.
      * @return bool
      */
-    public function pending(int $organizationId): bool
+    public function pending(string $organizationId): bool
     {
         $organization = Models::organization()::find($organizationId);
 

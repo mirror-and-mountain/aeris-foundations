@@ -4,6 +4,7 @@ namespace MM\Aeris\Api\Middleware;
 
 use Closure;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Support\Models;
 use Symfony\Component\HttpFoundation\Response;
@@ -35,7 +36,9 @@ class AuthenticatePortalApi
         }
         foreach (['user', 'organization', 'worker', 'site', 'environment', 'assignment', 'domain', 'webhook'] as $parameter) {
             $id = $request->route($parameter);
-            abort_if($id !== null && filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false, 404);
+            abort_if($id !== null && (in_array($parameter, ['organization', 'site'], true)
+                ? ! Str::isUlid($id)
+                : filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false), 404);
         }
         $request->attributes->set(ApiToken::class, $token);
         $token->forceFill(['last_used_at' => now()])->saveQuietly();

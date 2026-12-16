@@ -20,6 +20,7 @@ use MM\Aeris\CustomerPortal\Services\CustomerFulfillment;
 use MM\Aeris\CustomerPortal\Services\CustomerMail;
 use MM\Aeris\CustomerPortal\Services\CustomerSettings;
 use MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting;
+use MM\Aeris\Features\Features;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
@@ -38,9 +39,11 @@ class OperatorWordPressHostingController extends Controller
      */
     public function create(Request $request): View
     {
+        abort_unless(isset(app(Features::class)->serviceTypes()[WordPressHosting::ID]), 404);
+
         return view('aeris::customer.operator-provision-wordpress-hosting', [
             'organizations' => Models::organization()::query()->orderBy('name')->get(),
-            'selectedOrganization' => $request->integer('organization') ?: null,
+            'selectedOrganization' => $request->query('organization'),
             'plans' => $this->plans()->get(),
             'billingMethods' => $this->billingMethods(),
             'environmentSizes' => EnvironmentSizes::current(),
@@ -50,7 +53,7 @@ class OperatorWordPressHostingController extends Controller
     /**
      * Provision WordPress Hosting for a customer, or email its owner a checkout link.
      *
-     * Invoice and complimentary orders hold capacity and provision immediately with the operator's
+     * Invoice orders hold capacity and provision immediately with the operator's
      * administrator credentials. Checkout-link orders become an offer the owner reviews and pays for
      * in the customer portal, because worker capacity can only be held for an hour.
      *
@@ -61,10 +64,11 @@ class OperatorWordPressHostingController extends Controller
      */
     public function store(Request $request, CustomerCheckout $checkout, CustomerFulfillment $fulfillment): RedirectResponse
     {
+        abort_unless(isset(app(Features::class)->serviceTypes()[WordPressHosting::ID]), 404);
         $input = $request->all();
         unset($request['password'], $request['password_confirmation']);
         $data = validator($input, [
-            'organization' => ['required', 'integer', 'min:1'],
+            'organization' => ['required', 'ulid'],
             'plan' => ['required', 'integer', 'min:1'],
             'period' => ['required', 'in:monthly,yearly'],
             'title' => ['required', 'string', 'max:160', 'not_regex:/[\r\n]/'],
@@ -82,7 +86,7 @@ class OperatorWordPressHostingController extends Controller
         $organization = Models::organization()::query()->findOrFail($data['organization']);
         $plan = $this->plans()->find($data['plan']) ?? throw ValidationException::withMessages(['plan' => Copy::text('pages.customer-portals.provision-plan-unavailable')]);
         $owner = $this->owner($organization->id);
-        if ($data['billing'] !== 'complimentary' && $owner === null) {
+        if ($owner === null) {
             throw ValidationException::withMessages(['organization' => Copy::text('pages.customer-portals.provision-owner-required')]);
         }
         if ($data['billing'] === 'invoice' && $owner->email_verified_at === null) {
@@ -124,13 +128,13 @@ class OperatorWordPressHostingController extends Controller
      * Record a checkout-link offer and email the organization owner a link to review and pay for it.
      *
      * @param  Request  $request  Operator request.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  PortalPlan  $plan  Offered plan.
      * @param  PortalUser  $owner  Organization owner who pays.
      * @param  array<string, mixed>  $data  Validated order input.
      * @return RedirectResponse Orders list with delivery status.
      */
-    private function offer(Request $request, int $organization, PortalPlan $plan, PortalUser $owner, array $data): RedirectResponse
+    private function offer(Request $request, string $organization, PortalPlan $plan, PortalUser $owner, array $data): RedirectResponse
     {
         $price = $plan->{$data['period'].'_price'};
         if (! is_int($price) || $price < 1) {
@@ -166,10 +170,10 @@ class OperatorWordPressHostingController extends Controller
     /**
      * Find the organization owner who receives checkout links and Stripe invoices.
      *
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @return PortalUser|null The earliest owner, or null when the organization has no customer owner.
      */
-    private function owner(int $organization): ?PortalUser
+    private function owner(string $organization): ?PortalUser
     {
         return PortalMembership::where('organization_id', $organization)->where('role', 'owner')
             ->with('user')->orderBy('id')->first()?->user;
@@ -202,6 +206,6 @@ class OperatorWordPressHostingController extends Controller
             $methods['checkout_link'] = Copy::text('pages.customer-portals.provision-billing.checkout_link');
         }
 
-        return $methods + ['complimentary' => Copy::text('pages.customer-portals.provision-billing.complimentary')];
+        return $methods;
     }
 }

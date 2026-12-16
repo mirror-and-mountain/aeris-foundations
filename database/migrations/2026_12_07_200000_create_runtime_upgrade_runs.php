@@ -15,8 +15,8 @@ return new class extends Migration
     {
         Schema::create('runtime_upgrade_runs', function (Blueprint $table): void {
             $table->uuid('id')->primary();
-            $table->foreignId('site_id')->constrained()->cascadeOnDelete();
-            $table->unsignedBigInteger('organization_id')->nullable();
+            $table->foreignUlid('site_id')->constrained()->cascadeOnDelete();
+            $table->ulid('organization_id')->nullable();
             $table->foreignId('site_environment_id')->constrained()->cascadeOnDelete();
             $table->unsignedBigInteger('worker_connection_id');
             $table->string('worker_site_slug', 41);

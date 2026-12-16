@@ -23,12 +23,12 @@ class CustomerOfferController extends Controller
      * Show an operator's service offer with the plan's current terms to an organization owner.
      *
      * @param  Request  $request  Authenticated customer.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  int  $offer  Offer identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @return View
      */
-    public function show(Request $request, int $organization, int $offer, CustomerAccess $access): View
+    public function show(Request $request, string $organization, int $offer, CustomerAccess $access): View
     {
         $membership = $access->membership($request, $organization, true);
         $record = ServiceOffer::where('organization_id', $organization)->with('plan')->findOrFail($offer);
@@ -44,13 +44,13 @@ class CustomerOfferController extends Controller
      * Accept an open offer and continue to Stripe Checkout with the offer's locked plan, period and site details.
      *
      * @param  Request  $request  Authenticated owner.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  int  $offer  Offer identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @param  CustomerCheckout  $checkout  Durable checkout service.
      * @return RedirectResponse Stripe Checkout or the offer with an error.
      */
-    public function accept(Request $request, int $organization, int $offer, CustomerAccess $access, CustomerCheckout $checkout): RedirectResponse
+    public function accept(Request $request, string $organization, int $offer, CustomerAccess $access, CustomerCheckout $checkout): RedirectResponse
     {
         $access->membership($request, $organization, true);
         $record = ServiceOffer::where('organization_id', $organization)->where('state', 'open')->findOrFail($offer);
@@ -80,7 +80,7 @@ class CustomerOfferController extends Controller
         }
         $this->link($record, $organization, $slug, $after, $purchase);
         if ($purchase->state !== 'checkout' || ! $purchase->checkout_url) {
-            return redirect()->route('customer.organizations.orders', $organization)
+            return redirect()->route('customer.billing.show', $organization)
                 ->with('status', 'Checkout status is being reconciled. Check the order before retrying.');
         }
 
@@ -91,13 +91,13 @@ class CustomerOfferController extends Controller
      * Mark an offer accepted once an order holds its slug, so a failed hold leaves the offer open to retry.
      *
      * @param  ServiceOffer  $offer  Offer being accepted.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  string  $slug  Offered site slug.
      * @param  int  $after  Highest order identifier before this acceptance, so earlier orders are never linked.
      * @param  PortalPurchase|null  $purchase  Order created by the checkout, when it returned.
      * @return void
      */
-    private function link(ServiceOffer $offer, int $organization, string $slug, int $after, ?PortalPurchase $purchase = null): void
+    private function link(ServiceOffer $offer, string $organization, string $slug, int $after, ?PortalPurchase $purchase = null): void
     {
         $purchase ??= PortalPurchase::where('organization_id', $organization)->where('reserved_slug', $slug)
             ->where('id', '>', $after)->latest('id')->first();

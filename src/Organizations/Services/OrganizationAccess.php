@@ -26,11 +26,11 @@ class OrganizationAccess
     /**
      * Recheck an API ownership boundary before locking organization data.
      *
-     * @param  int  $id  The target organization.
+     * @param  string  $id  The target organization.
      * @param  User|null  $actor  The existing browser authorization context.
      * @return Organization
      */
-    public function lockForManagement(int $id, ?User $actor): Organization
+    public function lockForManagement(string $id, ?User $actor): Organization
     {
         abort_if($actor !== null, 403);
         $token = request()->attributes->get(ApiToken::class);

@@ -15,7 +15,7 @@ return new class extends Migration
     {
         Schema::create('site_recoveries', function (Blueprint $table): void {
             $table->uuid('id')->primary();
-            $table->foreignId('site_id')->nullable()->constrained()->nullOnDelete();
+            $table->foreignUlid('site_id')->nullable()->constrained()->nullOnDelete();
             $table->string('kind');
             $table->foreignId('destination_worker_id')->nullable()->constrained('worker_connections')->nullOnDelete();
             $table->string('state')->default('queued');

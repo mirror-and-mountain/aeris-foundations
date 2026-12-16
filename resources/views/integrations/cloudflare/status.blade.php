@@ -3,7 +3,7 @@
 @section('content')
     @include('aeris::components.notice-source', ['modelMessages' => isset($error) ? [$error] : [], 'noticeSource' => 'cloudflare'])
     @include('aeris::settings.navigation', ['activeTab' => 'integrations'])
-    <p><a href="{{ route('settings.integrations.cloudflare') }}">@copy('pages.integrations.cloudflare.text-cloudflare')</a></p>
+    <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('settings.integrations.cloudflare') }}">@copy('pages.integrations.cloudflare.text-cloudflare')</a> / <span aria-current="page">@copy('pages.settings.cloudflare.text-cloudflare-status')</span></nav>
     <h2>@copy('pages.settings.cloudflare.text-cloudflare-status') @include('aeris::guides.trigger', ['guide' => 'integrations.cloudflare.status.overview', 'title' => \MM\Aeris\Support\Copy::text('pages.settings.cloudflare.text-cloudflare-status')])</h2>
     <form class="card" method="post" action="{{ route('settings.cloudflare.check') }}">
         @csrf

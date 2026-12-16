@@ -219,7 +219,7 @@ class OperatorUserController extends Controller
      */
     public function assign(Request $request, int $user): RedirectResponse|JsonResponse
     {
-        $data = $request->validate(['organization_id' => ['required', 'integer', 'min:1']]);
+        $data = $request->validate(['organization_id' => ['required', 'ulid']]);
         DB::connection()->transaction(function () use ($user, $data): void {
             $target = Models::user()::query()->lockForUpdate()->findOrFail($user);
             abort_unless($target->role === PortalRole::OrganizationManager, 409);

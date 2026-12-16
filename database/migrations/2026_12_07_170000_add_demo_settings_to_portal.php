@@ -15,7 +15,7 @@ return new class extends Migration
     {
         Schema::table('portal_settings', function (Blueprint $table): void {
             $table->boolean('demo_site_enabled')->default(false);
-            $table->foreignId('demo_source_site_id')->nullable()->constrained('sites')->nullOnDelete();
+            $table->foreignUlid('demo_source_site_id')->nullable()->constrained('sites')->nullOnDelete();
             $table->unsignedBigInteger('demo_lifetime_seconds')->default(3600);
             $table->json('demo_reset_tables')->nullable();
         });

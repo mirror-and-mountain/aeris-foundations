@@ -15,11 +15,11 @@ class CustomerBillingCancellation
     /**
      * Schedule cancellation of one organization's paid subscription at its period end.
      *
-     * @param  int  $organizationId  Organization identifier.
+     * @param  string  $organizationId  Organization identifier.
      * @param  int  $requestId  Site request identifier.
      * @return void
      */
-    public function cancelAtPeriodEnd(int $organizationId, int $requestId): void
+    public function cancelAtPeriodEnd(string $organizationId, int $requestId): void
     {
         $lease = (string) Str::uuid();
         $record = DB::transaction(function () use ($organizationId, $requestId, $lease): ?PortalSiteRequest {

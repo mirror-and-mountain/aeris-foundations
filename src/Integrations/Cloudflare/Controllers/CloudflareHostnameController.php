@@ -46,12 +46,12 @@ class CloudflareHostnameController extends Controller
     /**
      * Request a custom hostname for a verified organization domain.
      *
-     * @param  int  $organization
+     * @param  string  $organization
      * @param  int  $domain
      * @param  CloudflareHostnameManager  $manager
      * @return RedirectResponse
      */
-    public function store(int $organization, int $domain, CloudflareHostnameManager $manager): RedirectResponse
+    public function store(string $organization, int $domain, CloudflareHostnameManager $manager): RedirectResponse
     {
         abort_unless(app(CloudflareApi::class)->provisioningEnabled(), 404);
         try {
@@ -67,12 +67,12 @@ class CloudflareHostnameController extends Controller
      * Delete a known Cloudflare custom hostname after confirmation.
      *
      * @param  Request  $request
-     * @param  int  $organization
+     * @param  string  $organization
      * @param  int  $domain
      * @param  CloudflareHostnameManager  $manager
      * @return RedirectResponse
      */
-    public function destroy(Request $request, int $organization, int $domain, CloudflareHostnameManager $manager): RedirectResponse
+    public function destroy(Request $request, string $organization, int $domain, CloudflareHostnameManager $manager): RedirectResponse
     {
         abort_unless(app(CloudflareApi::class)->provisioningEnabled(), 404);
         $data = $request->validate(['confirmation' => ['required', 'string']]);
@@ -89,12 +89,12 @@ class CloudflareHostnameController extends Controller
      * Release a portal reservation after an operator checks Cloudflare.
      *
      * @param  Request  $request
-     * @param  int  $organization
+     * @param  string  $organization
      * @param  int  $domain
      * @param  CloudflareHostnameManager  $manager
      * @return RedirectResponse
      */
-    public function release(Request $request, int $organization, int $domain, CloudflareHostnameManager $manager): RedirectResponse
+    public function release(Request $request, string $organization, int $domain, CloudflareHostnameManager $manager): RedirectResponse
     {
         $data = $request->validate(['confirmation' => ['required', 'string'], 'inspected' => ['accepted']]);
         $manager->release($organization, $domain, $data['confirmation']);

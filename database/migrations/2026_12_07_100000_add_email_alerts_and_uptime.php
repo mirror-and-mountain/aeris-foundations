@@ -16,7 +16,7 @@ return new class extends Migration
         Schema::create('alert_subscriptions', function (Blueprint $table): void {
             $table->id();
             $table->foreignId('user_id')->constrained()->cascadeOnDelete();
-            $table->foreignId('organization_id')->nullable()->constrained()->cascadeOnDelete();
+            $table->foreignUlid('organization_id')->nullable()->constrained()->cascadeOnDelete();
             $table->string('scope', 80);
             $table->json('events');
             $table->timestamps();
@@ -25,7 +25,7 @@ return new class extends Migration
         Schema::create('alert_deliveries', function (Blueprint $table): void {
             $table->uuid('id')->primary();
             $table->foreignId('user_id')->constrained()->cascadeOnDelete();
-            $table->foreignId('organization_id')->nullable()->constrained()->cascadeOnDelete();
+            $table->foreignUlid('organization_id')->nullable()->constrained()->cascadeOnDelete();
             $table->string('event_key', 64);
             $table->string('type', 80);
             $table->string('recipient');

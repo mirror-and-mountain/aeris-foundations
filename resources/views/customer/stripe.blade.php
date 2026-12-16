@@ -2,6 +2,7 @@
 @section('title', 'Stripe')
 @section('content')
     @include('aeris::settings.navigation', ['activeTab' => 'integrations'])
+    <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('settings.integrations') }}">@copy('pages.integrations.index.text-integrations')</a> / <span aria-current="page">Stripe</span></nav>
     <h1>Stripe @include('aeris::guides.trigger', ['guide' => 'customer.stripe', 'title' => 'Stripe'])</h1>
     <p>Configure a Stripe secret key and webhook signing secret. Subscribe the endpoint below to checkout.session.completed, checkout.session.async_payment_succeeded, checkout.session.async_payment_failed and checkout.session.expired.</p>
     <p>Webhook URL: <code>{{ route('stripe.webhook') }}</code></p>

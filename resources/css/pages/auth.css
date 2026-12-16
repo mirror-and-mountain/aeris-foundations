@@ -2,7 +2,7 @@
 
 @layer components {
     .auth-main {
-        @apply mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center gap-6 px-4 py-10;
+        @apply mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center gap-5 px-4 py-10;
     }
 
     .auth-brand {
@@ -11,6 +11,10 @@
 
     .auth-brand img {
         @apply max-h-10 w-auto;
+    }
+
+    .auth-main > .page-notices:not(:has(> .page-notice:not([hidden]))) {
+        @apply hidden;
     }
 
     .auth-theme {

@@ -16,7 +16,7 @@ class WorkerUsage
     /**
      * Include retained source workers as well as recovery destinations.
      */
-    public function hasSites(int $workerId, ?int $organizationId = null): bool
+    public function hasSites(int $workerId, ?string $organizationId = null): bool
     {
         $purchases = PortalPurchase::where('worker_connection_id', $workerId)
             ->where(fn ($query) => $query->whereNotNull('reserved_slug')->orWhere('hold_release_pending', true));

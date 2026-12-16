@@ -3,6 +3,7 @@
 @section('title', \MM\Aeris\Support\Copy::text('pages.workers.bundle.text-build-worker-bundle'))
 
 @section('content')
+    <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('workers.index') }}">@copy('pages.workers.show.a-worker-connections')</a> / <span aria-current="page">@copy('pages.workers.bundle.text-build-worker-bundle')</span></nav>
     <h1>@copy('pages.workers.bundle.text-build-worker-bundle') @include('aeris::guides.trigger', ['guide' => 'workers.bundle.setup', 'title' => \MM\Aeris\Support\Copy::text('pages.workers.bundle.text-build-worker-bundle')])</h1>
     <p>@copy('pages.workers.bundle.p-protect-this-download-it-contains-the-worker') <a href="{{ route('workers.index') }}">@copy('pages.workers.bundle.a-worker-connections')</a> @copy('pages.workers.bundle.p-and-select-test-connection-registration-alone-does')</p>
     <form method="post" action="{{ route('workers.bundle.store') }}">

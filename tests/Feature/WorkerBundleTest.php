@@ -39,19 +39,23 @@ class WorkerBundleTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
     }
 
-    private function fixtureBuilder(bool $symlink = false, bool $supportsSizing = true): WorkerBundle
+    private function fixtureBuilder(bool $symlink = false, bool $supportsSizing = true, bool $supportsCloudflared = true): WorkerBundle
     {
-        return new class($symlink, $supportsSizing) extends WorkerBundle
+        return new class($symlink, $supportsSizing, $supportsCloudflared) extends WorkerBundle
         {
-            public function __construct(private bool $symlink, private bool $supportsSizing) {}
+            public function __construct(private bool $symlink, private bool $supportsSizing, private bool $supportsCloudflared) {}
 
             protected function compile(string $source, WorkerPrivateFiles $files, array $data): void
             {
                 mkdir($source.'/deploy/bundle', 0700, true);
                 mkdir($source.'/deploy/wordpress', 0700);
                 mkdir($source.'/internal/cli', 0700, true);
-                file_put_contents($source.'/internal/cli/install.go', $this->supportsSizing ? 'const bundleResourceSizingVersion = 1' : '');
+                file_put_contents($source.'/internal/cli/install.go', implode('; ', array_filter([
+                    $this->supportsSizing ? 'const bundleResourceSizingVersion = 1' : null,
+                    $this->supportsCloudflared ? 'CloudflaredRequired bool `json:"cloudflared_required,omitempty"`; if bundle.CloudflaredRequired && !connectors.Available()' : null,
+                ])));
                 file_put_contents($source.'/deploy/bundle/install.sh', "#!/bin/sh\nexit 0\n");
+                file_put_contents($source.'/deploy/bundle/install-cloudflared.sh', "#!/bin/sh\nexit 0\n");
                 file_put_contents($source.'/deploy/wordpress/compose.yml', "services: {}\n");
                 if ($this->symlink) {
                     symlink($source.'/deploy/bundle/install.sh', $source.'/deploy/wordpress/unsafe');
@@ -130,6 +134,18 @@ class WorkerBundleTest extends TestCase
         }
     }
 
+    public function test_bundle_generation_rejects_worker_releases_without_cloudflared_enforcement(): void
+    {
+        $files = new WorkerPrivateFiles;
+        try {
+            $this->expectException(WorkerBundleFailure::class);
+            $this->expectExceptionMessage('does not enforce the required cloudflared installation');
+            $this->fixtureBuilder(supportsSizing: false, supportsCloudflared: false)->build($this->data, $files);
+        } finally {
+            $files->clean();
+        }
+    }
+
     public function test_bundle_download_registers_encrypted_identity_and_contains_only_worker_secrets(): void
     {
         $this->app->instance(WorkerBundle::class, $this->fixtureBuilder());
@@ -161,8 +177,9 @@ class WorkerBundleTest extends TestCase
             $this->assertSame('fixture binary', $tar['aeris']->getContent());
             $this->assertSame(0700, $tar['aeris']->getPerms() & 0777);
             $this->assertSame(0700, $tar['install.sh']->getPerms() & 0777);
+            $this->assertSame(0700, $tar['install-cloudflared.sh']->getPerms() & 0777);
             $this->assertSame(0600, $tar['credentials/worker.key']->getPerms() & 0777);
-            $this->assertSame(['listen' => '0.0.0.0:8443', 'version' => $this->data['version']], json_decode($tar['bundle.json']->getContent(), true));
+            $this->assertSame(['listen' => '0.0.0.0:8443', 'version' => $this->data['version'], 'cloudflared_required' => true], json_decode($tar['bundle.json']->getContent(), true));
             $this->assertTrue(isset($tar['RESOURCE-SIZING.txt']));
             $this->assertTrue(isset($tar['deploy/wordpress/compose.yml']));
             $this->assertSame($worker->token, $tar['credentials/token']->getContent());

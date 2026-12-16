@@ -4,6 +4,8 @@ namespace Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\URL;
+use Illuminate\Support\MessageBag;
+use Illuminate\Support\ViewErrorBag;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
@@ -36,7 +38,44 @@ class CustomerNavigationTest extends TestCase
                 ->assertSee('id="portal-sidebar"', false)
                 ->assertSee('href="'.route('customer.invoices.index').'"', false)
                 ->assertSee('href="'.route('customer.account.show').'"', false)
-                ->assertSee('id="icon-account"', false);
+                ->assertSee('id="icon-account"', false)
+                ->assertSee('href="'.route('customer.organizations.show', $organization->id).'" aria-label="Manage Example">Manage</a>', false);
+        }
+    }
+
+    /**
+     * Organization pages expose their parent hierarchy and identify the current page.
+     *
+     * @return void
+     */
+    public function test_organization_breadcrumbs_link_to_parents_and_mark_the_current_page(): void
+    {
+        $this->enableCustomers();
+        $customer = $this->customer('owner@example.test');
+        $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
+        PortalMembership::create(['organization_id' => $organization->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
+        $this->signInCustomer($customer);
+
+        foreach ([
+            [route('customer.organizations.show', $organization->id), ['Organizations'], 'Example'],
+            [route('customer.billing.show', $organization->id), ['Organizations', 'Example'], 'Billing'],
+            [route('customer.organizations.users', $organization->id), ['Organizations', 'Example'], 'Users'],
+        ] as [$url, $parents, $current]) {
+            $response = $this->get($url)->assertOk()->assertSee('class="breadcrumb"', false);
+            $document = new \DOMDocument;
+            $document->loadHTML($response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+            $xpath = new \DOMXPath($document);
+            $breadcrumb = $xpath->query('//nav[@class="breadcrumb"]')->item(0);
+
+            $this->assertNotNull($breadcrumb);
+            $this->assertSame('Breadcrumb', $breadcrumb->getAttribute('aria-label'));
+            $this->assertSame($parents, array_map(
+                static fn (\DOMElement $link): string => $link->textContent,
+                iterator_to_array($xpath->query('./a', $breadcrumb))
+            ));
+            $currentPage = $xpath->query('./span[@aria-current="page"]', $breadcrumb)->item(0);
+            $this->assertNotNull($currentPage);
+            $this->assertSame($current, trim($currentPage->textContent));
         }
     }
 
@@ -58,7 +97,7 @@ class CustomerNavigationTest extends TestCase
         $this->get('/c')->assertOk()->assertDontSee('Site requests');
         $this->get('/c/requests')->assertNotFound();
         $this->get("/c/organizations/{$organization->id}/requests")->assertNotFound();
-        $this->get(route('customer.organizations.orders', $organization->id))->assertOk()->assertDontSee('Old request');
+        $this->get(route('customer.billing.show', $organization->id))->assertOk()->assertDontSee('Old request');
     }
 
     /**
@@ -71,8 +110,27 @@ class CustomerNavigationTest extends TestCase
         $this->enableCustomers();
         $this->get('/c/login')->assertOk()
             ->assertSee('class="auth-main"', false)
+            ->assertSee('<h1>Sign In</h1>', false)
             ->assertSee('action="'.route('customer.authenticate').'"', false)
             ->assertDontSee('id="portal-sidebar"', false);
+    }
+
+    /**
+     * Keep errors and status messages below the form in both authentication realms.
+     *
+     * @return void
+     */
+    public function test_authentication_notices_follow_the_form(): void
+    {
+        $this->enableCustomers();
+        $errors = (new ViewErrorBag)->put('default',
+            new MessageBag(['email' => ['Please check your sign-in details.']]));
+        foreach (['/c/login', '/login'] as $path) {
+            $this->withSession(['errors' => $errors, 'status' => 'Your password has been reset.'])
+                ->get($path)->assertOk()
+                ->assertSeeInOrder(['<h1>Sign In</h1>', '</form>', 'data-page-notices',
+                    'Please check your sign-in details.', 'Your password has been reset.'], false);
+        }
     }
 
     /**

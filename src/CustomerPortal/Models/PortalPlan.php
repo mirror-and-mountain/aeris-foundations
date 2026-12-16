@@ -3,6 +3,7 @@
 namespace MM\Aeris\CustomerPortal\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Features\ServiceType;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
@@ -10,6 +11,36 @@ use MM\Aeris\Sites\Services\EnvironmentSizes;
 class PortalPlan extends Model
 {
     protected $fillable = ['service_type', 'name', 'enabled', 'archived_at', 'currency', 'monthly_price', 'yearly_price', 'environments', 'included_domains'];
+
+    /**
+     * Get subscriptions that retain this plan, including cancelled subscriptions.
+     *
+     * @return HasMany
+     */
+    public function subscriptions(): HasMany
+    {
+        return $this->hasMany(ServiceSubscription::class, 'portal_plan_id');
+    }
+
+    /**
+     * Get orders that still reference this plan.
+     *
+     * @return HasMany
+     */
+    public function orders(): HasMany
+    {
+        return $this->hasMany(PortalSiteRequest::class, 'portal_plan_id');
+    }
+
+    /**
+     * Get checkout offers that retain this plan.
+     *
+     * @return HasMany
+     */
+    public function offers(): HasMany
+    {
+        return $this->hasMany(ServiceOffer::class, 'portal_plan_id');
+    }
 
     /**
      * Cast catalogue terms.

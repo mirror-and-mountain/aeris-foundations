@@ -25,11 +25,11 @@ class ReconcileSiteEnvironment implements ShouldQueue
     /**
      * Retain only durable identifiers, never provisioning passwords or SSH keys.
      *
-     * @param  int  $siteId  The logical site.
+     * @param  string  $siteId  The logical site.
      * @param  int  $environmentId  The confirmed worker reservation.
      * @return void
      */
-    public function __construct(public int $siteId, public int $environmentId) {}
+    public function __construct(public string $siteId, public int $environmentId) {}
 
     /**
      * Wait for provisioning and refresh the environment status.

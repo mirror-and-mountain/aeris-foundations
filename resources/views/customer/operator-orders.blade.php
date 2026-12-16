@@ -15,7 +15,7 @@
                         <td>@include('aeris::customer.partials.subscription-plan', ['plan' => $order->siteRequest->subscription?->plan, 'fallback' => $order->siteRequest->plan_snapshot['name'] ?? null, 'link' => true])</td>
                         <td>@if ($order->siteRequest->subscription) @copy('pages.customer-portals.payment-methods.'.$order->siteRequest->subscription->payment_method) @else — @endif</td>
                         <td><span class="status">@if (in_array($order->state, ['checkout', 'released'], true) && ! $order->siteRequest->paidWithoutCheckout()) @copy('pages.customer-portals.order-awaiting-payment') @elseif (($order->state === 'refund_required' && $order->siteRequest->paidWithoutCheckout()) || $order->siteRequest->subscription?->billing_status === 'setup_failed') @copy('pages.customer-portals.order-needs-attention') @else {{ str_replace('_', ' ', $order->state) }} @endif</span></td>
-                        <td class="py-0 align-middle"><a class="icon-action" href="{{ route('customer-orders.show', $order->id) }}" aria-label="@copy('pages.customer-portals.order-review'): {{ $order->siteRequest->title }}" title="@copy('pages.customer-portals.order-review')"><svg class="action-icon" aria-hidden="true"><use href="#icon-edit"></use></svg></a></td>
+                        <td><a class="icon-action" href="{{ route('customer-orders.show', $order->id) }}" aria-label="@copy('pages.customer-portals.order-review'): {{ $order->siteRequest->title }}" title="@copy('pages.customer-portals.order-review')"><svg class="action-icon" aria-hidden="true"><use href="#icon-edit"></use></svg></a></td>
                     </tr>
                 @empty
                     <tr><td colspan="6">@copy('pages.customer-portals.orders-empty')</td></tr>
@@ -37,7 +37,7 @@
                             <td>@include('aeris::customer.partials.subscription-plan', ['plan' => $offer->plan, 'fallback' => null, 'link' => true])</td>
                             <td>{{ $offer->recipient?->email ?? '—' }}</td>
                             <td><time datetime="{{ $offer->created_at->toIso8601String() }}">{{ $offer->created_at->diffForHumans() }}</time></td>
-                            <td class="py-0 align-middle">
+                            <td>
                                 <form method="post" action="{{ route('customer-offers.cancel', $offer->id) }}">
                                     @csrf
                                     <button type="submit" class="button-secondary" aria-label="@copy('pages.customer-portals.offers.cancel-label', ['site' => $offer->details['title'] ?? ''])">@copy('pages.customer-portals.offers.cancel')</button>

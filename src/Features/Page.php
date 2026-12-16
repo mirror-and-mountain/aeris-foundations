@@ -17,6 +17,7 @@ final readonly class Page
      * @param  string|null  $route  Existing native route, when applicable.
      * @param  Closure|null  $visible  Additional authorization, receiving request and organization.
      * @param  Closure|null  $data  View data, resolved only after authorization.
+     * @param  string  $icon  Shared SVG sprite name for navigation.
      * @return void
      */
     public function __construct(
@@ -28,5 +29,6 @@ final readonly class Page
         public ?string $route = null,
         public ?Closure $visible = null,
         public ?Closure $data = null,
+        public string $icon = 'settings',
     ) {}
 }

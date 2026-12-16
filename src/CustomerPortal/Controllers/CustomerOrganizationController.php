@@ -6,26 +6,25 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
-use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\Alerts\Models\AlertRecipientGroup;
 use MM\Aeris\Alerts\Services\AlertRecipientGroups;
+use MM\Aeris\CustomerPortal\Models\PortalBillingAccount;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
-use MM\Aeris\CustomerPortal\Models\PortalPurchase;
-use MM\Aeris\CustomerPortal\Models\ServiceOffer;
+use MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting;
 use MM\Aeris\CustomerPortal\Services\CustomerAccess;
 use MM\Aeris\CustomerPortal\Services\CustomerMfaPolicy;
 use MM\Aeris\CustomerPortal\Services\CustomerSettings;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
 use MM\Aeris\CustomerPortal\Services\StripeCustomerForOrganization;
+use MM\Aeris\Features\Features;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Organizations\Services\BillingContact;
 use MM\Aeris\Sites\Services\EnvironmentIssues;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
-use Throwable;
 
 class CustomerOrganizationController extends Controller
 {
@@ -39,6 +38,16 @@ class CustomerOrganizationController extends Controller
     {
         return view('aeris::customer.organizations', ['memberships' => $request->user('customer')->memberships()
             ->whereIn('organization_id', app(CustomerMfaPolicy::class)->accessibleOrganizationIds($request))->with('organization')->get()]);
+    }
+
+    /**
+     * Show the customer organization creation form.
+     *
+     * @return View
+     */
+    public function create(): View
+    {
+        return view('aeris::customer.organization.create');
     }
 
     /**
@@ -67,84 +76,79 @@ class CustomerOrganizationController extends Controller
      * Save the organisation billing contact and push it to the organisation's Stripe customer.
      *
      * @param  Request  $request  Billing contact form.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  CustomerAccess  $access  Owner authorization.
      * @param  BillingContact  $contact  Contact validation and normalisation.
      * @return RedirectResponse
      */
-    public function updateBillingContact(Request $request, int $organization, CustomerAccess $access, BillingContact $contact): RedirectResponse
+    public function updateBillingContact(Request $request, string $organization, CustomerAccess $access, BillingContact $contact): RedirectResponse
     {
         $data = $request->validate($contact->rules());
         DB::transaction(function () use ($request, $organization, $access, $contact, $data): void {
             $access->lockOwner($request, $organization)->forceFill($contact->normalize($data) + ['billing_contact_updated_at' => now()])->save();
         });
-        try {
-            $result = app(StripeCustomerForOrganization::class)->syncContact($organization);
-        } catch (Throwable $exception) {
-            report($exception);
-
-            return back()->with('status', Copy::text('messages.organizations.billing-contact-sync-failed'));
-        }
-
-        return back()->with('status', Copy::text('messages.organizations.billing-contact-'.match ($result) {
-            'synced' => 'synced', 'shared' => 'shared', default => 'saved',
-        }));
+        return back()->with('status', app(StripeCustomerForOrganization::class)->syncContactMessage($organization));
     }
 
     /**
      * Show the authorized organization tab and its scoped data.
      *
      * @param  Request  $request  Customer session.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @return View|RedirectResponse
      */
-    public function show(Request $request, int $organization, CustomerAccess $access): View|RedirectResponse
+    public function show(Request $request, string $organization, CustomerAccess $access): View|RedirectResponse
     {
         $membership = $access->membership($request, $organization, $request->routeIs(
             'customer.organizations.users', 'customer.organizations.settings', 'customer.organizations.orders',
             'customer.legacy.organizations.users', 'customer.legacy.organizations.settings', 'customer.legacy.organizations.orders'
         ));
+        if ($request->routeIs('customer.organizations.orders', 'customer.legacy.organizations.orders')) {
+            return redirect()->to(route('customer.billing.show', ['organization' => $organization] + $request->query()).'#orders');
+        }
         if ($membership->role === 'owner'
             && $request->routeIs('customer.organizations.show', 'customer.legacy.organizations.show')
             && in_array($request->query('checkout'), ['returned', 'cancelled'], true)) {
-            return redirect()->route('customer.organizations.orders', ['organization' => $organization, 'checkout' => $request->query('checkout')]);
+            return redirect()->route('customer.billing.show', ['organization' => $organization, 'checkout' => $request->query('checkout')]);
         }
         $org = $membership->organization;
         $sites = $access->sites($membership)->with('environments')->orderBy('title')->get();
-        $purchases = $membership->role === 'owner' ? PortalPurchase::where('organization_id', $organization)
-            ->where('state', '!=', 'superseded')->with('siteRequest')->latest()->get() : collect();
-        $orderSearch = '';
-        $orderStatus = 'all';
-        $orderStatuses = [
-            'selecting', 'holding', 'awaiting_payment', 'checkout_uncertain', 'unavailable',
-            'release_pending', 'hold_release_pending', 'paid', 'awaiting_setup', 'provisioning', 'waiting_root',
-            'submitted', 'ready', 'refund_required', 'cancelled',
-        ];
-        if ($request->routeIs('customer.organizations.orders', 'customer.legacy.organizations.orders')) {
-            $filters = $request->validate([
-                'q' => ['nullable', 'string', 'max:100'],
-                'status' => ['nullable', 'string', Rule::in(['all', ...$orderStatuses])],
-            ]);
-            $orderSearch = trim($filters['q'] ?? '');
-            $orderStatus = $filters['status'] ?? 'all';
-            $purchases = $purchases->filter(function (PortalPurchase $purchase) use ($orderSearch, $orderStatus): bool {
-                $state = in_array($purchase->state, ['checkout', 'released'], true) ? 'awaiting_payment' : $purchase->state;
-                $matchesStatus = $orderStatus === 'all' || $state === $orderStatus;
-                $site = $purchase->siteRequest;
-
-                return $matchesStatus && ($orderSearch === '' || collect([$site->title, $site->slug, $site->plan_snapshot['name']])
-                    ->contains(fn (string $value) => Str::contains($value, $orderSearch, true)));
-            });
-        }
-
+        $billingAlerts = $request->routeIs('customer.organizations.settings', 'customer.legacy.organizations.settings')
+            ? AlertRecipientGroup::where('scope', AlertRecipientGroups::customerBillingScope($organization))->first() : null;
         return view('aeris::customer.organization', [
             'organization' => $org, 'membership' => $membership, 'sites' => $sites,
+            'wordpressHostingAvailable' => $request->routeIs('customer.organizations.show', 'customer.legacy.organizations.show')
+                && isset(app(Features::class)->serviceTypes()[WordPressHosting::ID]),
             'members' => $membership->role === 'owner' ? PortalMembership::where('organization_id', $organization)->with(['user', 'sites'])->get() : collect(),
-            'offers' => $membership->role === 'owner' ? ServiceOffer::where('organization_id', $organization)->where('state', 'open')->with('plan')->latest()->get() : collect(),
-            'purchases' => $purchases, 'orderSearch' => $orderSearch, 'orderStatus' => $orderStatus, 'orderStatuses' => $orderStatuses,
             'paymentMethods' => app(CustomerSettings::class)->paymentMethods(),
+            'billingContactPending' => $request->routeIs('customer.organizations.settings', 'customer.legacy.organizations.settings')
+                && PortalBillingAccount::where('organization_id', $organization)->exists()
+                && app(StripeCustomerForOrganization::class)->pending($organization),
+            'billingAlertEvents' => $billingAlerts?->events ?? [],
+            'billingAlertRecipients' => $billingAlerts?->recipients ?? ($org->billing_email ? [$org->billing_email] : []),
             'ownerCount' => $membership->role === 'owner' ? PortalMembership::where('organization_id', $organization)->where('role', 'owner')->count() : 0,
+        ]);
+    }
+
+    /**
+     * Show a customer record only to an owner of its organization.
+     *
+     * @param  Request  $request  Authenticated customer session.
+     * @param  string  $organization  Organization identifier.
+     * @param  int  $membership  Membership identifier.
+     * @param  CustomerAccess  $access  Membership boundary.
+     * @return View
+     */
+    public function showMember(Request $request, string $organization, int $membership, CustomerAccess $access): View
+    {
+        $owner = $access->membership($request, $organization, true);
+        $member = PortalMembership::query()->where('organization_id', $owner->organization_id)
+            ->with(['user', 'sites'])->findOrFail($membership);
+
+        return view('aeris::customer.organization.member', [
+            'organization' => $owner->organization,
+            'member' => $member,
         ]);
     }
 
@@ -152,12 +156,12 @@ class CustomerOrganizationController extends Controller
      * Show a site only after applying both organization and site assignments.
      *
      * @param  Request  $request  Customer session.
-     * @param  int  $organization  Organization identifier.
-     * @param  int  $site  Site identifier.
+     * @param  string  $organization  Organization identifier.
+     * @param  string  $site  Site identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @return View
      */
-    public function site(Request $request, int $organization, int $site, CustomerAccess $access): View
+    public function site(Request $request, string $organization, string $site, CustomerAccess $access): View
     {
         $membership = $access->membership($request, $organization);
         $record = $access->sites($membership)->findOrFail($site);
@@ -178,14 +182,14 @@ class CustomerOrganizationController extends Controller
      * Check an environment against its worker and clear only what the worker proves.
      *
      * @param  Request  $request  Authenticated customer request.
-     * @param  int  $organization  Organization identifier.
-     * @param  int  $site  Site identifier.
+     * @param  string  $organization  Organization identifier.
+     * @param  string  $site  Site identifier.
      * @param  int  $environment  Environment identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @param  EnvironmentIssues  $issues  Shared issue resolver.
      * @return RedirectResponse The customer-safe outcome.
      */
-    public function checkEnvironment(Request $request, int $organization, int $site, int $environment, CustomerAccess $access, EnvironmentIssues $issues): RedirectResponse
+    public function checkEnvironment(Request $request, string $organization, string $site, int $environment, CustomerAccess $access, EnvironmentIssues $issues): RedirectResponse
     {
         $membership = $access->membership($request, $organization);
         abort_unless(in_array($membership->role, ['owner', 'site_admin'], true), 403);
@@ -202,15 +206,15 @@ class CustomerOrganizationController extends Controller
      * Update a member while preserving the last owner and valid site assignments.
      *
      * @param  Request  $request  Membership input.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  int  $membership  Membership identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @return RedirectResponse
      */
-    public function updateMember(Request $request, int $organization, int $membership, CustomerAccess $access): RedirectResponse
+    public function updateMember(Request $request, string $organization, int $membership, CustomerAccess $access): RedirectResponse
     {
         $data = $request->validate(['role' => ['required', 'in:owner,reader,site_admin'], 'site_ids' => ['sometimes', 'array'],
-            'site_ids.*' => ['required', 'integer', 'distinct']]);
+            'site_ids.*' => ['required', 'ulid', 'distinct']]);
         $ssh = app(CustomerSsh::class);
         $ids = DB::transaction(function () use ($request, $organization, $membership, $access, $data, $ssh): array {
             $org = $access->lockOwner($request, $organization);
@@ -242,12 +246,12 @@ class CustomerOrganizationController extends Controller
      * Save the organization SSH policy and reconcile affected worker access.
      *
      * @param  Request  $request  Policy choice.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @param  CustomerSsh  $ssh  Reconciliation service.
      * @return RedirectResponse Confirmation or pending reconciliation warning.
      */
-    public function updateCustomerSsh(Request $request, int $organization, CustomerAccess $access, CustomerSsh $ssh): RedirectResponse
+    public function updateCustomerSsh(Request $request, string $organization, CustomerAccess $access, CustomerSsh $ssh): RedirectResponse
     {
         $data = $request->validate(['allow_customer_ssh' => ['required', 'boolean']]);
         $ids = DB::transaction(function () use ($request, $organization, $access, $ssh, $data): array {
@@ -272,11 +276,11 @@ class CustomerOrganizationController extends Controller
      * Save whether owners and site administrators may open VS Code editing on Development.
      *
      * @param  Request  $request  Policy choice.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @return RedirectResponse Confirmation.
      */
-    public function updateCustomerVscode(Request $request, int $organization, CustomerAccess $access): RedirectResponse
+    public function updateCustomerVscode(Request $request, string $organization, CustomerAccess $access): RedirectResponse
     {
         $data = $request->validate(['allow_customer_vscode' => ['required', 'boolean']]);
         DB::transaction(fn () => $access->lockOwner($request, $organization)
@@ -289,17 +293,20 @@ class CustomerOrganizationController extends Controller
      * Remove a member without removing the last owner.
      *
      * @param  Request  $request  Customer session.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  int  $membership  Membership identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @return RedirectResponse
      */
-    public function removeMember(Request $request, int $organization, int $membership, CustomerAccess $access): RedirectResponse
+    public function removeMember(Request $request, string $organization, int $membership, CustomerAccess $access): RedirectResponse
     {
         $ssh = app(CustomerSsh::class);
         $ids = DB::transaction(function () use ($request, $organization, $membership, $access, $ssh): array {
             $access->lockOwner($request, $organization);
             $member = PortalMembership::where('organization_id', $organization)->lockForUpdate()->findOrFail($membership);
+            if ((int) $member->portal_user_id === (int) $request->user('customer')->id) {
+                throw ValidationException::withMessages(['role' => Copy::text('messages.customers.cannot-remove-yourself')]);
+            }
             $access->assertOwnerRemains($member, null);
             $environments = $ssh->markOrganization($organization);
             $ssh->pruneMember($member, null);

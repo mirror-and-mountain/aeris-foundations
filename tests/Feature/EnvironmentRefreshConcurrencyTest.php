@@ -42,7 +42,10 @@ class EnvironmentRefreshConcurrencyTest extends TestCase
         $environment = $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'example',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'provisioning',
             'port' => 18082, 'url' => 'http://localhost:18082']);
-        Http::fake(['https://worker.example/v1/sites/example' => Http::response([
+        Http::fake(['https://worker.example/v1/sites/example/refresh-wordpress' => Http::response([
+            'slug' => 'example', 'title' => 'Updated Example', 'port' => 18082, 'url' => 'http://localhost:18082',
+            'status' => 'ready', 'error' => null,
+        ]), 'https://worker.example/v1/sites/example' => Http::response([
             'slug' => 'example', 'title' => 'Example', 'port' => 18082, 'url' => 'http://localhost:18082',
             'status' => 'ready', 'error' => null,
         ])]);
@@ -66,10 +69,11 @@ class EnvironmentRefreshConcurrencyTest extends TestCase
             $response->assertRedirect()->assertSessionHasNoErrors();
         }
 
-        $this->assertSame($persistentLock ? 3 : 2, $attempts);
+        $this->assertSame(3, $attempts);
         $this->assertSame($persistentLock ? 'provisioning' : 'ready', $environment->fresh()->status);
-        $this->assertSame($persistentLock ? 0 : 1, $environment->fresh()->status_revision);
-        Http::assertSentCount($persistentLock ? 3 : 2);
-        Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
+        $this->assertSame($persistentLock ? 0 : 2, $environment->fresh()->status_revision);
+        Http::assertSentCount(3);
+        $mutations = Http::recorded(fn ($request) => $request->method() === 'POST');
+        $this->assertCount($persistentLock ? 0 : 1, $mutations);
     }
 }

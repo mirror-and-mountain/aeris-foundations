@@ -95,6 +95,7 @@ class RuntimeUpgradesTest extends TestCase
         $this->post($path, ['version' => 'v2.0.0', 'reference' => $candidate['reference'], 'confirmation' => 'example', 'confirmed' => '1'])->assertStatus(409);
         $this->post($path.'/resolve', ['version' => 'v2.0.0'])->assertRedirect($path);
         $this->get($path)->assertOk()->assertSee($candidate['reference'])
+            ->assertSee('<nav class="breadcrumb" aria-label="Breadcrumb"><a href="'.route('organizations.show', $site->organization_id).'">Example</a> / <a href="'.route('organizations.show', $site->organization_id).'">Sites</a> / <a href="'.route('organizations.sites.show', [$site->organization_id, $site->id]).'" wire:navigate >Example</a> / <span aria-current="page">Environment runtime — Example (development)</span></nav>', false)
             ->assertSeeInOrder(['<table class="data-table">', '<th scope="row">MariaDB series</th>', '<td colspan="2">11.4</td>', '<th scope="row">PHP</th>'], false)
             ->assertSee('8.5.0')->assertSee('8.5.1')->assertSee('WP-CLI')->assertSee('2.12.0')
             ->assertSee('Composer')->assertSee('2.8.12')->assertSee('Node.js')->assertSee('22.19.0')

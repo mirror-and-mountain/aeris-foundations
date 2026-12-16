@@ -65,7 +65,7 @@ class WorkerResourceController extends Controller
         $data = $request->validate([
             'environment' => ['required', 'in:development,staging,production'],
             'disk_mb' => ['prohibited'],
-            'site_id' => ['sometimes', 'integer', 'min:1'],
+            'site_id' => ['sometimes', 'ulid'],
         ]);
         $site = null;
         if (isset($data['site_id'])) {
@@ -117,7 +117,7 @@ class WorkerResourceController extends Controller
             $token->workersQuery()->findOrFail($worker);
         }
         if ($request->route('organization') !== null) {
-            $organization = $access->lockForManagement((int) $request->route('organization'), $access->actor($request));
+            $organization = $access->lockForManagement((string) $request->route('organization'), $access->actor($request));
             abort_unless($organization->workerAssignments()->where('worker_connection_id', $worker)->exists(), 404);
         }
         $data = $request->validate([

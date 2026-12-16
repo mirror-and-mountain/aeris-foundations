@@ -64,7 +64,6 @@ class IntegrationController extends Controller
             'integration' => $integration,
             'connected' => $integration?->connected() ?? false,
             'zoneReady' => $this->cloudflareZoneReady($integration),
-            'domainsInUse' => $this->cloudflareDomainsInUse($integration),
             'zoneLocked' => $this->cloudflareZoneLocked($integration),
             'r2Locations' => $integration ? app(CloudflareR2Storage::class)->verifiedLocations($integration) : [],
             'emailAvailable' => $integration?->settings['email_available'] ?? null,
@@ -72,8 +71,6 @@ class IntegrationController extends Controller
             'deployments' => $deployments = CloudflareDeployment::with('routes')->get(),
             'tunnelHealth' => $this->cloudflareTunnelHealth($deployments),
             'workers' => WorkerConnection::orderBy('name')->get(),
-            'workerEnvironmentCounts' => SiteEnvironment::selectRaw('worker_connection_id, COUNT(*) AS total')
-                ->groupBy('worker_connection_id')->pluck('total', 'worker_connection_id'),
         ]);
     }
 
@@ -124,9 +121,9 @@ class IntegrationController extends Controller
     }
 
     /**
-     * Assign addressing policy without silently changing existing site addresses.
+     * Set up Cloudflare routing without changing existing site addresses.
      *
-     * @param  Request  $request  Superadministrator's explicit worker mode.
+     * @param  Request  $request  Superadministrator's setup request.
      * @param  WorkerConnection  $worker  Registered worker.
      * @param  CloudflareApi  $api  Domain-service availability.
      * @param  CloudflareRouting  $routing  Guarded tunnel setup.
@@ -135,47 +132,37 @@ class IntegrationController extends Controller
      */
     public function saveCloudflareWorker(Request $request, WorkerConnection $worker, CloudflareApi $api, CloudflareRouting $routing, CloudflareWorkerCompatibility $compatibility): RedirectResponse
     {
-        $data = $request->validate(['mode' => ['required', 'in:local,cloudflare']]);
+        $request->validate(['mode' => ['required', 'in:cloudflare']]);
         try {
             if (SiteRecovery::where('destination_worker_id', $worker->id)->whereIn('state', ['queued', 'running', 'unknown', 'failed'])->exists()) {
                 throw new CloudflareOperationException(Copy::text('pages.workers.routing.errors.recovery-active'));
             }
-            if ($data['mode'] === 'cloudflare') {
-                if (! $api->automaticDomains()) {
-                    throw new CloudflareOperationException(Copy::text('pages.workers.routing.errors.service-disabled'));
-                }
-                if (! is_string($api->setting('zone_name')) || ! app(EnvironmentHostnames::class)->validBaseDomain($api->setting('zone_name'))) {
-                    throw new CloudflareOperationException(Copy::text('pages.workers.routing.errors.zone-unverified'));
-                }
-                $routing->ensureWorkerTunnel($worker->id);
-                $compatibility->check($worker->fresh());
+            if (! $api->automaticDomains()) {
+                throw new CloudflareOperationException(Copy::text('pages.workers.routing.errors.service-disabled'));
             }
-            app(CloudflareSettingsLock::class)->synchronized(fn () => DB::transaction(function () use ($worker, $api, $data): void {
+            if (! is_string($api->setting('zone_name')) || ! app(EnvironmentHostnames::class)->validBaseDomain($api->setting('zone_name'))) {
+                throw new CloudflareOperationException(Copy::text('pages.workers.routing.errors.zone-unverified'));
+            }
+            $routing->ensureWorkerTunnel($worker->id);
+            $compatibility->check($worker->fresh());
+            app(CloudflareSettingsLock::class)->synchronized(fn () => DB::transaction(function () use ($worker, $api): void {
                 $current = WorkerConnection::lockForUpdate()->findOrFail($worker->id);
                 if (SiteRecovery::where('destination_worker_id', $current->id)->whereIn('state', ['queued', 'running', 'unknown', 'failed'])->exists()) {
                     throw new CloudflareOperationException(Copy::text('pages.workers.routing.errors.recovery-active'));
                 }
-                if ($data['mode'] === 'cloudflare') {
-                    if (! $api->automaticDomains()) {
-                        throw new CloudflareOperationException(Copy::text('pages.workers.routing.errors.service-disabled'));
-                    }
-                    $deployment = CloudflareDeployment::where('worker_connection_id', $current->id)->lockForUpdate()->first();
-                    if ($current->cloudflare_compatible !== true || $current->cloudflare_checked_at === null
-                        || $current->cloudflare_checked_at->lt(now()->subMinutes(5))
-                        || $deployment?->tunnel_id === null || ! in_array($deployment->state, ['configured', 'running'], true)
-                        || $deployment->account_id !== $api->setting('account_id') || $deployment->zone_id !== $api->setting('zone_id')
-                        || ! ($current->cloudflare_connector_status['running'] ?? false)
-                        || ($current->cloudflare_connector_status['tunnel_id'] ?? null) !== $deployment->tunnel_id) {
-                        throw new CloudflareOperationException(Copy::text('pages.workers.routing.errors.connector-unconfirmed'));
-                    }
-                } elseif (CloudflareRoute::whereHas('deployment', fn ($query) => $query->where('worker_connection_id', $current->id))->exists()
-                    || CloudflareHostname::whereHas('environment', fn ($query) => $query->where('worker_connection_id', $current->id))->exists()
-                    || SiteEnvironment::where('worker_connection_id', $current->id)->where(function ($query): void {
-                        $query->where('url', 'like', 'https://%')->orWhere('pending_url', 'like', 'https://%');
-                    })->exists()) {
-                    throw new CloudflareOperationException(Copy::text('pages.workers.routing.errors.in-use'));
+                if (! $api->automaticDomains()) {
+                    throw new CloudflareOperationException(Copy::text('pages.workers.routing.errors.service-disabled'));
                 }
-                $current->forceFill(['cloudflare_enabled' => $data['mode'] === 'cloudflare'])->saveOrFail();
+                $deployment = CloudflareDeployment::where('worker_connection_id', $current->id)->lockForUpdate()->first();
+                if ($current->cloudflare_compatible !== true || $current->cloudflare_checked_at === null
+                    || $current->cloudflare_checked_at->lt(now()->subMinutes(5))
+                    || $deployment?->tunnel_id === null || ! in_array($deployment->state, ['configured', 'running'], true)
+                    || $deployment->account_id !== $api->setting('account_id') || $deployment->zone_id !== $api->setting('zone_id')
+                    || ! ($current->cloudflare_connector_status['running'] ?? false)
+                    || ($current->cloudflare_connector_status['tunnel_id'] ?? null) !== $deployment->tunnel_id) {
+                    throw new CloudflareOperationException(Copy::text('pages.workers.routing.errors.connector-unconfirmed'));
+                }
+                $current->forceFill(['cloudflare_enabled' => true])->saveOrFail();
             }), 'worker', 'pages.workers.routing.errors.settings-busy');
         } catch (RuntimeException $exception) {
             report($exception);
@@ -183,7 +170,7 @@ class IntegrationController extends Controller
             return back()->withErrors(['worker' => $exception->getMessage().' '.Copy::text('pages.workers.routing.errors.retained')]);
         }
 
-        return back()->with('status', Copy::text('pages.workers.routing.saved'));
+        return back()->with('status', Copy::text('pages.workers.routing.setup-saved'));
     }
 
     /**
@@ -378,8 +365,6 @@ class IntegrationController extends Controller
             if ($settings['cleanup_pending'] ?? false) {
                 throw ValidationException::withMessages(['connection' => Copy::text('pages.integrations.cloudflare.cleanup-pending')]);
             }
-            $domainsEnabled = $request->has('enabled') ? $request->boolean('enabled') : (bool) ($settings['domains_enabled'] ?? $integration->enabled);
-            $request->merge(['enabled' => $domainsEnabled, 'automatic_domains' => $domainsEnabled]);
             $account = $settings['account_id'];
             if (isset($data['account_id']) && strtolower($data['account_id']) !== $account) {
                 throw ValidationException::withMessages(['account_id' => Copy::text('messages.integrations.management.disconnect-cloudflare-before-changing-accounts')]);
@@ -409,25 +394,19 @@ class IntegrationController extends Controller
                     ? Copy::text('messages.integrations.management.r2-configuration-tested-and-saved-you-can')
                     : Copy::text('messages.integrations.management.r2-storage-settings-saved-domains-and-tunnels'));
             }
-            if ($testing) {
-                $domainsEnabled = (bool) ($settings['domains_enabled'] ?? $integration->enabled);
-                $request->merge(['enabled' => $domainsEnabled, 'automatic_domains' => $domainsEnabled]);
+            if (array_key_exists('enabled', $data) && ! (bool) $data['enabled']) {
+                throw ValidationException::withMessages(['enabled' => Copy::text('pages.integrations.cloudflare.domains-required')]);
             }
+            $request->merge(['enabled' => true, 'automatic_domains' => true]);
             $zoneId = strtolower($data['zone_id'] ?? $settings['zone_id'] ?? '');
             if (strtolower($settings['zone_id'] ?? '') !== $zoneId && $this->cloudflareZoneLocked($integration)) {
                 throw ValidationException::withMessages(['zone_id' => Copy::text('pages.integrations.cloudflare.zone-locked')]);
             }
-            if (! $domainsEnabled && $this->cloudflareDomainsInUse($integration)) {
-                throw ValidationException::withMessages(['enabled' => Copy::text('messages.integrations.management.remove-sites-using-cloudflare-vanity-domains-and')]);
-            }
-            if (! $testing && $domainsEnabled && ! $this->cloudflareZoneReady($integration)) {
+            if (! $testing && ! $this->cloudflareZoneReady($integration)) {
                 throw ValidationException::withMessages(['enabled' => Copy::text('messages.integrations.management.save-and-verify-the-zone-id-before')]);
             }
             if ($testing && $zoneId === '') {
                 throw ValidationException::withMessages(['zone_id' => Copy::text('messages.integrations.management.enter-a-zone-id-before-testing-domains')]);
-            }
-            if ($domainsEnabled && ($settings['zone_id'] ?? '') !== $zoneId) {
-                throw ValidationException::withMessages(['zone_id' => Copy::text('messages.integrations.management.disable-domains-and-tunnels-before-changing-the')]);
             }
             $zoneName = $settings['zone_name'] ?? null;
             $changedZone = ($settings['account_id'] ?? '') !== $account || ($settings['zone_id'] ?? '') !== $zoneId;

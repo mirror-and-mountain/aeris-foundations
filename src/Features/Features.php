@@ -223,9 +223,9 @@ class Features
                 }
                 $links[] = ['href' => route($route, $parameters), 'label' => $page->title, 'id' => $page->id,
                     'native' => $page->route !== null,
-                    'current' => $page->route !== null ? $request->routeIs($route, preg_replace('/\.[^.]+\z/', '.*', $route))
+                    'current' => $page->route !== null ? $request->routeIs($route, $section === 'settings' ? $route.'.*' : preg_replace('/\.[^.]+\z/', '.*', $route))
                         : $request->routeIs($route) && $request->route('feature') === $feature->id && $request->route('page') === $page->id,
-                    'icon' => 'settings', 'navigate' => true];
+                    'icon' => $page->icon, 'navigate' => true];
             }
         }
 
@@ -310,7 +310,9 @@ class Features
         foreach ($this->features as $feature) {
             if ($this->enabled($feature->id)) {
                 foreach ($feature->serviceTypes as $type) {
-                    $types[$type->id] = $type;
+                    if ($type->enabled === null || $this->boolean(($type->enabled)(), 'service type '.$type->id)) {
+                        $types[$type->id] = $type;
+                    }
                 }
             }
         }

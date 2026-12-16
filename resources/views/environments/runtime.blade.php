@@ -4,11 +4,9 @@
 
 @section('content')
     @php
-        $siteRoute = str_replace('.environments', '', $routePrefix).'.show';
-        $siteParameters = collect($parameters)->except('environment')->all();
         $groupBlocked = $site->environments()->whereNotNull('worker_action_pending')->exists();
     @endphp
-    <p><a href="{{ route($siteRoute, $siteParameters) }}" wire:navigate>@copy('pages.environment-runtime.back')</a></p>
+    @include('aeris::sites.partials.breadcrumb', ['breadcrumbLabel' => \MM\Aeris\Support\Copy::text('pages.organizations.show.breadcrumb'), 'breadcrumbPage' => \MM\Aeris\Support\Copy::text('pages.environment-runtime.title').' — '.$environment->title.' ('.$environment->name.')', 'breadcrumbNavigate' => true])
     <h1>@copy('pages.environment-runtime.title') — {{ $environment->title }} ({{ $environment->name }})</h1>
     <p>@copy('pages.environment-runtime.intro')</p>
     <p>@copy('pages.environment-runtime.retention')</p>

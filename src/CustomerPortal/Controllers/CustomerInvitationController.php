@@ -25,15 +25,15 @@ class CustomerInvitationController extends Controller
      * Issue an expiring one-time invitation after locking the owner boundary.
      *
      * @param  Request  $request  Invitation details.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @param  CustomerInvitations  $invitations  Invitation mail delivery.
      * @return RedirectResponse
      */
-    public function store(Request $request, int $organization, CustomerAccess $access, CustomerInvitations $invitations): RedirectResponse
+    public function store(Request $request, string $organization, CustomerAccess $access, CustomerInvitations $invitations): RedirectResponse
     {
         $data = $request->validate(['email' => ['required', 'email:rfc', 'max:254'], 'role' => ['required', 'in:owner,reader,site_admin'],
-            'site_ids' => ['sometimes', 'array'], 'site_ids.*' => ['required', 'integer', 'distinct']]);
+            'site_ids' => ['sometimes', 'array'], 'site_ids.*' => ['required', 'ulid', 'distinct']]);
         $token = bin2hex(random_bytes(32));
         $invitation = DB::transaction(function () use ($request, $organization, $access, $data, $token): PortalInvitation {
             $org = $access->lockOwner($request, $organization);

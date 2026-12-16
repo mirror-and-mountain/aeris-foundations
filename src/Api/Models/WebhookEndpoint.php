@@ -23,6 +23,6 @@ class WebhookEndpoint extends Model
      */
     protected function casts(): array
     {
-        return ['organization_id' => 'integer', 'events' => 'array', 'enabled' => 'boolean', 'signing_secret' => 'encrypted'];
+        return ['organization_id' => 'string', 'events' => 'array', 'enabled' => 'boolean', 'signing_secret' => 'encrypted'];
     }
 }

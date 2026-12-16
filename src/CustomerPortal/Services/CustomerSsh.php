@@ -236,10 +236,10 @@ class CustomerSsh
     /**
      * Schedule every environment with SSH keys after a membership or policy change.
      *
-     * @param  int  $organization  Locked organization identifier.
+     * @param  string  $organization  Locked organization identifier.
      * @return array<int, int> Environment identifiers to reconcile after commit.
      */
-    public function markOrganization(int $organization): array
+    public function markOrganization(string $organization): array
     {
         $ids = SiteEnvironment::whereHas('site', fn ($query) => $query->where('organization_id', $organization))
             ->where(fn ($query) => $query->whereNotNull('ssh_public_keys')->orWhere('ssh_reconcile_pending', true)
@@ -256,7 +256,7 @@ class CustomerSsh
      *
      * @param  PortalMembership  $member  Locked membership.
      * @param  string|null  $role  New role or null when removing the member.
-     * @param  array<int, int>  $siteIds  Remaining assigned sites.
+     * @param  array<int, string>  $siteIds  Remaining assigned site ULIDs.
      * @return void
      */
     public function pruneMember(PortalMembership $member, ?string $role, array $siteIds = []): void

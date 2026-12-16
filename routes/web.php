@@ -13,6 +13,7 @@ use MM\Aeris\Backups\Controllers\BackupController;
 use MM\Aeris\Backups\Controllers\BackupSettingsController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerPlanController;
 use MM\Aeris\CustomerPortal\Controllers\OperatorBillingController;
+use MM\Aeris\CustomerPortal\Controllers\OperatorCustomerAccountController;
 use MM\Aeris\CustomerPortal\Controllers\OperatorCustomerController;
 use MM\Aeris\CustomerPortal\Controllers\OperatorOrderController;
 use MM\Aeris\CustomerPortal\Controllers\OperatorSubscriptionController;
@@ -90,12 +91,30 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::get('/settings/integrations/stripe', [StripeIntegrationController::class, 'show'])->name('settings.integrations.stripe');
                 Route::put('/settings/integrations/stripe', [StripeIntegrationController::class, 'update'])->name('settings.integrations.stripe.update');
                 Route::middleware(CustomerPortalEnabled::class)->group(function (): void {
+                    Route::get('/customers', [OperatorCustomerAccountController::class, 'index'])->name('management.customers.index');
+                    Route::get('/customers/{customer}/edit', [OperatorCustomerAccountController::class, 'edit'])
+                        ->whereNumber('customer')->name('management.customers.edit');
+                    Route::get('/customers/{customer}/delete', [OperatorCustomerAccountController::class, 'confirmDelete'])
+                        ->whereNumber('customer')->name('management.customers.delete');
+                    Route::put('/customers/{customer}', [OperatorCustomerAccountController::class, 'update'])
+                        ->whereNumber('customer')->name('management.customers.update');
+                    Route::post('/customers/{customer}/reset-link', [OperatorCustomerAccountController::class, 'sendResetLink'])
+                        ->whereNumber('customer')->middleware('throttle:10,1')->name('management.customers.reset-link');
+                    Route::post('/customers/{customer}/memberships', [OperatorCustomerAccountController::class, 'addMembership'])
+                        ->whereNumber('customer')->name('management.customers.memberships.store');
+                    Route::patch('/customers/{customer}/memberships/{membership}', [OperatorCustomerAccountController::class, 'updateMembership'])
+                        ->whereNumber('customer')->whereNumber('membership')->name('management.customers.memberships.update');
+                    Route::delete('/customers/{customer}/memberships/{membership}', [OperatorCustomerAccountController::class, 'removeMembership'])
+                        ->whereNumber('customer')->whereNumber('membership')->name('management.customers.memberships.destroy');
+                    Route::delete('/customers/{customer}', [OperatorCustomerAccountController::class, 'destroy'])
+                        ->whereNumber('customer')->name('management.customers.destroy');
                     Route::get('/customer-plans', [CustomerPlanController::class, 'home'])->name('customer-plans.home');
                     Route::get('/customer-plans/{serviceType}', [CustomerPlanController::class, 'index'])->where('serviceType', '[a-z][a-z0-9_.-]*')->name('customer-plans.index');
                     Route::get('/customer-plans/{serviceType}/create', [CustomerPlanController::class, 'create'])->where('serviceType', '[a-z][a-z0-9_.-]*')->name('customer-plans.create');
                     Route::post('/customer-plans/{serviceType}', [CustomerPlanController::class, 'store'])->where('serviceType', '[a-z][a-z0-9_.-]*')->name('customer-plans.store');
                     Route::get('/customer-plans/{plan}/edit', [CustomerPlanController::class, 'edit'])->whereNumber('plan')->name('customer-plans.edit');
                     Route::put('/customer-plans/{plan}', [CustomerPlanController::class, 'update'])->whereNumber('plan')->name('customer-plans.update');
+                    Route::delete('/customer-plans/{plan}', [CustomerPlanController::class, 'destroy'])->whereNumber('plan')->name('customer-plans.destroy');
                     Route::post('/customer-plans/{plan}/stripe', [CustomerPlanController::class, 'link'])->whereNumber('plan')->name('customer-plans.stripe');
                     Route::post('/customer-plans/{plan}/archive', [CustomerPlanController::class, 'archive'])->whereNumber('plan')->name('customer-plans.archive');
                     Route::get('/customer-orders', [OperatorOrderController::class, 'orders'])->name('customer-orders.index');
@@ -185,6 +204,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::post('/organizations/{organization}/sites/{site}/emergency-stop/retry', [SiteEmergencyStopController::class, 'retry'])->name('organizations.sites.emergency-stop.retry');
                 Route::post('/organizations/{organization}/sites/{site}/emergency-stop/release', [SiteEmergencyStopController::class, 'release'])->name('organizations.sites.emergency-stop.release');
                 Route::prefix('/organizations/{organization}/sites/{site}/environments')->name('organizations.sites.environments.')->group(function (): void {
+                    Route::get('/{environment}/domain', [SiteEnvironmentController::class, 'domain'])->name('domain');
                     Route::get('/{environment}/runtime', [RuntimeUpgradeController::class, 'show'])->name('runtime.show');
                     Route::post('/{environment}/runtime/resolve', [RuntimeUpgradeController::class, 'resolve'])->name('runtime.resolve');
                     Route::post('/{environment}/runtime', [RuntimeUpgradeController::class, 'start'])->name('runtime.start');
@@ -235,6 +255,11 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::get('/organizations/{organization}', [OrganizationManagementController::class, 'show'])->name('organizations.show');
                 Route::middleware(CustomerPortalEnabled::class)->group(function (): void {
                     Route::get('/organizations/{organization}/users', [OrganizationManagementController::class, 'show'])->name('organizations.users');
+                    Route::patch('/organizations/{organization}/customer-mfa', [OrganizationManagementController::class, 'updateCustomerMfa'])->middleware('throttle:10,1')->name('organizations.customer-mfa.update');
+                    Route::put('/organizations/{organization}/customer-billing-contact', [OrganizationManagementController::class, 'updateCustomerBillingContact'])->middleware('throttle:10,1')->name('organizations.customer-billing-contact.update');
+                    Route::put('/organizations/{organization}/customer-billing-alerts', [OrganizationManagementController::class, 'updateCustomerBillingAlerts'])->middleware('throttle:10,1')->name('organizations.customer-billing-alerts.update');
+                    Route::get('/organizations/{organization}/users/{customer}', [OrganizationManagementController::class, 'showCustomer'])
+                        ->whereNumber('customer')->name('organizations.users.customer');
                     Route::post('/organizations/{organization}/users', [OperatorCustomerController::class, 'store'])
                         ->middleware('throttle:10,1')->name('organizations.users.store');
                     Route::post('/organizations/{organization}/users/invitations/{invitation}/resend', [OperatorCustomerController::class, 'resend'])

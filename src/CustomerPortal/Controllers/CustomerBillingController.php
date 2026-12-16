@@ -5,18 +5,21 @@ namespace MM\Aeris\CustomerPortal\Controllers;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 use MM\Aeris\CustomerPortal\Models\PortalBillingAccount;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
+use MM\Aeris\CustomerPortal\Models\ServiceOffer;
 use MM\Aeris\CustomerPortal\Models\ServiceSubscription;
 use MM\Aeris\CustomerPortal\Services\CustomerAccess;
 use MM\Aeris\CustomerPortal\Services\CustomerBillingCancellation;
 use MM\Aeris\CustomerPortal\Services\CustomerFailureLog;
 use MM\Aeris\CustomerPortal\Services\CustomerMfaPolicy;
+use MM\Aeris\CustomerPortal\Services\CustomerSettings;
 use MM\Aeris\CustomerPortal\Services\Stripe;
-use MM\Aeris\CustomerPortal\Services\StripeCustomerForOrganization;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Support\Copy;
 use RuntimeException;
@@ -80,17 +83,37 @@ class CustomerBillingController extends Controller
     }
 
     /**
-     * List only invoices belonging to the owner's organization.
+     * Show the owner's orders, subscriptions and invoices.
      *
      * @param  Request  $request  Authenticated owner.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @param  Stripe  $stripe  Stripe API.
      * @return View
      */
-    public function show(Request $request, int $organization, CustomerAccess $access, Stripe $stripe): View
+    public function show(Request $request, string $organization, CustomerAccess $access, Stripe $stripe): View
     {
         $member = $access->membership($request, $organization, true);
+        $orderStatuses = [
+            'selecting', 'holding', 'awaiting_payment', 'checkout_uncertain', 'unavailable',
+            'release_pending', 'hold_release_pending', 'paid', 'awaiting_setup', 'provisioning', 'waiting_root',
+            'submitted', 'ready', 'refund_required', 'cancelled',
+        ];
+        $filters = $request->validate([
+            'q' => ['nullable', 'string', 'max:100'],
+            'status' => ['nullable', 'string', Rule::in(['all', ...$orderStatuses])],
+        ]);
+        $orderSearch = trim($filters['q'] ?? '');
+        $orderStatus = $filters['status'] ?? 'all';
+        $purchases = PortalPurchase::where('organization_id', $organization)->where('state', '!=', 'superseded')
+            ->with('siteRequest')->latest()->get()->filter(function (PortalPurchase $purchase) use ($orderSearch, $orderStatus): bool {
+                $state = in_array($purchase->state, ['checkout', 'released'], true) ? 'awaiting_payment' : $purchase->state;
+                $site = $purchase->siteRequest;
+
+                return ($orderStatus === 'all' || $state === $orderStatus)
+                    && ($orderSearch === '' || collect([$site->title, $site->slug, $site->plan_snapshot['name']])
+                        ->contains(fn (string $value) => Str::contains($value, $orderSearch, true)));
+            });
         $account = PortalBillingAccount::where('organization_id', $organization)->first();
         $subscriptions = PortalSiteRequest::where('organization_id', $organization)
             ->where(function ($query): void {
@@ -140,7 +163,10 @@ class CustomerBillingController extends Controller
         }
 
         return view('aeris::customer.billing', ['organization' => $member->organization, 'membership' => $member, 'account' => $account,
-            'billingContactPending' => $account !== null && app(StripeCustomerForOrganization::class)->pending($organization),
+            'sites' => $access->sites($member)->get(),
+            'offers' => ServiceOffer::where('organization_id', $organization)->where('state', 'open')->with('plan')->latest()->get(),
+            'purchases' => $purchases, 'orderSearch' => $orderSearch, 'orderStatus' => $orderStatus, 'orderStatuses' => $orderStatuses,
+            'paymentMethods' => app(CustomerSettings::class)->paymentMethods(),
             'invoices' => $invoices, 'subscriptions' => $subscriptions, 'error' => $error,
             'sharedCustomer' => $account !== null && PortalBillingAccount::where('stripe_customer_id', $account->stripe_customer_id)
                 ->where('organization_id', '!=', $organization)->exists()]);
@@ -150,13 +176,13 @@ class CustomerBillingController extends Controller
      * Schedule cancellation at the end of the current billing period.
      *
      * @param  Request  $request  Authenticated owner.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  int  $siteRequest  Site request identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @param  CustomerBillingCancellation  $cancellation  Stripe cancellation service.
      * @return RedirectResponse
      */
-    public function cancel(Request $request, int $organization, int $siteRequest, CustomerAccess $access,
+    public function cancel(Request $request, string $organization, int $siteRequest, CustomerAccess $access,
         CustomerBillingCancellation $cancellation): RedirectResponse
     {
         $access->membership($request, $organization, true);
@@ -235,10 +261,10 @@ class CustomerBillingController extends Controller
     /**
      * Resolve subscriptions purchased or requested by one organization only.
      *
-     * @param  int  $organizationId  Organization identifier.
+     * @param  string  $organizationId  Organization identifier.
      * @return array<int, string>
      */
-    private function subscriptionIdsForOrganization(int $organizationId): array
+    private function subscriptionIdsForOrganization(string $organizationId): array
     {
         return ServiceSubscription::where('organization_id', $organizationId)->whereNotNull('stripe_subscription_id')
             ->pluck('stripe_subscription_id')->merge(
@@ -250,10 +276,10 @@ class CustomerBillingController extends Controller
     /**
      * Map one organization's Stripe subscription IDs to the names of the plans they were ordered on.
      *
-     * @param  int  $organizationId  Organization identifier.
+     * @param  string  $organizationId  Organization identifier.
      * @return array<string, string>
      */
-    private function planNamesForOrganization(int $organizationId): array
+    private function planNamesForOrganization(string $organizationId): array
     {
         return ServiceSubscription::where('organization_id', $organizationId)->whereNotNull('stripe_subscription_id')
             ->with('plan')->get()->mapWithKeys(fn (ServiceSubscription $subscription): array => [
@@ -306,12 +332,12 @@ class CustomerBillingController extends Controller
      * Open Stripe's organization-owned payment-method and subscription portal.
      *
      * @param  Request  $request  Authenticated owner.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  CustomerAccess  $access  Membership boundary.
      * @param  Stripe  $stripe  Stripe API.
      * @return RedirectResponse
      */
-    public function portal(Request $request, int $organization, CustomerAccess $access, Stripe $stripe): RedirectResponse
+    public function portal(Request $request, string $organization, CustomerAccess $access, Stripe $stripe): RedirectResponse
     {
         $access->membership($request, $organization, true);
         $account = PortalBillingAccount::where('organization_id', $organization)->firstOrFail();

@@ -43,7 +43,7 @@ class CustomerAuthenticated
         if ($organization !== null) {
             $id = is_object($organization) ? $organization->getKey() : $organization;
             if (PortalMembership::where('portal_user_id', $user->getKey())->where('organization_id', $id)->exists()
-                && ! $policy->organizationAllowed($request, (int) $id)) {
+                && ! $policy->organizationAllowed($request, (string) $id)) {
                 return redirect()->route('customer.mfa.show')->with('status', 'This organization requires two-factor authentication.');
             }
         }

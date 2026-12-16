@@ -88,10 +88,10 @@ class CustomerMfaPolicy
      * Check whether this session can access an organization.
      *
      * @param  Request  $request  Authenticated browser session.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @return bool
      */
-    public function organizationAllowed(Request $request, int $organization): bool
+    public function organizationAllowed(Request $request, string $organization): bool
     {
         return $this->accessibleOrganizationIds($request)->where('organization_id', $organization)->exists();
     }

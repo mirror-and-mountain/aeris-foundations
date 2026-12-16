@@ -22,7 +22,7 @@ return new class extends Migration
         });
         Schema::create('customer_alert_subscription_sites', function (Blueprint $table): void {
             $table->foreignId('customer_alert_subscription_id')->constrained('customer_alert_subscriptions', 'id', 'customer_alert_sites_subscription_fk')->cascadeOnDelete();
-            $table->foreignId('site_id')->constrained()->cascadeOnDelete();
+            $table->foreignUlid('site_id')->constrained()->cascadeOnDelete();
             $table->primary(['customer_alert_subscription_id', 'site_id'], 'customer_alert_sites_primary');
         });
         Schema::table('alert_deliveries', function (Blueprint $table): void {

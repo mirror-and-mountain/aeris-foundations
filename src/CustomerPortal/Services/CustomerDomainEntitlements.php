@@ -30,7 +30,7 @@ class CustomerDomainEntitlements
     }
 
     /**
-     * Recheck the manager's site access and hosting entitlement under the organization's mutation lock.
+     * Recheck site access and any hosting-plan entitlement, allowing complimentary sites without a plan link.
      *
      * @param  Request  $request  Authenticated owner or assigned site administrator request.
      * @param  SiteEnvironment  $environment  Exact environment being connected.
@@ -39,16 +39,18 @@ class CustomerDomainEntitlements
     public function authorize(Request $request, SiteEnvironment $environment): Organization
     {
         $access = app(CustomerAccess::class);
-        $organization = Models::organization()::query()->lockForUpdate()->findOrFail((int) $request->route('organization'));
+        $organization = Models::organization()::query()->lockForUpdate()->findOrFail((string) $request->route('organization'));
         $membership = $access->membership($request, $organization->id);
         abort_unless($access->canManage($membership), 403);
         $site = $access->sites($membership)->findOrFail($request->route('site'));
         $current = $site->environments()->findOrFail($environment->id);
         $billing = PortalSiteRequest::where('organization_id', $organization->id)->where('site_id', $site->id)
-            ->lockForUpdate()->firstOrFail();
-        abort_unless($this->included($billing->plan_snapshot, $current->name)
-            && $billing->subscription?->billing_status === 'active'
-            && ($billing->subscription->stripe_subscription_id !== null || $billing->subscription->isComplimentary()), 403);
+            ->lockForUpdate()->first();
+        if ($billing !== null) {
+            abort_unless($this->included($billing->plan_snapshot, $current->name)
+                && $billing->subscription?->billing_status === 'active'
+                && ($billing->subscription->stripe_subscription_id !== null || $billing->subscription->isComplimentary()), 403);
+        }
         app(CustomerBillingGate::class)->assertCanStart($site->id);
 
         return $organization;

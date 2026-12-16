@@ -27,11 +27,11 @@ class RuntimeUpgrades
      * @param  SiteEnvironment  $environment  Reviewed destination.
      * @param  array<string, mixed>  $candidate  Validated immutable worker release.
      * @param  array<string, mixed>  $source  Reviewed worker environment observation.
-     * @param  int|null  $organizationId  Authorized ownership boundary.
+     * @param  string|null  $organizationId  Authorized ownership boundary.
      * @param  Closure  $authorize  Recheck the actor under database locks.
      * @return RuntimeUpgradeRun The durable reservation.
      */
-    public function reserve(SiteEnvironment $environment, array $candidate, array $source, ?int $organizationId, Closure $authorize): RuntimeUpgradeRun
+    public function reserve(SiteEnvironment $environment, array $candidate, array $source, ?string $organizationId, Closure $authorize): RuntimeUpgradeRun
     {
         $this->assertQueueConfigured();
 
@@ -108,10 +108,10 @@ class RuntimeUpgrades
      * Recheck an operation's actor rather than serializing browser credentials into a queue job.
      *
      * @param  int  $userId  Original actor.
-     * @param  int|null  $organizationId  Expected owner.
+     * @param  string|null  $organizationId  Expected owner.
      * @return Closure Authorization check inside operation transactions.
      */
-    public function authorizeActor(int $userId, ?int $organizationId): Closure
+    public function authorizeActor(int $userId, ?string $organizationId): Closure
     {
         return static function () use ($userId, $organizationId): void {
             $user = Models::user()::query()->lockForUpdate()->findOrFail($userId);

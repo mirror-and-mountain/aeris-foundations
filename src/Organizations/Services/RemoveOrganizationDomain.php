@@ -32,13 +32,13 @@ class RemoveOrganizationDomain
     /**
      * Remove a domain claim only after its external resources are resolved.
      *
-     * @param  int  $organizationId
+     * @param  string  $organizationId
      * @param  int  $domainId
      * @param  User|null  $actor
      * @param  string|null  $confirmation
      * @return void
      */
-    public function remove(int $organizationId, int $domainId, ?User $actor, ?string $confirmation = null): void
+    public function remove(string $organizationId, int $domainId, ?User $actor, ?string $confirmation = null): void
     {
         try {
             Cache::lock('organization-domain:'.$domainId, 240)->block(5, function () use ($organizationId, $domainId, $actor, $confirmation): void {
@@ -76,7 +76,7 @@ class RemoveOrganizationDomain
         }
     }
 
-    private function removeLocked(int $organizationId, int $domainId, ?User $actor, ?string $confirmation): void
+    private function removeLocked(string $organizationId, int $domainId, ?User $actor, ?string $confirmation): void
     {
         $claim = DB::transaction(function () use ($organizationId, $domainId, $actor, $confirmation): OrganizationDomain {
             $organization = $this->access->lockForManagement($organizationId, $actor);

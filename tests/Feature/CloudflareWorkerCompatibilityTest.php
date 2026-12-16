@@ -44,16 +44,16 @@ class CloudflareWorkerCompatibilityTest extends TestCase
      *
      * @return void
      */
-    public function test_worker_table_distinguishes_cloudflare_readiness_from_worker_health(): void
+    public function test_worker_page_distinguishes_cloudflare_readiness_from_worker_health(): void
     {
         $this->cloudflare();
         $worker = $this->worker();
         $worker->forceFill(['cloudflare_enabled' => true, 'connection_status' => 'online', 'checked_at' => now()])->saveOrFail();
 
-        $this->get('/integrations/cloudflare')->assertOk()
+        $this->get(route('workers.show', $worker))->assertOk()
             ->assertSee('Cloudflare readiness')->assertSee('Setup or check needed')
-            ->assertSee('<a href="'.route('workers.show', $worker->id).'">'.$worker->name.'</a>', false)
-            ->assertSee('not worker health')->assertSee('This does not mean the worker is down.')
+            ->assertDontSee('action="'.route('integrations.cloudflare.workers.save', $worker).'"', false)->assertSee('Test compatibility')
+            ->assertSee('This does not mean the worker is down.')
             ->assertDontSee('Not operational');
         $this->assertSame('online', $worker->fresh()->connection_status);
         Http::assertNothingSent();
@@ -66,6 +66,7 @@ class CloudflareWorkerCompatibilityTest extends TestCase
      */
     public function test_worker_checks_persist_and_can_detect_cloudflared_installed_later(): void
     {
+        $this->cloudflare();
         $worker = $this->worker();
         $path = "/integrations/cloudflare/workers/{$worker->id}/check";
         $available = false;
@@ -82,10 +83,11 @@ class CloudflareWorkerCompatibilityTest extends TestCase
         $available = true;
         $this->postJson($path)->assertOk()->assertJsonPath('compatible', true);
         $this->assertTrue($worker->fresh()->cloudflare_compatible);
-        $this->get('/integrations/cloudflare')->assertOk()->assertSee('Save addressing mode')
-            ->assertSee('Local-only')->assertSee('No managed tunnel');
+        $this->get(route('workers.show', $worker))->assertOk()->assertSee('action="'.route('integrations.cloudflare.workers.save', $worker).'"', false)
+            ->assertDontSee('Local-only');
         $this->travel(6)->minutes();
         $this->assertNull(app(CloudflareWorkerCompatibility::class)->status($worker->fresh())['compatible']);
+        $this->get(route('workers.show', $worker))->assertOk()->assertDontSee('action="'.route('integrations.cloudflare.workers.save', $worker).'"', false);
         $this->travelBack();
         $worker->refresh()->update(['token' => str_repeat('r', 32)]);
         $this->assertNull($worker->fresh()->cloudflare_compatible);
@@ -93,6 +95,44 @@ class CloudflareWorkerCompatibilityTest extends TestCase
         $changeDuringCheck = true;
         $this->postJson($path)->assertStatus(409);
         $this->assertNull($worker->fresh()->cloudflare_compatible);
+    }
+
+    /**
+     * Never offer tunnel creation for known connectors or unresolved reservations.
+     *
+     * @return void
+     */
+    public function test_create_tunnel_action_requires_confirmed_absence_of_a_connector_and_reservation(): void
+    {
+        $this->cloudflare();
+        $worker = $this->worker();
+        $worker->forceFill([
+            'cloudflare_compatible' => true, 'cloudflare_checked_at' => now(),
+            'cloudflare_connector_status' => ['available' => true, 'running' => false, 'tunnel_id' => null],
+        ])->saveOrFail();
+        $action = 'action="'.route('integrations.cloudflare.workers.save', $worker).'"';
+        $this->get(route('workers.show', $worker))->assertOk()->assertSee($action, false)
+            ->assertSeeInOrder(['Test compatibility', '<button type="submit">Create Cloudflare tunnel</button>', 'Cloudflare integration'], false);
+
+        foreach ([
+            ['available' => true, 'running' => false, 'tunnel_id' => 'existing-tunnel'],
+            ['available' => true, 'running' => true, 'tunnel_id' => null],
+            ['available' => true, 'running' => false],
+        ] as $connector) {
+            $worker->forceFill(['cloudflare_connector_status' => $connector])->saveOrFail();
+            $this->get(route('workers.show', $worker))->assertOk()->assertDontSee($action, false);
+        }
+
+        $worker->forceFill(['cloudflare_connector_status' => ['available' => true, 'running' => false, 'tunnel_id' => null]])->saveOrFail();
+        $deployment = CloudflareDeployment::create([
+            'worker_key' => 'worker:'.$worker->id, 'worker_connection_id' => $worker->id,
+            'name' => 'Managed', 'account_id' => str_repeat('a', 32), 'zone_id' => str_repeat('b', 32),
+            'state' => 'uncertain',
+        ]);
+        $this->get(route('workers.show', $worker))->assertOk()->assertDontSee($action, false);
+        $deployment->update(['state' => 'running', 'tunnel_id' => '12345678-1234-1234-1234-123456789abc']);
+        $this->get(route('workers.show', $worker))->assertOk()->assertDontSee($action, false);
+        Http::assertNothingSent();
     }
 
     /**
@@ -193,6 +233,8 @@ class CloudflareWorkerCompatibilityTest extends TestCase
         $this->postJson($path)->assertOk()->assertJsonPath('compatible', true)->assertJsonPath('operational', false);
         $running = true;
         $this->postJson($path)->assertOk()->assertJsonPath('operational', true)->assertJsonPath('mode', 'cloudflare');
+        $this->get(route('workers.show', $worker))->assertOk()->assertSee('Cloudflare ready')
+            ->assertDontSee('Compatible with vanity and custom domains: cloudflared is available.');
         $this->travel(6)->minutes();
         $this->assertFalse(app(CloudflareWorkerCompatibility::class)->status($worker->fresh())['operational']);
         $this->travelBack();
@@ -216,21 +258,12 @@ class CloudflareWorkerCompatibilityTest extends TestCase
         $environment = $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'example',
             'worker_connection_id' => $worker->id, 'url' => 'https://example-dev.example.com', 'status' => 'ready']);
         $path = "/integrations/cloudflare/workers/{$worker->id}";
-        $page = $this->get('/integrations/cloudflare')->assertOk()
-            ->assertSee('Change addressing mode: Worker')->assertSee('Existing environments on this worker: 1.')
-            ->assertSee('Switching to local-only is blocked');
-        $document = new \DOMDocument;
-        $document->loadHTML($page->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
-        $xpath = new \DOMXPath($document);
-        $this->assertSame(2, $xpath->query('//div[contains(@class,"worker-routing-actions")]//button')->length);
-        $this->assertSame(0, $xpath->query('//div[contains(@class,"worker-routing-actions")]//select')->length);
-        $this->assertSame(1, $xpath->query('//dialog//select[@name="mode"]')->length);
-        $this->put($path, ['mode' => 'local'])->assertSessionHasErrors('worker');
+        $this->put($path, ['mode' => 'local'])->assertSessionHasErrors('mode');
         $this->assertTrue($worker->fresh()->cloudflare_enabled);
         $this->assertSame('https://example-dev.example.com', $environment->fresh()->url);
         $environment->deleteOrFail();
-        $this->put($path, ['mode' => 'local'])->assertSessionHasNoErrors();
-        $this->assertFalse($worker->fresh()->cloudflare_enabled);
+        $this->put($path, ['mode' => 'local'])->assertSessionHasErrors('mode');
+        $this->assertTrue($worker->fresh()->cloudflare_enabled);
         Http::assertNothingSent();
     }
 

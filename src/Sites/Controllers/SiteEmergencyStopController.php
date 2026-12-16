@@ -75,7 +75,7 @@ class SiteEmergencyStopController extends Controller
     {
         abort_unless($request->user('web')?->role === PortalRole::SuperAdmin, 403);
         $site = Site::findOrFail($request->route('site'));
-        abort_unless($site->organization_id === (int) $request->route('organization'), 404);
+        abort_unless($site->organization_id === (string) $request->route('organization'), 404);
 
         return $site;
     }

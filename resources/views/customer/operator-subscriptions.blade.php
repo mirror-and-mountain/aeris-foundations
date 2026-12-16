@@ -81,7 +81,7 @@
                             @if ($subscription->stripe_synced_at)<br><small class="text-fg-muted">@copy('pages.customer-portals.subscriptions-synced-at', ['time' => $subscription->stripe_synced_at->diffForHumans()])</small>@endif
                         </td>
                         <td>@if ($url = $subscription->stripeDashboardUrl($stripeLive))<a href="{{ $url }}" target="_blank" rel="noopener noreferrer" aria-label="@copy('pages.customer-portals.subscriptions-open-stripe', ['id' => $subscription->stripe_subscription_id])"><code>{{ $subscription->stripe_subscription_id }}</code></a>@else — @endif</td>
-                        <td class="align-middle">
+                        <td>
                             @if (! $subscription->isComplimentary() && $subscription->stripe_subscription_id)
                                 <form method="post" action="{{ route('customer-subscriptions.sync', $subscription->id) }}" x-data="{busy:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
                                     @csrf

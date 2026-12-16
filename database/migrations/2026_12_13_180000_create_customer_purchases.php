@@ -15,14 +15,14 @@ return new class extends Migration
     {
         Schema::create('portal_billing_accounts', function (Blueprint $table): void {
             $table->id();
-            $table->foreignId('organization_id')->unique()->constrained()->restrictOnDelete();
+            $table->foreignUlid('organization_id')->unique()->constrained()->restrictOnDelete();
             $table->string('stripe_customer_id')->unique();
             $table->timestamps();
         });
         Schema::create('portal_purchases', function (Blueprint $table): void {
             $table->id();
             $table->string('reference', 32)->unique();
-            $table->foreignId('organization_id')->constrained()->restrictOnDelete();
+            $table->foreignUlid('organization_id')->constrained()->restrictOnDelete();
             $table->foreignId('portal_site_request_id')->unique()->constrained()->restrictOnDelete();
             $table->unsignedBigInteger('worker_connection_id')->nullable();
             $table->string('hold_id', 32)->unique();

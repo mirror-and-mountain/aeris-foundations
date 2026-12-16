@@ -109,13 +109,13 @@ class AlertEvents
     /**
      * Record a customer billing event for an organisation's billing alert recipients.
      *
-     * @param  int  $organizationId  Billed organisation.
+     * @param  string  $organizationId  Billed organisation.
      * @param  AlertType  $type  Billing event.
      * @param  string  $key  Stable Stripe object identity for this transition.
      * @param  array<string, mixed>  $details  Non-secret billing summary shown in the email.
      * @return void
      */
-    public function billing(int $organizationId, AlertType $type, string $key, array $details = []): void
+    public function billing(string $organizationId, AlertType $type, string $key, array $details = []): void
     {
         if (! $type->billing()) {
             return;
@@ -168,15 +168,15 @@ class AlertEvents
      *
      * @param  AlertType  $type  Event to deliver.
      * @param  string  $key  Stable transition identity.
-     * @param  int|null  $organizationId  Owning organisation, or null for local/account events.
+     * @param  string|null  $organizationId  Owning organisation, or null for local/account events.
      * @param  array<string, mixed>  $context  Non-secret event snapshot.
      * @return void
      */
-    private function record(AlertType $type, string $key, ?int $organizationId, array $context): void
+    private function record(AlertType $type, string $key, ?string $organizationId, array $context): void
     {
         DB::transaction(function () use ($type, $key, $organizationId, $context): void {
             $eventKey = hash('sha256', $type->value.':'.$key);
-            $siteId = isset($context['site_id']) ? (int) $context['site_id'] : null;
+            $siteId = isset($context['site_id']) ? $context['site_id'] : null;
             foreach (AlertRecipientGroup::whereJsonContains('events', $type->value)->get() as $group) {
                 if (! app(AlertRecipientGroups::class)->allows($group, $type, $organizationId, $siteId)) {
                     continue;
@@ -214,7 +214,7 @@ class AlertEvents
             if ($organizationId === null || $type->administration() || $type->billing() || empty($context['site_id'])) {
                 return;
             }
-            $siteId = (int) $context['site_id'];
+            $siteId = $context['site_id'];
             $customerSubscriptions = CustomerAlertSubscription::with('membership.user')
                 ->whereJsonContains('events', $type->value)
                 ->whereHas('membership', fn ($query) => $query->where('organization_id', $organizationId))

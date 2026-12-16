@@ -17,9 +17,9 @@ return new class extends Migration
             $table->uuid('id')->primary();
             $table->foreignId('api_token_id')->nullable()->constrained()->nullOnDelete();
             $table->string('idempotency_hash', 64);
-            $table->foreignId('source_site_id')->nullable()->constrained('sites')->nullOnDelete();
+            $table->foreignUlid('source_site_id')->nullable()->constrained('sites')->nullOnDelete();
             $table->foreignId('source_environment_id')->nullable()->constrained('site_environments')->nullOnDelete();
-            $table->foreignId('site_id')->nullable()->unique()->constrained('sites')->nullOnDelete();
+            $table->foreignUlid('site_id')->nullable()->unique()->constrained('sites')->nullOnDelete();
             $table->foreignId('worker_connection_id')->constrained()->restrictOnDelete();
             $table->foreignUuid('backup_id')->nullable()->constrained('site_backups')->restrictOnDelete();
             $table->uuid('restore_id')->unique();

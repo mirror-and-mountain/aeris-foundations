@@ -4,6 +4,7 @@ namespace MM\Aeris\Portal\Services;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Sites\Models\RuntimeUpgradeRun;
 use MM\Aeris\Sites\Models\SiteEnvironment;
@@ -90,7 +91,7 @@ class OperationTelemetry
     private static function provisioning(SiteEnvironment $environment, string $event): void
     {
         self::afterCommit(['event' => $event, 'operation' => 'provisioning',
-            'site_id' => self::id($environment->site_id), 'environment_id' => self::id($environment->id),
+            'site_id' => $environment->site_id, 'environment_id' => self::id($environment->id),
             'worker_id' => self::id($environment->worker_connection_id)], in_array($event, ['failed', 'unconfirmed'], true));
     }
 
@@ -117,7 +118,7 @@ class OperationTelemetry
         $context = [
             'event' => $event, 'operation' => $type,
             'operation_id' => preg_match('/\A[0-9a-f-]{36}\z/i', $id) ? $id : null,
-            'site_id' => self::id($model->getAttribute('site_id')),
+            'site_id' => Str::isUlid($model->getAttribute('site_id')) ? $model->getAttribute('site_id') : null,
             'environment_id' => self::id($model->getAttribute('site_environment_id')),
             'worker_id' => self::id($model->getAttribute('worker_connection_id') ?? $model->getAttribute('destination_worker_id')),
             'state' => self::known($model->getAttribute('state') ?? 'queued', self::STATES),
@@ -152,7 +153,17 @@ class OperationTelemetry
         self::afterCommit($context, in_array($event, ['failed', 'unconfirmed', 'monitoring_failed'], true));
     }
 
-    public static function lifecycle(string $event, string $action, int $siteId, ?int $environmentId, ?int $workerId): void
+    /**
+     * Record a site lifecycle transition without worker output.
+     *
+     * @param  string  $event  Recorded transition.
+     * @param  string  $action  Requested action.
+     * @param  string  $siteId  Site ULID.
+     * @param  int|null  $environmentId  Selected environment.
+     * @param  int|null  $workerId  Selected worker.
+     * @return void
+     */
+    public static function lifecycle(string $event, string $action, string $siteId, ?int $environmentId, ?int $workerId): void
     {
         if (! in_array($event, ['requested', 'succeeded', 'failed'], true) || ! in_array($action, ['start', 'stop', 'remove'], true)) {
             return;

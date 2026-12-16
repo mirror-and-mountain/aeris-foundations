@@ -4,6 +4,7 @@ namespace MM\Aeris\Features\Controllers;
 
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use InvalidArgumentException;
 use MM\Aeris\Features\Feature;
@@ -35,12 +36,12 @@ class FeatureController extends Controller
      * Render an authorized organization extension page.
      *
      * @param  Request  $request  Authenticated request.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  string  $feature  Registered feature.
      * @param  string  $page  Registered page.
      * @return View
      */
-    public function showOrganization(Request $request, int $organization, string $feature, string $page): View
+    public function showOrganization(Request $request, string $organization, string $feature, string $page): View
     {
         return $this->page($request, $feature, $page, Models::organization()::findOrFail($organization));
     }
@@ -92,6 +93,10 @@ class FeatureController extends Controller
     public function updateService(Request $request, string $feature, string $serviceType): RedirectResponse
     {
         [, $type] = $this->serviceConfiguration($request, $feature, $serviceType);
+        if ($type->id === 'wordpress-hosting' && $request->boolean('feature_settings.enabled')
+            && ! app(Features::class)->enabled('aeris.wordpress-hosting')) {
+            throw ValidationException::withMessages(['feature_settings.enabled' => Copy::text('pages.services.wordpress-hosting.portal-required')]);
+        }
         app(FeatureSettings::class)->saveService($type, $request);
 
         return redirect()->route('settings.extensions.services.edit', [$feature, $type->id])
@@ -116,11 +121,11 @@ class FeatureController extends Controller
      * Show settings belonging only to the selected organization.
      *
      * @param  Request  $request  Authenticated request.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  string  $feature  Registered feature.
      * @return View
      */
-    public function editOrganization(Request $request, int $organization, string $feature): View
+    public function editOrganization(Request $request, string $organization, string $feature): View
     {
         return $this->settings($request, $feature, Models::organization()::findOrFail($organization));
     }
@@ -129,11 +134,11 @@ class FeatureController extends Controller
      * Save declared settings without accepting another scope's fields.
      *
      * @param  Request  $request  Authenticated request.
-     * @param  int  $organization  Organization identifier.
+     * @param  string  $organization  Organization identifier.
      * @param  string  $feature  Registered feature.
      * @return RedirectResponse
      */
-    public function updateOrganization(Request $request, int $organization, string $feature): RedirectResponse
+    public function updateOrganization(Request $request, string $organization, string $feature): RedirectResponse
     {
         $organization = Models::organization()::findOrFail($organization);
         app(FeatureSettings::class)->save($this->configuration($request, $feature, $organization), $request, $organization);

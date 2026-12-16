@@ -42,12 +42,12 @@ class OrganizationSiteController extends Controller
      * Run a user site lifecycle operation with a durable uncertainty reservation.
      *
      * @param  Request  $request
-     * @param  int  $organization
-     * @param  int  $site
+     * @param  string  $organization
+     * @param  string  $site
      * @param  OrganizationAccess  $access
      * @return RedirectResponse
      */
-    public function lifecycle(Request $request, int $organization, int $site, OrganizationAccess $access,
+    public function lifecycle(Request $request, string $organization, string $site, OrganizationAccess $access,
         CustomerBillingGate $billingGate): RedirectResponse
     {
         $data = $request->validate(['action' => ['required', 'in:start,stop,remove']]);
@@ -137,12 +137,12 @@ class OrganizationSiteController extends Controller
      * Refresh a confirmed site's worker status without claiming public readiness.
      *
      * @param  Request  $request
-     * @param  int  $organization
-     * @param  int  $site
+     * @param  string  $organization
+     * @param  string  $site
      * @param  OrganizationAccess  $access
      * @return RedirectResponse
      */
-    public function refresh(Request $request, int $organization, int $site, OrganizationAccess $access): RedirectResponse
+    public function refresh(Request $request, string $organization, string $site, OrganizationAccess $access): RedirectResponse
     {
         $data = $request->validate(['source' => ['nullable', 'in:wordpress']]);
         $wordpress = ($data['source'] ?? null) === 'wordpress';
@@ -195,12 +195,12 @@ class OrganizationSiteController extends Controller
      * Permanently delete a confirmed worker site after explicit confirmation.
      *
      * @param  Request  $request
-     * @param  int  $organization
-     * @param  int  $site
+     * @param  string  $organization
+     * @param  string  $site
      * @param  OrganizationAccess  $access
      * @return RedirectResponse|JsonResponse
      */
-    public function destroy(Request $request, int $organization, int $site, OrganizationAccess $access): RedirectResponse|JsonResponse
+    public function destroy(Request $request, string $organization, string $site, OrganizationAccess $access): RedirectResponse|JsonResponse
     {
         $data = $request->validate(['confirmation' => ['required', 'string']]);
         $org = $access->lockForManagement($organization, $access->actor($request));
@@ -261,12 +261,13 @@ class OrganizationSiteController extends Controller
      * Show site creation and assigned workers to organization administrators.
      *
      * @param  Request  $request
-     * @param  int  $organization
+     * @param  string  $organization
      * @param  OrganizationAccess  $access
      * @return View
      */
-    public function create(Request $request, int $organization, OrganizationAccess $access): View
+    public function create(Request $request, string $organization, OrganizationAccess $access): View
     {
+        abort_unless(app(Features::class)->enabled('aeris.wordpress-hosting'), 404);
         $organization = $access->lockForManagement($organization, $access->actor($request));
         $workerIds = $organization->workerAssignments()->orderBy('id')->pluck('worker_connection_id');
 
@@ -283,13 +284,13 @@ class OrganizationSiteController extends Controller
      * Check only a hosting worker this actor is authorized to use for this organization.
      *
      * @param  Request  $request  Organization administrator request.
-     * @param  int  $organization  Authorized organization.
+     * @param  string  $organization  Authorized organization.
      * @param  int  $worker  Selected assigned worker.
      * @param  OrganizationAccess  $access  Organization authorization.
      * @param  CloudflareWorkerCompatibility  $compatibility  Worker capability checks.
      * @return JsonResponse Capability result without worker credentials or tunnel identifiers.
      */
-    public function checkDomainWorker(Request $request, int $organization, int $worker, OrganizationAccess $access, CloudflareWorkerCompatibility $compatibility): JsonResponse
+    public function checkDomainWorker(Request $request, string $organization, int $worker, OrganizationAccess $access, CloudflareWorkerCompatibility $compatibility): JsonResponse
     {
         $organization = $access->lockForManagement($organization, $access->actor($request));
         abort_unless($organization->workerAssignments()->where('worker_connection_id', $worker)->exists(), 404);
@@ -302,11 +303,11 @@ class OrganizationSiteController extends Controller
      * Reserve a site and request provisioning without retaining its administrator password.
      *
      * @param  Request  $request
-     * @param  int  $organization
+     * @param  string  $organization
      * @param  OrganizationAccess  $access
      * @return RedirectResponse|JsonResponse
      */
-    public function store(Request $request, int $organization, OrganizationAccess $access): RedirectResponse|JsonResponse
+    public function store(Request $request, string $organization, OrganizationAccess $access): RedirectResponse|JsonResponse
     {
         $access->lockForManagement($organization, $access->actor($request));
         $data = $request->validate([

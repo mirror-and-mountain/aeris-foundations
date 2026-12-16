@@ -32,7 +32,7 @@ return [
                 'p-the-connection-test-checks-tunnel-and-r2' => 'The connection test checks tunnel and R2 account access without changing Cloudflare. Zone access is checked when saving a Zone ID; tunnel and DNS write permissions are checked when those operations run.',
             ],
             'domains' => [
-                'p-give-sites-public-vanity-addresses-and-route' => 'Give sites public vanity addresses and route traffic securely to their workers. Test and save this configuration before enabling the service.',
+                'p-give-sites-public-vanity-addresses-and-route' => 'Give sites public vanity addresses and route traffic securely to their workers. Test and save the zone configuration to enable the service.',
                 'p-vanity-hostname-format' => 'When enabled, new local and organization sites receive vanity domains directly under the selected zone. For a site named theme in example.com, development uses theme-dev.example.com, staging uses theme-stage.example.com, and production uses theme.example.com.',
                 'p-vanity-certificate-coverage' => 'Vanity hostnames are a single label beneath the selected zone, so Cloudflare Universal SSL can cover them without Advanced Certificate Manager. Universal SSL must be enabled and its certificate active. Existing site addresses are retained until explicitly changed.',
                 'li-in-cloudflare-select-the-account-and-website' => 'In Cloudflare, select the account and website (zone) you want to use. Copy the Account ID and Zone ID from the API section of the website\'s Overview page.',
@@ -42,13 +42,13 @@ return [
                 'li-can-intercept-requests-before-that-origin-is' => 'can intercept requests before that origin is used. Customers must publish the supplied validation records and update their own DNS.',
                 'li-verify-zone-id' => 'Connect your account, enter the Zone ID, then test and save configuration. The zone must belong to the connected account and be reachable with its token. Its verified name determines all new vanity hostnames.',
                 'li-install-cloudflared-on-each-worker-once-aeris' => 'Install cloudflared on each worker once. Aeris creates and starts managed tunnels as needed for vanity sites; manual tunnel creation is not required.',
-                'li-after-zone-verification-enable-domains-and-tunnel' => 'After zone verification, enable domains and tunnel provisioning and save domains settings.',
+                'li-after-zone-verification-enable-domains-and-tunnel' => 'After saving the zone, test compatibility and set up Cloudflare routing on each worker connection.',
             ],
             'email' => [
                 'help' => 'A connected account is offered as a sender in Settings > Mail. Selecting it, or Check email sending, verifies the saved API token using Cloudflare SMTP authentication without sending a message. The token needs Email Sending: Edit. Onboard the sender domain in Cloudflare Email Sending for this account; authentication alone does not verify the domain or recipient eligibility. Cloudflare plan limits apply.',
             ],
             'overview' => [
-                'p-use-cloudflare-for-site-domains-backup-storage' => 'Use Cloudflare for site domains, backup storage and email sending. These features can be used independently.',
+                'p-use-cloudflare-for-site-domains-backup-storage' => 'Cloudflare is required for site domains and tunnels. Backup storage and email sending can be configured independently.',
                 'p-test-the-account-connection-first-then-test' => 'Test the account connection first, then configure each service. Choose Cloudflare as a sender in Settings > Mail and verified R2 buckets as the default backup location in Settings > Backups.',
             ],
             'storage' => [
@@ -69,13 +69,13 @@ return [
             ],
             'workers' => [
                 'p-install' => 'Install',
-                'p-on-the-worker-host-then-test-compatibility' => 'on the worker host, then test compatibility. Creating a managed tunnel does not install cloudflared. Compatible workers can receive a managed tunnel here or automatically when their first vanity site is created.',
-                'p-checks-are-saved-against-each-worker-results' => 'Checks are saved against each worker; results older than five minutes need retesting. Compatibility does not verify public DNS, certificates or account permissions. Enable Domains & Tunnels before setting up tunnels.',
+                'p-on-the-worker-host-then-test-compatibility' => 'on the worker host, then test compatibility and set up its managed tunnel on the worker connection page. Creating a tunnel does not install cloudflared.',
+                'p-checks-are-saved-against-each-worker-results' => 'Checks are saved against each worker; results older than five minutes need retesting. Compatibility does not verify public DNS, certificates or account permissions. Configure Domains & Tunnels before setting up tunnels.',
             ],
         ],
         'worker-routing' => [
-            'policy' => 'Workers default to local-only addressing, which cannot host new sites. After connecting Cloudflare and enabling Domains & Tunnels, test a worker and select Cloudflare to set up or verify its managed tunnel. New environments then always receive vanity addresses; an organization can connect a verified custom domain and change its site address later.',
-            'existing' => 'Changing a worker setting never rewrites existing addresses. A local-only worker does not need cloudflared. Cloudflare readiness requires a recent compatible-worker check and a running connector for the correct managed tunnel, account and zone; compatibility alone is not readiness.',
+            'policy' => 'Connect Cloudflare and configure Domains & Tunnels, then test each worker. Create Cloudflare tunnel appears on the worker page only after a recent check confirms no connector or tunnel is assigned and no reservation exists. Manage existing or unresolved tunnels through the Cloudflare integration. New sites require Cloudflare routing; an organization can connect a verified custom domain.',
+            'existing' => 'Setting up a worker never rewrites existing addresses. Cloudflare readiness requires a recent compatible-worker check and a running connector for the correct managed tunnel, account and zone; compatibility alone is not readiness.',
             'deprovisioning' => 'To retire Cloudflare on a worker, first move or delete the sites and environments using its public addresses. Deletion removes their managed hostnames, DNS and tunnel routes automatically. The shared worker tunnel remains until explicitly removed after all dependencies are gone. Customer-managed DNS and organization domain verification are not deleted.',
         ],
         'status' => [
@@ -234,8 +234,8 @@ return [
         'overview' => [
             'environments' => [
                 'heading' => 'Site environments',
-                'manage-this-site-s-environments-actions-apply-only-to-the-environment-se' => 'Manage this site\'s environments. Actions apply only to the environment selected below.',
-                'status-is-the-last-recorded-worker-status-all-environments-stay-on-the-s' => 'Status is the last recorded worker status. Environments can run on different workers assigned to the organization; each environment shows its own worker.',
+                'manage-this-site-s-environments-actions-apply-only-to-the-environment-se' => 'Manage this site\'s environments. Actions apply only to the environment selected below. Manage custom domain opens domain setup and connection instructions for that environment.',
+                'status-is-the-last-recorded-worker-status-all-environments-stay-on-the-s' => 'Status is the last recorded worker status. Refresh Status checks the environment and also updates its WordPress site information when running. Environments can run on different workers assigned to the organization; each environment shows its own worker.',
             ],
             'hosting' => [
                 'heading' => 'Hosting details',
@@ -276,7 +276,7 @@ return [
             'a-worker-runs-your-sites-install-one' => 'A worker runs your sites. Install one on this machine or another host, then add its connection details to Aeris and pin a runtime release from the worker page before creating sites.',
             'for-organization-sites-assign-the-worker-to' => 'For organization sites, assign the worker to the organization too.',
             'cloudflare-is-required-for-sites' => 'Cloudflare is required to create sites. Each site is published through its worker\'s Cloudflare tunnel.',
-            'to-give-sites-public-addresses-connect-cloudflare' => 'Connect Cloudflare and enable automatic domains. Aeris can create site addresses and tunnels, and guide customers through connecting domains they own. Your workers need cloudflared installed.',
+            'to-give-sites-public-addresses-connect-cloudflare' => 'Connect Cloudflare and configure Domains & Tunnels. Aeris can create site addresses and tunnels, and guide customers through connecting domains they own. Your workers need cloudflared installed.',
             'the-cloudflare-page-explains-how-to-find' => 'The Cloudflare page explains how to find your account and zone IDs, create a token, and prepare Cloudflare for SaaS if customers will use their own domains.',
         ],
     ],

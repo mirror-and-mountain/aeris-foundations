@@ -51,11 +51,12 @@
         <input type="hidden" name="payment_method" value="{{ $paymentMethods[0] }}">
         <p>@copy('pages.customer-portals.payment-method-help.'.$paymentMethods[0])</p>
     @endif
-    <p>@copy('pages.customer-portals.purchase-setup-help')</p>
-    <button type="submit" @disabled($plans->isEmpty())>
-        <span x-show="paymentMethod !== 'invoice'">@copy('pages.customer-portals.continue-checkout')</span>
-        <span x-cloak x-show="paymentMethod === 'invoice'">@copy('pages.customer-portals.place-invoice-order')</span>
-    </button>
+    <div class="form-actions">
+        <button type="submit" @disabled($plans->isEmpty())>
+            <span x-show="paymentMethod !== 'invoice'">@copy('pages.customer-portals.continue-checkout')</span>
+            <span x-cloak x-show="paymentMethod === 'invoice'">@copy('pages.customer-portals.place-invoice-order')</span>
+        </button>
+    </div>
     </div>
     @include('aeris::customer.partials.plan-summary')
     </div>

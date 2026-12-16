@@ -1,7 +1,7 @@
 @extends('aeris::layouts.app')
-@section('title', \MM\Aeris\Support\Copy::text('pages.alerts.title'))
+@section('title', \MM\Aeris\Support\Copy::text('pages.organizations.show.mail'))
 @section('content')
-    <nav aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('organizations.index') }}">@copy('pages.organizations.show.organizations')</a> / <span aria-current="page">{{ $organization->name }}</span></nav>
+    <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('organizations.index') }}">@copy('pages.organizations.show.organizations')</a> / <span aria-current="page">{{ $organization->name }}</span></nav>
     <h1>{{ $organization->name }}</h1>
     @include('aeris::organizations.navigation')
     @if (auth('web')->user()->role !== \MM\Aeris\Enums\PortalRole::ViewOnly)

@@ -29,11 +29,11 @@ class PortalApiController extends Controller
      * Read one synchronization only within the token's authorized site.
      *
      * @param  Request  $request  Site-read API request.
-     * @param  int  $site  Logical site identifier.
+     * @param  string  $site  Logical site identifier.
      * @param  string  $run  Synchronization identifier.
      * @return JsonResponse
      */
-    public function synchronization(Request $request, int $site, string $run): JsonResponse
+    public function synchronization(Request $request, string $site, string $run): JsonResponse
     {
         $this->token($request)->sitesQuery()->findOrFail($site);
 
@@ -44,11 +44,11 @@ class PortalApiController extends Controller
      * Read one recovery only within the token's authorized site.
      *
      * @param  Request  $request  Site-read API request.
-     * @param  int  $site  Logical site identifier.
+     * @param  string  $site  Logical site identifier.
      * @param  string  $recovery  Recovery identifier.
      * @return JsonResponse
      */
-    public function recovery(Request $request, int $site, string $recovery): JsonResponse
+    public function recovery(Request $request, string $site, string $recovery): JsonResponse
     {
         $this->token($request)->sitesQuery()->findOrFail($site);
 
@@ -59,11 +59,11 @@ class PortalApiController extends Controller
      * Queue a confirmed clone through the shared recovery safety checks.
      *
      * @param  Request  $request  Site-write API request.
-     * @param  int  $site  Logical site identifier.
+     * @param  string  $site  Logical site identifier.
      * @param  SiteRecoveries  $recoveries  Recovery coordinator.
      * @return JsonResponse
      */
-    public function cloneEnvironment(Request $request, int $site, SiteRecoveries $recoveries): JsonResponse
+    public function cloneEnvironment(Request $request, string $site, SiteRecoveries $recoveries): JsonResponse
     {
         $current = $this->token($request)->sitesQuery()->findOrFail($site);
         $data = $request->validate([
@@ -93,10 +93,10 @@ class PortalApiController extends Controller
      * List domain claims and their DNS instructions within an authorized organization.
      *
      * @param  Request  $request  The domains-read request.
-     * @param  int  $organization  The organization identifier.
+     * @param  string  $organization  The organization identifier.
      * @return JsonResponse
      */
-    public function domains(Request $request, int $organization): JsonResponse
+    public function domains(Request $request, string $organization): JsonResponse
     {
         $owner = $this->token($request)->organizationsQuery()->findOrFail($organization);
 
@@ -108,11 +108,11 @@ class PortalApiController extends Controller
      * Read ownership, routing and certificate records without contacting DNS providers.
      *
      * @param  Request  $request  The domains-read request.
-     * @param  int  $organization  The organization identifier.
+     * @param  string  $organization  The organization identifier.
      * @param  int  $domain  The domain claim identifier.
      * @return JsonResponse
      */
-    public function domain(Request $request, int $organization, int $domain): JsonResponse
+    public function domain(Request $request, string $organization, int $domain): JsonResponse
     {
         $owner = $this->token($request)->organizationsQuery()->findOrFail($organization);
 
@@ -179,10 +179,10 @@ class PortalApiController extends Controller
      * Read one organization inside the credential's boundary.
      *
      * @param  Request  $request  The organizations-read request.
-     * @param  int  $organization  The organization identifier.
+     * @param  string  $organization  The organization identifier.
      * @return JsonResponse
      */
-    public function organization(Request $request, int $organization): JsonResponse
+    public function organization(Request $request, string $organization): JsonResponse
     {
         return response()->json(['data' => ApiResources::organization($this->token($request)->organizationsQuery()->findOrFail($organization))]);
     }
@@ -212,11 +212,11 @@ class PortalApiController extends Controller
      * Update only the selected organization's metadata through its shared lifecycle.
      *
      * @param  Request  $request  The organizations-write request.
-     * @param  int  $organization  The organization identifier.
+     * @param  string  $organization  The organization identifier.
      * @param  OrganizationLifecycle  $lifecycle  Shared mutation safeguards.
      * @return JsonResponse
      */
-    public function updateOrganization(Request $request, int $organization, OrganizationLifecycle $lifecycle): JsonResponse
+    public function updateOrganization(Request $request, string $organization, OrganizationLifecycle $lifecycle): JsonResponse
     {
         $current = $this->token($request)->organizationsQuery()->findOrFail($organization);
         $lifecycle->update($current->id, null, $lifecycle->details($request, $current->id));
@@ -228,11 +228,11 @@ class PortalApiController extends Controller
      * Delete an empty, confirmed organization while retaining portal accounts.
      *
      * @param  Request  $request  The organizations-write request.
-     * @param  int  $organization  The organization identifier.
+     * @param  string  $organization  The organization identifier.
      * @param  OrganizationLifecycle  $lifecycle  Shared deletion safeguards.
      * @return JsonResponse
      */
-    public function deleteOrganization(Request $request, int $organization, OrganizationLifecycle $lifecycle): JsonResponse
+    public function deleteOrganization(Request $request, string $organization, OrganizationLifecycle $lifecycle): JsonResponse
     {
         $current = $this->token($request)->organizationsQuery()->findOrFail($organization);
         $data = $request->validate(['confirmation' => ['required', 'string']]);
@@ -256,10 +256,10 @@ class PortalApiController extends Controller
      * Read a site together with its current environment reservations and state.
      *
      * @param  Request  $request  The sites-read request.
-     * @param  int  $site  The logical-site identifier.
+     * @param  string  $site  The logical-site identifier.
      * @return JsonResponse
      */
-    public function site(Request $request, int $site): JsonResponse
+    public function site(Request $request, string $site): JsonResponse
     {
         return response()->json(['data' => ApiResources::site($this->token($request)->sitesQuery()->with('environments')->findOrFail($site))]);
     }
@@ -275,8 +275,8 @@ class PortalApiController extends Controller
     public function createSite(Request $request, OrganizationSiteController $organizations, OrganizationAccess $access): JsonResponse
     {
         $token = $this->token($request);
-        $data = $request->validate(['organization_id' => [$token->organization_id === null ? 'required' : 'nullable', 'integer', 'min:1']]);
-        $id = isset($data['organization_id']) ? (int) $data['organization_id'] : $token->organization_id;
+        $data = $request->validate(['organization_id' => [$token->organization_id === null ? 'required' : 'nullable', 'ulid']]);
+        $id = isset($data['organization_id']) ? $data['organization_id'] : $token->organization_id;
         if ($token->organization_id !== null) {
             abort_unless($id === $token->organization_id, 404);
         }
@@ -289,10 +289,10 @@ class PortalApiController extends Controller
      * Assign a registered worker using the existing cross-resource locking protocol.
      *
      * @param  Request  $request  The portal-wide organizations-write request.
-     * @param  int  $organization  The organization identifier.
+     * @param  string  $organization  The organization identifier.
      * @return JsonResponse
      */
-    public function assignWorker(Request $request, int $organization): JsonResponse
+    public function assignWorker(Request $request, string $organization): JsonResponse
     {
         abort_unless($this->token($request)->organization_id === null, 403);
         $current = $this->token($request)->organizationsQuery()->findOrFail($organization);
@@ -304,11 +304,11 @@ class PortalApiController extends Controller
      * Remove an unused assignment without granting worker mutations to the credential.
      *
      * @param  Request  $request  The portal-wide organizations-write request.
-     * @param  int  $organization  The organization identifier.
+     * @param  string  $organization  The organization identifier.
      * @param  int  $worker  The registered worker identifier.
      * @return JsonResponse
      */
-    public function unassignWorker(Request $request, int $organization, int $worker): JsonResponse
+    public function unassignWorker(Request $request, string $organization, int $worker): JsonResponse
     {
         abort_unless($this->token($request)->organization_id === null, 403);
         $current = $this->token($request)->organizationsQuery()->findOrFail($organization);
@@ -320,10 +320,10 @@ class PortalApiController extends Controller
      * Delete a confirmed site's final environment using its existing cleanup workflow.
      *
      * @param  Request  $request  The sites-write request with slug confirmation.
-     * @param  int  $site  The logical-site identifier.
+     * @param  string  $site  The logical-site identifier.
      * @return JsonResponse
      */
-    public function deleteSite(Request $request, int $site): JsonResponse
+    public function deleteSite(Request $request, string $site): JsonResponse
     {
         $current = $this->token($request)->sitesQuery()->findOrFail($site);
 
@@ -334,10 +334,10 @@ class PortalApiController extends Controller
      * List environments only through an authorized logical site.
      *
      * @param  Request  $request  The sites-read request.
-     * @param  int  $site  The logical-site identifier.
+     * @param  string  $site  The logical-site identifier.
      * @return JsonResponse
      */
-    public function environments(Request $request, int $site): JsonResponse
+    public function environments(Request $request, string $site): JsonResponse
     {
         $current = $this->token($request)->sitesQuery()->findOrFail($site);
 
@@ -348,11 +348,11 @@ class PortalApiController extends Controller
      * Read an environment without accepting another site's environment identifier.
      *
      * @param  Request  $request  The sites-read request.
-     * @param  int  $site  The logical-site identifier.
+     * @param  string  $site  The logical-site identifier.
      * @param  int  $environment  The environment identifier.
      * @return JsonResponse
      */
-    public function environment(Request $request, int $site, int $environment): JsonResponse
+    public function environment(Request $request, string $site, int $environment): JsonResponse
     {
         $current = $this->token($request)->sitesQuery()->findOrFail($site);
 
@@ -363,12 +363,12 @@ class PortalApiController extends Controller
      * Expose compatible configured address choices before a confirmed cutover.
      *
      * @param  Request  $request  The sites-read request.
-     * @param  int  $site  The logical-site identifier.
+     * @param  string  $site  The logical-site identifier.
      * @param  int  $environment  The environment identifier.
      * @param  SiteEnvironmentOperations  $operations  Shared compatibility checks.
      * @return JsonResponse
      */
-    public function addresses(Request $request, int $site, int $environment, SiteEnvironmentOperations $operations): JsonResponse
+    public function addresses(Request $request, string $site, int $environment, SiteEnvironmentOperations $operations): JsonResponse
     {
         $current = $this->token($request)->sitesQuery()->findOrFail($site);
         $target = $current->environments()->findOrFail($environment);

@@ -15,8 +15,8 @@ return new class extends Migration
     {
         Schema::create('site_backups', function (Blueprint $table): void {
             $table->uuid('id')->primary();
-            $table->foreignId('organization_id')->nullable()->constrained()->restrictOnDelete();
-            $table->foreignId('site_id')->nullable()->constrained()->nullOnDelete();
+            $table->foreignUlid('organization_id')->nullable()->constrained()->restrictOnDelete();
+            $table->foreignUlid('site_id')->nullable()->constrained()->nullOnDelete();
             $table->foreignId('site_environment_id')->nullable()->constrained()->nullOnDelete();
             $table->foreignId('worker_connection_id')->nullable()->constrained()->nullOnDelete();
             $table->string('worker_site_slug', 41);

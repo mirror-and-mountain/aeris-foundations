@@ -18,7 +18,7 @@ class AlertDelivery extends Model
      */
     protected function casts(): array
     {
-        return ['context' => 'array', 'user_id' => 'integer', 'portal_user_id' => 'integer', 'organization_id' => 'integer',
+        return ['context' => 'array', 'user_id' => 'integer', 'portal_user_id' => 'integer', 'organization_id' => 'string',
             'next_attempt_at' => 'datetime', 'leased_until' => 'datetime', 'started_at' => 'datetime', 'sent_at' => 'datetime'];
     }
 }

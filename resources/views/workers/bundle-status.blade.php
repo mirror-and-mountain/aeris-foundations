@@ -1,6 +1,7 @@
 @extends('aeris::layouts.app')
 @section('title', \MM\Aeris\Support\Copy::text('pages.workers.bundle-status.text-worker-bundle-status'))
 @section('content')
+    <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('workers.index') }}">@copy('pages.workers.show.a-worker-connections')</a> / <span aria-current="page">@copy('pages.workers.bundle-status.h1-worker-bundle') {{ $build->parameters['name'] }}</span></nav>
     <h1>@copy('pages.workers.bundle-status.h1-worker-bundle') {{ $build->parameters['name'] }}</h1>
     @if ($build->expires_at->isPast())
         <p>@copy('pages.workers.bundle-status.p-this-build-download-expired-remove-its-unused')</p>

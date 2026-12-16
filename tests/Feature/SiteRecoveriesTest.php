@@ -118,12 +118,32 @@ class SiteRecoveriesTest extends TestCase
     }
 
     /**
+     * Refuse a remote seed before contacting workers or reserving an address without Cloudflare.
+     *
+     * @return void
+     */
+    public function test_remote_seed_requires_cloudflare_before_worker_operations(): void
+    {
+        [$site] = $this->site(true);
+        $worker = $this->worker('Destination');
+        $site->organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
+        $this->withToken(ApiToken::issue('Provisioner', ['sites:write'], $site->organization_id)['secret']);
+        $this->postJson("/api/v1/sites/{$site->id}/environment-seeds", [
+            'name' => 'staging', 'worker_connection_id' => $worker->id, 'resource_disk_mb' => 0,
+        ])->assertUnprocessable()->assertJsonValidationErrors('public_url');
+        $this->assertSame(1, $site->environments()->count());
+        $this->assertFalse(SiteRecovery::where('site_id', $site->id)->exists());
+        Http::assertNothingSent();
+    }
+
+    /**
      * Stage a remote theme without placing credentials in the operation journal.
      *
      * @return void
      */
     public function test_remote_theme_seed_is_fenced_verified_and_staged(): void
     {
+        $this->mockManagedRouting(false);
         [$site, $user] = $this->site(true);
         $worker = $this->worker('Destination');
         $site->organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
@@ -138,6 +158,7 @@ class SiteRecoveriesTest extends TestCase
                     'distributed_sync_supported' => true, 'theme_seed_supported' => ! str_contains($request->url(), $unsupportedWorker ?? 'never-matches'),
                     'resources' => array_replace($this->workerCapacity(), ['size_presets' => 'recommended'])]);
             }
+
             if (str_ends_with($request->url(), '/fence')) {
                 return Http::response(['operation_id' => $request['operation_id'], 'state' => 'held',
                     'safety_backup_id' => '', 'safety_backup_missing' => false]);
@@ -174,7 +195,7 @@ class SiteRecoveriesTest extends TestCase
 
                 return Http::response(['slug' => $request['slug'], 'theme_slug' => $request['theme_slug'],
                     'environment' => $request['environment'], 'title' => $request['title'], 'port' => 18090,
-                    'url' => 'http://localhost:18090', 'status' => 'provisioning', 'resources' => $request['resources']], 202);
+                    'url' => $request['public_url'], 'status' => 'provisioning', 'resources' => $request['resources']], 202);
             }
 
             return Http::response([], 404);
@@ -250,7 +271,7 @@ class SiteRecoveriesTest extends TestCase
             'account_id' => str_repeat('a', 32), 'zone_id' => str_repeat('b', 32), 'name' => 'Destination',
         ]);
         $deployment->routes()->create(['site_environment_id' => $target->id, 'kind' => 'site',
-            'hostname' => 'localhost', 'origin' => 'http://localhost:'.$target->port, 'state' => 'configured',
+            'hostname' => parse_url($target->url, PHP_URL_HOST), 'origin' => 'http://localhost:'.$target->port, 'state' => 'configured',
             'dns_id' => str_repeat('c', 32)]);
         $completed = app(SiteRecoveries::class)->reconcile($result->fresh());
         $this->assertSame('complete', $completed->phase);
@@ -265,6 +286,7 @@ class SiteRecoveriesTest extends TestCase
      */
     public function test_remote_theme_seed_joins_existing_worker_group_without_another_site_slot(): void
     {
+        $this->mockManagedRouting();
         [$site, $user] = $this->site(true);
         $worker = $this->worker('Destination');
         $site->organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
@@ -307,7 +329,7 @@ class SiteRecoveriesTest extends TestCase
             if ($request->method() === 'POST' && str_ends_with($url, '/v1/sites')) {
                 return Http::response(['slug' => $request['slug'], 'theme_slug' => $request['theme_slug'],
                     'source_site_slug' => $request['source_site_slug'], 'environment' => $request['environment'],
-                    'title' => $request['title'], 'port' => 18090, 'url' => 'http://localhost:18090',
+                    'title' => $request['title'], 'port' => 18090, 'url' => $request['public_url'],
                     'status' => 'provisioning', 'resources' => $request['resources']], 202);
             }
 
@@ -458,6 +480,7 @@ class SiteRecoveriesTest extends TestCase
     #[TestWith([true])]
     public function test_remote_seed_reports_open_theme_editor_without_reserving_an_environment(bool $api): void
     {
+        $this->mockManagedRouting();
         [$site, $user] = $this->site(true);
         $worker = $this->worker('Destination');
         $site->organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
@@ -504,6 +527,7 @@ class SiteRecoveriesTest extends TestCase
      */
     public function test_remote_seed_queue_failure_is_reported_and_reserved(): void
     {
+        $this->mockManagedRouting();
         [$site, $user] = $this->site(true);
         $worker = $this->worker('Destination');
         $site->organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
@@ -532,6 +556,7 @@ class SiteRecoveriesTest extends TestCase
      */
     public function test_remote_seed_queue_failure_is_reported_in_browser(): void
     {
+        $this->mockManagedRouting();
         [$site, $user] = $this->site(true);
         $worker = $this->worker('Destination');
         $site->organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
@@ -2998,6 +3023,33 @@ class SiteRecoveriesTest extends TestCase
             'resource_allocation' => ResourceAllocations::defaults('development')]);
 
         return [$site->fresh(), $user];
+    }
+
+    /**
+     * Provide managed addresses without contacting Cloudflare in remote-seed tests.
+     *
+     * @param  bool  $publishRoute  Whether to simulate a successful managed route publication.
+     * @return void
+     */
+    private function mockManagedRouting(bool $publishRoute = true): void
+    {
+        $routing = Mockery::mock(CloudflareRouting::class);
+        $routing->shouldReceive('siteUrl')->andReturnUsing(fn ($slug, $name) => "https://{$slug}-{$name}.example.test");
+        $routing->shouldReceive('ensureWorkerTunnel')->zeroOrMoreTimes();
+        $routing->shouldReceive('publishSite')->zeroOrMoreTimes()->andReturnUsing(function ($environment) use ($publishRoute): void {
+            if (! $publishRoute) {
+                return;
+            }
+            $deployment = CloudflareDeployment::firstOrCreate(
+                ['worker_key' => 'worker:'.$environment->worker_connection_id],
+                ['worker_connection_id' => $environment->worker_connection_id, 'account_id' => str_repeat('a', 32),
+                    'zone_id' => str_repeat('b', 32), 'name' => 'test', 'state' => 'running']
+            );
+            $deployment->routes()->create(['site_environment_id' => $environment->id, 'kind' => 'site',
+                'hostname' => parse_url($environment->url, PHP_URL_HOST), 'origin' => 'http://localhost:'.$environment->port,
+                'dns_id' => str_repeat('c', 32), 'state' => 'configured']);
+        });
+        $this->app->instance(CloudflareRouting::class, $routing);
     }
 
     /**

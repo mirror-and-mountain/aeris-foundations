@@ -40,7 +40,7 @@ return new class extends Migration
             $table->integer('last_activity')->index();
         });
         Schema::create('organizations', function (Blueprint $table): void {
-            $table->id();
+            $table->ulid('id')->primary();
             $table->string('name');
             $table->string('slug')->unique();
             $table->unsignedInteger('domain_limit')->nullable();
@@ -50,7 +50,7 @@ return new class extends Migration
         Schema::create('portal_organization_assignments', function (Blueprint $table): void {
             $table->id();
             $table->foreignId('user_id')->constrained()->cascadeOnDelete();
-            $table->foreignId('organization_id')->constrained()->cascadeOnDelete();
+            $table->foreignUlid('organization_id')->constrained()->cascadeOnDelete();
             $table->timestamps();
             $table->unique(['user_id', 'organization_id'], 'portal_org_assignment_unique');
         });
@@ -65,14 +65,14 @@ return new class extends Migration
         });
         Schema::create('organization_worker_assignments', function (Blueprint $table): void {
             $table->id();
-            $table->foreignId('organization_id')->constrained()->restrictOnDelete();
+            $table->foreignUlid('organization_id')->constrained()->restrictOnDelete();
             $table->foreignId('worker_connection_id')->constrained()->restrictOnDelete();
             $table->timestamps();
             $table->unique(['organization_id', 'worker_connection_id'], 'org_worker_assignment_unique');
         });
         Schema::create('organization_domains', function (Blueprint $table): void {
             $table->id();
-            $table->foreignId('organization_id')->constrained()->restrictOnDelete();
+            $table->foreignUlid('organization_id')->constrained()->restrictOnDelete();
             $table->string('hostname', 233);
             $table->text('verification_token');
             $table->string('verified_hostname', 233)->nullable()->unique();
@@ -91,16 +91,16 @@ return new class extends Migration
             $table->timestamps();
         });
         Schema::create('sites', function (Blueprint $table): void {
-            $table->id();
+            $table->ulid('id')->primary();
             $table->string('slug', 41)->unique();
             $table->string('title');
-            $table->foreignId('organization_id')->nullable()->constrained()->restrictOnDelete();
+            $table->foreignUlid('organization_id')->nullable()->constrained()->restrictOnDelete();
             $table->foreignId('organization_domain_id')->nullable()->unique()->constrained()->restrictOnDelete();
             $table->timestamps();
         });
         Schema::create('site_environments', function (Blueprint $table): void {
             $table->id();
-            $table->foreignId('site_id')->constrained()->restrictOnDelete();
+            $table->foreignUlid('site_id')->constrained()->restrictOnDelete();
             $table->string('name', 32);
             $table->string('title')->nullable();
             $table->string('worker_site_slug', 41)->nullable();
@@ -124,7 +124,7 @@ return new class extends Migration
         });
         Schema::create('site_sync_runs', function (Blueprint $table): void {
             $table->uuid('id')->primary();
-            $table->foreignId('site_id')->constrained()->cascadeOnDelete();
+            $table->foreignUlid('site_id')->constrained()->cascadeOnDelete();
             $table->string('source');
             $table->string('destination');
             $table->string('state')->default('queued');

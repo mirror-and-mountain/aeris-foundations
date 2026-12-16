@@ -21,8 +21,8 @@ class DemoRequest extends Model
     protected function casts(): array
     {
         return [
-            'api_token_id' => 'integer', 'source_site_id' => 'integer', 'source_environment_id' => 'integer',
-            'site_id' => 'integer', 'worker_connection_id' => 'integer', 'resources' => 'array',
+            'api_token_id' => 'integer', 'source_site_id' => 'string', 'source_environment_id' => 'integer',
+            'site_id' => 'string', 'worker_connection_id' => 'integer', 'resources' => 'array',
             'reset_tables' => 'array', 'lifetime_seconds' => 'integer', 'provision_by' => 'immutable_datetime',
             'expires_at' => 'immutable_datetime',
         ];

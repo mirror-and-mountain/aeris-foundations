@@ -30,10 +30,10 @@ class OrganizationLifecycle
      * Validate the same organization details for creation and editing.
      *
      * @param  Request  $request  The authorized organization request.
-     * @param  int|null  $ignoreId  The current organization when editing.
+     * @param  string|null  $ignoreId  The current organization when editing.
      * @return array<string, mixed>
      */
-    public function details(Request $request, ?int $ignoreId = null): array
+    public function details(Request $request, ?string $ignoreId = null): array
     {
         return $request->validate([
             'name' => ['required', 'string', 'max:255'],
@@ -44,12 +44,12 @@ class OrganizationLifecycle
     /**
      * Rename an organization after rechecking ownership or management access.
      *
-     * @param  int  $id  The target organization.
+     * @param  string  $id  The target organization.
      * @param  User|null  $actor  The owner, or null for a portal operator.
      * @param  array<string, mixed>  $data  Validated core and extension attributes.
      * @return void
      */
-    public function update(int $id, ?User $actor, array $data): void
+    public function update(string $id, ?User $actor, array $data): void
     {
         try {
             DB::transaction(function () use ($id, $actor, $data): void {
@@ -65,12 +65,12 @@ class OrganizationLifecycle
     /**
      * Delete an organization after explicit confirmation, retaining user accounts.
      *
-     * @param  int  $id
+     * @param  string  $id
      * @param  User|null  $actor
      * @param  string  $confirmation
      * @return void
      */
-    public function delete(int $id, ?User $actor, string $confirmation): void
+    public function delete(string $id, ?User $actor, string $confirmation): void
     {
         DB::connection()->transaction(function () use ($id, $actor, $confirmation): void {
             PortalOrganizationAssignment::query()->where('organization_id', $id)->lockForUpdate()->get();
@@ -97,11 +97,11 @@ class OrganizationLifecycle
     /**
      * Lock the organization and require the user to be an owner.
      *
-     * @param  int  $id
+     * @param  string  $id
      * @param  User|null  $actor
      * @return Organization
      */
-    private function lockOwner(int $id, ?User $actor): Organization
+    private function lockOwner(string $id, ?User $actor): Organization
     {
         $organization = $this->access->lockForManagement($id, $actor);
 

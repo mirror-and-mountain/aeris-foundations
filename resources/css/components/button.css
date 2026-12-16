@@ -64,8 +64,8 @@
         @apply mt-5;
     }
 
-    td form > :is(button, .button, .button-secondary, .button-danger) {
-        @apply mt-2;
+    td form > :is(button, .button, .button-secondary, .button-danger):nth-child(1 of :not(input[type='hidden'], [hidden])):not(:where(dialog *)) {
+        @apply mt-0;
     }
 
     .form-actions {

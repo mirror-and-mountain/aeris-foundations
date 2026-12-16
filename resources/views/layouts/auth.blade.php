@@ -15,13 +15,13 @@
             @endif
             <span>{{ $branding->portal_name }}</span>
         </a>
+        @yield('content')
         @php($pageNotices = $__env->yieldPushContent('page-notices'))
         @if ($pageNotices !== '')
             {!! $pageNotices !!}
         @else
             @include('aeris::components.page-notices')
         @endif
-        @yield('content')
     </main>
     @include('aeris::guides.drawer')
     @livewireScripts

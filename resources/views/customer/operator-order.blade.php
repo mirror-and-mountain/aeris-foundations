@@ -2,9 +2,7 @@
 @section('title', \MM\Aeris\Support\Copy::text('pages.customer-portals.order-review'))
 @section('content')
     @php($subscription = $siteRequest->subscription)
-    <nav class="mb-4 text-fg-muted" aria-label="@copy('pages.customer-portals.request-details')">
-        <a href="{{ route('customer-orders.index') }}">@copy('pages.customer-portals.back-orders')</a>
-    </nav>
+    <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('customer-orders.index') }}">@copy('pages.customer-portals.orders')</a> / <span aria-current="page">{{ $siteRequest->title }}</span></nav>
     <div class="mb-5 flex flex-wrap items-start justify-between gap-4">
         <div>
             <p class="mb-1 text-sm font-semibold text-fg-muted">@copy('pages.customer-portals.order-review')</p>

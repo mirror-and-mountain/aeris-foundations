@@ -45,12 +45,17 @@ class CustomerEnvironmentDomainTest extends TestCase
      * An owner or assigned site administrator can prepare, validate, connect, return and remove only their included environment's domain.
      *
      * @param  string  $role  Customer membership role.
+     * @param  bool  $complimentary  Use a site without a hosting-plan link.
      * @return void
      */
     #[DataProvider('managerRoles')]
-    public function test_manager_connects_included_domain_and_returns_to_managed_address(string $role): void
+    public function test_manager_connects_included_domain_and_returns_to_managed_address(string $role, bool $complimentary = false): void
     {
-        [$organization, $environment, $domain, $membership] = $this->hosting();
+        [$organization, $environment, $domain, $membership, $billing] = $this->hosting();
+        if ($complimentary) {
+            $billing->subscription->delete();
+            $billing->delete();
+        }
         $membership->update(['role' => $role]);
         if ($role === 'site_admin') {
             $membership->sites()->attach($environment->site_id);
@@ -97,7 +102,16 @@ class CustomerEnvironmentDomainTest extends TestCase
                 ]]]]);
         });
         $data = ['expected_url' => $environment->url, 'public_url' => 'https://example.com'];
-        $this->get($path)->assertOk()->assertSee('One custom domain is included')->assertSee('example.com');
+        $organizationUrl = route('customer.organizations.show', $organization->id);
+        $siteUrl = route('customer.sites.show', [$organization->id, $environment->site_id]);
+        $page = $this->get($path)->assertOk()
+            ->assertSee($complimentary ? Copy::text('pages.customer-portals.domain-complimentary') : 'One custom domain is included')
+            ->assertSee('example.com')
+            ->assertSee('<nav class="breadcrumb" aria-label="Breadcrumb"><a href="'.$organizationUrl.'">Example</a> / <a href="'.$organizationUrl.'">Sites</a> / <a href="'.$siteUrl.'">Site</a> / <span aria-current="page">Production custom domain</span></nav>', false);
+        if ($complimentary) {
+            $page->assertDontSee(Copy::text('pages.customer-portals.domain-billing-inactive'))
+                ->assertDontSee(Copy::text('pages.customer-portals.domain-not-included'));
+        }
         $this->from($path)->post("$path/prepare", $data)->assertRedirect($path)->assertSessionHasNoErrors();
         $this->get($path)->assertOk()->assertSee('certificate-proof')->assertSee('site.saas.test');
         $this->from($path)->put($path, $data + ['confirmation' => 'example.com'])->assertSessionHasErrors('public_url');
@@ -125,11 +139,43 @@ class CustomerEnvironmentDomainTest extends TestCase
     /**
      * Customer roles that may manage custom domains on their sites.
      *
-     * @return array<string, array{0: string}> Role cases.
+     * @return array<string, array{0: string, 1?: bool}> Role and hosting-plan cases.
      */
     public static function managerRoles(): array
     {
-        return ['owner' => ['owner'], 'assigned site administrator' => ['site_admin']];
+        return ['owner' => ['owner'], 'assigned site administrator' => ['site_admin'],
+            'complimentary owner' => ['owner', true], 'complimentary assigned site administrator' => ['site_admin', true]];
+    }
+
+    /**
+     * Complimentary sites still require verified domains and authorized site managers.
+     *
+     * @return void
+     */
+    public function test_complimentary_domain_setup_requires_verification_and_site_access(): void
+    {
+        [$organization, $environment, $domain, $membership, $billing] = $this->hosting();
+        $billing->subscription->delete();
+        $billing->delete();
+        $path = $this->path($environment);
+        $domain->forceFill(['verified_at' => null, 'verified_hostname' => null])->saveOrFail();
+        $data = ['expected_url' => $environment->url, 'public_url' => 'https://example.com'];
+        $this->get($path)->assertOk()->assertDontSee('<option value="https://example.com">', false);
+        $this->post("$path/prepare", $data)->assertSessionHasErrors('public_url');
+        $domain->forceFill(['verified_at' => now(), 'verified_hostname' => $domain->hostname])->saveOrFail();
+        $membership->update(['role' => 'reader']);
+        $this->get($path)->assertForbidden();
+        $this->post("$path/prepare", $data)->assertForbidden();
+        $membership->update(['role' => 'site_admin']);
+        $this->get($path)->assertNotFound();
+        $this->post("$path/prepare", $data)->assertNotFound();
+        $membership->sites()->attach($environment->site_id);
+        $this->get($path)->assertOk()->assertSee('example.com');
+        $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
+        $this->post(str_replace("/organizations/{$organization->id}/", "/organizations/{$other->id}/", "$path/prepare"), $data)
+            ->assertNotFound();
+        $this->assertDatabaseCount('cloudflare_hostnames', 0);
+        Http::assertNothingSent();
     }
 
     /**

@@ -5,6 +5,7 @@
     <h2>{{ $serviceType->plansTitle }}</h2>
     <p>@copy('pages.services.plans.intro')</p>
     <p>@copy('pages.customer-portals.plan-stripe-intro')</p>
+    <p class="muted">@copy('pages.services.plans.delete-help')</p>
     @if ($stripeAvailable)
         <p><a class="button" href="{{ route('customer-plans.create', $serviceType->id) }}">@copy('pages.services.plans.create', ['plan' => $serviceType->planTitle])</a></p>
         @if ($plans->contains(fn ($plan) => ! $plan->archived_at && ! $catalog->linked($plan)))
@@ -33,12 +34,14 @@
                 </td>
                 <td><div class="action-bar">
                     @if (! $plan->archived_at && $stripeAvailable)
-                        <form method="post" action="{{ route('customer-plans.stripe', $plan->id) }}">@csrf<button class="button secondary" type="submit">@copy($catalog->linked($plan) ? 'pages.customer-portals.plan-stripe-relink' : 'pages.customer-portals.plan-stripe-link')</button></form>
+                        <form method="post" action="{{ route('customer-plans.stripe', $plan->id) }}">@csrf<x-aeris::icon-action type="submit" icon="refresh" :label="\MM\Aeris\Support\Copy::text($catalog->linked($plan) ? 'pages.customer-portals.plan-stripe-relink' : 'pages.customer-portals.plan-stripe-link').': '.$plan->name" /></form>
                     @endif
                     @unless ($plan->archived_at)
-                        <a class="icon-action" href="{{ route('customer-plans.edit', $plan->id) }}" title="@copy('pages.services.plans.edit-label', ['name' => $plan->name])" aria-label="@copy('pages.services.plans.edit-label', ['name' => $plan->name])"><svg class="action-icon" aria-hidden="true"><use href="#icon-edit"></use></svg></a>
-                        <form method="post" action="{{ route('customer-plans.archive', $plan->id) }}">@csrf<button class="icon-action danger" type="submit" title="@copy('pages.services.plans.archive-label', ['name' => $plan->name])" aria-label="@copy('pages.services.plans.archive-label', ['name' => $plan->name])"><svg class="action-icon" aria-hidden="true"><use href="#icon-delete"></use></svg></button></form>
+                        <form method="post" action="{{ route('customer-plans.archive', $plan->id) }}">@csrf<x-aeris::icon-action type="submit" icon="archive" :label="\MM\Aeris\Support\Copy::text('pages.services.plans.archive-label', ['name' => $plan->name])" /></form>
                     @endunless
+                    @if (! $plan->subscriptions_exists && ! $plan->orders_exists && ! $plan->offers_exists)
+                        <form method="post" action="{{ route('customer-plans.destroy', $plan->id) }}">@csrf @method('DELETE')<x-aeris::icon-action type="submit" icon="delete" :danger="true" :label="\MM\Aeris\Support\Copy::text('pages.services.plans.delete-label', ['name' => $plan->name])" /></form>
+                    @endif
                 </div></td>
             </tr>
         @empty

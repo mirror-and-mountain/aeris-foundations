@@ -11,10 +11,10 @@ class CustomerBillingGate
     /**
      * Prevent a billing-stopped site from restarting before its issue is resolved.
      *
-     * @param  int  $siteId  Site identifier.
+     * @param  string  $siteId  Site identifier.
      * @return void
      */
-    public function assertCanStart(int $siteId): void
+    public function assertCanStart(string $siteId): void
     {
         $request = PortalSiteRequest::where('site_id', $siteId)->first();
         if (! $request) {

@@ -16,7 +16,7 @@ class CloudflareWorkerCompatibility
      * Read a recent observation without making page rendering contact every worker.
      *
      * @param  WorkerConnection  $worker  Registered worker.
-     * @return array{compatible: bool|null, message: string, checked_at: string|null, mode: string, operational: bool, routing_message: string} Current observation and addressing policy.
+     * @return array{compatible: bool|null, message: string, checked_at: string|null, mode: string, operational: bool, routing_message: string, can_create_tunnel: bool} Current observation and addressing policy.
      */
     public function status(WorkerConnection $worker): array
     {
@@ -34,7 +34,7 @@ class CloudflareWorkerCompatibility
 
         $api = app(CloudflareApi::class);
         $enabled = $api->workerDomains($worker->id);
-        $deployment = $enabled ? CloudflareDeployment::where('worker_connection_id', $worker->id)->first() : null;
+        $deployment = CloudflareDeployment::where('worker_connection_id', $worker->id)->first();
         $connector = $worker->cloudflare_connector_status ?? [];
         $operational = $enabled && $compatible === true && $deployment?->tunnel_id !== null
             && in_array($deployment->state, ['configured', 'running'], true)
@@ -45,6 +45,10 @@ class CloudflareWorkerCompatibility
         return ['compatible' => $compatible, 'message' => $message,
             'checked_at' => $worker->cloudflare_checked_at?->toIso8601String(),
             'mode' => $enabled ? 'cloudflare' : 'local', 'operational' => $operational,
+            'can_create_tunnel' => $api->automaticDomains() && $compatible === true && $deployment === null
+                && ! $worker->cloudflareTunnel()->exists()
+                && ($connector['running'] ?? null) === false
+                && array_key_exists('tunnel_id', $connector) && $connector['tunnel_id'] === null,
             'routing_message' => Copy::text('pages.workers.routing.'.(! $enabled ? 'local' : ($operational ? 'operational' : 'not-operational')))];
     }
 
@@ -52,7 +56,7 @@ class CloudflareWorkerCompatibility
      * Ask the worker whether cloudflared is available to its service account.
      *
      * @param  WorkerConnection  $worker  Worker to contact using its saved credentials.
-     * @return array{compatible: bool|null, message: string, checked_at: string|null, mode: string, operational: bool, routing_message: string} Explicit compatibility and routing result.
+     * @return array{compatible: bool|null, message: string, checked_at: string|null, mode: string, operational: bool, routing_message: string, can_create_tunnel: bool} Explicit compatibility and routing result.
      */
     public function check(WorkerConnection $worker): array
     {

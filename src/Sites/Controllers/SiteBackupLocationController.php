@@ -17,13 +17,13 @@ class SiteBackupLocationController extends Controller
      * Change the destination of an authorized organization's site.
      *
      * @param  Request  $request  Validated operator request.
-     * @param  int  $organization  Authorized organization identifier.
-     * @param  int  $site  Site identifier within the organization.
+     * @param  string  $organization  Authorized organization identifier.
+     * @param  string  $site  Site identifier within the organization.
      * @param  OrganizationAccess  $access  Organization access checks.
      * @param  SiteBackupLocation  $locations  Location validation.
      * @return RedirectResponse The updated site page.
      */
-    public function organization(Request $request, int $organization, int $site, OrganizationAccess $access, SiteBackupLocation $locations): RedirectResponse
+    public function organization(Request $request, string $organization, string $site, OrganizationAccess $access, SiteBackupLocation $locations): RedirectResponse
     {
         $org = $access->lockForManagement($organization, $access->actor($request));
         $org->sites()->findOrFail($site);

@@ -202,7 +202,7 @@ class ApiWebhookController extends Controller
             'label' => [$presence, 'string', 'max:100'], 'url' => [$presence, 'string', 'max:2048'],
             'events' => [$presence, 'array', 'min:1'], 'events.*' => ['required', 'string', 'distinct', Rule::in(WebhookEndpoint::EVENTS)],
             'enabled' => ['sometimes', 'boolean'],
-            ...($creating ? ['organization_id' => ['nullable', 'integer', 'min:1']] : []),
+            ...($creating ? ['organization_id' => ['nullable', 'ulid']] : []),
         ]);
         if (isset($data['url'])) {
             try {
