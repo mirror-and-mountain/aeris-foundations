@@ -2,7 +2,7 @@
 @section('title', \MM\Aeris\Support\Copy::text('pages.sites.environments.administrator.title', ['site' => $site->title]))
 @section('content')
     @include('aeris::sites.partials.breadcrumb', ['breadcrumbLabel' => \MM\Aeris\Support\Copy::text('pages.sites.environments.administrator.breadcrumb'), 'breadcrumbPage' => \MM\Aeris\Support\Copy::text('pages.sites.environments.administrator.add-wordpress-administrator-2')])
-    <h1>@copy('pages.sites.environments.administrator.add-a-wordpress-administrator') @include('aeris::guides.trigger', ['guide' => 'environments.administrator.account', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.administrator.account.heading')])</h1>
+    <h1>@copy('pages.sites.environments.administrator.add-a-wordpress-administrator') @include('aeris::guides.trigger', ['guide' => 'environments.administrator.account', 'title' => \MM\Aeris\Support\Copy::text('pages.guide-titles.site-environments.administrator.account.heading')])</h1>
 
     @php($ready = $environment->status === 'ready' && $environment->worker_claim_confirmed && ! $environment->worker_action_pending && ! $environment->worker_deletion_pending && ! $syncActive)
     @if (! $ready)<p class="notice">@copy('pages.sites.environments.administrator.start-this-environment-and-wait-for-any-pending-operations-or-synchroniz')</p>@endif

@@ -1,1 +1,1 @@
-<p>@copy('guides.workers.detail.tunnel.p-this-reservation-alone-does-not-configure-a')</p>
+{!! app(\MM\Aeris\Support\GuideMarkdown::class)->render('workers.show.tunnel') !!}

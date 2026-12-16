@@ -1,1 +1,1 @@
-<p>@copy('guides.organizations.detail.assign-workers-available-for-this-organization-s')</p>
+{!! app(\MM\Aeris\Support\GuideMarkdown::class)->render('organizations.show.assigned-workers') !!}

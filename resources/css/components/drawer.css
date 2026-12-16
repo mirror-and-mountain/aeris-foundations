@@ -52,6 +52,14 @@
         @apply my-4;
     }
 
+    .guide-drawer-content blockquote {
+        @apply my-4 border-l-2 border-line pl-4 text-fg-muted;
+    }
+
+    .guide-drawer-content blockquote p {
+        @apply my-0;
+    }
+
     .guide-drawer-content > :first-child {
         @apply mt-0;
     }

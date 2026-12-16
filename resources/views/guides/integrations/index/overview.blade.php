@@ -1,1 +1,1 @@
-<p>@copy('guides.integrations.overview.overview.p-optional-services-used-by-this-portal-site')</p>
+{!! app(\MM\Aeris\Support\GuideMarkdown::class)->render('integrations.index.overview') !!}

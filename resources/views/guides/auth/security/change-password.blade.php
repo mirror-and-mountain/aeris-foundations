@@ -1,1 +1,1 @@
-<p>@copy('guides.account.security.changing-your-password-does-not-sign-out')</p>
+{!! app(\MM\Aeris\Support\GuideMarkdown::class)->render('auth.security.change-password') !!}

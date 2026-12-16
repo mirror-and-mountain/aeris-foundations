@@ -1,1 +1,1 @@
-<p>@copy('guides.site-creation.organization.these-details-are-for-signing-in-to')</p>
+{!! app(\MM\Aeris\Support\GuideMarkdown::class)->render('organizations.site-create.3-wordpress-administrator') !!}

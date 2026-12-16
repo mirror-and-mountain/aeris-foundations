@@ -152,7 +152,7 @@ class IntegrationTest extends TestCase
             ->assertSee(route('settings.mail'), false)->assertDontSee('read-token')
             ->assertSee('data-guide-title="Email sending"', false);
         $this->assertMatchesRegularExpression(
-            '/<template id="aeris-guide-[^"]+"><p>'.preg_quote(e(Copy::text('guides.cloudflare.integration.email.help')), '/').'<\/p>\s*<\/template>/',
+            '/<template id="aeris-guide-[^"]+"><p>A connected account is offered as a sender in Settings &gt; Mail\..*?<\/p>\s*<\/template>/s',
             $page->getContent(),
         );
         $this->get('/integrations')->assertOk()->assertSee('Mailing: Available');

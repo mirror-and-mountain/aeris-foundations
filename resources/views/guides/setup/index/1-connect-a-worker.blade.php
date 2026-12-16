@@ -1,2 +1,1 @@
-<p>@copy('guides.portal.setup.a-worker-runs-your-sites-install-one')</p>
-<p>@copy('guides.portal.setup.for-organization-sites-assign-the-worker-to')</p>
+{!! app(\MM\Aeris\Support\GuideMarkdown::class)->render('setup.index.1-connect-a-worker') !!}

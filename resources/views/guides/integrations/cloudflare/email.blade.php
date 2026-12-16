@@ -1,1 +1,1 @@
-<p>@copy('guides.cloudflare.integration.email.help')</p>
+{!! app(\MM\Aeris\Support\GuideMarkdown::class)->render('integrations.cloudflare.email') !!}

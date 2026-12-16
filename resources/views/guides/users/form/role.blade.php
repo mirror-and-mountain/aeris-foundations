@@ -1,1 +1,1 @@
-<p>@copy('guides.users.form.super-admins-manage-the-whole-portal-organization')</p>
+{!! app(\MM\Aeris\Support\GuideMarkdown::class)->render('users.form.role') !!}

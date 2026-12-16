@@ -8,7 +8,7 @@
         $customer = $customerView ?? false;
     @endphp
     @include('aeris::sites.partials.breadcrumb', ['breadcrumbLabel' => \MM\Aeris\Support\Copy::text('pages.sites.environments.ssh.breadcrumb'), 'breadcrumbPage' => \MM\Aeris\Support\Copy::text('pages.sites.environments.ssh.open')])
-    <h1>@copy('pages.sites.environments.ssh.heading', ['environment' => $environmentLabel]) @include('aeris::guides.trigger', ['guide' => 'applications.meros.theme-editor.connection', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.theme-editor.connection.heading')])</h1>
+    <h1>@copy('pages.sites.environments.ssh.heading', ['environment' => $environmentLabel]) @include('aeris::guides.trigger', ['guide' => 'applications.meros.theme-editor.connection', 'title' => \MM\Aeris\Support\Copy::text('pages.guide-titles.site-environments.theme-editor.connection.heading')])</h1>
 
     @include('aeris::components.notice-source', ['noticeSource' => 'ssh', 'modelMessages' => array_filter([
         $sshError,

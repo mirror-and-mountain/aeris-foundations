@@ -24,10 +24,12 @@ favicon.
   Set `AERIS_STYLESHEET` in a host to use its own complete stylesheet.
 - **Frontend:** `resources/js/app.js` imports feature modules and builds to
   `public/js/aeris.js`; CSS builds to `public/css/aeris.css`.
-- **Copy:** `config/aeris-page-copy.php`, `aeris-guides-copy.php`,
-  `aeris-forms-copy.php` and `aeris-messages-copy.php` merge into the existing
-  `aeris-copy.*` runtime keys. Publish all four with `--tag=aeris-copy`, or use
+- **Copy:** `config/aeris-page-copy.php`, `aeris-forms-copy.php` and
+  `aeris-messages-copy.php` merge into the existing `aeris-copy.*` runtime keys.
+  Publish all three with `--tag=aeris-copy`, or use
   the corresponding per-file tag. Host files can contain only changed keys.
+- **Guides:** complete Markdown documents live in `resources/guides/`. Publish
+  overrides with `--tag=aeris-guides`; see [Markdown help guides](#markdown-help-guides).
 - **Views:** shared shells and components live in `resources/views/layouts/`
   and `components/`; feature pages, environments, Meros UI and Cloudflare UI
   have their own directories. Publish overrides with `--tag=aeris-views`.
@@ -456,6 +458,53 @@ and boolean connection predicate for the existing encrypted integration model.
 Packages retain their own provider-specific connection, health-check, webhook
 and safe-disconnection services and guarded routes. Disabling a feature does not
 delete retained integrations or domain data.
+
+### Markdown help guides
+
+Native drawer content lives in `resources/guides/`, with one `.md` file per
+guide matching its existing view identifier. For example, edit
+`resources/guides/integrations/cloudflare/account.md` to change the Cloudflare
+account guide. Use normal Markdown paragraphs, lists, headings, emphasis, links,
+inline code, fenced code blocks and blockquotes (for notes).
+
+Publish editable application copies with:
+
+```sh
+php artisan vendor:publish --tag=aeris-guides
+```
+
+A corresponding file in `resources/guides/vendor/aeris/` takes precedence over
+the package default. Only overridden files need to exist. Unreadable overrides
+and missing guides raise an explicit error. Content is read at render time;
+editing Markdown does not require rebuilding assets or configuration caches.
+Do not use `--force` when republishing unless you intend to replace your edits.
+
+Small Blade adapters in `resources/views/guides/` provide the dynamic context.
+They render Markdown through `MM\Aeris\Support\GuideMarkdown` using Laravel's
+`Str::markdown()` and keep the existing authorized-page trigger, inert template
+and accessible drawer. There is no public guide endpoint or browser-side parser.
+Existing published Blade guide overrides still take precedence.
+
+Dynamic values use `{{ site_title }}`-style placeholders supplied explicitly
+by the adapter. Values are treated as plain text, not Markdown or Blade.
+Optional sections use Markdown comments:
+
+```md
+<!-- if:automatic_domains -->
+We'll set up a site address for you.
+<!-- endif -->
+```
+
+The adapter must supply a boolean for each named condition; sections cannot be
+nested. Missing placeholders, missing conditions and malformed sections raise
+errors. Raw HTML and unsafe link destinations are disabled. Markdown files
+never execute PHP or Blade directives.
+
+The old native `config/aeris-guides-copy.php` is no longer used. Move published
+guide-body overrides into the matching Markdown file; native guide-title keys
+formerly under `aeris-copy.guides` now live under
+`aeris-copy.pages.guide-titles` with the same remaining key path. Rebuild the
+configuration cache after changing title overrides.
 
 ### Optional package copy and help guides
 

@@ -1,1 +1,1 @@
-<p>@copy('guides.customer-portals.stripe')</p>
+{!! app(\MM\Aeris\Support\GuideMarkdown::class)->render('customer.stripe') !!}

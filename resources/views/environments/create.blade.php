@@ -13,7 +13,7 @@
             ? $site->resource_plan : \MM\Aeris\Sites\Services\ResourcePlans::profiles()['standard'];
     @endphp
     @include('aeris::sites.partials.breadcrumb', ['breadcrumbLabel' => \MM\Aeris\Support\Copy::text('pages.sites.environments.create.breadcrumb'), 'breadcrumbPage' => \MM\Aeris\Support\Copy::text('pages.sites.environments.create.create-environment-2')])
-    <h1>@copy('pages.sites.environments.create.create-an-environment') @include('aeris::guides.trigger', ['guide' => 'environments.create.creation', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.creation.creation.heading')])</h1>
+    <h1>@copy('pages.sites.environments.create.create-an-environment') @include('aeris::guides.trigger', ['guide' => 'environments.create.creation', 'title' => \MM\Aeris\Support\Copy::text('pages.guide-titles.site-environments.creation.creation.heading')])</h1>
 
     @include('aeris::components.notice-source', ['noticeSource' => 'environment-create', 'modelMessages' => array_filter([
         $addressError,

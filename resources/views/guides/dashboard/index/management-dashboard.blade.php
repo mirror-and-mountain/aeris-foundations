@@ -1,1 +1,1 @@
-<p>@copy('guides.portal.dashboard.an-overview-of-your-portal-and-local')</p>
+{!! app(\MM\Aeris\Support\GuideMarkdown::class)->render('dashboard.index.management-dashboard') !!}

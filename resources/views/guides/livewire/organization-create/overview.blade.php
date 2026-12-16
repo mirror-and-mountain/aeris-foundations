@@ -1,1 +1,1 @@
-<p>@copy('guides.organizations.creation-identifier.a-unique-identifier-for-this-organization-use')</p>
+{!! app(\MM\Aeris\Support\GuideMarkdown::class)->render('livewire.organization-create.overview') !!}

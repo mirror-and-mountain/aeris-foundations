@@ -1,1 +1,1 @@
-<p>@copy('guides.customer-portals.ssh')</p>
+{!! app(\MM\Aeris\Support\GuideMarkdown::class)->render('customer.ssh') !!}

@@ -1,1 +1,1 @@
-<p>@copy('guides.organizations.creation.start-with-a-name-you-can-add')</p>
+{!! app(\MM\Aeris\Support\GuideMarkdown::class)->render('organizations.create.create-an-organization') !!}

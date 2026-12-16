@@ -7,7 +7,7 @@
     ]);
 @endphp
 <section class="card" id="environment-sync">
-        <h2>@copy('pages.sites.environments.sync.environment-sync') @include('aeris::guides.trigger', ['guide' => 'environments.sync.selection', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.sync.selection.heading')])</h2>
+        <h2>@copy('pages.sites.environments.sync.environment-sync') @include('aeris::guides.trigger', ['guide' => 'environments.sync.selection', 'title' => \MM\Aeris\Support\Copy::text('pages.guide-titles.site-environments.sync.selection.heading')])</h2>
 
         @if ($canManageSites)
             <div x-data="environmentSync(@js($syncSources), @js(old('source')), @js(old('destination')), @js(old('selection', [])), @js(config('aeris-copy.pages.sites.environments.sync.runtime')))">
@@ -30,7 +30,7 @@
                                     @foreach ($syncEndpoints as $endpoint)<option value="{{ $endpoint->name }}" :disabled="source === @js($endpoint->name)">{{ config('aeris-copy.pages.sites.environments.sync.environment-names.'.$endpoint->name, ucfirst($endpoint->name)) }}</option>@endforeach
                                 </select></label>
                             </div>
-                            <h3>@copy('pages.sites.environments.sync.what-would-you-like-to-copy') @include('aeris::guides.trigger', ['guide' => 'environments.sync.database', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.sync.database.heading')])</h3>
+                            <h3>@copy('pages.sites.environments.sync.what-would-you-like-to-copy') @include('aeris::guides.trigger', ['guide' => 'environments.sync.database', 'title' => \MM\Aeris\Support\Copy::text('pages.guide-titles.site-environments.sync.database.heading')])</h3>
                             <div class="sync-choices">
                                 @foreach (['theme' => \MM\Aeris\Support\Copy::text('pages.sites.environments.sync.theme'), 'plugins' => \MM\Aeris\Support\Copy::text('pages.sites.environments.sync.plugins'), 'uploads' => \MM\Aeris\Support\Copy::text('pages.sites.environments.sync.media-uploads')] as $choice => $label)
                                     <label class="checkbox-label"><input type="hidden" name="selection[{{ $choice }}]" value="0"><input type="checkbox" name="selection[{{ $choice }}]" value="1" x-model="{{ $choice }}">{{ $label }}</label>

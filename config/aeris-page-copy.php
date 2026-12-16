@@ -2454,4 +2454,53 @@ return [
         'finish-or-skip-cloudflare' => 'Finish setup for now',
         'skip-setup-for-now' => 'Skip setup for now',
     ],
+    'guide-titles' => [
+        'site-environments' => [
+            'administrator' => [
+                'account' => [
+                    'heading' => 'WordPress administrator account',
+                ],
+            ],
+            'card' => [
+                'change-address' => [
+                    'heading' => 'Change site address',
+                ],
+            ],
+            'creation' => [
+                'creation' => [
+                    'heading' => 'Create an environment',
+                ],
+            ],
+            'theme-editor' => [
+                'connection' => [
+                    'heading' => 'SSH access',
+                ],
+                'overview' => [
+                    'heading' => 'Theme editing',
+                ],
+                'browser' => [
+                    'heading' => 'Browser editor',
+                ],
+                'closing' => [
+                    'heading' => 'Close theme editing',
+                ],
+            ],
+            'sync' => [
+                'selection' => [
+                    'heading' => 'Selective environment sync',
+                ],
+                'database' => [
+                    'heading' => 'Choose database tables',
+                ],
+            ],
+            'overview' => [
+                'environments' => [
+                    'heading' => 'Site environments',
+                ],
+                'hosting' => [
+                    'heading' => 'Hosting details',
+                ],
+            ],
+        ],
+    ],
 ];

@@ -7,7 +7,7 @@
             && ! $environment->worker_deletion_pending && $environment->displayStatus() === 'ready';
     @endphp
     @include('aeris::sites.partials.breadcrumb', ['breadcrumbLabel' => \MM\Aeris\Support\Copy::text('pages.sites.environments.theme-editor.breadcrumb'), 'breadcrumbPage' => \MM\Aeris\Support\Copy::text('pages.sites.environments.theme-editor.edit-theme-2')])
-    <h1>@copy('pages.sites.environments.theme-editor.edit-your-development-theme') @include('aeris::guides.trigger', ['guide' => 'applications.meros.theme-editor.overview', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.theme-editor.overview.heading')])</h1>
+    <h1>@copy('pages.sites.environments.theme-editor.edit-your-development-theme') @include('aeris::guides.trigger', ['guide' => 'applications.meros.theme-editor.overview', 'title' => \MM\Aeris\Support\Copy::text('pages.guide-titles.site-environments.theme-editor.overview.heading')])</h1>
 
     @include('aeris::components.notice-source', ['noticeSource' => 'theme-editor', 'modelMessages' => array_filter([
         $editorError,
@@ -21,7 +21,7 @@
         @if (! $canOpen)<p class="notice">@copy('pages.sites.environments.theme-editor.start-the-development-environment-and-finish-any-pending-operations-befo')</p>@endif
         <section class="card theme-editor-card">
             <div class="card-header">
-                <h2>@copy('pages.sites.environments.theme-editor.edit-in-your-browser') @include('aeris::guides.trigger', ['guide' => 'applications.meros.theme-editor.browser', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.theme-editor.browser.heading')])</h2>
+                <h2>@copy('pages.sites.environments.theme-editor.edit-in-your-browser') @include('aeris::guides.trigger', ['guide' => 'applications.meros.theme-editor.browser', 'title' => \MM\Aeris\Support\Copy::text('pages.guide-titles.site-environments.theme-editor.browser.heading')])</h2>
                 @if ($cloudflareEnabled && $editor['browser_available'])
                     <form class="form-actions" method="post" target="_blank" rel="noopener" action="{{ route($routePrefix.'.theme.browser', $parameters) }}">
                         @csrf
@@ -37,7 +37,7 @@
         @if ($editorError || ($editor && $editor['state'] !== 'stopped') || $browserRouteConfigured)
             <section class="card theme-editor-card">
                 <div class="card-header">
-                    <h2>@copy('pages.sites.environments.theme-editor.finished-editing') @include('aeris::guides.trigger', ['guide' => 'applications.meros.theme-editor.closing', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.theme-editor.closing.heading')])</h2>
+                    <h2>@copy('pages.sites.environments.theme-editor.finished-editing') @include('aeris::guides.trigger', ['guide' => 'applications.meros.theme-editor.closing', 'title' => \MM\Aeris\Support\Copy::text('pages.guide-titles.site-environments.theme-editor.closing.heading')])</h2>
                     <form class="form-actions" method="post" action="{{ route($routePrefix.'.theme.stop', $parameters) }}" x-data="{busy:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
                         @csrf @method('DELETE')
                         <button class="button-secondary" :disabled="busy" x-text="busy ? @js(\MM\Aeris\Support\Copy::text('pages.sites.environments.theme-editor.closing')) : @js(\MM\Aeris\Support\Copy::text('pages.sites.environments.theme-editor.close-theme-editing'))">@copy('pages.sites.environments.theme-editor.close-theme-editing')</button>

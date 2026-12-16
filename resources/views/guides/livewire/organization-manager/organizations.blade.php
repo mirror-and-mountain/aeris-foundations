@@ -1,1 +1,1 @@
-<p>@copy('guides.organizations.management.create-organization-records-for-your-portal')</p>
+{!! app(\MM\Aeris\Support\GuideMarkdown::class)->render('livewire.organization-manager.organizations') !!}

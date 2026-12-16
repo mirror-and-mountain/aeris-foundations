@@ -196,7 +196,7 @@
                     'reopen' => session('address_setup_environment') === $environment->id && ! $addressLocked,
                     'copy' => config('aeris-copy.pages.sites.show.environment-card.address-picker'),
                 ]))">
-                <summary><span class="section-summary">@copy('pages.sites.show.environment-card.change-site-address') @include('aeris::guides.trigger', ['guide' => 'environments.card.change-address', 'title' => \MM\Aeris\Support\Copy::text('guides.site-environments.card.change-address.heading')])</span></summary>
+                <summary><span class="section-summary">@copy('pages.sites.show.environment-card.change-site-address') @include('aeris::guides.trigger', ['guide' => 'environments.card.change-address', 'title' => \MM\Aeris\Support\Copy::text('pages.guide-titles.site-environments.card.change-address.heading')])</span></summary>
                 <form method="post" action="{{ route($routePrefix.'.address', $parameters) }}"
                     x-on:submit="if(busy !== null || checking || needsCheck) $event.preventDefault(); else if(needsSetup) { $event.preventDefault(); openSetup() } else busy = 'address'">
                     @csrf

@@ -1,0 +1,1 @@
+Only operators can allow customer SSH. Owners and assigned site administrators can manage their own public keys for Development; readers cannot. Worker reconciliation may take time. If a warning says revocation is pending, access may still be active.

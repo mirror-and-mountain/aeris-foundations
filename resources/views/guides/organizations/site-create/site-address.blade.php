@@ -1,5 +1,1 @@
-@if ($automaticDomains)
-    <p>@copy('guides.site-creation.organization.we-ll-set-up-a-site-address')</p>
-@else
-    <p>@copy('guides.site-creation.organization.cloudflare-required')</p>
-@endif
+{!! app(\MM\Aeris\Support\GuideMarkdown::class)->render('organizations.site-create.site-address', [], ['automatic_domains' => $automaticDomains, 'manual_domains' => ! $automaticDomains]) !!}

@@ -1,0 +1,1 @@
+Connect a Stripe account and configure the listed webhook events. A fresh worker capacity hold is required before checkout. Run the Laravel scheduler continuously to expire abandoned sessions and retry releases. Paid failures remain visible for operator recovery or refund; never treat the browser return as proof of payment.

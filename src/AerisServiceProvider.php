@@ -58,7 +58,6 @@ class AerisServiceProvider extends ServiceProvider
      */
     public const COPY_FILES = [
         'pages' => 'aeris-page-copy',
-        'guides' => 'aeris-guides-copy',
         'forms' => 'aeris-forms-copy',
         'messages' => 'aeris-messages-copy',
     ];
@@ -215,6 +214,7 @@ class AerisServiceProvider extends ServiceProvider
         foreach (self::COPY_FILES as $file) {
             $this->publishes([__DIR__.'/../config/'.$file.'.php' => config_path($file.'.php')], ['aeris-config', 'aeris-copy', $file]);
         }
+        $this->publishes([__DIR__.'/../resources/guides' => resource_path('guides/vendor/aeris')], 'aeris-guides');
         $this->publishes([__DIR__.'/../resources/views' => resource_path('views/vendor/aeris')], 'aeris-views');
         $this->publishes([__DIR__.'/../public' => public_path('vendor/aeris')], 'aeris-assets');
         if ($this->app->runningInConsole()) {

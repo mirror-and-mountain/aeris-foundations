@@ -1,1 +1,1 @@
-<p>@copy('guides.site-environments.sync.database.only-selected-tables-are-replaced-including-their-rows-related-tables-ma')</p>
+{!! app(\MM\Aeris\Support\GuideMarkdown::class)->render('environments.sync.database') !!}

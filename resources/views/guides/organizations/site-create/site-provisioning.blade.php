@@ -1,1 +1,1 @@
-<p>@copy('guides.site-creation.organization.provisioning')</p>
+{!! app(\MM\Aeris\Support\GuideMarkdown::class)->render('organizations.site-create.site-provisioning') !!}
