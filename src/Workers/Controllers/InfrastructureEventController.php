@@ -29,14 +29,13 @@ class InfrastructureEventController extends Controller
     public function capabilities(Request $request): JsonResponse
     {
         $this->identity($request);
+        $policies = Schema::hasColumn('infrastructure_runs', 'installation_policy')
+            && Schema::hasColumn('infrastructure_runs', 'release_snapshot');
+        $bundles = $policies && $this->hasBootstrapSchema();
 
+        // The run-specific bundle registers its worker in the run's pool, so bundles imply enrollment.
         return response()->json(['contract_version' => 1, 'events' => true,
-            'installation_policy' => Schema::hasColumn('infrastructure_runs', 'installation_policy')
-                && Schema::hasColumn('infrastructure_runs', 'release_snapshot'),
-            'bootstrap_bundle' => $this->hasBootstrapSchema()
-                && Schema::hasColumn('infrastructure_runs', 'installation_policy')
-                && Schema::hasColumn('infrastructure_runs', 'release_snapshot'),
-            'enrollment' => false])
+            'installation_policy' => $policies, 'bootstrap_bundle' => $bundles, 'enrollment' => $bundles])
             ->header('Cache-Control', 'no-store');
     }
 

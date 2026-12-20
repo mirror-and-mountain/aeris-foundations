@@ -27,7 +27,8 @@
 To prepare new servers with provisioning runs, also:
 
 7. Set up the GitHub App and a connector in **Settings → Integrations → GitHub**.
-8. **Profiles:** create a profile for the pool's machine size.
-9. Open the pool and choose **Provisioning runs**.
+8. **Profiles:** create a profile for the pool's machine size and pin worker and runtime releases.
+9. Configure the connector's provider credentials and allow provisioning only after its network, package, SSH key and firewall settings have been verified.
+10. Open the pool and choose **Provisioning runs**. Use preview and preflight before starting a billable provisioning run.
 
 Backups are independent of these steps. Set them up at any time.

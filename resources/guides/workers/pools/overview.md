@@ -24,4 +24,4 @@ Disabling a pool or infrastructure policies prevents new pool orders. It does no
 
 ## Provisioning
 
-Open a pool and choose **Provisioning runs** to preview a deployment or check existing provider resources with the pool's provisioning profile. Runs do not yet create servers: register workers manually and add idle workers to the pool.
+Open a pool and choose **Provisioning runs** to preview, preflight or provision a worker using the profile for the pool's machine size. A provisioned worker is automatically added to that pool. See the Provisioning runs guide for required connector secrets, safety settings and reconciliation steps.

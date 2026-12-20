@@ -26,8 +26,13 @@
             <p class="field-help">@copy('pages.provisioning-profiles.prepare-help')</p>
             <label for="private_address">@copy('pages.infrastructure-runs.address')</label>
             <input name="private_address" id="private_address" value="{{ old('private_address') }}" maxlength="18" required>
-            <input type="hidden" name="preflight" value="0">
-            <label class="checkbox-label"><input type="checkbox" name="preflight" value="1" @checked(old('preflight'))> @copy('pages.infrastructure-runs.check')</label>
+            <label for="operation">@copy('pages.infrastructure-runs.operation')</label>
+            <select id="operation" name="operation" required>
+                @foreach (['preview', 'preflight', 'provision'] as $operation)
+                    <option value="{{ $operation }}" @selected(old('operation', 'preview') === $operation)>@copy('pages.infrastructure-runs.operations.'.$operation)</option>
+                @endforeach
+            </select>
+            <p class="field-help">@copy('pages.infrastructure-runs.operation-help')</p>
             <button type="submit">@copy('pages.infrastructure-runs.dispatch')</button>
         </form>
     @endif
@@ -38,6 +43,15 @@
                 <strong>@copy(($run->operation ?? 'preview') === 'provision' ? 'pages.infrastructure-runs.provision' : ($run->preflight ? 'pages.infrastructure-runs.preflight' : 'pages.infrastructure-runs.preview')) / {{ $run->status }}</strong>
                 <p>{{ $run->created_at }} / {{ $run->profile_name ?? $run->profile }} / {{ $run->private_address }}</p>
                 <code>{{ $run->id }}</code>
+                @if (($run->operation ?? 'preview') === 'provision')
+                    <p>@copy('pages.infrastructure-runs.progress'): @copy('pages.infrastructure-runs.phases.'.($run->provisioning_phase ?? 'waiting'))</p>
+                    @if (isset($run->bundle_state))
+                        <p>@copy('pages.infrastructure-runs.installer'): @copy('pages.infrastructure-runs.bundle-states.'.$run->bundle_state)@if ($run->bundle_state === 'failed' && $run->bundle_error) — {{ $run->bundle_error }}@endif</p>
+                    @endif
+                    @if ($worker = $workers[$run->worker_connection_id ?? 0] ?? null)
+                        <p>@copy('pages.infrastructure-runs.worker'): <a href="{{ route('workers.show', $worker) }}" wire:navigate>{{ $worker->name }}</a> — @copy(app(\MM\Aeris\Workers\Services\WorkerPools::class)->ready($worker) ? 'pages.infrastructure-runs.worker-ready' : 'pages.infrastructure-runs.worker-waiting')</p>
+                    @endif
+                @endif
                 @if (($events[$run->id] ?? collect())->isNotEmpty())
                     <details>
                         <summary>@copy('pages.infrastructure-runs.events')</summary>

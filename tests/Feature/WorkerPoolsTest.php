@@ -94,7 +94,7 @@ class WorkerPoolsTest extends TestCase
         $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('Configure the GitHub integration')
             ->assertSee('virtual_networks:read')->assertSee('security_groups:read')
             ->assertSee('virtual_machine_packages:read')->assertSee('disk_templates:read')
-            ->assertSee('separate token for the billable VM creation test');
+            ->assertSee('Configure the GitHub integration under Settings');
         $file = tmpfile();
         $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
         openssl_pkey_export($key, $pem);
@@ -113,7 +113,7 @@ class WorkerPoolsTest extends TestCase
                 ->pushStatus(502)->push(['id' => 987, 'conclusion' => 'success', 'head_sha' => str_repeat('c', 40)]),
         ]);
         $url = route('infrastructure.runs.store', $pool);
-        $data = ['profile_id' => $profile, 'preflight' => 1, 'private_address' => '10.42.0.20/24'];
+        $data = ['profile_id' => $profile, 'operation' => 'preflight', 'private_address' => '10.42.0.20/24'];
         $this->post($url, $data)->assertRedirect()->assertSessionHasNoErrors();
         $run = DB::table('infrastructure_runs')->sole();
         $this->assertSame(987, $run->run_id);
@@ -125,7 +125,8 @@ class WorkerPoolsTest extends TestCase
             && $request->hasHeader('Authorization', 'Bearer test-installation')
             && collect($request['inputs'])->except('profile_json')->sortKeys()->all() === collect(['environment' => 'test',
                 'pool_id' => (string) $pool->id, 'request_id' => $run->id, 'profile' => 'portal-'.$profile, 'package_id' => 'rock-8',
-                'pool_mode' => $pool->mode, 'private_address' => '10.42.0.20/24', 'preflight' => 'true'])->sortKeys()->all()
+                'pool_mode' => $pool->mode, 'private_address' => '10.42.0.20/24', 'preflight' => 'true',
+                'operation' => 'preview'])->sortKeys()->all()
             && json_decode($request['inputs']['profile_json'], true)['pool_mode'] === $pool->mode);
         $this->post(route('infrastructure.runs.refresh', [$pool, $run->id]))->assertSessionHasNoErrors();
         $this->assertSame(str_repeat('c', 40), DB::table('infrastructure_runs')->sole()->commit_sha);
@@ -140,6 +141,82 @@ class WorkerPoolsTest extends TestCase
     }
 
     /**
+     * Dispatch a billable provisioning run only after its release and queue preconditions pass.
+     *
+     * @return void
+     */
+    public function test_operator_can_dispatch_a_provision_run_with_immutable_releases(): void
+    {
+        $this->enablePolicies();
+        [$pool, $profile] = $this->profiledPool();
+        DB::table('provisioning_profiles')->where('id', $profile)->update([
+            'worker_version' => 'v1.0.0-beta.1',
+            'runtime_version' => 'v1.0.0-beta.1',
+            'runtime_reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release@sha256:'.str_repeat('a', 64),
+        ]);
+        config(['aeris.worker_bundle_queue_connection' => 'database', 'queue.connections.database.retry_after' => 1200]);
+        $actions = $this->mock(InfrastructureActions::class);
+        $target = ['repository' => 'example/infra', 'workflow' => 'provision-worker.yml', 'ref' => '1.x', 'environment' => 'test'];
+        $actions->shouldReceive('target')->once()->andReturn($target);
+        $actions->shouldReceive('run')->once()->with(988, $target)->andReturn(['status' => 'queued', 'commit' => null]);
+        $actions->shouldReceive('dispatch')->once()->withArgs(fn (array $inputs): bool => $inputs['operation'] === 'provision' && $inputs['preflight'] === 'true'
+            && $inputs['request_id'] === DB::table('infrastructure_runs')->value('id')
+        )->andReturn(988);
+
+        $this->post(route('infrastructure.runs.store', $pool), [
+            'profile_id' => $profile, 'operation' => 'provision', 'private_address' => '10.42.0.20/24',
+        ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $run = DB::table('infrastructure_runs')->sole();
+        $this->assertSame('provision', $run->operation);
+        $this->assertTrue((bool) $run->preflight);
+        $this->assertSame(988, $run->run_id);
+        $this->assertSame(['worker_version' => 'v1.0.0-beta.1', 'runtime_version' => 'v1.0.0-beta.1',
+            'runtime_reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release@sha256:'.str_repeat('a', 64)],
+            json_decode($run->release_snapshot, true, flags: JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * Reject unsafe provisioning requests before dispatching a provider workflow.
+     *
+     * @return void
+     */
+    public function test_provisioning_requires_durable_queue_release_capacity_and_unused_address(): void
+    {
+        $this->enablePolicies();
+        [$pool, $profile] = $this->profiledPool();
+        $url = route('infrastructure.runs.store', $pool);
+        $input = ['profile_id' => $profile, 'operation' => 'provision', 'private_address' => '10.42.0.20/24'];
+        config(['aeris.worker_bundle_queue_connection' => 'database', 'queue.connections.database.retry_after' => 1200]);
+        $actions = $this->mock(InfrastructureActions::class);
+        $actions->shouldReceive('target')->times(3)->andReturn([
+            'repository' => 'example/infra', 'workflow' => 'provision-worker.yml', 'ref' => '1.x', 'environment' => 'test',
+        ]);
+        $actions->shouldNotReceive('dispatch');
+
+        $pool->update(['maximum_workers' => 1]);
+        $this->worker($pool, 'existing-worker');
+        $this->post($url, $input)->assertSessionHasErrors('profile_id');
+        DB::table('provisioning_profiles')->where('id', $profile)->update([
+            'worker_version' => 'v1.0.0-beta.1',
+            'runtime_version' => 'v1.0.0-beta.1',
+            'runtime_reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release@sha256:'.str_repeat('a', 64),
+        ]);
+        $this->post($url, $input)->assertSessionHasErrors('operation');
+        $pool->update(['maximum_workers' => 10]);
+
+        $addressOwner = $this->worker(null, 'address-owner');
+        $addressOwner->forceFill(['url' => 'https://10.42.0.20:8443'])->saveOrFail();
+        $this->post($url, $input)->assertSessionHasErrors('private_address');
+        $this->assertDatabaseCount('infrastructure_runs', 0);
+
+        config(['queue.connections.database.retry_after' => 900]);
+        $this->post($url, [
+            'profile_id' => $profile, 'operation' => 'provision', 'private_address' => '10.42.1.20/24',
+        ])->assertSessionHasErrors('operation');
+    }
+
+    /**
      * Block invalid guest addresses and disabled pools before contacting GitHub.
      *
      * @return void
@@ -150,10 +227,10 @@ class WorkerPoolsTest extends TestCase
         [$pool, $profile] = $this->profiledPool();
         $url = route('infrastructure.runs.store', $pool);
         foreach (['10.0.0.0/24', '10.0.0.255/24', '8.8.8.8/24', '192.168.0.1/8'] as $ip) {
-            $this->post($url, ['profile_id' => $profile, 'preflight' => 0, 'private_address' => $ip])
+            $this->post($url, ['profile_id' => $profile, 'operation' => 'preview', 'private_address' => $ip])
                 ->assertSessionHasErrors('private_address');
         }
-        $this->post($url, ['profile' => 'krystal-ubuntu-shared', 'preflight' => 0, 'private_address' => '10.42.0.20/24'])
+        $this->post($url, ['profile' => 'krystal-ubuntu-shared', 'operation' => 'preview', 'private_address' => '10.42.0.20/24'])
             ->assertSessionHasErrors('profile_id');
         $pool->update(['enabled' => false]);
         $this->post($url)->assertNotFound();
@@ -178,7 +255,7 @@ class WorkerPoolsTest extends TestCase
         $actions->shouldNotReceive('dispatch');
 
         $this->post(route('infrastructure.runs.store', $pool), [
-            'profile_id' => $profile, 'preflight' => 0, 'private_address' => '10.42.0.20/24',
+            'profile_id' => $profile, 'operation' => 'preview', 'private_address' => '10.42.0.20/24',
         ])->assertNotFound();
         $this->assertDatabaseCount('infrastructure_runs', 0);
     }
@@ -264,16 +341,18 @@ class WorkerPoolsTest extends TestCase
             'repository' => 'example/infra', 'workflow' => 'provision-worker.yml', 'ref' => 'main', 'environment' => 'test',
         ]);
         $testTransactionLevel = DB::transactionLevel();
-        $actions->shouldReceive('dispatch')->once()->withArgs(function (array $inputs) use ($profile, $testTransactionLevel): bool {
+        $actions->shouldReceive('dispatch')->once()->withArgs(function (array $inputs) use ($profile, $row, $testTransactionLevel): bool {
             $terms = json_decode($inputs['profile_json'], true, flags: JSON_THROW_ON_ERROR);
 
             return DB::transactionLevel() === $testTransactionLevel && DB::table('infrastructure_runs')->where('id', $inputs['request_id'])->exists()
                 && $inputs['profile'] === 'portal-'.$profile->id && $inputs['package_id'] === 'rock-8'
                 && $terms['pool_mode'] === 'shared' && $terms['worker']['site_memory_mb'] === 7373
+                && $terms['releases'] === ['worker_version' => $row['worker_version'],
+                    'runtime_version' => $row['runtime_version'], 'runtime_reference' => $row['runtime_reference']]
                 && ! array_key_exists('worker_version', $terms['worker']);
         })->andReturn(987);
         $this->post(route('infrastructure.runs.store', $pool), [
-            'profile_id' => $profile->id, 'preflight' => 1, 'private_address' => '10.42.0.20/24',
+            'profile_id' => $profile->id, 'operation' => 'preflight', 'private_address' => '10.42.0.20/24',
         ])->assertSessionHasNoErrors();
         $run = DB::table('infrastructure_runs')->sole();
         $this->assertSame('Shared workers', $run->profile_name);
@@ -303,7 +382,7 @@ class WorkerPoolsTest extends TestCase
 
         $other = $this->pool('dedicated-site');
         $this->post(route('infrastructure.runs.store', $other), [
-            'profile_id' => $profile->id, 'preflight' => 1, 'private_address' => '10.42.0.21/24',
+            'profile_id' => $profile->id, 'operation' => 'preflight', 'private_address' => '10.42.0.21/24',
         ])->assertSessionHasErrors('profile_id');
         $this->assertDatabaseCount('infrastructure_runs', 1);
     }
@@ -408,7 +487,7 @@ class WorkerPoolsTest extends TestCase
         ]);
         $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('Shared workers — Custom (acme/private-connector)');
         $this->post(route('infrastructure.runs.store', $pool), [
-            'profile_id' => $profile, 'preflight' => 1, 'private_address' => '10.42.0.20/24',
+            'profile_id' => $profile, 'operation' => 'preflight', 'private_address' => '10.42.0.20/24',
         ])->assertSessionHasNoErrors();
         $run = DB::table('infrastructure_runs')->sole();
         $this->assertSame(['acme/private-connector', 'custom.yml', 'release', 'aeris', '789', $connector, 55],
@@ -478,7 +557,7 @@ class WorkerPoolsTest extends TestCase
         [$pool, $profile] = $this->profiledPool();
         $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('acme/private-connector / custom.yml @ release (aeris)');
         $this->post(route('infrastructure.runs.store', $pool), [
-            'profile_id' => $profile, 'preflight' => 1, 'private_address' => '10.42.0.20/24',
+            'profile_id' => $profile, 'operation' => 'preflight', 'private_address' => '10.42.0.20/24',
         ])->assertSessionHasNoErrors();
         $run = DB::table('infrastructure_runs')->sole();
         $this->assertSame(['acme/private-connector', 'custom.yml', '654'], [$run->repository, $run->workflow, $run->installation_id]);
@@ -549,7 +628,7 @@ class WorkerPoolsTest extends TestCase
         })->andReturn(987);
 
         $this->post(route('infrastructure.runs.store', $pool), [
-            'profile_id' => $profile, 'preflight' => 1, 'private_address' => '10.42.0.20/24',
+            'profile_id' => $profile, 'operation' => 'preflight', 'private_address' => '10.42.0.20/24',
         ])->assertSessionHasNoErrors();
         $recorded = DB::table('infrastructure_runs')->sole()->installation_policy;
         $policy = json_decode($recorded, flags: JSON_THROW_ON_ERROR);
@@ -585,7 +664,7 @@ class WorkerPoolsTest extends TestCase
         $actions->shouldNotReceive('dispatch');
 
         $this->post(route('infrastructure.runs.store', $pool), [
-            'profile_id' => 1, 'preflight' => 1, 'private_address' => '10.42.0.20/24',
+            'profile_id' => 1, 'operation' => 'preflight', 'private_address' => '10.42.0.20/24',
         ])->assertServiceUnavailable()->assertSeeText('Run the portal database migrations');
         $this->assertDatabaseCount('infrastructure_runs', 0);
     }

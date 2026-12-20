@@ -21,7 +21,7 @@ return [
         'rejected' => 'GitHub rejected the dispatch. Check Actions permissions, workflow inputs and ref.',
         'uncertain' => 'GitHub did not confirm the run. Check Actions for the request ID before retrying.',
         'refresh' => 'Unable to verify this GitHub run. The previous status was retained.',
-        'sent' => 'GitHub accepted the preparation request.',
+        'sent' => 'GitHub accepted the run. Refresh its status below to follow progress.',
     ],
     'worker-pools' => [
         'settings-saved' => 'Infrastructure settings saved.',

@@ -1,24 +1,26 @@
-A provisioning run starts the connector workflow for this pool. Runs currently preview a deployment or check existing provider resources. They do not create servers or register workers.
+A provisioning run starts the connector workflow for this pool. Choose a preview, a read-only preflight, or provisioning a new worker. Provisioning creates a billable server, installs a worker, and adds it to the pool.
 
 ## Before you start
 
 1. The pool has a machine size, and a provisioning profile exists for that size.
 2. The GitHub App is set up and checked in **Settings → Integrations → GitHub**.
 3. The profile's connector (or the default connector) shows **Access confirmed**.
-4. The connector's GitHub environment has its provider Variables and Secrets.
+4. The connector's GitHub environment has its provider Variables and Secrets. For provisioning, it must also have `AERIS_ALLOW_PROVISIONING=true`, a `KATAPULT_API_TOKEN` secret with the `virtual_machines` scope, and the pinned `AERIS_GVISOR_RELEASE`.
+5. The selected profile has worker and runtime releases pinned. The bundle builder queue must be durable, with its retry-after value greater than 900 seconds.
 
 ## Start a run
 
 1. Choose the provisioning profile.
 2. Enter a private address you have reserved for the server, with its prefix (for example `10.42.0.20/24`). Exclude gateways, DNS and other infrastructure addresses.
-3. Tick **Also check existing Katapult resources** for a read-only preflight, or leave it unticked for a preview only.
-4. Choose **Start run**.
+3. Choose **Preview the deployment** to render files without provider requests, **Preview and check existing provider resources** for a read-only preflight, or **Provision a worker** to create and install a server.
+4. Choose **Start run**. Provisioning can incur provider charges. Check your reserved address, machine size and provider configuration before starting.
 
 ## Follow a run
 
 1. Open the linked GitHub run to see its progress.
 2. Choose **Refresh status** to update the run in Aeris.
-3. If a run's dispatch is unconfirmed, search for its request ID in the connector repository's Actions history before starting another.
+3. For provisioning, the progress and installer status are shown here. A worker is created in this pool and still needs its first successful health check before it is ready.
+4. If a run's dispatch is unconfirmed or its outcome is uncertain, inspect the provider by the request ID before retrying. Never start another run with the same reserved address until the first outcome is reconciled.
 
 ## Katapult API tokens
 
@@ -29,6 +31,6 @@ A read-only preflight needs an organization-scoped API token with:
 - [`virtual_machine_packages:read`](https://docs.katapult.io/docs/api/core/get-virtual-machine-packages)
 - [`disk_templates:read`](https://docs.katapult.io/docs/api/core/get-disk-template-versions)
 
-A separate token for the billable VM creation test also needs [`virtual_machines`](https://docs.katapult.io/docs/api/core/post-organization-virtual-machines-build-from-spec).
+Provisioning also requires the [`virtual_machines`](https://docs.katapult.io/docs/api/core/post-organization-virtual-machines-build-from-spec) scope. Keep this token in the connector GitHub Environment as `KATAPULT_API_TOKEN`; do not store it in Aeris.
 
 An organization SSH key is not an API token and has no scopes. Its key ID identifies a public key only.

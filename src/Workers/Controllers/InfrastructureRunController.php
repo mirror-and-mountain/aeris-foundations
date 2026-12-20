@@ -2,6 +2,7 @@
 
 namespace MM\Aeris\Workers\Controllers;
 
+use Illuminate\Database\Query\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -12,6 +13,7 @@ use Illuminate\View\View;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Integrations\GitHub\Services\InfrastructureActions;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Models\WorkerPool;
 use MM\Aeris\Workers\Services\ProvisioningRelease;
 use MM\Aeris\Workers\Services\WorkerPools;
@@ -44,6 +46,8 @@ class InfrastructureRunController extends Controller
                 ? DB::table('provisioning_connectors')->get()->keyBy('id') : collect(),
             'defaultTarget' => $github->defaultTarget(),
             'runs' => $runs, 'events' => $events,
+            'workers' => Schema::hasColumn('infrastructure_runs', 'worker_connection_id')
+                ? WorkerConnection::whereIn('id', $runs->pluck('worker_connection_id')->filter())->get()->keyBy('id') : collect(),
         ]);
     }
 
@@ -60,7 +64,7 @@ class InfrastructureRunController extends Controller
         abort_unless(app(WorkerPools::class)->enabled() && $pool->enabled, 404);
         $data = $request->validate([
             'profile_id' => ['required', 'integer', 'min:1'],
-            'preflight' => ['required', 'boolean'],
+            'operation' => ['required', 'string', 'in:preview,preflight,provision'],
             'private_address' => ['required', 'string', 'max:18', function ($attribute, $value, $fail): void {
                 [$ip, $prefix] = array_pad(explode('/', $value, 2), 2, '');
                 if (! filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
@@ -89,6 +93,11 @@ class InfrastructureRunController extends Controller
             || ! Schema::hasColumn('provisioning_profiles', 'provisioning_connector_id')) {
             abort(response(Copy::text('pages.provisioning-profiles.migration-required'), 503)->header('Content-Type', 'text/plain; charset=UTF-8'));
         }
+        $provision = $data['operation'] === 'provision';
+        $data['preflight'] = $data['operation'] !== 'preview';
+        if ($provision) {
+            $this->assertProvisioningAvailable();
+        }
         $id = (string) Str::uuid();
         $connector = null;
         $connectorId = DB::table('provisioning_profiles')->where('id', $data['profile_id'])->value('provisioning_connector_id');
@@ -99,7 +108,7 @@ class InfrastructureRunController extends Controller
             }
         }
         $target = $github->target($connector);
-        $inputs = DB::transaction(function () use ($data, $id, $pool, $target, $connector): array {
+        $inputs = DB::transaction(function () use ($data, $id, $pool, $target, $connector, $provision): array {
             $providerCatalog = DB::table('provider_size_catalog')->where('id', 1)->lockForUpdate()->first();
             $profileCatalog = DB::table('provisioning_profile_catalog')->where('id', 1)->lockForUpdate()->first();
             abort_unless($providerCatalog && $profileCatalog, 503);
@@ -109,6 +118,7 @@ class InfrastructureRunController extends Controller
                 'environment' => $target['environment'], 'pool_id' => (string) $current->id,
                 'request_id' => $id, 'profile' => '', 'pool_mode' => $current->mode,
                 'private_address' => $data['private_address'], 'preflight' => $data['preflight'] ? 'true' : 'false',
+                'operation' => $provision ? 'provision' : 'preview',
             ];
             $profile = DB::table('provisioning_profiles')->where('id', $data['profile_id'])->lockForUpdate()->first();
             $size = $current->providerSize;
@@ -120,17 +130,24 @@ class InfrastructureRunController extends Controller
                 throw ValidationException::withMessages(['profile_id' => Copy::text('pages.provisioning-profiles.profile-unavailable')]);
             }
             $inputs['profile'] = 'portal-'.$profile->id;
-            $inputs['profile_json'] = json_encode(['schema_version' => 1, 'pool_mode' => $current->mode,
-                'system_disk_gb' => (int) $profile->system_disk_gb,
-                'worker' => ['api_port' => (int) $profile->api_port, 'site_cpu_millis' => (int) $profile->site_cpu_millis,
-                    'site_memory_mb' => (int) $profile->site_memory_mb, 'site_disk_mb' => (int) $profile->site_disk_mb]], JSON_THROW_ON_ERROR);
-            $inputs['package_id'] = $size->package_id;
             $release = ['worker_version' => $profile->worker_version, 'runtime_version' => $profile->runtime_version,
                 'runtime_reference' => $profile->runtime_reference];
             if (count(array_filter($release, fn ($value) => $value !== null)) === 0) {
                 $release = null;
             } elseif (! ProvisioningRelease::valid($release)) {
                 throw ValidationException::withMessages(['profile_id' => Copy::text('pages.provisioning-profiles.release-invalid')]);
+            }
+            $profileSnapshot = ['schema_version' => 1, 'pool_mode' => $current->mode,
+                'system_disk_gb' => (int) $profile->system_disk_gb,
+                'worker' => ['api_port' => (int) $profile->api_port, 'site_cpu_millis' => (int) $profile->site_cpu_millis,
+                    'site_memory_mb' => (int) $profile->site_memory_mb, 'site_disk_mb' => (int) $profile->site_disk_mb]];
+            if ($release !== null) {
+                $profileSnapshot['releases'] = $release;
+            }
+            $inputs['profile_json'] = json_encode($profileSnapshot, JSON_THROW_ON_ERROR);
+            $inputs['package_id'] = $size->package_id;
+            if ($provision) {
+                $this->assertProvisionable($current, $release, $data['private_address']);
             }
             $hostingPolicy = $size->hostingSizePolicy();
             foreach ($hostingPolicy as &$sizes) {
@@ -158,7 +175,7 @@ class InfrastructureRunController extends Controller
                 'release_snapshot' => $release === null ? null : json_encode($release, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)];
             DB::table('infrastructure_runs')->insert($target + $snapshot + [
                 'id' => $id, 'worker_pool_id' => $current->id, 'provisioning_connector_id' => $connector?->id,
-                'status' => 'unconfirmed', 'profile' => $inputs['profile'],
+                'status' => 'unconfirmed', 'profile' => $inputs['profile'], 'operation' => $inputs['operation'],
                 'preflight' => $data['preflight'], 'private_address' => $data['private_address'],
                 'created_at' => now(), 'updated_at' => now(),
             ]);
@@ -170,6 +187,65 @@ class InfrastructureRunController extends Controller
         $this->recordCommit($id, $run, $target, $github);
 
         return to_route('infrastructure.runs.index', $pool)->with('status', Copy::text('messages.infrastructure-runs.sent'));
+    }
+
+    /**
+     * Require the durable worker-bundle queue a provisioned server downloads its installer from.
+     *
+     * @return void
+     */
+    private function assertProvisioningAvailable(): void
+    {
+        if (! Schema::hasColumn('infrastructure_runs', 'bundle_state') || ! Schema::hasColumn('infrastructure_runs', 'worker_connection_id')) {
+            abort(response(Copy::text('pages.provisioning-profiles.migration-required'), 503)->header('Content-Type', 'text/plain; charset=UTF-8'));
+        }
+        $queue = config('aeris.worker_bundle_queue_connection', 'database');
+        $driver = config('queue.connections.'.$queue.'.driver');
+        if (in_array($driver, [null, 'sync', 'null', 'deferred', 'background'], true)) {
+            throw ValidationException::withMessages(['operation' => Copy::text('messages.workers.installer.actions.configure-a-durable-worker-bundle-queue-database')]);
+        }
+        if (in_array($driver, ['database', 'redis'], true) && (int) config('queue.connections.'.$queue.'.retry_after', 0) <= 900) {
+            throw ValidationException::withMessages(['operation' => Copy::text('messages.workers.installer.actions.set-the-worker-bundle-queue-retry-after')]);
+        }
+    }
+
+    /**
+     * Refuse a billable server the pool cannot accept: it needs a pinned release, room under the
+     * pool maximum (counting servers still being provisioned) and an unused private address.
+     *
+     * @param  WorkerPool  $pool  Locked destination pool.
+     * @param  array<string, string>|null  $release  Profile release selection.
+     * @param  string  $address  Requested private address with prefix.
+     * @return void
+     */
+    private function assertProvisionable(WorkerPool $pool, ?array $release, string $address): void
+    {
+        if ($release === null) {
+            throw ValidationException::withMessages(['profile_id' => Copy::text('pages.infrastructure-runs.release-required')]);
+        }
+        $pending = $this->pendingProvisionRuns()->where('worker_pool_id', $pool->id)->count();
+        if ($pool->workers()->count() + $pending >= $pool->maximum_workers) {
+            throw ValidationException::withMessages(['operation' => Copy::text('pages.infrastructure-runs.pool-full')]);
+        }
+        $ip = explode('/', $address, 2)[0];
+        if (DB::table('worker_connections')->where('url', 'like', 'https://'.$ip.':%')->exists()
+            || $this->pendingProvisionRuns()->where('private_address', 'like', $ip.'/%')->exists()) {
+            throw ValidationException::withMessages(['private_address' => Copy::text('pages.infrastructure-runs.address-in-use')]);
+        }
+    }
+
+    /**
+     * Select provision runs that may still create a server and have not yet produced a worker.
+     *
+     * @return Builder
+     */
+    private function pendingProvisionRuns(): Builder
+    {
+        return DB::table('infrastructure_runs')->where('operation', 'provision')->whereNull('worker_connection_id')
+            ->whereNotIn('status', ['failure', 'cancelled', 'timed_out', 'startup_failure', 'skipped', 'stale'])
+            ->where('bundle_state', '!=', 'failed')
+            ->where('created_at', '>', now()->subHours(2))
+            ->lockForUpdate();
     }
 
     /**

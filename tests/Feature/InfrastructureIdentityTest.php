@@ -187,16 +187,16 @@ class InfrastructureIdentityTest extends TestCase
     }
 
     /**
-     * Keep enrollment disabled and reject preview or unauthenticated callers.
+     * Advertise enrollment only when the complete run-scoped bundle schema exists.
      *
      * @return void
      */
-    public function test_capabilities_require_a_pinned_live_run_and_do_not_claim_enrollment(): void
+    public function test_capabilities_require_a_pinned_live_run_and_advertise_bundle_enrollment(): void
     {
         $url = '/api/v1/infrastructure/provisioning/capabilities';
         $this->getJson($url)->assertUnauthorized();
         $this->withToken($this->token())->getJson($url)->assertOk()
-            ->assertJson(['contract_version' => 1, 'events' => true, 'enrollment' => false]);
+            ->assertJson(['contract_version' => 1, 'events' => true, 'bootstrap_bundle' => true, 'enrollment' => true]);
         DB::table('infrastructure_runs')->where('id', $this->runId)->update(['operation' => 'preview']);
         $this->withToken($this->token())->getJson($url)->assertUnauthorized();
     }
@@ -364,7 +364,7 @@ class InfrastructureIdentityTest extends TestCase
     public function test_installation_policy_requires_its_migration(): void
     {
         $this->withToken($this->token())->getJson('/api/v1/infrastructure/provisioning/capabilities')
-            ->assertOk()->assertJson(['installation_policy' => true, 'bootstrap_bundle' => true, 'enrollment' => false]);
+            ->assertOk()->assertJson(['installation_policy' => true, 'bootstrap_bundle' => true, 'enrollment' => true]);
         Schema::table('infrastructure_runs', fn ($table) => $table->dropColumn('installation_policy'));
         $this->withToken($this->token())->getJson('/api/v1/infrastructure/provisioning/capabilities')
             ->assertOk()->assertJson(['installation_policy' => false, 'enrollment' => false]);
