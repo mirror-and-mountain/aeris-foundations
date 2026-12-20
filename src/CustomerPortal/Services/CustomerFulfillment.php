@@ -391,6 +391,9 @@ class CustomerFulfillment
                 'source_site_slug' => $root->worker_site_slug, 'theme_source' => 'site', 'title' => $site->title,
                 'auto_port' => true, 'port' => 0, 'admin_user' => $request->admin_user, 'admin_email' => $request->admin_email,
                 'admin_password' => $purchase->admin_password, 'resources' => $held['resources'], 'resource_hold_id' => $purchase->hold_id];
+            if (isset($held['size_id'])) {
+                $payload['size_id'] = $held['size_id'];
+            }
             if ($environment->pending_url) {
                 $payload += ['public_url' => $environment->pending_url, 'managed_ingress' => true];
             }
@@ -433,7 +436,8 @@ class CustomerFulfillment
             $environment = $site->environments()->create(['name' => $name, 'worker_site_slug' => $held['slug'],
                 'worker_connection_id' => $purchase->worker_connection_id, 'worker_claim_confirmed' => false,
                 'status' => 'provisioning', 'pending_url' => $url, 'resource_allocation' => $held['resources'],
-                'size_snapshot' => ['name' => $purchase->siteRequest->plan_snapshot['environments'][$name]['name'], 'allocation' => $held['resources']]]);
+                'size_snapshot' => ['id' => $purchase->siteRequest->plan_snapshot['environments'][$name]['id'] ?? null,
+                    'name' => $purchase->siteRequest->plan_snapshot['environments'][$name]['name'], 'allocation' => $held['resources']]]);
             if ($url !== null) {
                 app(SiteEnvironmentOperations::class)->reserveAddress($environment, $url);
             }
@@ -456,6 +460,7 @@ class CustomerFulfillment
     {
         if (($status['slug'] ?? null) !== $held['slug'] || ($status['environment'] ?? null) !== $environment->name
             || ($status['resources'] ?? null) != $held['resources']
+            || (isset($held['size_id']) && ($status['size_id'] ?? null) !== $held['size_id'])
             || ($source !== null && ($status['source_site_slug'] ?? null) !== $source)) {
             throw new RuntimeException('Worker environment does not match the held reservation.');
         }

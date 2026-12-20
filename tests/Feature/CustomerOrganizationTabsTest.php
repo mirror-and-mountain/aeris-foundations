@@ -213,21 +213,32 @@ class CustomerOrganizationTabsTest extends TestCase
         $foreign = $other->sites()->create(['title' => 'Other site', 'slug' => 'other-site']);
         $foreign->environments()->create(['name' => 'production', 'worker_site_slug' => 'other-site', 'status' => 'ready']);
         $url = route('organizations.settings', $org->id);
+        $siteManagement = route('organizations.settings', ['organization' => $org->id, 'section' => 'site-management']);
         $this->get($url)->assertOk()->assertDontSee('Customer SSH access')->assertDontSee('Customer VS Code access')
-            ->assertSee('Organization details');
+            ->assertSee('Organization details')->assertDontSee('Site Management');
         $site = $org->sites()->create(['title' => 'Site', 'slug' => 'site']);
         $environment = $site->environments()->create([
             'name' => 'production', 'worker_site_slug' => 'site', 'status' => 'provisioning', 'worker_claim_confirmed' => false,
         ]);
         $this->get($url)->assertOk()->assertDontSee('Customer SSH access')->assertDontSee('Customer VS Code access');
         $environment->update(['status' => 'ready', 'worker_claim_confirmed' => true]);
-        $this->get($url)->assertOk()->assertSee('Customer SSH access')->assertSee('Customer VS Code access')
+        $this->get($url)->assertOk()->assertSeeInOrder(['>General</a>', '>Billing</a>', '>Site Management</a>'], false)
+            ->assertDontSee('Customer SSH access');
+        $this->get($siteManagement)->assertOk()->assertSee('Customer SSH access')->assertSee('Customer VS Code access')
+            ->assertSee('href="'.$siteManagement.'" aria-current="page">Site Management</a>', false)
+            ->assertDontSee('Organization details')->assertDontSee('Billing contact')
             ->assertSee(route('organizations.customer-ssh.update', $org))
             ->assertSee(route('organizations.customer-vscode.update', $org));
         $environment->update(['status' => 'stopped']);
-        $this->get($url)->assertOk()->assertSee('Customer SSH access')->assertSee('Customer VS Code access');
+        $this->get($siteManagement)->assertOk()->assertSee('Customer SSH access')->assertSee('Customer VS Code access');
+        $environment->forceFill(['ssh_reconcile_pending' => true, 'ssh_reconcile_error' => 'Worker confirmation pending'])->saveOrFail();
+        $this->get($url)->assertOk()->assertDontSee('SSH reconciliation pending');
+        $this->get($siteManagement)->assertOk()->assertSee('SSH reconciliation pending');
+        PortalSetting::current()->forceFill(['customer_portals_enabled' => false])->saveOrFail();
+        $this->get($url)->assertOk()->assertSee('SSH reconciliation pending')->assertDontSee('Site Management');
+        PortalSetting::current()->forceFill(['customer_portals_enabled' => true])->saveOrFail();
         $environment->update(['worker_deletion_pending' => true]);
-        $this->get($url)->assertOk()->assertDontSee('Customer SSH access')->assertDontSee('Customer VS Code access');
+        $this->get($siteManagement)->assertOk()->assertDontSee('Customer SSH access')->assertDontSee('Customer VS Code access');
     }
 
     /**
@@ -246,6 +257,8 @@ class CustomerOrganizationTabsTest extends TestCase
         $operator->organizationAssignments()->create(['organization_id' => $org->id]);
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $settings = route('organizations.settings', $org);
+        $billing = route('organizations.settings', ['organization' => $org, 'section' => 'billing']);
+        $siteManagement = route('organizations.settings', ['organization' => $org, 'section' => 'site-management']);
         $mfa = route('organizations.customer-mfa.update', $org);
         $contact = route('organizations.customer-billing-contact.update', $org);
         $alerts = route('organizations.customer-billing-alerts.update', $org);
@@ -254,8 +267,10 @@ class CustomerOrganizationTabsTest extends TestCase
 
         foreach ([PortalRole::SuperAdmin, PortalRole::OrganizationManager] as $role) {
             $operator->update(['role' => $role]);
-            $this->get($settings)->assertOk()->assertSee($mfa)->assertSee($contact)->assertSee($alerts)
-                ->assertSee($ssh)->assertSee($vscode)->assertSee('initial@example.test');
+            $this->get($settings)->assertOk()->assertSee($mfa)->assertDontSee($contact)->assertDontSee($ssh);
+            $this->get($billing)->assertOk()->assertSee($contact)->assertSee($alerts)->assertSee('initial@example.test')
+                ->assertDontSee($mfa)->assertDontSee($ssh);
+            $this->get($siteManagement)->assertOk()->assertSee($ssh)->assertSee($vscode)->assertDontSee($contact);
             $this->put($ssh, ['allow_customer_ssh' => '1'])->assertRedirect()->assertSessionHasNoErrors();
             $this->put($vscode, ['allow_customer_vscode' => '1'])->assertRedirect()->assertSessionHasNoErrors();
             $this->assertTrue((bool) $org->fresh()->allow_customer_ssh);
@@ -267,13 +282,13 @@ class CustomerOrganizationTabsTest extends TestCase
         $group = AlertRecipientGroup::where('scope', 'customer-billing:'.$org->id)->firstOrFail();
         $this->assertSame(['billing.payment_failed'], $group->events);
         $this->assertSame(['alerts@example.test'], $group->recipients);
-        $this->get($settings)->assertOk()->assertSee('Finance')->assertSee('finance@example.test')->assertSee('alerts@example.test');
+        $this->get($billing)->assertOk()->assertSee('Finance')->assertSee('finance@example.test')->assertSee('alerts@example.test');
         $this->signIn($owner);
         $this->get(route('customer.organizations.settings', ['organization' => $org, 'section' => 'billing']))->assertOk()
             ->assertSee('finance@example.test')->assertSee('alerts@example.test')->assertSee('value="billing.payment_failed" checked', false);
         $this->put(route('customer.alerts.update', $org), ['events' => ['billing.invoice_issued'], 'recipients' => 'owner-alerts@example.test'])
             ->assertSessionHasNoErrors();
-        $this->get($settings)->assertOk()->assertSee('owner-alerts@example.test')->assertSee('value="billing.invoice_issued" checked', false);
+        $this->get($billing)->assertOk()->assertSee('owner-alerts@example.test')->assertSee('value="billing.invoice_issued" checked', false);
 
         $this->patch($mfa, ['require_customer_mfa' => '1', 'current_password' => 'wrong'])->assertSessionHasErrors('current_password');
         $this->assertFalse((bool) $org->fresh()->require_customer_mfa);

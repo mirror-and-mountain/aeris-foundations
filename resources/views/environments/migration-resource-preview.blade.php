@@ -31,7 +31,10 @@
             </table>
         </div>
         <p>@copy('forms.sites.resource-plan.total'): <span x-text="resources?.totals.cpu_millis"></span> millicores / <span x-text="resources?.totals.memory_mb"></span> MiB.</p>
-        <p class="muted">@copy('forms.sites.resource-plan.move-note')</p>
+        <p x-show="resources?.placement_overhead">@copy('forms.sites.resource-plan.move-overhead'): <span x-text="resources?.placement_overhead?.cpu_millis"></span> millicores / <span x-text="resources?.placement_overhead?.memory_mb"></span> MiB.</p>
+        <p class="notice" x-show="resources && !resources.placement_overhead">@copy('forms.sites.resource-plan.move-overhead-unknown')</p>
+        <p class="muted" x-show="!resources?.hold_supported">@copy('forms.sites.resource-plan.move-note')</p>
+        <p class="muted" x-show="resources?.hold_supported">@copy('forms.sites.resource-plan.move-hold-note')</p>
         <input type="hidden" name="resource_plan" :value="resources ? JSON.stringify(resources.resource_plan) : ''" :disabled="!resources">
         <input type="hidden" name="resource_fingerprint" :value="resources?.resource_fingerprint || ''" :disabled="!resources">
         <label class="checkbox-label" x-show="resources?.resources_changed">

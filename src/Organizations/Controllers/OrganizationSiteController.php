@@ -336,6 +336,9 @@ class OrganizationSiteController extends Controller
             throw ValidationException::withMessages(['resources' => Copy::text('messages.sites.environments.plan.initial-not-included')]);
         }
         $size = EnvironmentSizes::assertAvailable($plan[$data['environment']], $data['environment'], $request->input('size'));
+        if ($request->input('size') === null) {
+            unset($size['id']);
+        }
         try {
             $site = app(OrganizationSiteProvisioner::class)->create(
                 $organizationRecord, $data, $plan, $size, $extensions,

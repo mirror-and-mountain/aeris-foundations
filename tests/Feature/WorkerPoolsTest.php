@@ -7,6 +7,8 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
@@ -14,14 +16,17 @@ use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerCompatibility;
+use MM\Aeris\Integrations\GitHub\Services\InfrastructureActions;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
+use MM\Aeris\Portal\Services\InstanceCurrency;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Users\Models\User;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Models\WorkerPool;
+use MM\Aeris\Workers\Services\AerisWorker;
 use MM\Aeris\Workers\Services\WorkerPools;
 use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
@@ -81,7 +86,10 @@ class WorkerPoolsTest extends TestCase
         $pool = $this->pool('dedicated-organization');
         $this->get(route('infrastructure.runs.index', $pool))->assertNotFound();
         $this->enablePolicies();
-        $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('Configure the infrastructure GitHub App');
+        $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('Configure the infrastructure GitHub App')
+            ->assertSee('virtual_networks:read')->assertSee('security_groups:read')
+            ->assertSee('virtual_machine_packages:read')->assertSee('disk_templates:read')
+            ->assertSee('separate token for the explicit billable VM creation test');
         $file = tmpfile();
         $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
         openssl_pkey_export($key, $pem);
@@ -138,6 +146,209 @@ class WorkerPoolsTest extends TestCase
     }
 
     /**
+     * Do not dispatch using a pool disabled after route binding.
+     *
+     * @return void
+     */
+    public function test_preparation_rechecks_pool_before_journaling_dispatch(): void
+    {
+        $this->enablePolicies();
+        $pool = $this->pool();
+        $actions = $this->mock(InfrastructureActions::class);
+        $actions->shouldReceive('target')->once()->andReturnUsing(function () use ($pool): array {
+            $pool->update(['enabled' => false]);
+
+            return ['repository' => 'example/infra', 'workflow' => 'provision-worker.yml', 'ref' => 'main', 'environment' => 'test'];
+        });
+        $actions->shouldNotReceive('dispatch');
+
+        $this->post(route('infrastructure.runs.store', $pool), [
+            'profile' => 'krystal-ubuntu-shared', 'preflight' => 0, 'private_address' => '10.42.0.20/24',
+        ])->assertNotFound();
+        $this->assertDatabaseCount('infrastructure_runs', 0);
+    }
+
+    /**
+     * Show recorded provisioning phases without treating them as worker readiness.
+     *
+     * @return void
+     */
+    public function test_pool_preparation_history_shows_authenticated_event_ids(): void
+    {
+        $this->enablePolicies();
+        $pool = $this->pool();
+        $run = (string) Str::uuid();
+        $event = (string) Str::uuid();
+        DB::table('infrastructure_runs')->insert(['id' => $run, 'worker_pool_id' => $pool->id,
+            'repository' => 'example/infra', 'workflow' => 'provision-worker.yml', 'ref' => str_repeat('a', 40),
+            'environment' => 'test', 'profile' => 'test', 'private_address' => '10.0.0.2/24',
+            'preflight' => false, 'operation' => 'provision', 'run_id' => 987, 'status' => 'in_progress',
+            'created_at' => now(), 'updated_at' => now()]);
+        DB::table('infrastructure_run_events')->insert(['id' => $event, 'infrastructure_run_id' => $run,
+            'phase' => 'installation_reported', 'payload' => '{}', 'created_at' => now()]);
+        $this->get(route('infrastructure.runs.index', $pool))->assertOk()
+            ->assertSee('Provisioning / in_progress')->assertSee('Recorded provisioning events')
+            ->assertSee('not independent worker readiness')->assertSee('installation_reported')->assertSee($event);
+    }
+
+    /**
+     * Configure profiles and dispatch an immutable, pool-matched preparation snapshot.
+     *
+     * @return void
+     */
+    public function test_operator_profiles_are_validated_and_used_for_preparation(): void
+    {
+        $this->enablePolicies();
+        $size = DB::table('provider_sizes')->insertGetId([
+            'provider' => 'Katapult', 'name' => 'Rock', 'package_id' => 'rock-8',
+            'memory_gb' => 8, 'cpu_cores' => 4, 'storage_gb' => 100, 'usage' => 'shared',
+            'max_environments' => 4, 'max_development_environments' => 2,
+            'monthly_cost' => 1000, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $row = ['name' => 'Shared workers', 'provider_size_id' => $size, 'system_disk_gb' => 80,
+            'api_port' => 8443, 'site_cpu_millis' => 3600, 'site_memory_mb' => 7373, 'site_disk_mb' => 60000];
+        $url = route('infrastructure.profiles.update');
+        $this->get(route('infrastructure.profiles'))->assertOk()->assertSee('Provisioning profiles');
+        $this->put($url, ['catalog_ready' => 1, 'version' => 0, 'profiles' => [$row]])->assertSessionHasNoErrors();
+        $profile = DB::table('provisioning_profiles')->sole();
+        $this->assertSame('Shared workers', $profile->name);
+        $this->put($url, ['catalog_ready' => 1, 'version' => 0, 'profiles' => []])->assertSessionHasErrors('profiles');
+        $this->put($url, ['catalog_ready' => 1, 'version' => 1, 'profiles' => [
+            array_replace($row, ['id' => $profile->id, 'site_memory_mb' => 7374]),
+        ]])->assertSessionHasErrors('profiles.0');
+        $this->assertSame(7373, DB::table('provisioning_profiles')->sole()->site_memory_mb);
+        $this->put(route('infrastructure.provider-sizes.update'), [
+            'catalog_ready' => 1, 'version' => 0, 'currency' => app(InstanceCurrency::class)->current()->currency,
+        ])->assertSessionHasErrors('sizes');
+        $this->assertDatabaseHas('provider_sizes', ['id' => $size]);
+
+        $pool = WorkerPool::create($this->policyInput() + ['provider_size_id' => $size]);
+        config(['aeris.github_infrastructure.repository' => 'example/infra']);
+        $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('Shared workers');
+        $actions = $this->mock(InfrastructureActions::class);
+        $actions->shouldReceive('target')->twice()->andReturn([
+            'repository' => 'example/infra', 'workflow' => 'provision-worker.yml', 'ref' => 'main', 'environment' => 'test',
+        ]);
+        $testTransactionLevel = DB::transactionLevel();
+        $actions->shouldReceive('dispatch')->once()->withArgs(function (array $inputs) use ($profile, $testTransactionLevel): bool {
+            $terms = json_decode($inputs['profile_json'], true, flags: JSON_THROW_ON_ERROR);
+
+            return DB::transactionLevel() === $testTransactionLevel && DB::table('infrastructure_runs')->where('id', $inputs['request_id'])->exists()
+                && $inputs['profile'] === 'portal-'.$profile->id && $inputs['package_id'] === 'rock-8'
+                && $terms['pool_mode'] === 'shared' && $terms['worker']['site_memory_mb'] === 7373;
+        })->andReturn(987);
+        $this->post(route('infrastructure.runs.store', $pool), [
+            'profile_id' => $profile->id, 'preflight' => 1, 'private_address' => '10.42.0.20/24',
+        ])->assertSessionHasNoErrors();
+        $run = DB::table('infrastructure_runs')->sole();
+        $this->assertSame('Shared workers', $run->profile_name);
+        $this->assertSame('rock-8', $run->provider_package_id);
+        $this->assertSame(7373, json_decode($run->profile_payload, true, flags: JSON_THROW_ON_ERROR)['worker']['site_memory_mb']);
+        $policy = json_decode($run->installation_policy, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame(1, $policy->schema_version);
+        $this->assertSame(60000, $policy->site_disk_mb);
+        $this->assertSame(3600, $policy->resources->cpu_millis);
+        $this->assertSame(7373, $policy->resources->memory_mb);
+        $this->assertSame(4, $policy->resources->max_environments);
+        $this->assertSame(2, $policy->resources->environment_type_limits->development);
+        $this->assertSame(0, $policy->resources->environment_type_limits->production);
+        $this->assertSame([], get_object_vars($policy->resources->hosting_size_policy));
+        $this->get(route('infrastructure.runs.index', $pool))->assertOk()
+            ->assertSee('Recorded profile settings')->assertSee('rock-8')
+            ->assertSee('Recorded capacity policy')->assertSee('Preparation does not install or enforce them.');
+        $this->put($url, ['catalog_ready' => 1, 'version' => 1, 'profiles' => [
+            array_replace($row, ['id' => $profile->id, 'site_memory_mb' => 5000]),
+        ]])->assertSessionHasNoErrors();
+        $this->assertSame(7373, json_decode(DB::table('infrastructure_runs')->sole()->profile_payload, true, flags: JSON_THROW_ON_ERROR)['worker']['site_memory_mb']);
+
+        $other = $this->pool('dedicated-site');
+        $this->post(route('infrastructure.runs.store', $other), [
+            'profile_id' => $profile->id, 'preflight' => 1, 'private_address' => '10.42.0.21/24',
+        ])->assertSessionHasErrors('profile_id');
+        $this->assertDatabaseCount('infrastructure_runs', 1);
+    }
+
+    /**
+     * Snapshot numeric size identities and allocations independently of later catalog edits.
+     *
+     * @return void
+     */
+    public function test_preparation_snapshots_the_complete_hosting_size_policy(): void
+    {
+        $this->enablePolicies();
+        $catalog = EnvironmentSizes::defaults();
+        $catalog['development'][0]['id'] = '0';
+        $catalog['development'][1]['id'] = '1';
+        $settings = PortalSetting::current();
+        $settings->id = 1;
+        $settings->environment_sizes = $catalog;
+        $settings->saveOrFail();
+        $size = DB::table('provider_sizes')->insertGetId([
+            'provider' => 'Katapult', 'name' => 'Rock', 'package_id' => 'rock-8',
+            'memory_gb' => 8, 'cpu_cores' => 4, 'storage_gb' => 100, 'usage' => 'shared',
+            'max_environments' => 4, 'max_development_environments' => 2,
+            'hosting_size_limits' => json_encode(['development' => ['0' => 1, '1' => 2]], JSON_THROW_ON_ERROR),
+            'monthly_cost' => 1000, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $profile = DB::table('provisioning_profiles')->insertGetId([
+            'name' => 'Shared workers', 'provider_size_id' => $size, 'system_disk_gb' => 80,
+            'api_port' => 8443, 'site_cpu_millis' => 3600, 'site_memory_mb' => 7373,
+            'site_disk_mb' => 60000, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $pool = WorkerPool::create($this->policyInput() + ['provider_size_id' => $size]);
+        $actions = $this->mock(InfrastructureActions::class);
+        $actions->shouldReceive('target')->once()->andReturn([
+            'repository' => 'example/infra', 'workflow' => 'provision-worker.yml', 'ref' => 'main', 'environment' => 'test',
+        ]);
+        $actions->shouldReceive('dispatch')->once()->withArgs(function (array $inputs): bool {
+            $profile = json_decode($inputs['profile_json'], true, flags: JSON_THROW_ON_ERROR);
+
+            return $profile['schema_version'] === 1 && ! array_key_exists('installation_policy', $profile);
+        })->andReturn(987);
+
+        $this->post(route('infrastructure.runs.store', $pool), [
+            'profile_id' => $profile, 'preflight' => 1, 'private_address' => '10.42.0.20/24',
+        ])->assertSessionHasNoErrors();
+        $recorded = DB::table('infrastructure_runs')->sole()->installation_policy;
+        $policy = json_decode($recorded, flags: JSON_THROW_ON_ERROR);
+        $this->assertIsObject($policy->resources->hosting_size_policy->development);
+        $this->assertSame(1, $policy->resources->hosting_size_policy->development->{'0'}->max_environments);
+        $this->assertSame(2, $policy->resources->hosting_size_policy->development->{'1'}->max_environments);
+        $decoded = json_decode($recorded, true, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame(
+            EnvironmentSizes::allocation($catalog['development'][0], 'development'),
+            $decoded['resources']['hosting_size_policy']['development']['0']['resources'],
+        );
+        DB::table('provider_sizes')->where('id', $size)->update(['max_environments' => 9, 'hosting_size_limits' => null]);
+        $catalog['development'][0]['memory_mb'] += 128;
+        $settings->environment_sizes = $catalog;
+        $settings->saveOrFail();
+        $this->assertSame($recorded, DB::table('infrastructure_runs')->sole()->installation_policy);
+    }
+
+    /**
+     * Require the policy snapshot migration before dispatching a portal profile.
+     *
+     * @return void
+     */
+    public function test_profile_preparation_requires_the_installation_policy_migration(): void
+    {
+        $this->enablePolicies();
+        $pool = $this->pool();
+        Schema::table('infrastructure_runs', fn ($table) => $table->dropColumn('installation_policy'));
+        $actions = $this->mock(InfrastructureActions::class);
+        $actions->shouldReceive('target')->once()->andReturn([
+            'repository' => 'example/infra', 'workflow' => 'provision-worker.yml', 'ref' => 'main', 'environment' => 'test',
+        ]);
+        $actions->shouldNotReceive('dispatch');
+
+        $this->post(route('infrastructure.runs.store', $pool), [
+            'profile_id' => 1, 'preflight' => 1, 'private_address' => '10.42.0.20/24',
+        ])->assertServiceUnavailable()->assertSeeText('Run the portal database migrations');
+        $this->assertDatabaseCount('infrastructure_runs', 0);
+    }
+
+    /**
      * Save policy thresholds and idle memberships, but reject impossible inventory targets.
      *
      * @return void
@@ -160,6 +371,178 @@ class WorkerPoolsTest extends TestCase
         $this->post(route('infrastructure.pools.store'), array_replace($data, ['name' => 'Invalid', 'minimum_spare_workers' => 2, 'maximum_workers' => 1]))
             ->assertSessionHasErrors('maximum_workers');
         $this->assertDatabaseCount('worker_pools', 1);
+    }
+
+    /**
+     * Bind only a matching provider size and keep its machine definition stable.
+     *
+     * @return void
+     */
+    public function test_provider_size_pool_binding_preserves_its_definition(): void
+    {
+        $this->enablePolicies();
+        $size = ['provider' => 'Katapult', 'name' => 'Rock 8', 'memory_gb' => 8, 'cpu_cores' => 4,
+            'storage_gb' => 125, 'usage' => 'dedicated-site', 'max_environments' => 3, 'monthly_cost' => 3750];
+        $id = DB::table('provider_sizes')->insertGetId($size);
+        $input = $this->policyInput() + ['provider_size_id' => $id];
+        $this->get(route('infrastructure.pools.create'))->assertOk()
+            ->assertSeeInOrder(['id="pool-provider-size"', 'Katapult — Rock 8', 'id="pool-mode"'], false)
+            ->assertSee('A provider size describes one machine.')
+            ->assertSee('Plans select a matching pool');
+        $this->post(route('infrastructure.pools.store'), $input)->assertSessionHasErrors('provider_size_id');
+        $input['mode'] = 'dedicated-site';
+        $this->post(route('infrastructure.pools.store'), array_replace($input, ['spare_cpu_millis' => 100]))
+            ->assertSessionHasErrors('spare_cpu_millis');
+        $this->post(route('infrastructure.pools.store'), $input)->assertSessionHasNoErrors();
+        $pool = WorkerPool::firstOrFail();
+        $this->assertSame($id, $pool->provider_size_id);
+        $page = $this->get(route('infrastructure.pools.edit', $pool))->assertOk()->assertSee('Katapult')->assertSee('Rock 8');
+        $document = new \DOMDocument;
+        $document->loadHTML($page->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+        $xpath = new \DOMXPath($document);
+        $this->assertSame(3, $xpath->query('//input[@type="number" and starts-with(@name, "spare_") and @disabled]')->length);
+        $this->assertSame(3, $xpath->query('//input[@type="hidden" and starts-with(@name, "spare_") and @value="0" and not(@disabled)]')->length);
+        unset($input['mode']);
+        $this->put(route('infrastructure.pools.update', $pool), $input)->assertSessionHasErrors('provider_size_id');
+        $currency = app(InstanceCurrency::class)->current()->currency;
+        $this->put(route('infrastructure.provider-sizes.update'), [
+            'catalog_ready' => 1, 'version' => 0, 'currency' => $currency,
+        ])->assertSessionHasErrors('sizes');
+        $size['max_environments'] = 4;
+        $size['max_development_environments'] = 2;
+        $this->put(route('infrastructure.provider-sizes.update'), [
+            'catalog_ready' => 1, 'version' => 0, 'currency' => $currency, 'sizes' => [['id' => $id] + $size],
+        ])->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('provider_sizes', ['id' => $id, 'max_environments' => 4, 'max_development_environments' => 2]);
+        $size['memory_gb'] = 16;
+        $this->put(route('infrastructure.provider-sizes.update'), [
+            'catalog_ready' => 1, 'version' => 1, 'currency' => $currency, 'sizes' => [['id' => $id] + $size],
+        ])->assertSessionHasErrors('sizes');
+    }
+
+    /**
+     * Refuse sized-pool placement until fresh worker observations prove the exact limit.
+     *
+     * @return void
+     */
+    public function test_sized_pool_requires_a_fresh_matching_worker_environment_limit(): void
+    {
+        $this->enablePolicies();
+        $id = DB::table('provider_sizes')->insertGetId(['provider' => 'Katapult', 'name' => 'Rock 8',
+            'memory_gb' => 8, 'cpu_cores' => 4, 'storage_gb' => 125, 'usage' => 'shared',
+            'max_environments' => 3, 'monthly_cost' => 3750]);
+        $pool = WorkerPool::create($this->policyInput() + ['provider_size_id' => $id]);
+        $worker = $this->worker($pool);
+        $pools = app(WorkerPools::class);
+        $this->assertFalse($pools->ready($worker));
+        $status = $worker->resource_status + ['environment_limit_supported' => true,
+            'max_environments' => 3, 'environment_slots_used' => 2, 'environments_registered' => 1];
+        $worker->update(['resource_status' => $status]);
+        $this->assertTrue($pools->ready($worker->fresh()));
+        foreach ([
+            ['environment_limit_supported' => false],
+            ['max_environments' => 0],
+            ['max_environments' => 4],
+            ['environment_slots_used' => 4],
+        ] as $invalid) {
+            $worker->update(['resource_status' => array_replace($status, $invalid)]);
+            $this->assertFalse($pools->ready($worker->fresh()));
+        }
+        DB::table('provider_sizes')->where('id', $id)->update(['max_development_environments' => 1]);
+        $worker->update(['resource_status' => $status]);
+        $this->assertFalse($pools->ready($worker->fresh()));
+        $typed = $status + ['environment_type_limits_supported' => true,
+            'environment_type_limits' => ['development' => 1, 'staging' => 0, 'production' => 0],
+            'environment_type_slots_used' => ['development' => 1, 'staging' => 0, 'production' => 1]];
+        $worker->update(['resource_status' => $typed]);
+        $this->assertTrue($pools->ready($worker->fresh()));
+        $typed['environment_type_limits']['development'] = 2;
+        $worker->update(['resource_status' => $typed]);
+        $this->assertFalse($pools->ready($worker->fresh()));
+        DB::table('provider_sizes')->where('id', $id)->update(['max_development_environments' => 0]);
+        $worker->update(['resource_status' => $status, 'checked_at' => now()->subMinutes(6)]);
+        $organization = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $this->expectException(ValidationException::class);
+        $this->environment($organization, 'new-site', $worker->fresh());
+    }
+
+    /**
+     * Require workers to report the complete configured hosting size policy.
+     *
+     * @return void
+     */
+    public function test_sized_pool_requires_exact_hosting_size_policy(): void
+    {
+        $this->enablePolicies();
+        $id = DB::table('provider_sizes')->insertGetId(['provider' => 'Katapult', 'name' => 'Rock 8',
+            'memory_gb' => 8, 'cpu_cores' => 4, 'storage_gb' => 125, 'usage' => 'shared',
+            'max_environments' => 3, 'monthly_cost' => 3750,
+            'hosting_size_limits' => json_encode(['development' => ['basic' => 1]], JSON_THROW_ON_ERROR)]);
+        $pool = WorkerPool::create($this->policyInput() + ['provider_size_id' => $id]);
+        $worker = $this->worker($pool);
+        $status = $worker->resource_status + ['environment_limit_supported' => true,
+            'max_environments' => 3, 'environment_slots_used' => 1, 'environments_registered' => 1];
+        $worker->update(['resource_status' => $status]);
+        $this->assertFalse(app(WorkerPools::class)->ready($worker->fresh()));
+        $policy = $pool->providerSize->hostingSizePolicy();
+        $used = [];
+        foreach ($policy as $environment => $sizes) {
+            $used[$environment] = array_fill_keys(array_keys($sizes), 0);
+        }
+        $used['development']['basic'] = 1;
+        $status += ['hosting_size_policy_supported' => true, 'hosting_size_policy' => $policy, 'hosting_size_slots_used' => $used];
+        $worker->update(['resource_status' => $status]);
+        $this->assertTrue(app(WorkerPools::class)->ready($worker->fresh()));
+        $status['hosting_size_policy']['development']['basic']['max_environments'] = 2;
+        $worker->update(['resource_status' => $status]);
+        $this->assertFalse(app(WorkerPools::class)->ready($worker->fresh()));
+    }
+
+    /**
+     * Reject malformed slot observations while retaining compatibility with older workers.
+     *
+     * @return void
+     */
+    public function test_worker_resource_status_validates_optional_environment_slot_fields(): void
+    {
+        $worker = $this->worker();
+        $capacity = $this->workerCapacity();
+        $response = fn (array $resources): array => ['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $resources];
+        $reported = $capacity;
+        Http::fake(function () use ($response, &$reported) {
+            return Http::response($response($reported));
+        });
+        $this->assertSame($capacity, AerisWorker::forConnection($worker)->resourceStatus());
+        foreach ([
+            ['environment_limit_supported' => true],
+            ['environment_limit_supported' => true, 'max_environments' => '3', 'environment_slots_used' => 0],
+            ['environment_limit_supported' => true, 'max_environments' => 3, 'environment_slots_used' => -1],
+            ['environment_limit_supported' => true, 'max_environments' => 3, 'environment_slots_used' => 0, 'environments_registered' => 1],
+        ] as $invalid) {
+            $reported = $capacity + $invalid;
+            $this->assertNull(AerisWorker::forConnection($worker)->identity()['resources']);
+        }
+        $valid = $capacity + ['environment_limit_supported' => true, 'max_environments' => 3,
+            'environment_slots_used' => 2, 'environments_registered' => 1];
+        $reported = $valid;
+        $this->assertSame($valid, AerisWorker::forConnection($worker)->resourceStatus());
+        $typed = $valid + ['environment_type_limits_supported' => true,
+            'environment_type_limits' => ['development' => 1, 'staging' => 0, 'production' => 0],
+            'environment_type_slots_used' => ['development' => 1, 'staging' => 0, 'production' => 1]];
+        $reported = $typed;
+        $this->assertSame($typed, AerisWorker::forConnection($worker)->resourceStatus());
+        $reported['environment_type_slots_used']['production'] = 0;
+        $this->assertNull(AerisWorker::forConnection($worker)->identity()['resources']);
+        $allocation = EnvironmentSizes::options()['development'][0]['allocation'];
+        $reported = $valid + ['hosting_size_policy_supported' => true,
+            'hosting_size_policy' => ['development' => ['basic' => ['max_environments' => 2, 'resources' => $allocation]]],
+            'hosting_size_slots_used' => ['development' => ['basic' => 2]]];
+        $this->assertSame($reported, AerisWorker::forConnection($worker)->resourceStatus());
+        $reported['hosting_size_slots_used']['development']['basic'] = 1;
+        $this->assertNull(AerisWorker::forConnection($worker)->identity()['resources']);
+        $reported['hosting_size_slots_used']['development']['basic'] = 2;
+        $reported['hosting_size_policy']['development']['basic']['max_environments'] = '2';
+        $this->assertNull(AerisWorker::forConnection($worker)->identity()['resources']);
     }
 
     /**

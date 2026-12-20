@@ -49,8 +49,9 @@ class CustomerSshTest extends TestCase
         });
         $enabled = false;
         $fail = false;
+        $available = true;
         $applied = [];
-        Http::fake(function (ClientRequest $request) use (&$enabled, &$fail, &$applied) {
+        Http::fake(function (ClientRequest $request) use (&$enabled, &$fail, &$available, &$applied) {
             if ($fail) {
                 return Http::response([], 500);
             }
@@ -62,9 +63,9 @@ class CustomerSshTest extends TestCase
                 $applied = [];
             }
 
-            return Http::response(['available' => true, 'enabled' => $enabled, 'port' => $enabled ? 2222 : 0,
+            return Http::response(['available' => $available, 'enabled' => $enabled, 'port' => $enabled ? 2222 : 0,
                 'username' => 'www-data', 'path' => '/var/www/html/public', 'host_key' => $enabled ? 'ssh-ed25519 AAAA' : '',
-                'hostname' => 'ssh.example.test', 'unavailable_reason' => null, 'fingerprints' => [],
+                'hostname' => 'ssh.example.test', 'unavailable_reason' => $available ? null : 'Configure an externally reachable SSH bind address and public host.', 'fingerprints' => [],
                 'idle_timeout_seconds' => 1800, 'idle_warning_seconds' => 300, 'idle_warning' => false, 'idle_expires_at' => null]);
         });
         $ssh = app(CustomerSsh::class);
@@ -78,6 +79,11 @@ class CustomerSshTest extends TestCase
         $siteUrl = route('customer.sites.show', [$org->id, $site->id]);
         $breadcrumb = '<nav class="breadcrumb" aria-label="Breadcrumb"><a href="'.$organizationUrl.'">Alpha</a> / <a href="'.$organizationUrl.'">Sites</a> / <a href="'.$siteUrl.'">Example</a> / <span aria-current="page">';
         $this->get($url)->assertOk()->assertSee($breadcrumb.'SSH access</span></nav>', false);
+        $available = false;
+        $this->get($url)->assertOk()->assertSee('Configure an externally reachable SSH bind address and public host.')
+            ->assertSee('Organization permission alone does not configure the worker.')
+            ->assertSee('Contact your hosting provider')->assertDontSee('aeris configure');
+        $available = true;
         $this->get("/customer/organizations/{$org->id}/sites/{$site->id}/environments/{$environment->id}/wordpress-administrators/create")
             ->assertOk()->assertSee($breadcrumb.'Add WordPress administrator</span></nav>', false);
         $this->put($url, ['public_keys' => 'ssh-ed25519 CCCC customer'])->assertSessionHasNoErrors();

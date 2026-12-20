@@ -70,14 +70,14 @@ class PortalApiController extends Controller
             'source' => ['required', 'in:development,staging,production'],
             'destination' => ['required', 'in:development,staging,production', 'different:source'],
             'confirmation' => ['required', 'in:overwrite'], 'worker_connection_id' => ['nullable', 'integer'], 'site_id' => ['prohibited'],
+            'size_id' => ['nullable', 'string', 'alpha_dash:ascii', 'max:64'],
         ]);
         if (isset($data['worker_connection_id'])) {
             $this->token($request)->workersQuery()->findOrFail($data['worker_connection_id']);
         }
         try {
-            $recovery = isset($data['worker_connection_id'])
-                ? $recoveries->clone($current, $data['source'], $data['destination'], (int) $data['worker_connection_id'])
-                : $recoveries->clone($current, $data['source'], $data['destination']);
+            $recovery = $recoveries->clone($current, $data['source'], $data['destination'],
+                isset($data['worker_connection_id']) ? (int) $data['worker_connection_id'] : null, $data['size_id'] ?? null);
         } catch (ModelNotFoundException|HttpException $exception) {
             throw $exception;
         } catch (RuntimeException $exception) {

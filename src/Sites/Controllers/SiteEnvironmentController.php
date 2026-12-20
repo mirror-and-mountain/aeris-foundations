@@ -641,6 +641,9 @@ class SiteEnvironmentController extends Controller
             }
         } else {
             $size = EnvironmentSizes::assertAvailable($allocation, $data['name'], $request->input('size'));
+            if ($request->input('size') === null) {
+                unset($size['id']);
+            }
         }
         $automatic = blank($data['public_url'] ?? null);
         try {
@@ -652,7 +655,8 @@ class SiteEnvironmentController extends Controller
             if ($url === null) {
                 throw ValidationException::withMessages(['public_url' => Copy::text('messages.users.site-creation.cloudflare-required')]);
             }
-            ResourcePlans::checkEnvironment($worker, $allocation, $data['name'], requireSize: $commercial === null);
+            $capacity = ResourcePlans::checkEnvironment($worker, $allocation, $data['name'],
+                requireSize: $commercial === null, sizeId: $size['id'] ?? null);
             $routing->ensureWorkerTunnel($root->worker_connection_id);
         } catch (RuntimeException $exception) {
             report($exception);
@@ -685,7 +689,7 @@ class SiteEnvironmentController extends Controller
                     }.'-'.Str::lower(Str::random(6)),
                     'worker_claim_confirmed' => false, 'status' => 'provisioning', 'pending_url' => $url,
                     'resource_allocation' => $allocation,
-                    'size_snapshot' => ['name' => $size['name'], 'allocation' => $allocation],
+                    'size_snapshot' => ['id' => $size['id'] ?? null, 'name' => $size['name'], 'allocation' => $allocation],
                 ]);
                 app(EnvironmentUptime::class)->setEnabled($environment, (bool) ($data['uptime_enabled'] ?? false));
                 if ($url !== null) {
@@ -708,6 +712,9 @@ class SiteEnvironmentController extends Controller
                 'managed_ingress' => $automatic && $url !== null,
                 'resources' => $allocation,
             ];
+            if (($capacity['hosting_size_policy_supported'] ?? false) === true && isset($size['id'])) {
+                $payload['size_id'] = $size['id'];
+            }
             if ($url !== null) {
                 $payload['public_url'] = $url;
             }
@@ -1146,7 +1153,7 @@ class SiteEnvironmentController extends Controller
             $profiles[$name] = $plan[$data['name']];
         }
 
-        return response()->json(['capacity' => ResourcePlans::publicStatus($status), 'profiles' => $profiles])
+        return response()->json(['capacity' => ResourcePlans::publicStatus(ResourcePlans::placementCapacity($status, 1)), 'profiles' => $profiles])
             ->header('Cache-Control', 'no-store');
     }
 
@@ -1167,9 +1174,15 @@ class SiteEnvironmentController extends Controller
         $old = $environment->resource_allocation;
         abort_unless(ResourceAllocations::valid($old, $environment->name), 409);
         $allocation = ResourceAllocations::fromInput($request->all(), $environment->name);
+        $selection = $request->validate(['size' => ['nullable', 'string', 'alpha_dash:ascii', 'max:64']])['size'] ?? null;
+        $size = $selection === null ? null : EnvironmentSizes::assertAvailable($allocation, $environment->name, $selection);
         $worker = $operations->workerForIndividual($environment);
         $budget = ResourceAllocations::editCapacity($worker, $old, $environment->worker_site_slug);
         ResourceAllocations::checkEdit($worker, $old, $allocation, $budget['credit'], $budget['capacity'], $budget['overhead']);
+        if (isset($budget['capacity']['hosting_size_policy']) && ($size !== null || $allocation != $old)) {
+            ResourcePlans::assertHostingSizeCapacity($budget['capacity'], $environment->name, $size['id'] ?? null,
+                $allocation, $budget['size_id']);
+        }
         $revision = DB::transaction(function () use ($environment, $operations): int {
             $current = SiteEnvironment::lockForUpdate()->findOrFail($environment->id);
             $operations->assertSnapshot($current, $environment);
@@ -1178,7 +1191,9 @@ class SiteEnvironmentController extends Controller
             return $current->status_revision;
         });
         try {
-            $result = $worker->updateResources($environment->worker_site_slug, $allocation);
+            $result = $size !== null && ($budget['capacity']['hosting_size_policy_supported'] ?? false) === true
+                ? $worker->updateHostingSize($environment->worker_site_slug, $size['id'], $allocation)
+                : $worker->updateResources($environment->worker_site_slug, $allocation);
             if ($result['port'] !== $environment->port || $result['url'] !== $environment->url
                 || $result['status'] !== 'stopped') {
                 throw new RuntimeException('The worker returned an unexpected environment state.');
@@ -1195,12 +1210,15 @@ class SiteEnvironmentController extends Controller
 
             return back()->withErrors(['worker' => Copy::text('messages.sites.environments.actions.the-operation-could-not-be-confirmed-its')]);
         }
-        DB::transaction(function () use ($environment, $revision, $allocation, $result): void {
+        DB::transaction(function () use ($environment, $revision, $allocation, $result, $size, $old): void {
             $current = SiteEnvironment::lockForUpdate()->findOrFail($environment->id);
             abort_unless($current->status_revision === $revision && $current->worker_action_pending === 'resources'
                 && $current->worker_site_slug === $environment->worker_site_slug
                 && $current->worker_connection_id === $environment->worker_connection_id, 409);
             $current->update(['worker_action_pending' => null, 'resource_allocation' => $allocation,
+                'size_snapshot' => $size !== null
+                    ? ['id' => $size['id'], 'name' => $size['name'], 'allocation' => $allocation]
+                    : ($old == $allocation ? $current->size_snapshot : null),
                 'status' => $result['status'], 'status_revision' => $revision + 1, ...EnvironmentIssues::CLEARED]);
             $this->saveResourcePlanAllocation($current, $allocation);
         });

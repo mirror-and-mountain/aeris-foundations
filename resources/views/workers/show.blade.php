@@ -71,6 +71,17 @@
                             @if (isset($capacity['environments_registered']))
                                 <tr><th scope="row">@copy('pages.workers.show.host-registered')</th><td>{{ $capacity['environments_registered'] }}<small>@copy('pages.workers.show.host-registered-description')</small></td></tr>
                             @endif
+                            @if (($capacity['environment_limit_supported'] ?? false) === true && isset($capacity['environment_slots_used'], $capacity['max_environments']))
+                                <tr><th scope="row">@copy('pages.workers.show.host-environment-slots')</th><td>{{ $capacity['environment_slots_used'] }} / @if ($capacity['max_environments'] > 0) {{ $capacity['max_environments'] }} @else @copy('pages.workers.show.host-environment-no-limit') @endif<small>@copy('pages.workers.show.host-environment-slots-description')</small></td></tr>
+                            @endif
+                            @if (($capacity['environment_type_limits_supported'] ?? false) === true && isset($capacity['environment_type_limits'], $capacity['environment_type_slots_used']))
+                                @foreach (['development', 'staging', 'production'] as $environment)
+                                    <tr>
+                                        <th scope="row">{{ \MM\Aeris\Support\Copy::text('forms.sites.organization-creation.environments.'.$environment) }}</th>
+                                        <td>{{ $capacity['environment_type_slots_used'][$environment] }} / @if ($capacity['environment_type_limits'][$environment] > 0) {{ $capacity['environment_type_limits'][$environment] }} @else @copy('pages.workers.show.host-environment-no-limit') @endif<small>@copy('pages.workers.show.host-environment-type-description')</small></td>
+                                    </tr>
+                                @endforeach
+                            @endif
                             <tr><th scope="row">@copy('pages.workers.show.host-disk-quota')</th><td>@copy($capacity['disk_quota_supported'] ? 'pages.workers.show.host-quota-available' : 'pages.workers.show.host-quota-unavailable')<small>@copy('pages.workers.show.host-disk-quota-description')</small></td></tr>
                             @if ($capacity['disk_quota_supported'])
                                 <tr><th scope="row">@copy('pages.workers.show.host-disk-budget')</th><td>{{ $capacity['disk_budget_mb'] }} MiB<small>@copy('pages.workers.show.host-disk-budget-description')</small></td></tr>

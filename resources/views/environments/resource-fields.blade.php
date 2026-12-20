@@ -25,12 +25,21 @@
     }
 @endphp
 <fieldset @if (isset($resourceProfileName))
-    x-data="environmentResourceAllocation(@js(\MM\Aeris\Sites\Services\ResourceAllocations::profiles($resourceProfileName)), @js($resourceInitial), @js($resourceProfileName), @js($resourceCapacityEndpoint), @js(config('aeris-copy.forms.sites.resource-plan')), @js($resourceExisting ?? true))"
+    x-data="environmentResourceAllocation(@js(\MM\Aeris\Sites\Services\ResourceAllocations::profiles($resourceProfileName)), @js($resourceInitial), @js($resourceProfileName), @js($resourceCapacityEndpoint), @js(config('aeris-copy.forms.sites.resource-plan')), @js($resourceExisting ?? true), @js($resourceSizeOptions ?? []), @js(old('size', '')))"
     x-effect="$dispatch('resource-allocation-status', { ready: !profileError && !allowanceProblem })"
     @endif>
     <legend>@copy('forms.sites.environment-resources.title')</legend>
     <p>@copy('forms.sites.environment-resources.description')</p>
     @if (isset($resourceProfileName))
+        @if (! empty($resourceSizeOptions))
+            <label>@copy('forms.sites.resource-plan.resize-size')
+                <select name="size" x-model="selectedSize" x-on:change="selectHostingSize()">
+                    <option value="">@copy('forms.sites.resource-plan.resize-custom')</option>
+                    <template x-for="size in sizes" :key="size.id"><option :value="size.id" x-text="size.name"></option></template>
+                </select>
+            </label>
+            <p class="muted">@copy('forms.sites.resource-plan.resize-size-help')</p>
+        @endif
         @include('aeris::environments.size-table', ['profileEnvironment' => "'".$resourceProfileName."'"])
         @if ($resourceExisting ?? true)
             <p class="muted">@copy('forms.sites.resource-plan.resize-help')</p>

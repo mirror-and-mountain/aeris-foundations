@@ -45,6 +45,77 @@ class WorkerTransportTest extends TestCase
         $worker->createResourceHold($id, 'example', $environments);
     }
 
+    /**
+     * Renewal preserves the observed expiry and confirms the complete held allocation.
+     *
+     * @return void
+     */
+    public function test_resource_hold_renewal_confirms_identity_and_deadline(): void
+    {
+        $id = str_repeat('b', 32);
+        $hold = ['id' => $id, 'root_slug' => 'example', 'expires_at' => '2026-12-17T17:00:00.123456789Z',
+            'environments' => ['production' => ['slug' => 'example', 'resources' => ResourceAllocations::defaults('production')]]];
+        $deadline = '2026-12-17T17:30:00Z';
+        $mismatch = false;
+        Http::fake(function (Request $request) use ($hold, &$mismatch) {
+            $this->assertSame($hold['expires_at'], $request['expected_expires_at']);
+            $response = $hold;
+            $response['expires_at'] = $request['expires_at'];
+            if ($mismatch) {
+                $response['environments']['production']['slug'] = 'another';
+            }
+
+            return Http::response($response);
+        });
+        $worker = new AerisWorker('https://worker.example.test', str_repeat('a', 32));
+        $this->assertSame($deadline, $worker->renewResourceHold($hold, $deadline)['expires_at']);
+        $this->assertSame($deadline, $worker->renewResourceHold($hold, $deadline)['expires_at']);
+        $mismatch = true;
+        $this->expectException(RuntimeException::class);
+        $worker->renewResourceHold($hold, $deadline);
+    }
+
+    /**
+     * Invalid deadlines must not be sent to a worker.
+     *
+     * @return void
+     */
+    public function test_resource_hold_renewal_rejects_invalid_deadline(): void
+    {
+        Http::fake();
+        $hold = ['id' => str_repeat('b', 32), 'root_slug' => 'example', 'expires_at' => '2026-12-17T17:00:00Z',
+            'environments' => ['production' => ['slug' => 'example', 'resources' => ResourceAllocations::defaults('production')]]];
+        try {
+            (new AerisWorker('https://worker.example.test', str_repeat('a', 32)))->renewResourceHold($hold, '2026-02-30T17:30:00Z');
+            $this->fail('Invalid expiry must not be sent.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('deadline', $exception->getMessage());
+        }
+        Http::assertNothingSent();
+    }
+
+    /**
+     * A safe migration hold requires both worker capabilities.
+     *
+     * @return void
+     */
+    public function test_restore_holds_require_both_capabilities(): void
+    {
+        $response = ['service' => 'aeris-worker', 'api_version' => '1'];
+        Http::fake(function () use (&$response) {
+            return Http::response($response);
+        });
+        $worker = new AerisWorker('https://worker.example.test', str_repeat('a', 32));
+        $this->assertFalse($worker->supportsRestoreResourceHolds());
+        $response['restore_resource_holds_supported'] = true;
+        $this->assertFalse($worker->supportsRestoreResourceHolds());
+        $response['resource_hold_renewal_supported'] = true;
+        $this->assertTrue($worker->supportsRestoreResourceHolds());
+        $response['resource_hold_renewal_supported'] = 'true';
+        $this->expectException(RuntimeException::class);
+        $worker->supportsRestoreResourceHolds();
+    }
+
     public function test_hosted_worker_requests_refuse_plaintext_even_on_loopback(): void
     {
         config(['aeris.access_mode' => 'hosted']);

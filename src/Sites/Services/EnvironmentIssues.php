@@ -517,6 +517,7 @@ class EnvironmentIssues
                 $attributes += ['worker_deletion_pending' => false, 'status' => $result['status'], 'error' => $result['error']];
                 if ($current->worker_action_pending === 'resources') {
                     $attributes['resource_allocation'] = $result['resources'];
+                    $attributes['size_snapshot'] = EnvironmentSizes::snapshotFromWorker($current->name, $result);
                     $plan = $site->resource_plan;
                     if ($plan !== null) {
                         $plan[$current->name] = $result['resources'];

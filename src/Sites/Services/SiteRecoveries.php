@@ -2,6 +2,7 @@
 
 namespace MM\Aeris\Sites\Services;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -115,6 +116,7 @@ class SiteRecoveries
                                     || ($result['environment'] ?? null) !== $environment->name
                                     || ($result['source_site_slug'] ?? null) !== ($entry['create']['source_site_slug'] ?? null)
                                     || ($result['resources'] ?? null) != ($entry['create']['resources'] ?? null)
+                                    || (isset($entry['create']['size_id']) && ($result['size_id'] ?? null) !== $entry['create']['size_id'])
                                     || (isset($entry['create']['public_url']) && $result['url'] !== $entry['create']['public_url'])))) {
                                 throw new RuntimeException(Copy::text('messages.sites.recovery.service.a-worker-placement-or-outcome-is-not'));
                             }
@@ -129,6 +131,10 @@ class SiteRecoveries
                                     SiteAddressClaim::where('site_environment_id', $environment->id)->where('hostname', parse_url($planned, PHP_URL_HOST))->delete();
                                 }
                             }
+                        }
+                        if (isset($current->routing['capacity_hold']['id'])
+                            && ($current->routing['capacity_hold']['state'] ?? null) !== 'released') {
+                            $destination->releaseResourceHold($current->routing['capacity_hold']['id']);
                         }
                         $current->update(['state' => 'cancelled', 'phase' => 'cancelled', 'finished_at' => now(),
                             'error' => Copy::text('messages.sites.recovery.service.released-after-operator-inspection-no-restore-or')]);
@@ -172,9 +178,10 @@ class SiteRecoveries
      * @param  string  $source  Running source environment name.
      * @param  string  $destination  Different destination environment name.
      * @param  int|null  $workerId  Assigned worker for a new destination, or null for the original worker.
+     * @param  string|null  $sizeId  Explicit catalog size for a new noncommercial destination.
      * @return SiteRecovery Durable clone with safety backup for existing destinations.
      */
-    public function clone(Site $site, string $source, string $destination, ?int $workerId = null): SiteRecovery
+    public function clone(Site $site, string $source, string $destination, ?int $workerId = null, ?string $sizeId = null): SiteRecovery
     {
         abort_if($source === $destination, 422, Copy::text('messages.shared.guards.choose-a-different-destination-environment'));
         if (! $site->allowsEnvironment($destination)) {
@@ -185,7 +192,7 @@ class SiteRecoveries
             throw ValidationException::withMessages(['worker' => 'Customer plan environments must remain on the same worker.']);
         }
 
-        return $this->reserve($site, 'clone', $destination, source: $source, workerId: $workerId);
+        return $this->reserve($site, 'clone', $destination, source: $source, workerId: $workerId, cloneSizeId: $sizeId);
     }
 
     /**
@@ -233,27 +240,52 @@ class SiteRecoveries
                 || $observed['status'] !== $environment->status) {
                 throw new RuntimeException('The source worker resource settings have changed. Reconcile its environment allocations before moving it.');
             }
+            $snapshot = $environment->size_snapshot;
+            if (isset($observed['size_id']) && (! is_array($snapshot)
+                || ($snapshot['id'] ?? null) !== $observed['size_id']
+                || ($snapshot['allocation'] ?? null) != $observed['resources'])) {
+                throw new RuntimeException('The source worker hosting size differs from the recorded size. Reconcile it before moving the environment.');
+            }
             if (! in_array($observed['status'], ['ready', 'stopped'], true)) {
                 throw ValidationException::withMessages(['resources' => 'Only running or confirmed stopped environments can be moved. Resolve unfinished operations first.']);
             }
             $states[$environment->name] = $observed['status'];
         }
-        $status = ResourcePlans::status(AerisWorker::forConnection(WorkerConnection::findOrFail($workerId)));
-        $context = ['status' => ResourcePlans::publicStatus($status), 'reservation_states' => $states];
+        $worker = AerisWorker::forConnection(WorkerConnection::findOrFail($workerId));
+        $status = ResourcePlans::status($worker);
+        $holdSupported = $worker->supportsRestoreResourceHolds();
+        $capacityStates = $holdSupported ? array_fill_keys(array_keys($states), 'ready') : $states;
+        $charged = count(array_filter($capacityStates, fn ($state, $name): bool => $name === 'production' || $state !== 'stopped', ARRAY_FILTER_USE_BOTH));
+        if ($charged < count($capacityStates)) {
+            $charged++;
+        }
+        $placementStatus = ResourcePlans::placementCapacity($status, $charged);
+        $context = ['status' => ResourcePlans::publicStatus($placementStatus), 'reservation_states' => $capacityStates,
+            'hold_supported' => $holdSupported];
         $context['profiles'] = array_map(fn (array $profile): array => array_intersect_key($profile, $source), ResourcePlans::profiles());
         try {
-            $plan = $approved ?? ResourcePlans::suggest($source, $status, $fit,
-                states: $states, restoreStopped: true);
+            $plan = $approved ?? ResourcePlans::suggest($source, $placementStatus, $fit,
+                states: $capacityStates, restoreStopped: true);
             if ($commercial && $plan != $source) {
                 throw ValidationException::withMessages(['resources' => 'The destination cannot accommodate the recorded plan allocation.']);
             }
-            ResourcePlans::assertCapacity($status, $plan, states: $states, restoreStopped: true);
+            if (array_diff_key($source, $plan) || array_diff_key($plan, $source)) {
+                throw ValidationException::withMessages(['resources' => Copy::text('messages.sites.environments.plan.migration-entitlements')]);
+            }
+            ResourcePlans::assertEnvironmentSlots($status, array_keys($states));
+            ResourcePlans::assertCapacity($placementStatus, $plan, states: $capacityStates, restoreStopped: true);
+            $sizeIds = [];
+            foreach ($site->environments as $environment) {
+                $allocation = $this->migrationAllocation($environment->resource_allocation, $plan[$environment->name]);
+                $snapshot = $environment->size_snapshot;
+                $id = is_array($snapshot) && ($snapshot['allocation'] ?? null) == $allocation
+                    && is_string($snapshot['id'] ?? null) ? $snapshot['id'] : null;
+                ResourcePlans::assertHostingSizeCapacity($status, $environment->name, $id, $allocation);
+                $sizeIds[$environment->name] = ($status['hosting_size_policy_supported'] ?? false) === true ? $id : null;
+            }
         } catch (ValidationException $exception) {
             throw new ValidationException($exception->validator, response()->json($context + ['errors' => $exception->errors()], 422)
                 ->header('Cache-Control', 'no-store'));
-        }
-        if (array_diff_key($source, $plan) || array_diff_key($plan, $source)) {
-            throw ValidationException::withMessages(['resources' => Copy::text('messages.sites.environments.plan.migration-entitlements')]);
         }
         foreach (array_keys($source) as $name) {
             if ($plan[$name]['disk_mb'] !== $source[$name]['disk_mb']) {
@@ -263,8 +295,32 @@ class SiteRecoveries
         $sourceFingerprint = $this->resourceSourceFingerprint($site);
 
         return $context + ['resource_plan' => $plan, 'source_plan' => $source, 'resources_changed' => $plan != $source,
-            'totals' => ResourcePlans::reservationTotal($plan, $states, true), 'source_fingerprint' => $sourceFingerprint,
-            'resource_fingerprint' => hash('sha256', json_encode([$workerId, $sourceFingerprint, $plan, $status], JSON_THROW_ON_ERROR))];
+            'totals' => ResourcePlans::reservationTotal($plan, $capacityStates, true), 'source_fingerprint' => $sourceFingerprint,
+            'placement_overhead' => isset($status['new_environment_overhead'])
+                ? array_map(fn (int $value): int => $value * $charged, $status['new_environment_overhead']) : null,
+            'hosting_size_ids' => $sizeIds,
+            'resource_fingerprint' => hash('sha256', json_encode([$workerId, $sourceFingerprint, $plan, $status, $holdSupported], JSON_THROW_ON_ERROR))];
+    }
+
+    /**
+     * Apply the reviewed destination ceiling to one existing allocation.
+     *
+     * @param  array<string, mixed>  $allocation  Current environment allocation.
+     * @param  array<string, mixed>  $ceiling  Approved destination limits.
+     * @return array<string, mixed>
+     */
+    private function migrationAllocation(array $allocation, array $ceiling): array
+    {
+        foreach ($allocation as $service => &$limits) {
+            if ($service !== 'disk_mb') {
+                foreach (['cpu_millis', 'memory_mb'] as $unit) {
+                    $limits[$unit] = min($limits[$unit], $ceiling[$service][$unit]);
+                }
+            }
+        }
+        unset($limits);
+
+        return $allocation;
     }
 
     /**
@@ -277,7 +333,7 @@ class SiteRecoveries
     {
         return hash('sha256', json_encode([$site->id, $site->resource_plan,
             $site->environments->sortBy('id')->map(fn ($environment) => $environment->only([
-                'id', 'name', 'status', 'worker_connection_id', 'worker_site_slug', 'resource_allocation',
+                'id', 'name', 'status', 'worker_connection_id', 'worker_site_slug', 'resource_allocation', 'size_snapshot',
             ]))->values()->all()], JSON_THROW_ON_ERROR));
     }
 
@@ -331,10 +387,11 @@ class SiteRecoveries
      * @param  bool  $resourceChanges  Explicit destination resource approval.
      * @param  string|null  $resourceFingerprint  Approved resource snapshot.
      * @param  array<string, mixed>|null  $resourcePlan  Complete destination reservation.
+     * @param  string|null  $cloneSizeId  Explicit catalog size for a new noncommercial clone.
      * @return SiteRecovery Durable reservation.
      */
     private function reserve(Site $site, string $kind, ?string $destination = null, ?string $backupId = null, ?string $source = null, ?int $workerId = null, bool $addressChanges = false, ?string $addressPlan = null,
-        bool $resourceChanges = false, ?string $resourceFingerprint = null, ?array $resourcePlan = null): SiteRecovery
+        bool $resourceChanges = false, ?string $resourceFingerprint = null, ?array $resourcePlan = null, ?string $cloneSizeId = null): SiteRecovery
     {
         $queue = config('queue.default');
         if (! in_array(config('queue.connections.'.$queue.'.driver'), ['database', 'redis'], true)
@@ -344,8 +401,15 @@ class SiteRecoveries
         $site->loadMissing('environments', 'rootEnvironment');
         $resources = null;
         $localRoot = null;
+        $cloneSize = null;
+        $cloneAllocation = null;
+        $cloneSourceAllocation = null;
+        $cloneWorkerSizeId = null;
         $placementWorkerId = $workerId ?? $site->rootEnvironment?->worker_connection_id;
         $existingTarget = $site->environments->firstWhere('name', $destination);
+        if ($cloneSizeId !== null && ($kind !== 'clone' || $existingTarget !== null || $site->customerRequest()->exists())) {
+            throw ValidationException::withMessages(['size' => 'A hosting size can only be selected for a new noncommercial environment.']);
+        }
         if ($kind === 'clone' && $existingTarget !== null && $workerId !== null) {
             abort_unless($existingTarget->worker_connection_id === $workerId, 422);
         }
@@ -368,23 +432,36 @@ class SiteRecoveries
                     $localRoot = $group->first();
                 }
                 if ($site->customerRequest !== null) {
-                    $allocation = $site->customerRequest->plan_snapshot['environments'][$destination]['allocation'] ?? null;
+                    $cloneSize = $site->customerRequest->plan_snapshot['environments'][$destination] ?? null;
+                    $allocation = $cloneSize['allocation'] ?? null;
                     if (! ResourceAllocations::valid($allocation, $destination)) {
                         throw ValidationException::withMessages(['resources' => 'The recorded plan allocation is invalid.']);
                     }
+                } elseif ($cloneSizeId !== null) {
+                    $cloneSize = collect(EnvironmentSizes::options()[$destination] ?? [])->firstWhere('id', $cloneSizeId);
+                    if ($cloneSize === null) {
+                        throw ValidationException::withMessages(['size' => Copy::text('pages.infrastructure.choose-current-size')]);
+                    }
+                    $allocation = $cloneSize['allocation'];
+                    $cloneSize = ['id' => $cloneSize['id'], 'name' => $cloneSize['name'], 'allocation' => $allocation];
                 } else {
+                    $cloneSourceAllocation = $sourceEnvironment->resource_allocation;
                     $allocation = ResourceAllocations::forClone($sourceEnvironment->resource_allocation, $sourceEnvironment->name, $destination);
                 }
+                $cloneAllocation = $allocation;
                 $destinationWorker = AerisWorker::forConnection(WorkerConnection::findOrFail($placementWorkerId));
                 if ($localRoot !== null) {
                     app(SiteEnvironmentOperations::class)->assertWorkerGroupRoot($site, $localRoot, $destinationWorker);
                 }
-                ResourcePlans::checkEnvironment($destinationWorker, $allocation, $destination);
+                $capacity = ResourcePlans::checkEnvironment($destinationWorker, $allocation, $destination, sizeId: $cloneSize['id'] ?? null);
+                if (($capacity['hosting_size_policy_supported'] ?? false) === true) {
+                    $cloneWorkerSizeId = $cloneSize['id'] ?? null;
+                }
             }
         }
         try {
-            return Cache::lock('site-automation:'.$site->id, 240)->block(5, function () use ($site, $kind, $destination, $backupId, $source, $workerId, $addressChanges, $addressPlan, $resources, $localRoot): SiteRecovery {
-                return DB::transaction(function () use ($site, $kind, $destination, $backupId, $source, $workerId, $addressChanges, $addressPlan, $resources, $localRoot): SiteRecovery {
+            return Cache::lock('site-automation:'.$site->id, 240)->block(5, function () use ($site, $kind, $destination, $backupId, $source, $workerId, $addressChanges, $addressPlan, $resources, $localRoot, $cloneSize, $cloneAllocation, $cloneSourceAllocation, $cloneWorkerSizeId, $existingTarget): SiteRecovery {
+                return DB::transaction(function () use ($site, $kind, $destination, $backupId, $source, $workerId, $addressChanges, $addressPlan, $resources, $localRoot, $cloneSize, $cloneAllocation, $cloneSourceAllocation, $cloneWorkerSizeId, $existingTarget): SiteRecovery {
                     $current = Site::lockForUpdate()->findOrFail($site->id);
                     abort_unless($current->organization_id === $site->organization_id, 409);
                     if ($kind === 'clone' && ! $current->allowsEnvironment($destination)) {
@@ -396,6 +473,9 @@ class SiteRecoveries
                     abort_if($environments->isEmpty(), 409, Copy::text('messages.shared.guards.this-site-has-no-environments'));
                     $root = $current->rootEnvironment()->firstOrFail();
                     $target = $environments->firstWhere('name', $destination);
+                    if ($kind === 'clone') {
+                        abort_unless($target?->id === $existingTarget?->id, 409);
+                    }
                     $distributedRecovery = $kind !== 'migration'
                         && ($environments->contains(fn ($environment) => $environment->worker_connection_id !== $root->worker_connection_id)
                             || ($target === null && $workerId !== null && $workerId !== $root->worker_connection_id));
@@ -453,18 +533,18 @@ class SiteRecoveries
                         $target = $environments->firstWhere('name', $destination);
                         if ($target === null) {
                             abort_unless($kind === 'clone' && $environments->count() < 3, 409, Copy::text('messages.shared.guards.choose-an-existing-destination'));
+                            if ($cloneSourceAllocation !== null
+                                && $environments->firstWhere('name', $source)?->resource_allocation != $cloneSourceAllocation) {
+                                throw ValidationException::withMessages(['resources' => 'The source resource limits changed. Review the clone and try again.']);
+                            }
                             $target = $current->environments()->create([
                                 'name' => $destination, 'worker_connection_id' => $workerId,
                                 'worker_site_slug' => substr($current->slug, 0, 25).'-'.match ($destination) {
                                     'development' => 'dev', 'staging' => 'stage', 'production' => 'prod'
                                 }.'-'.Str::lower(Str::random(6)),
                                 'status' => 'provisioning', 'worker_claim_confirmed' => false,
-                                'resource_allocation' => $current->customerRequest?->plan_snapshot['environments'][$destination]['allocation']
-                                    ?? ResourceAllocations::forClone(
-                                        $environments->firstWhere('name', $source)?->resource_allocation,
-                                        $source,
-                                        $destination,
-                                    ),
+                                'resource_allocation' => $cloneAllocation,
+                                'size_snapshot' => $cloneSize,
                             ]);
                             if ($distributedRecovery) {
                                 $environments->push($target);
@@ -502,19 +582,17 @@ class SiteRecoveries
                             $payload = ['theme_slug' => $current->slug, 'environment' => $target->name,
                                 'title' => $target->title ?: $current->title, 'managed_ingress' => false,
                                 'resources' => $target->resource_allocation];
+                            if ($kind === 'clone' && $cloneWorkerSizeId !== null) {
+                                $payload['size_id'] = $cloneWorkerSizeId;
+                            }
                             if ($kind === 'migration') {
                                 if ($target->status === 'stopped') {
                                     $payload['restore_stopped'] = true;
                                 }
-                                $ceiling = $resources['resource_plan'][$target->name];
-                                foreach ($payload['resources'] as $service => &$limits) {
-                                    if ($service !== 'disk_mb') {
-                                        foreach (['cpu_millis', 'memory_mb'] as $unit) {
-                                            $limits[$unit] = min($limits[$unit], $ceiling[$service][$unit]);
-                                        }
-                                    }
+                                $payload['resources'] = $this->migrationAllocation($payload['resources'], $resources['resource_plan'][$target->name]);
+                                if (isset($resources['hosting_size_ids'][$target->name])) {
+                                    $payload['size_id'] = $resources['hosting_size_ids'][$target->name];
                                 }
-                                unset($limits);
                             }
                             if ($kind === 'migration' && $plan['mode'] === 'cloudflare') {
                                 $vanity = collect($routes)->first(fn ($route) => $route['site_environment_id'] === $target->id && $route['kind'] === 'site');
@@ -552,6 +630,21 @@ class SiteRecoveries
                     $routing = ['routes' => $routes, 'complete' => false, 'manual' => false,
                         'resource_plan' => $resources['resource_plan'] ?? null,
                         'address_mode' => $plan['mode'] ?? null];
+                    if ($kind === 'migration' && $resources['hold_supported']) {
+                        $holdId = bin2hex(random_bytes(16));
+                        $holdEnvironments = [];
+                        foreach ($entries as &$entry) {
+                            $entry['create']['resource_hold_id'] = $holdId;
+                            $held = ['slug' => $entry['slug'], 'resources' => $entry['create']['resources']];
+                            if (isset($entry['create']['size_id'])) {
+                                $held['size_id'] = $entry['create']['size_id'];
+                            }
+                            $holdEnvironments[$entry['name']] = $held;
+                        }
+                        unset($entry);
+                        $routing['capacity_hold'] = ['id' => $holdId, 'root_slug' => $entries[0]['slug'],
+                            'environments' => $holdEnvironments, 'state' => 'planned'];
+                    }
                     if ($distributedRecovery) {
                         $routing['recovery_organization_id'] = $current->organization_id;
                         $routing['recovery_placement'] = $environments->map(fn ($environment) => $environment->only(
@@ -648,6 +741,48 @@ class SiteRecoveries
     }
 
     /**
+     * Renew a journaled migration hold or release it after every restore has settled.
+     *
+     * @param  SiteRecovery  $recovery  Active migration journal.
+     * @param  array<int, array<string, mixed>>  $entries  Recorded destination environments.
+     * @return bool Whether durable progress was recorded and reconciliation should restart.
+     */
+    private function maintainMigrationHold(SiteRecovery $recovery, array $entries): bool
+    {
+        $routing = $recovery->routing;
+        $hold = $routing['capacity_hold'];
+        $worker = AerisWorker::forConnection(WorkerConnection::findOrFail($recovery->destination_worker_id));
+        if (collect($entries)->every(fn ($entry): bool => $entry['result'] !== null)) {
+            $worker->releaseResourceHold($hold['id']);
+            $routing['capacity_hold']['state'] = 'released';
+            unset($routing['capacity_hold']['renewal']);
+            $this->advanceActive($recovery, ['routing' => $routing]);
+
+            return true;
+        }
+        if (isset($hold['renewal'])) {
+            $renewed = $worker->renewResourceHold($hold['confirmed'], $hold['renewal']);
+            $routing['capacity_hold']['confirmed'] = $renewed;
+            unset($routing['capacity_hold']['renewal']);
+            $this->advanceActive($recovery, ['routing' => $routing]);
+
+            return true;
+        }
+        $observed = $worker->resourceHold($hold['id']);
+        if ($observed != $hold['confirmed']) {
+            throw new RuntimeException('The destination capacity hold changed. Inspect the migration before retrying.');
+        }
+        if (CarbonImmutable::parse($observed['expires_at'])->lessThanOrEqualTo(now()->addMinutes(30))) {
+            $routing['capacity_hold']['renewal'] = now()->utc()->addMinutes(50)->format('Y-m-d\TH:i:s\Z');
+            $this->advanceActive($recovery, ['routing' => $routing]);
+
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
      * Advance a recovery without combining multiple long transfers in one queue attempt.
      *
      * @param  SiteRecovery  $recovery  Durable approved operation.
@@ -681,14 +816,42 @@ class SiteRecoveries
                     abort_unless($environment && $environment->worker_connection_id === $entry['worker_id']
                         && $environment->worker_site_slug === $entry['slug'] && $environment->url === $entry['url'] && $environment->port === $entry['port'], 409);
                 }
-                if ($recovery->state === 'queued') {
+                if ($recovery->state === 'queued' || $recovery->phase === 'queued') {
                     $destinationWorker = AerisWorker::forConnection(WorkerConnection::findOrFail($recovery->destination_worker_id));
                     $destinationWorker->checkRecoverySupport(externalSource: collect($entries)->contains(fn ($entry) => ($entry['external_source'] ?? null) !== null));
                     if ($recovery->kind === 'migration') {
+                        $hold = $recovery->routing['capacity_hold'] ?? null;
+                        if ($hold !== null && ! $destinationWorker->supportsRestoreResourceHolds()) {
+                            throw new RuntimeException('The destination no longer supports renewable restore capacity holds.');
+                        }
                         AerisWorker::forConnection(WorkerConnection::findOrFail($entries[0]['worker_id']))->checkRecoverySupport(true);
                         $occupied = collect($destinationWorker->sites())->pluck('slug');
                         if ($occupied->intersect(array_column($entries, 'slug'))->isNotEmpty()) {
                             throw new RuntimeException(Copy::text('messages.sites.recovery.service.the-destination-already-contains-a-matching-site'));
+                        }
+                        if (($hold['state'] ?? null) === 'planned') {
+                            $routing = $recovery->routing;
+                            $routing['capacity_hold']['state'] = 'creating';
+                            $routing['capacity_hold']['retry_before'] = now()->utc()->addMinutes(50)->format('Y-m-d\TH:i:s\Z');
+                            $this->advanceActive($recovery, ['routing' => $routing]);
+
+                            return $recovery->fresh();
+                        }
+                        if (($hold['state'] ?? null) === 'creating') {
+                            if (now()->greaterThanOrEqualTo(CarbonImmutable::parse($hold['retry_before']))) {
+                                throw new RuntimeException('The destination capacity hold creation outcome is uncertain. Inspect the migration before retrying.');
+                            }
+                            $confirmed = $destinationWorker->createResourceHold($hold['id'], $hold['root_slug'], $hold['environments']);
+                            $routing = $recovery->routing;
+                            $routing['capacity_hold']['state'] = 'active';
+                            $routing['capacity_hold']['confirmed'] = $confirmed;
+                            unset($routing['capacity_hold']['retry_before']);
+                            $this->advanceActive($recovery, ['routing' => $routing]);
+
+                            return $recovery->fresh();
+                        }
+                        if (($hold['state'] ?? null) === 'active' && $this->maintainMigrationHold($recovery, $entries)) {
+                            return $recovery->fresh();
                         }
                     }
                     if ($recovery->kind === 'migration' && ($recovery->routing['address_mode'] ?? null) === 'local') {
@@ -701,6 +864,11 @@ class SiteRecoveries
                     $this->advanceActive($recovery, ['state' => 'running', 'phase' => 'backing_up']);
 
                     return $recovery->fresh();
+                }
+                if ($recovery->kind === 'migration' && ($recovery->routing['capacity_hold']['state'] ?? null) === 'active') {
+                    if ($this->maintainMigrationHold($recovery, $entries)) {
+                        return $recovery->fresh();
+                    }
                 }
                 $backups = app(SiteBackups::class);
                 foreach ($entries as $index => &$entry) {
@@ -784,6 +952,9 @@ class SiteRecoveries
                             if (isset($entry['create']['resources']) && ($result['resources'] ?? null) != $entry['create']['resources']) {
                                 throw new RuntimeException('The destination did not confirm the approved environment resource limits.');
                             }
+                            if (isset($entry['create']['size_id']) && ($result['size_id'] ?? null) !== $entry['create']['size_id']) {
+                                throw new RuntimeException('The destination did not confirm the approved hosting size.');
+                            }
                             if ($result['status'] !== ($entry['restore_status'] ?? 'ready') || ($entry['create'] === null && ($result['port'] !== $entry['port'] || $result['url'] !== $entry['url']))
                                 || ($entry['create'] !== null && (($result['theme_slug'] ?? null) !== $site->slug
                                     || ($result['environment'] ?? null) !== $entry['name']
@@ -810,6 +981,9 @@ class SiteRecoveries
                     $current = $worker->getSite($entry['slug']);
                     if (isset($entry['create']['resources']) && ($current['resources'] ?? null) != $entry['create']['resources']) {
                         throw new RuntimeException('Destination resource settings changed before completion. Inspect the worker before retrying.');
+                    }
+                    if (isset($entry['create']['size_id']) && ($current['size_id'] ?? null) !== $entry['create']['size_id']) {
+                        throw new RuntimeException('Destination hosting size changed before completion. Inspect the worker before retrying.');
                     }
                     if ($current['status'] !== ($entry['restore_status'] ?? 'ready') || $current['url'] !== $entry['result']['url'] || $current['port'] !== $entry['result']['port']) {
                         throw new RuntimeException(Copy::text('messages.sites.recovery.service.a-restored-environment-changed-before-completion-inspect'));
@@ -924,11 +1098,14 @@ class SiteRecoveries
                 $environment = $site->environments()->lockForUpdate()->findOrFail($entry['environment_id']);
                 abort_unless($environment->worker_action_pending === 'recovery:'.$recovery->id, 409);
                 $environment->update(['worker_connection_id' => $recovery->destination_worker_id,
-                    'worker_claim_confirmed' => true, 'status' => 'ready', 'title' => $entry['result']['title'],
+                    'worker_claim_confirmed' => true, 'status' => $entry['result']['status'], 'title' => $entry['result']['title'],
                     'url' => $entry['result']['url'], 'port' => $entry['result']['port'], 'pending_url' => null,
                     'error' => null, 'status_checked_at' => now(), 'status_check_error' => null]);
                 if (isset($entry['create']['resources'])) {
-                    $environment->update(['resource_allocation' => $entry['create']['resources']]);
+                    $environment->update([
+                        'size_snapshot' => $environment->resource_allocation == $entry['create']['resources'] ? $environment->size_snapshot : null,
+                        'resource_allocation' => $entry['create']['resources'],
+                    ]);
                 }
             }
             if ($recovery->kind === 'migration') {

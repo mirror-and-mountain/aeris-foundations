@@ -3,7 +3,9 @@
 @section('title', $organization->name)
 
 @section('content')
-    @php($canManageInfrastructure = auth('web')->user()->role === \MM\Aeris\Enums\PortalRole::SuperAdmin)
+    @php
+        $canManageInfrastructure = auth('web')->user()->role === \MM\Aeris\Enums\PortalRole::SuperAdmin;
+    @endphp
     <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('organizations.index') }}">@copy('pages.organizations.show.organizations')</a> / <span aria-current="page">{{ $organization->name }}</span></nav>
     <h1>{{ $organization->name }}</h1>
     @include('aeris::organizations.navigation')
@@ -69,6 +71,19 @@
     @endif
 
     @if (request()->routeIs('organizations.settings'))
+    @php
+        $customerSettings = \MM\Aeris\Portal\Models\PortalSetting::current()->customer_portals_enabled;
+        $hasProvisionedSite = $sites->contains(fn ($site) => $site->hasProvisionedEnvironment());
+        $settingsSection = $customerSettings ? request()->query('section', 'general') : 'general';
+        if (! in_array($settingsSection, ['general', 'billing', 'site-management'], true)
+            || ($settingsSection === 'site-management' && ! $hasProvisionedSite)) {
+            $settingsSection = 'general';
+        }
+    @endphp
+    @if ($customerSettings)
+        @include('aeris::customer.organization.settings-navigation', ['operatorSettings' => true])
+    @endif
+    @if ($settingsSection === 'general')
     <form class="card" method="post" action="{{ route('organizations.details.update', $organization) }}">
         @csrf @method('PUT')
         <h2>@copy('pages.organizations.show.organization-details')</h2>
@@ -79,8 +94,8 @@
         @include('aeris::forms.fields', ['form' => 'organization', 'operation' => 'update', 'record' => $organization])
         <button class="button" type="submit">@copy('pages.organizations.show.save-details')</button>
     </form>
-
-    @if (\MM\Aeris\Portal\Models\PortalSetting::current()->customer_portals_enabled && $sites->contains(fn ($site) => $site->hasProvisionedEnvironment()))
+    @endif
+    @if ($customerSettings && $hasProvisionedSite && $settingsSection === 'site-management')
     <form class="card" method="post" action="{{ route('organizations.customer-ssh.update', $organization) }}">
         @csrf @method('PUT')
         <h2>@copy('pages.customer-portals.customer-ssh-policy') @include('aeris::guides.trigger', ['guide' => 'customer.ssh', 'title' => \MM\Aeris\Support\Copy::text('pages.customer-portals.customer-ssh-policy')])</h2>
@@ -98,15 +113,16 @@
         <button type="submit">@copy('pages.customer-portals.customer-vscode-save-policy')</button>
     </form>
     @endif
-    @if ($sshPending->isNotEmpty())
+    @if ($sshPending->isNotEmpty() && (! $customerSettings || $settingsSection === 'site-management' || ($settingsSection === 'general' && ! $hasProvisionedSite)))
         <section class="card"><h2>SSH reconciliation pending</h2>
             <p>Access may still be active until the worker confirms the change. Reconciliation is retried automatically.</p>
             <ul>@foreach ($sshPending as $environment)<li><a href="{{ route('organizations.sites.show', [$organization->id, $environment->site_id]) }}">{{ $environment->site->title }}</a>: {{ $environment->ssh_reconcile_error }}</li>@endforeach</ul>
         </section>
     @endif
-    @if (\MM\Aeris\Portal\Models\PortalSetting::current()->customer_portals_enabled)
+    @if ($customerSettings)
         @include('aeris::customer.organization.settings', ['operatorSettings' => true])
     @endif
+    @if ($settingsSection === 'general')
     <form class="card" method="post" action="{{ route('organizations.destroy', $organization) }}">
         @csrf @method('DELETE')
         <h2>@copy('pages.organizations.show.delete-organization')</h2>
@@ -115,6 +131,7 @@
         <input id="confirmation" name="confirmation" required>
         <button class="button-danger" type="submit">@copy('pages.organizations.show.delete-organization')</button>
     </form>
+    @endif
     @endif
 
     @if ($canManageInfrastructure && request()->routeIs('organizations.workers'))

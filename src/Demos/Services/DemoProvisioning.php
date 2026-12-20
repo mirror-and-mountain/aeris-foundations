@@ -90,9 +90,13 @@ class DemoProvisioning
                     if (! is_string($host) || $host === '') {
                         throw new RuntimeException('The reserved demo hostname is invalid.');
                     }
+                    $create = ['theme_slug' => $demo->source_slug, 'environment' => 'development', 'title' => 'Demo',
+                        'public_url' => $demo->url, 'managed_ingress' => true, 'resources' => $demo->resources];
+                    if ($demo->worker_size_id !== null) {
+                        $create['size_id'] = $demo->worker_size_id;
+                    }
                     $worker->startDemoRestore($demo->slug, $demo->restore_id, $backup->size, $backup->sha256,
-                        ['theme_slug' => $demo->source_slug, 'environment' => 'development', 'title' => 'Demo',
-                            'public_url' => $demo->url, 'managed_ingress' => true, 'resources' => $demo->resources],
+                        $create,
                         ['site_slug' => $demo->source_slug, 'environment' => 'development'],
                         ['lifetime_seconds' => $demo->lifetime_seconds, 'reset_tables' => $demo->reset_tables],
                         ['username' => $credentials['username'], 'password' => $credentials['password'], 'email' => 'demo@'.$host]);
@@ -112,6 +116,7 @@ class DemoProvisioning
                 if (($site['is_demo'] ?? null) !== true || ($site['theme_slug'] ?? null) !== $demo->source_slug
                     || ($site['environment'] ?? null) !== 'development' || ($site['status'] ?? null) !== 'ready'
                     || ($site['url'] ?? null) !== $demo->url || ($site['resources'] ?? null) != $demo->resources
+                    || ($demo->worker_size_id !== null && ($site['size_id'] ?? null) !== $demo->worker_size_id)
                     || ! is_string($site['demo_expires_at'] ?? null)) {
                     throw new RuntimeException('The restored worker demo does not match the reserved request.');
                 }

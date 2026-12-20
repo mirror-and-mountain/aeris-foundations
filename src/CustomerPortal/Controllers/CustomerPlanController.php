@@ -13,6 +13,7 @@ use MM\Aeris\CustomerPortal\Services\StripeRequestFailed;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Features\ServiceType;
 use MM\Aeris\Http\Controllers\Controller;
+use MM\Aeris\Portal\Services\InstanceCurrency;
 use MM\Aeris\Support\Copy;
 use RuntimeException;
 
@@ -46,7 +47,8 @@ class CustomerPlanController extends Controller
             ->with('workerPool')
             ->withExists(['subscriptions', 'orders', 'offers'])->orderBy('name')->get(),
             'serviceType' => $type, 'serviceTypes' => app(Features::class)->serviceTypes(),
-            'stripeAvailable' => $catalog->available(), 'catalog' => $catalog]);
+            'stripeAvailable' => $catalog->available(), 'catalog' => $catalog,
+            'instanceCurrency' => app(InstanceCurrency::class)->current()->currency]);
     }
 
     /**
@@ -123,6 +125,9 @@ class CustomerPlanController extends Controller
     {
         $record = PortalPlan::findOrFail($plan);
         abort_if($record->archived_at !== null, 409);
+        if ($record->currency !== app(InstanceCurrency::class)->current(true)->currency) {
+            throw ValidationException::withMessages(['currency' => Copy::text('pages.instance-currency.plan-reprice')]);
+        }
         $this->requireStripe();
         $this->publish(function () use ($record): void {
             $terms = ['name' => $record->serviceType()->planName($record->name)]
@@ -246,7 +251,11 @@ class CustomerPlanController extends Controller
             throw ValidationException::withMessages(['monthly_price' => Copy::text('messages.plans.price-required')]);
         }
         $data['name'] = $type->planName($name);
-        $data['currency'] = strtoupper($data['currency']);
+        $currency = app(InstanceCurrency::class)->current(true)->currency;
+        if (isset($data['currency']) && strtoupper($data['currency']) !== $currency) {
+            throw ValidationException::withMessages(['currency' => Copy::text('pages.instance-currency.changed')]);
+        }
+        $data['currency'] = $currency;
         foreach (['monthly_price', 'yearly_price'] as $field) {
             $data[$field] = filled($data[$field] ?? null) ? (int) $data[$field] : null;
         }
@@ -265,6 +274,7 @@ class CustomerPlanController extends Controller
         $type = $plan->serviceType();
 
         return view('aeris::customer.operator-plan-form', ['plan' => $plan, 'serviceType' => $type,
+            'instanceCurrency' => app(InstanceCurrency::class)->current()->currency,
             'stripeAvailable' => app(StripePlanCatalog::class)->available()]
             + ($type->formData === null ? [] : ($type->formData)($plan)));
     }

@@ -3,6 +3,9 @@
 namespace MM\Aeris\CustomerPortal\ServiceTypes;
 
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
@@ -34,7 +37,8 @@ class WordPressHosting
             fn (Request $request): array => self::validate($request),
             fn (array $terms): string => self::describe($terms),
             fn (PortalPlan $plan): array => self::summary($plan),
-            fn (): array => ['sizes' => EnvironmentSizes::current(), 'environments' => ResourcePlans::ENVIRONMENTS,
+            fn (): array => ['sizes' => EnvironmentSizes::options(), 'environments' => ResourcePlans::ENVIRONMENTS,
+                'providerSizes' => self::providerSizes(),
                 'workerPoolsEnabled' => app(WorkerPools::class)->enabled(),
                 'workerPools' => app(WorkerPools::class)->enabled() ? WorkerPool::where('enabled', true)->orderBy('name')->get() : collect()],
             [
@@ -51,11 +55,15 @@ class WordPressHosting
      * Validate each chosen current size and the environments that include a custom domain.
      *
      * @param  Request  $request  Plan form input.
-     * @return array{environments: array<string, string>, included_domains: array<int, string>, worker_pool_id?: int|null}
+     * @return array{environments: array<string, string>, included_domains: array<int, string>, worker_pool_id?: int|null, provider_size_id?: int|null}
      */
     public static function validate(Request $request): array
     {
+        if ($request->has('provider_size_id')) {
+            self::requireProviderSizesSchema();
+        }
         $data = $request->validate([
+            'provider_size_id' => ['sometimes', 'nullable', 'integer', Rule::exists('provider_sizes', 'id')],
             'worker_pool_id' => ['sometimes', 'nullable', 'integer', Rule::exists('worker_pools', 'id')],
             'environments' => ['required', 'array:development,staging,production'],
             'environments.*' => ['nullable', 'string', 'max:64'],
@@ -82,6 +90,9 @@ class WordPressHosting
         }
 
         $terms = ['environments' => $environments, 'included_domains' => $includedDomains];
+        if (array_key_exists('provider_size_id', $data)) {
+            $terms['provider_size_id'] = $data['provider_size_id'] === null ? null : (int) $data['provider_size_id'];
+        }
         if (array_key_exists('worker_pool_id', $data)) {
             if ($data['worker_pool_id'] !== null) {
                 $pool = WorkerPool::findOrFail($data['worker_pool_id']);
@@ -96,6 +107,31 @@ class WordPressHosting
         }
 
         return $terms;
+    }
+
+    /**
+     * List provider sizes for plan association.
+     *
+     * @return Collection<int, object>
+     */
+    private static function providerSizes(): Collection
+    {
+        self::requireProviderSizesSchema();
+
+        return DB::table('provider_sizes')->orderBy('provider')->orderBy('name')->get();
+    }
+
+    /**
+     * Report a required migration before accessing provider size data.
+     *
+     * @return void
+     */
+    private static function requireProviderSizesSchema(): void
+    {
+        if (! Schema::hasTable('provider_sizes') || ! Schema::hasColumn('portal_plans', 'provider_size_id')) {
+            abort(response(Copy::text('pages.provider-sizes.migration-required'), 503)
+                ->header('Content-Type', 'text/plain; charset=UTF-8'));
+        }
     }
 
     /**

@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
@@ -88,6 +89,71 @@ class DemoRequestsTest extends TestCase
         $this->assertStringNotContainsString('demo_admin', $credential->ciphertext);
         $this->assertNull($credential->available_at);
         $this->assertArrayNotHasKey('idempotency_hash', $demo->toArray());
+    }
+
+    /**
+     * Reject missing, full, or inconsistent size identities before reserving a demo.
+     *
+     * @return void
+     */
+    public function test_request_rejects_unavailable_or_inconsistent_hosting_sizes(): void
+    {
+        $source = Site::where('slug', 'source')->firstOrFail()->rootEnvironment;
+        $allocation = $source->resource_allocation;
+        $used = 1;
+        $sourceSize = 'basic';
+        Http::swap(new Factory);
+        Http::fake(function ($request) use ($allocation, &$used, &$sourceSize) {
+            if (str_ends_with($request->url(), '/v1/worker')) {
+                return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'demo_restore_supported' => true,
+                    'resources' => $this->workerCapacity() + ['hosting_size_policy_supported' => true,
+                        'hosting_size_policy' => ['development' => ['basic' => ['max_environments' => 2, 'resources' => $allocation]]],
+                        'hosting_size_slots_used' => ['development' => ['basic' => $used]]]]);
+            }
+
+            return Http::response(['slug' => 'source', 'title' => 'Source', 'port' => 8082, 'url' => 'https://source.example.test',
+                'status' => 'ready', 'environment' => 'development', 'size_id' => $sourceSize, 'resources' => $allocation]);
+        });
+        $token = ApiToken::issue('Demo', ['demos:write'])['token'];
+        foreach (['missing', 'full', 'mismatch'] as $case) {
+            $source->update(['size_snapshot' => $case === 'missing' ? null : ['id' => 'basic', 'name' => 'Basic', 'allocation' => $allocation]]);
+            $used = $case === 'full' ? 2 : 1;
+            $sourceSize = $case === 'mismatch' ? 'other' : 'basic';
+            try {
+                app(DemoRequests::class)->reserve($token, $case);
+                $this->fail("Invalid demo size must not be reserved: {$case}.");
+            } catch (ValidationException $exception) {
+                $this->assertNotEmpty($exception->errors());
+            }
+        }
+        $this->assertDatabaseCount('site_backups', 0);
+        $this->assertDatabaseCount('demo_requests', 0);
+    }
+
+    /**
+     * The destination needs room for worker services as well as demo resources.
+     *
+     * @return void
+     */
+    public function test_request_rejects_capacity_without_room_for_environment_overhead(): void
+    {
+        $allocation = Site::where('slug', 'source')->firstOrFail()->rootEnvironment->resource_allocation;
+        $total = ResourcePlans::total(['development' => $allocation]);
+        $status = $this->workerCapacity() + ['new_environment_overhead' => ['cpu_millis' => 100, 'memory_mb' => 64]];
+        $status['remaining'] = ['cpu_millis' => $total['cpu_millis'] + 100, 'memory_mb' => $total['memory_mb'] + 63];
+        Http::swap(new Factory);
+        Http::fake(['127.0.0.1:8081/v1/worker' => Http::response([
+            'service' => 'aeris-worker', 'api_version' => '1', 'demo_restore_supported' => true, 'resources' => $status,
+        ])]);
+        $token = ApiToken::issue('Demo', ['demos:write'])['token'];
+        try {
+            app(DemoRequests::class)->reserve($token, 'overhead');
+            $this->fail('A demo without sufficient service overhead must not be reserved.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('resources', $exception->errors());
+        }
+        $this->assertDatabaseCount('site_backups', 0);
+        $this->assertDatabaseCount('demo_requests', 0);
     }
 
     /**

@@ -18,9 +18,15 @@
         <label class="mt-0" for="name">@copy('pages.services.plans.name')</label>
         <input id="name" name="name" maxlength="100" value="{{ old('name', $serviceType->baseName($plan->name)) }}" aria-describedby="name-help" required>
         <p id="name-help" class="muted">@copy('pages.services.plans.name-help', ['prefix' => $serviceType->prefix])</p>
-        <label for="currency">@copy('pages.services.plans.currency')</label><input id="currency" name="currency" maxlength="3" value="{{ old('currency', $plan->currency ?? 'USD') }}" required>
-        <label for="monthly_price">@copy('pages.services.plans.monthly-price')</label><input id="monthly_price" name="monthly_price" type="number" min="1" value="{{ old('monthly_price', $plan->monthly_price) }}">
-        <label for="yearly_price">@copy('pages.services.plans.yearly-price')</label><input id="yearly_price" name="yearly_price" type="number" min="1" value="{{ old('yearly_price', $plan->yearly_price) }}">
+        <p>@copy('pages.services.plans.currency'): {{ $instanceCurrency }}</p>
+        <input type="hidden" name="currency" value="{{ $instanceCurrency }}">
+        @php
+            $currencyChanged = old('currency') !== null && old('currency') !== $instanceCurrency;
+            $reprice = $currencyChanged || ($plan->exists && $plan->currency !== $instanceCurrency);
+        @endphp
+        @if ($reprice)<p class="notice">@copy('pages.instance-currency.plan-reprice')</p>@endif
+        <label for="monthly_price">@copy('pages.services.plans.monthly-price')</label><input id="monthly_price" name="monthly_price" type="number" min="1" value="{{ $currencyChanged ? null : old('monthly_price', $reprice ? null : $plan->monthly_price) }}">
+        <label for="yearly_price">@copy('pages.services.plans.yearly-price')</label><input id="yearly_price" name="yearly_price" type="number" min="1" value="{{ $currencyChanged ? null : old('yearly_price', $reprice ? null : $plan->yearly_price) }}">
         @include($serviceType->planForm)
         <input type="hidden" name="enabled" value="0">
         <label class="checkbox-label"><input type="checkbox" name="enabled" value="1" @checked(old('enabled', $plan->enabled))> @copy('pages.services.plans.enabled')</label>

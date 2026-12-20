@@ -67,6 +67,7 @@ class WorkerBundle
         $this->compile($source, $files, $data);
         $installer = $source.'/internal/cli/install.go';
         $supportsSizing = false;
+        $supportsCapacityPolicy = false;
         $supportsCloudflared = false;
         if (! is_link($installer) && is_file($installer)) {
             $installerSource = file_get_contents($installer);
@@ -74,11 +75,16 @@ class WorkerBundle
                 throw new WorkerBundleFailure('Could not read the selected worker installer to verify bundle compatibility.');
             }
             $supportsSizing = str_contains($installerSource, 'const bundleResourceSizingVersion = 1');
+            $supportsCapacityPolicy = str_contains($installerSource, 'const bundleCapacityPolicyVersion = 1');
             $supportsCloudflared = preg_match('/\bCloudflaredRequired\s+bool\s+`json:"cloudflared_required(?:,omitempty)?"`/', $installerSource) === 1
                 && str_contains($installerSource, 'if bundle.CloudflaredRequired && !connectors.Available()');
         }
         if (isset($data['resource_defaults']) && ! $supportsSizing) {
             throw new WorkerBundleFailure('The selected worker version does not support bundle resource defaults. Select a newer worker release or omit host resources.');
+        }
+        if (isset($data['resource_defaults']) && ! $supportsCapacityPolicy
+            && array_intersect(['max_environments', 'environment_type_limits', 'hosting_size_policy'], array_keys($data['resource_defaults']))) {
+            throw new WorkerBundleFailure('The selected worker version does not support bundle capacity policies. Select a newer worker release.');
         }
         if (! $supportsCloudflared) {
             throw new WorkerBundleFailure('The selected worker version does not enforce the required cloudflared installation. Select a newer worker release.');

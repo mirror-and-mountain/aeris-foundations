@@ -124,6 +124,7 @@ class DemoCleanup
                     if (($remote['is_demo'] ?? null) !== true || ($remote['theme_slug'] ?? null) !== $demo->source_slug
                         || ($remote['environment'] ?? null) !== 'development' || ($remote['url'] ?? null) !== $demo->url
                         || ($remote['resources'] ?? null) != $demo->resources
+                        || ($demo->worker_size_id !== null && ($remote['size_id'] ?? null) !== $demo->worker_size_id)
                         || ($environment->worker_claim_confirmed && $remote['port'] !== $environment->port)) {
                         throw new RuntimeException('The worker site does not match the reserved demo.');
                     }

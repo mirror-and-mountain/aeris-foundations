@@ -98,6 +98,7 @@ class WorkerUpdatesTest extends TestCase
             'capacity' => ['cpu_millis' => 120000, 'memory_mb' => 120000],
             'overhead' => ['cpu_millis' => 12000, 'memory_mb' => 12000],
             'environments_registered' => 1,
+            'environment_limit_supported' => true, 'max_environments' => 3, 'environment_slots_used' => 2,
             'disk_quota_supported' => true, 'disk_budget_mb' => 1000, 'disk_reserved_mb' => 400, 'disk_remaining_mb' => 600,
             'full_site_reservations' => false, 'hybrid_reservations' => true,
             'site_limit' => 1, 'sites_reserved' => 0, 'sites_remaining' => 1,
@@ -114,15 +115,18 @@ class WorkerUpdatesTest extends TestCase
                 'Reserved allowance', 'CPU and memory reserved by environments, not their current usage.',
                 'Unreserved allowance', 'Allowance available for additional environment reservations.',
                 'Registered environments (including stopped and failed)', 'Environments recorded by this worker, regardless of state.',
+                'Environment slots', '2 /', '3', 'Used slots include installed environments and active reservations.',
                 'Disk quotas', 'Whether this worker can enforce disk limits for environment sizes.',
                 'Disk quota allowance', 'Total disk quota configured for environment reservations.',
                 'Reserved disk quota', 'Quota reserved by installed environments, not actual disk usage.',
                 'Unreserved disk quota', 'Quota available for additional environments; physical free disk may differ.',
             ]);
         $capacity['disk_quota_supported'] = false;
+        $capacity['max_environments'] = 0;
         $worker->update(['resource_status' => $capacity]);
         $this->get(route('workers.show', $worker))->assertOk()
             ->assertSee('Whether this worker can enforce disk limits for environment sizes.')
+            ->assertSee('No configured limit')
             ->assertDontSee('Total disk quota configured for environment reservations.');
     }
 

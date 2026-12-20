@@ -4,11 +4,14 @@ namespace Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Factory;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerSetup;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Sites\Services\ResourceAllocations;
@@ -51,6 +54,28 @@ class UserSiteProvisioningTest extends TestCase
         $this->assertDatabaseCount('sites', 0);
         $this->assertDatabaseCount('site_environments', 0);
         Http::assertNothingSent();
+    }
+
+    /**
+     * Direct creation needs room for the worker's per-environment overhead.
+     *
+     * @return void
+     */
+    public function test_direct_site_creation_rejects_insufficient_worker_overhead(): void
+    {
+        [$user, $org] = $this->fixture();
+        $total = ResourcePlans::total(['development' => ResourceAllocations::defaults('development')]);
+        $status = $this->workerCapacity() + ['new_environment_overhead' => ['cpu_millis' => 100, 'memory_mb' => 64]];
+        $status['remaining'] = ['cpu_millis' => $total['cpu_millis'] + 100, 'memory_mb' => $total['memory_mb'] + 63];
+        Http::swap(new Factory);
+        Http::fake(['worker.example/v1/worker' => Http::response([
+            'service' => 'aeris-worker', 'api_version' => '1', 'resources' => $status,
+        ])]);
+        $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()])
+            ->post("/organizations/{$org->id}/sites", $this->input())
+            ->assertSessionHasErrors('resources');
+        $this->assertDatabaseCount('sites', 0);
+        Http::assertNotSent(fn (Request $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/v1/sites'));
     }
 
     /**
@@ -153,8 +178,9 @@ class UserSiteProvisioningTest extends TestCase
         Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
             'connected' => true, 'domains_enabled' => true, 'zone_name' => 'example.test',
         ]]);
+        Http::fake(['worker.example/v1/cloudflare/connector' => Http::response(['available' => false, 'running' => false])]);
         $this->postJson($path, $this->input())->assertUnprocessable()
-            ->assertJsonValidationErrors(['worker_connection_id' => Copy::text('messages.users.site-creation.cloudflare-required')]);
+            ->assertJsonValidationErrors('domain_id');
         $routing = $this->fakeCloudflareSiteRouting();
         $routing->shouldReceive('ensureWorkerTunnel')->once()->with($worker->id)
             ->andThrow(new CloudflareOperationException('The worker tunnel is not connected.'));
@@ -163,6 +189,57 @@ class UserSiteProvisioningTest extends TestCase
         $this->assertDatabaseCount('sites', 0);
         $this->assertDatabaseCount('site_environments', 0);
         Http::assertNotSent(fn ($request) => $request->method() === 'POST' && str_ends_with($request->url(), '/v1/sites'));
+    }
+
+    /**
+     * Prepare an unassigned worker tunnel when its first site is requested.
+     *
+     * @return void
+     */
+    public function test_first_site_prepares_worker_routing_before_reserving_site(): void
+    {
+        [$user, $org, $domain, $worker] = $this->fixture();
+        $routing = Mockery::mock(CloudflareRouting::class)->shouldIgnoreMissing();
+        $routing->shouldReceive('siteUrl')->andReturnUsing(fn (): ?string => $worker->fresh()->cloudflare_enabled
+            ? 'https://example-development.example.test' : null);
+        $routing->shouldReceive('ensureWorkerTunnel')->once()->with($worker->id);
+        $this->app->instance(CloudflareRouting::class, $routing);
+        $setup = Mockery::mock(CloudflareWorkerSetup::class);
+        $setup->shouldReceive('prepare')->once()->withArgs(function (WorkerConnection $connection) use ($worker): bool {
+            $this->assertSame($worker->id, $connection->id);
+            $this->assertDatabaseCount('sites', 0);
+            $connection->forceFill(['cloudflare_enabled' => true])->saveOrFail();
+
+            return true;
+        });
+        $this->app->instance(CloudflareWorkerSetup::class, $setup);
+        Http::fake(['worker.example/v1/sites' => Http::response($this->workerSite(), 202)]);
+
+        $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()])
+            ->post("/organizations/{$org->id}/sites", $this->input())->assertSessionHasNoErrors();
+        $this->assertTrue($worker->fresh()->cloudflare_enabled);
+        $this->assertDatabaseCount('sites', 1);
+    }
+
+    /**
+     * Reject an invalid automatic hostname before creating any worker tunnel.
+     *
+     * @return void
+     */
+    public function test_first_site_validates_hostname_before_worker_setup(): void
+    {
+        [$user, $org] = $this->fixture();
+        $this->app->forgetInstance(CloudflareRouting::class);
+        $setup = Mockery::mock(CloudflareWorkerSetup::class);
+        $setup->shouldNotReceive('prepare');
+        $this->app->instance(CloudflareWorkerSetup::class, $setup);
+        $input = $this->input();
+        $input['slug'] = 'invalid_slug';
+
+        $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()])
+            ->postJson("/organizations/{$org->id}/sites", $input)->assertUnprocessable()
+            ->assertJsonValidationErrors('domain_id');
+        $this->assertDatabaseCount('sites', 0);
     }
 
     /**

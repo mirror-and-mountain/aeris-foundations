@@ -1,21 +1,14 @@
 @php
     $operatorSettings = $operatorSettings ?? false;
     $hasProvisionedSite = $sites->contains(fn ($site) => $site->hasProvisionedEnvironment());
-    $settingsSection = $operatorSettings ? 'all' : request()->query('section', 'general');
-    if (! in_array($settingsSection, ['all', 'general', 'billing', 'site-management'], true)
-        || (! $operatorSettings && ($settingsSection === 'all' || ($settingsSection === 'site-management' && ! $hasProvisionedSite)))) {
+    $settingsSection = request()->query('section', 'general');
+    if (! in_array($settingsSection, ['general', 'billing', 'site-management'], true)
+        || ($settingsSection === 'site-management' && ! $hasProvisionedSite)) {
         $settingsSection = 'general';
     }
 @endphp
 @unless ($operatorSettings)
-<nav class="section-nav" aria-label="@copy('pages.customer-portals.organization-settings-sections')" x-data
-    x-init="if (['#billing-contact', '#billing-alerts'].includes(window.location.hash) &amp;&amp; new URLSearchParams(window.location.search).get('section') !== 'billing') { const url = new URL(window.location.href); url.searchParams.set('section', 'billing'); window.location.replace(url.href) }">
-    <a href="{{ route('customer.organizations.settings', $organization->id) }}"@if ($settingsSection === 'general') aria-current="page"@endif>@copy('pages.features.settings-general')</a>
-    <a href="{{ route('customer.organizations.settings', ['organization' => $organization->id, 'section' => 'billing']) }}"@if ($settingsSection === 'billing') aria-current="page"@endif>@copy('pages.customer-portals.billing')</a>
-    @if ($hasProvisionedSite)
-        <a href="{{ route('customer.organizations.settings', ['organization' => $organization->id, 'section' => 'site-management']) }}"@if ($settingsSection === 'site-management') aria-current="page"@endif>@copy('pages.customer-portals.organization-site-management')</a>
-    @endif
-</nav>
+@include('aeris::customer.organization.settings-navigation')
 @endunless
 @unless ($operatorSettings ?? false)
 @if ($hasProvisionedSite && $settingsSection === 'site-management')
@@ -42,7 +35,7 @@
     </section>
 @endif
 @endunless
-@if (in_array($settingsSection, ['all', 'general'], true))
+@if ($settingsSection === 'general')
 <form class="card" method="post" action="{{ route(($operatorSettings ?? false) ? 'organizations.customer-mfa.update' : 'customer.organizations.mfa.update', $organization->id) }}">
     @csrf @method('PATCH')
     <h2>@copy('pages.customer-portals.organization-mfa-title')</h2>
@@ -54,7 +47,7 @@
     <button type="submit">@copy('pages.customer-portals.organization-mfa-save')</button>
 </form>
 @endif
-@if (in_array($settingsSection, ['all', 'billing'], true))
+@if ($settingsSection === 'billing')
 <form class="card" id="billing-contact" method="post" action="{{ route(($operatorSettings ?? false) ? 'organizations.customer-billing-contact.update' : 'customer.billing.contact.update', $organization->id) }}">
     @csrf @method('PUT')
     <h2>@copy('pages.customer-portals.billing-contact')</h2>

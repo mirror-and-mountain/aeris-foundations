@@ -92,17 +92,15 @@ class SiteRecoveryController extends Controller
         $data = $request->validate(['source' => ['required', 'in:development,staging,production'],
             'destination' => ['required', 'in:development,staging,production', 'different:source'],
             'confirmation' => ['required', 'in:overwrite'], 'site_id' => ['prohibited'],
+            'size' => $request->routeIs('customer.*') ? ['prohibited'] : ['nullable', 'string', 'alpha_dash:ascii', 'max:64'],
             'worker_connection_id' => $request->routeIs('customer.*') ? ['prohibited'] : ['nullable', 'integer']]);
 
         return $this->operate($request, function (Site $site) use ($request, $recoveries, $data): void {
             if ($request->routeIs('customer.*')) {
                 abort_unless($site->environments()->where('name', $data['destination'])->exists(), 404);
             }
-            if (isset($data['worker_connection_id'])) {
-                $recoveries->clone($site, $data['source'], $data['destination'], (int) $data['worker_connection_id']);
-            } else {
-                $recoveries->clone($site, $data['source'], $data['destination']);
-            }
+            $recoveries->clone($site, $data['source'], $data['destination'],
+                isset($data['worker_connection_id']) ? (int) $data['worker_connection_id'] : null, $data['size'] ?? null);
         });
     }
 

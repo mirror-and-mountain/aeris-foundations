@@ -198,8 +198,8 @@ class ResourcePlans
         return array_intersect_key($status, array_flip([
             'configured', 'hostname', 'budget', 'reserved', 'remaining', 'capacity', 'overhead',
             'disk_quota_supported', 'disk_budget_mb', 'disk_reserved_mb', 'disk_remaining_mb',
-            'environment_reservations',
-            'environments_registered',
+            'environment_reservations', 'environments_registered', 'environment_limit_supported',
+            'max_environments', 'environment_slots_used', 'new_environment_overhead',
         ]));
     }
 
@@ -210,15 +210,92 @@ class ResourcePlans
      * @param  array<string, mixed>  $allocation  New environment limits.
      * @param  string  $environment  Destination environment name.
      * @param  bool  $requireSize  Require a portal size for a new environment.
-     * @return void
+     * @param  string|null  $sizeId  Explicitly selected hosting-size identity.
+     * @return array<string, mixed> Verified worker capacity.
      */
-    public static function checkEnvironment(AerisWorker $worker, array $allocation, string $environment, bool $requireSize = false): void
+    public static function checkEnvironment(AerisWorker $worker, array $allocation, string $environment, bool $requireSize = false, ?string $sizeId = null): array
     {
         $status = self::status($worker);
         if ($requireSize) {
             EnvironmentSizes::assertAvailable($allocation, $environment);
         }
-        self::assertCapacity($status, [$environment => $allocation]);
+        self::assertEnvironmentSlots($status, [$environment]);
+        self::assertCapacity(self::placementCapacity($status, 1), [$environment => $allocation]);
+        self::assertHostingSizeCapacity($status, $environment, $sizeId, $allocation);
+
+        return $status;
+    }
+
+    /**
+     * Deduct worker-reported per-environment overhead for a new placement.
+     *
+     * @param  array<string, mixed>  $status  Verified worker capacity.
+     * @param  int  $count  Maximum concurrently charged new environments.
+     * @return array<string, mixed> Capacity available to requested service allocations.
+     */
+    public static function placementCapacity(array $status, int $count): array
+    {
+        if (isset($status['new_environment_overhead'])) {
+            foreach (['cpu_millis', 'memory_mb'] as $unit) {
+                $status['remaining'][$unit] -= $status['new_environment_overhead'][$unit] * $count;
+            }
+        }
+
+        return $status;
+    }
+
+    /**
+     * Check available worker slots for each newly placed environment.
+     *
+     * @param  array<string, mixed>  $status  Verified worker capacity.
+     * @param  array<int, string>  $environments  Environment types being added.
+     * @return void
+     */
+    public static function assertEnvironmentSlots(array $status, array $environments): void
+    {
+        if (($status['environment_limit_supported'] ?? false) === true
+            && $status['max_environments'] > 0
+            && $status['max_environments'] < $status['environment_slots_used'] + count($environments)) {
+            throw ValidationException::withMessages(['resources' => Copy::text('pages.provider-sizes.environment-slots-unavailable')]);
+        }
+        if (($status['environment_type_limits_supported'] ?? false) === true) {
+            foreach (array_count_values($environments) as $environment => $count) {
+                $limit = $status['environment_type_limits'][$environment];
+                if ($limit > 0 && $status['environment_type_slots_used'][$environment] + $count > $limit) {
+                    throw ValidationException::withMessages(['resources' => Copy::text('pages.provider-sizes.environment-slots-unavailable')]);
+                }
+            }
+        }
+    }
+
+    /**
+     * Check a classified request against a worker's authoritative hosting-size policy.
+     *
+     * @param  array<string, mixed>  $status  Verified worker capacity.
+     * @param  string  $environment  Environment type.
+     * @param  string|null  $sizeId  Explicit size identity.
+     * @param  array<string, mixed>  $allocation  Requested resource allocation.
+     * @param  string|null  $existingSizeId  Worker-confirmed size already occupying a slot.
+     * @return void
+     */
+    public static function assertHostingSizeCapacity(array $status, string $environment, ?string $sizeId, array $allocation, ?string $existingSizeId = null): void
+    {
+        if (! isset($status['hosting_size_policy'])) {
+            return;
+        }
+        $rule = $sizeId === null ? null : ($status['hosting_size_policy'][$environment][$sizeId] ?? null);
+        $used = $sizeId === null ? null : ($status['hosting_size_slots_used'][$environment][$sizeId] ?? null);
+        if ($sizeId !== null && $sizeId === $existingSizeId && (! is_int($used) || $used < 1)) {
+            throw ValidationException::withMessages(['resources' => Copy::text('pages.provider-sizes.hosting-size-unavailable')]);
+        }
+        if ($sizeId !== null && $sizeId === $existingSizeId) {
+            $used--;
+        }
+        if (! is_array($rule) || ($rule['resources'] ?? null) != $allocation || ! is_int($used)
+            || ! is_int($rule['max_environments'] ?? null)
+            || ($rule['max_environments'] > 0 && $used >= $rule['max_environments'])) {
+            throw ValidationException::withMessages(['resources' => Copy::text('pages.provider-sizes.hosting-size-unavailable')]);
+        }
     }
 
     /**

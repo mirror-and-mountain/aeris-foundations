@@ -31,11 +31,14 @@ use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerCompatibility;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerSetup;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
+use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Sites\Services\OrganizationSiteProvisioner;
+use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Models\WorkerPool;
@@ -287,6 +290,7 @@ class CustomerPurchaseTest extends TestCase
 
         $this->webhook($event)->assertOk();
         $this->assertSame('checkout', $purchase->fresh()->state);
+        $this->assertNull(DB::table('instance_currency')->where('id', 1)->value('locked_at'));
         $this->get(route('customer.checkout.setup', [$organization->id, $purchase->id]))->assertStatus(409);
         $event['id'] = 'evt_async';
         $event['type'] = 'checkout.session.async_payment_succeeded';
@@ -294,6 +298,7 @@ class CustomerPurchaseTest extends TestCase
         $this->webhook($event)->assertOk();
         $this->assertSame('awaiting_setup', $purchase->fresh()->state);
         $this->assertNotNull($purchase->fresh()->payment_confirmed_at);
+        $this->assertNotNull(DB::table('instance_currency')->where('id', 1)->value('locked_at'));
         Http::assertNothingSent();
         $this->assertDatabaseCount('sites', 0);
     }
@@ -497,6 +502,7 @@ class CustomerPurchaseTest extends TestCase
         $this->assertNotNull($purchase->setup_completed_at);
         $this->assertSame(1, $creates);
         $this->assertSame('production', $purchase->siteRequest->site_id ? $purchase->siteRequest->organization->sites()->first()->rootEnvironment->name : null);
+        $this->assertSame('basic', $purchase->siteRequest->organization->sites()->firstOrFail()->rootEnvironment->size_snapshot['id']);
         $this->assertSame('aeris-r2:operator', $purchase->siteRequest->organization->sites()->firstOrFail()->backup_location);
         $this->assertDatabaseCount('portal_stripe_events', 1);
     }
@@ -602,7 +608,7 @@ class CustomerPurchaseTest extends TestCase
             $url = $request->url();
             if (str_ends_with($url, '/v1/worker')) {
                 return Http::response(['service' => 'aeris-worker', 'api_version' => '1',
-                    'resources' => $this->workerCapacity() + ['resource_holds_supported' => true]]);
+                    'resources' => $this->workerCapacity() + ['resource_holds_supported' => true, 'hosting_size_policy_supported' => true]]);
             }
             if (str_ends_with($url, '/v1/resource-holds') && $request->method() === 'POST') {
                 $held = ['id' => $request['id'], 'root_slug' => $request['root_slug'], 'environments' => $request['environments'],
@@ -624,8 +630,10 @@ class CustomerPurchaseTest extends TestCase
                 $this->assertSame($held['environments'][$name]['slug'], $request['slug']);
                 $this->assertSame($held['id'], $request['resource_hold_id']);
                 $this->assertEquals($held['environments'][$name]['resources'], $request['resources']);
+                $this->assertSame('basic', $held['environments'][$name]['size_id']);
+                $this->assertSame('basic', $request['size_id']);
                 $site = ['slug' => $request['slug'], 'title' => 'Example', 'port' => 45678 + count($sites),
-                    'status' => 'ready', 'environment' => $name, 'resources' => $request['resources']];
+                    'status' => 'ready', 'environment' => $name, 'size_id' => $request['size_id'], 'resources' => $request['resources']];
                 $site['url'] = $request['public_url'];
                 if ($name !== 'development') {
                     $this->assertSame('example', $request['source_site_slug']);
@@ -646,6 +654,7 @@ class CustomerPurchaseTest extends TestCase
         $this->post(route('customer.checkout.setup.store', [$org->id, $purchase->id]), $this->credentials())->assertRedirect();
         $this->assertSame('ready', $purchase->fresh()->state);
         $this->assertCount(2, $sites);
+        $this->assertSame('basic', $purchase->siteRequest->site->environments()->where('name', 'production')->firstOrFail()->size_snapshot['id']);
         $this->assertSame(1, $org->workerAssignments()->count());
     }
 
@@ -831,6 +840,31 @@ class CustomerPurchaseTest extends TestCase
     }
 
     /**
+     * A draft provider-size plan cannot be offered or provisioned by an operator.
+     *
+     * @return void
+     */
+    public function test_operator_cannot_offer_a_draft_provider_size_plan(): void
+    {
+        [$organization, $plan] = $this->setupPurchase();
+        $size = DB::table('provider_sizes')->insertGetId([
+            'provider' => 'Katapult', 'name' => 'Rock 8', 'memory_gb' => 8, 'cpu_cores' => 4,
+            'storage_gb' => 125, 'usage' => 'shared', 'max_environments' => 3, 'monthly_cost' => 3750,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $plan->update(['provider_size_id' => $size]);
+        $this->allowPaymentMethods(['allow_pay_by_subscription' => true, 'allow_pay_by_invoice' => true]);
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        foreach (['invoice', 'checkout_link'] as $billing) {
+            $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $organization->id, 'billing' => $billing]
+                + $this->input($plan) + $this->credentials())->assertSessionHasErrors('plan');
+        }
+        $this->assertDatabaseCount('portal_purchases', 0);
+        $this->assertDatabaseCount('service_offers', 0);
+    }
+
+    /**
      * Explain why hosting-plan provisioning is unavailable when no paid billing methods are enabled.
      *
      * @return void
@@ -978,20 +1012,21 @@ class CustomerPurchaseTest extends TestCase
     /**
      * Fake a worker that supports capacity holds and provisions requested sites, with Stripe Checkout for card orders.
      *
+     * @param  array<string, mixed>|null  $capacity  Optional worker capacity override.
      * @return \Closure(): array<string, array<string, mixed>> Provisioned sites keyed by slug.
      */
-    private function fakeInvoiceOrderWorker(): \Closure
+    private function fakeInvoiceOrderWorker(?array $capacity = null): \Closure
     {
         $held = null;
         $sites = [];
-        Http::fake(function (ClientRequest $request) use (&$held, &$sites) {
+        Http::fake(function (ClientRequest $request) use (&$held, &$sites, $capacity) {
             $url = $request->url();
             if (str_ends_with($url, '/v1/worker/runtime-default')) {
                 return Http::response(['release' => $this->workerRuntimeCandidate()]);
             }
             if (str_ends_with($url, '/v1/worker')) {
                 return Http::response(['service' => 'aeris-worker', 'api_version' => '1',
-                    'resources' => $this->workerCapacity() + ['resource_holds_supported' => true]]);
+                    'resources' => $capacity ?? ($this->workerCapacity() + ['resource_holds_supported' => true])]);
             }
             if (str_ends_with($url, '/v1/resource-holds') && $request->method() === 'POST') {
                 $held = ['id' => $request['id'], 'root_slug' => $request['root_slug'], 'environments' => $request['environments'],
@@ -1044,6 +1079,26 @@ class CustomerPurchaseTest extends TestCase
     }
 
     /**
+     * Do not reserve or charge when only the worker service overhead exceeds capacity.
+     *
+     * @return void
+     */
+    public function test_checkout_includes_environment_overhead_before_requesting_a_hold(): void
+    {
+        [$org, $plan] = $this->setupPurchase();
+        $allocation = EnvironmentSizes::options()['production'][0]['allocation'];
+        $total = ResourcePlans::total(['production' => $allocation]);
+        $capacity = $this->workerCapacity() + ['resource_holds_supported' => true,
+            'new_environment_overhead' => ['cpu_millis' => 100, 'memory_mb' => 64]];
+        $capacity['remaining'] = ['cpu_millis' => $total['cpu_millis'] + 100, 'memory_mb' => $total['memory_mb'] + 63];
+        $this->fakeInvoiceOrderWorker($capacity);
+        $this->post("/customer/organizations/{$org->id}/checkout", $this->input($plan))->assertSessionHasErrors('plan');
+        $this->assertSame('unavailable', PortalPurchase::firstOrFail()->state);
+        Http::assertNotSent(fn (ClientRequest $request): bool => str_contains($request->url(), '/resource-holds'));
+        Http::assertNotSent(fn (ClientRequest $request): bool => str_contains($request->url(), 'api.stripe.com'));
+    }
+
+    /**
      * Restrict checkout to the recorded pool and protect a dedicated worker before payment.
      *
      * @return void
@@ -1067,6 +1122,158 @@ class CustomerPurchaseTest extends TestCase
         $this->assertSame(1, Http::recorded(fn (ClientRequest $request): bool => $request->method() === 'POST' && str_ends_with($request->url(), '/v1/resource-holds'))->count());
         Http::assertNotSent(fn (ClientRequest $request): bool => str_starts_with($request->url(), 'https://worker.example/'));
         Http::assertNotSent(fn (ClientRequest $request): bool => str_contains($request->url(), 'api.stripe.com'));
+    }
+
+    /**
+     * Prepare routing before reserving capacity on a new pool worker.
+     *
+     * @return void
+     */
+    public function test_pool_checkout_prepares_and_verifies_new_worker_routing(): void
+    {
+        [$org, $plan] = $this->setupPurchase();
+        $this->allowPaymentMethods(['allow_pay_by_subscription' => true, 'allow_pay_by_invoice' => true]);
+        $pool = WorkerPool::create(['name' => 'Shared', 'mode' => 'shared']);
+        $worker = WorkerConnection::firstOrFail();
+        $this->readyPoolWorker($worker, $pool);
+        $plan->update(['worker_pool_id' => $pool->id]);
+        $routing = Mockery::mock(CloudflareRouting::class)->shouldIgnoreMissing();
+        $routing->shouldReceive('siteUrl')->andReturnUsing(fn (): ?string => $worker->fresh()->cloudflare_enabled
+            ? 'https://example-production.example.test' : null);
+        $routing->shouldReceive('automaticSiteUrl')->once()->andReturn('https://example-production.example.test');
+        $routing->shouldReceive('ensureWorkerTunnel')->once()->with($worker->id);
+        $this->app->instance(CloudflareRouting::class, $routing);
+        $setup = Mockery::mock(CloudflareWorkerSetup::class);
+        $setup->shouldReceive('prepare')->once()->andReturnUsing(function (WorkerConnection $connection): void {
+            $connection->forceFill(['cloudflare_enabled' => true])->saveOrFail();
+        });
+        $this->app->instance(CloudflareWorkerSetup::class, $setup);
+        $compatibility = Mockery::mock(CloudflareWorkerCompatibility::class);
+        $compatibility->shouldReceive('status')->andReturnUsing(fn (WorkerConnection $connection): array => [
+            'operational' => $connection->cloudflare_enabled,
+        ]);
+        $this->app->instance(CloudflareWorkerCompatibility::class, $compatibility);
+        $this->fakeInvoiceOrderWorker();
+
+        $purchase = $this->placeInvoiceOrder($org, $plan);
+        $this->assertSame($worker->id, $purchase->worker_connection_id);
+        Http::assertSent(fn (ClientRequest $request): bool => str_ends_with($request->url(), '/v1/resource-holds'));
+    }
+
+    /**
+     * Never reserve capacity for a worker whose routing cannot be confirmed.
+     *
+     * @return void
+     */
+    public function test_pool_checkout_rejects_unconfirmed_routing_after_setup(): void
+    {
+        [$org, $plan] = $this->setupPurchase();
+        $pool = WorkerPool::create(['name' => 'Shared', 'mode' => 'shared']);
+        $worker = WorkerConnection::firstOrFail();
+        $this->readyPoolWorker($worker, $pool);
+        $plan->update(['worker_pool_id' => $pool->id]);
+        $compatibility = Mockery::mock(CloudflareWorkerCompatibility::class);
+        $compatibility->shouldReceive('status')->andReturn(['operational' => false]);
+        $this->app->instance(CloudflareWorkerCompatibility::class, $compatibility);
+        $this->fakeInvoiceOrderWorker();
+
+        $this->post("/customer/organizations/{$org->id}/checkout", $this->input($plan))->assertSessionHasErrors('plan');
+        Http::assertNotSent(fn (ClientRequest $request): bool => str_contains($request->url(), '/resource-holds'));
+        Http::assertNotSent(fn (ClientRequest $request): bool => str_contains($request->url(), 'api.stripe.com'));
+    }
+
+    /**
+     * Permit an order when its provider size, pool and live worker limits all agree.
+     *
+     * @return void
+     */
+    public function test_matching_provider_size_plan_can_reserve_worker_capacity(): void
+    {
+        [$org, $plan] = $this->setupPurchase();
+        $this->allowPaymentMethods(['allow_pay_by_subscription' => true, 'allow_pay_by_invoice' => true]);
+        $size = DB::table('provider_sizes')->insertGetId(['provider' => 'Katapult', 'name' => 'Rock 8',
+            'memory_gb' => 8, 'cpu_cores' => 4, 'storage_gb' => 125, 'usage' => 'shared',
+            'max_environments' => 3, 'monthly_cost' => 3750]);
+        $pool = WorkerPool::create(['name' => 'Sized', 'mode' => 'shared', 'provider_size_id' => $size]);
+        $worker = WorkerConnection::firstOrFail();
+        $this->readyPoolWorker($worker, $pool);
+        $status = $this->workerCapacity() + ['resource_holds_supported' => true, 'environment_limit_supported' => true,
+            'max_environments' => 3, 'environment_slots_used' => 2, 'environments_registered' => 2];
+        $worker->update(['resource_status' => $status]);
+        $plan->update(['worker_pool_id' => $pool->id, 'provider_size_id' => $size]);
+        $sites = $this->fakeInvoiceOrderWorker($status);
+        $purchase = $this->placeInvoiceOrder($org, $plan);
+        $this->assertSame($worker->id, $purchase->worker_connection_id);
+        $this->assertSame($size, $purchase->siteRequest->plan_snapshot['provider_size']['id']);
+        Http::assertSent(fn (ClientRequest $request): bool => $request->method() === 'POST'
+            && str_ends_with($request->url(), '/v1/resource-holds'));
+        $this->post(route('customer.checkout.setup.store', [$org->id, $purchase->id]), $this->credentials())
+            ->assertRedirect(route('customer.billing.show', $org->id))->assertSessionHasNoErrors();
+        $this->assertSame('ready', $purchase->fresh()->state);
+        $this->assertCount(1, $sites());
+    }
+
+    /**
+     * Recheck the live worker limit and free slots before requesting a checkout hold.
+     *
+     * @return void
+     */
+    public function test_sized_pool_checkout_rejects_live_limit_drift_or_exhausted_slots(): void
+    {
+        [$org, $plan] = $this->setupPurchase();
+        $size = DB::table('provider_sizes')->insertGetId(['provider' => 'Katapult', 'name' => 'Rock 8',
+            'memory_gb' => 8, 'cpu_cores' => 4, 'storage_gb' => 125, 'usage' => 'shared',
+            'max_environments' => 3, 'monthly_cost' => 3750]);
+        $pool = WorkerPool::create(['name' => 'Sized', 'mode' => 'shared', 'provider_size_id' => $size]);
+        $worker = WorkerConnection::firstOrFail();
+        $this->readyPoolWorker($worker, $pool);
+        $status = $this->workerCapacity() + ['resource_holds_supported' => true, 'environment_limit_supported' => true,
+            'max_environments' => 3, 'environment_slots_used' => 0, 'environments_registered' => 0];
+        $worker->update(['resource_status' => $status]);
+        $plan->update(['worker_pool_id' => $pool->id, 'provider_size_id' => $size]);
+        $live = $status;
+        Http::fake(function (ClientRequest $request) use (&$live) {
+            return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $live]);
+        });
+        foreach ([
+            ['max_environments' => 0],
+            ['environment_slots_used' => 3],
+        ] as $index => $change) {
+            $live = array_replace($status, $change);
+            $this->post("/customer/organizations/{$org->id}/checkout", array_replace($this->input($plan), [
+                'slug' => 'sized-'.$index,
+            ]))->assertSessionHasErrors('plan');
+        }
+        $this->assertSame(2, PortalPurchase::where('state', 'unavailable')->count());
+        Http::assertNotSent(fn (ClientRequest $request): bool => str_contains($request->url(), '/resource-holds'));
+        Http::assertNotSent(fn (ClientRequest $request): bool => str_contains($request->url(), 'api.stripe.com'));
+    }
+
+    /**
+     * Do not request a hold when a matching worker has exhausted a type limit.
+     *
+     * @return void
+     */
+    public function test_checkout_skips_a_worker_with_an_exhausted_environment_type(): void
+    {
+        [$org, $plan] = $this->setupPurchase();
+        $size = DB::table('provider_sizes')->insertGetId(['provider' => 'Katapult', 'name' => 'Rock 8',
+            'memory_gb' => 8, 'cpu_cores' => 4, 'storage_gb' => 125, 'usage' => 'shared',
+            'max_environments' => 3, 'max_production_environments' => 1, 'monthly_cost' => 3750]);
+        $pool = WorkerPool::create(['name' => 'Sized', 'mode' => 'shared', 'provider_size_id' => $size]);
+        $worker = WorkerConnection::firstOrFail();
+        $this->readyPoolWorker($worker, $pool);
+        $status = $this->workerCapacity() + ['resource_holds_supported' => true, 'environment_limit_supported' => true,
+            'max_environments' => 3, 'environment_slots_used' => 1, 'environments_registered' => 1,
+            'environment_type_limits_supported' => true,
+            'environment_type_limits' => ['development' => 0, 'staging' => 0, 'production' => 1],
+            'environment_type_slots_used' => ['development' => 0, 'staging' => 0, 'production' => 1]];
+        $worker->update(['resource_status' => $status]);
+        $plan->update(['worker_pool_id' => $pool->id, 'provider_size_id' => $size]);
+        Http::fake(fn () => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $status]));
+
+        $this->post("/customer/organizations/{$org->id}/checkout", $this->input($plan))->assertSessionHasErrors('plan');
+        Http::assertNotSent(fn (ClientRequest $request): bool => str_contains($request->url(), '/resource-holds'));
     }
 
     /**

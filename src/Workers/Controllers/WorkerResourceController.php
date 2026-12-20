@@ -130,6 +130,8 @@ class WorkerResourceController extends Controller
         if ($token instanceof ApiToken) {
             return response()->json(['capacity' => $capacity])->header('Cache-Control', 'no-store');
         }
+        $status = ResourcePlans::placementCapacity($status, 1);
+        $capacity = ResourcePlans::publicStatus($status);
         $profiles = ResourcePlans::profiles();
         try {
             $plan = ResourcePlans::suggest(ResourcePlans::profiles()['standard'], $status,

@@ -29,6 +29,18 @@
         <button class="button" type="submit">@copy('pages.settings.edit.button-save-settings')</button>
     </form>
 
+    <form class="card" method="post" action="{{ route('settings.currency.update') }}">
+        @csrf
+        @method('PUT')
+        <h2>@copy('pages.instance-currency.title')</h2>
+        <input type="hidden" name="expected_currency" value="{{ $instanceCurrency->currency }}">
+        <label for="instance-currency">@copy('pages.instance-currency.label')</label>
+        <input id="instance-currency" name="currency" maxlength="3" value="{{ old('currency', $instanceCurrency->currency) }}" aria-describedby="instance-currency-help" required>
+        <p id="instance-currency-help" class="muted">@copy('pages.instance-currency.help')</p>
+        @if ($instanceCurrency->locked_at !== null)<p class="notice">@copy('pages.instance-currency.locked')</p>@endif
+        <button class="button" type="submit">@copy('pages.instance-currency.save')</button>
+    </form>
+
     <form class="card" method="post" action="{{ route('settings.security.update') }}">
         @csrf
         @method('PUT')

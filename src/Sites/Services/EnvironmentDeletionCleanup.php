@@ -179,7 +179,8 @@ class EnvironmentDeletionCleanup
                 || $environment->worker_connection_id === $destination->id || $environment->worker_site_slug !== ($entry['slug'] ?? null)
                 || $environment->name !== ($entry['name'] ?? null) || $environment->url !== ($entry['url'] ?? null)
                 || $environment->port !== ($entry['port'] ?? null) || ($entry['cleaned'] ?? null) !== true
-                || ! is_array($result) || ($result['status'] ?? null) !== 'ready'
+                || ! in_array($entry['restore_status'] ?? 'ready', ['ready', 'stopped'], true)
+                || ! is_array($result) || ($result['status'] ?? null) !== ($entry['restore_status'] ?? 'ready')
                 || ($result['slug'] ?? null) !== $environment->worker_site_slug
                 || ! is_int($result['port'] ?? null) || $result['port'] < 1024 || $result['port'] > 65535
                 || ($result['url'] ?? null) !== 'http://localhost:'.$result['port']) {

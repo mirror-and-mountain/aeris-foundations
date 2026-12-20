@@ -10,8 +10,10 @@ use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareHostnameConflict;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareApi;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareSettingsLock;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerSetup;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Support\Copy;
@@ -52,9 +54,15 @@ class OrganizationSiteProvisioner
         }
         $allocation = $plan[$environmentName];
         $worker = AerisWorker::forConnection(WorkerConnection::findOrFail($workerId));
+        $workerSizeId = null;
         if ($resourceHoldId === null) {
             $status = ResourcePlans::status($worker);
-            ResourcePlans::assertCapacity($status, $plan, states: [$environmentName => 'provisioning']);
+            ResourcePlans::assertEnvironmentSlots($status, [$environmentName]);
+            ResourcePlans::assertCapacity(ResourcePlans::placementCapacity($status, 1), $plan, states: [$environmentName => 'provisioning']);
+            ResourcePlans::assertHostingSizeCapacity($status, $environmentName, $size['id'] ?? null, $allocation);
+            if (($status['hosting_size_policy_supported'] ?? false) === true) {
+                $workerSizeId = $size['id'] ?? null;
+            }
         } else {
             $hold = $worker->resourceHold($resourceHoldId);
             if ($hold['root_slug'] !== $data['slug']
@@ -62,10 +70,19 @@ class OrganizationSiteProvisioner
                 || ($hold['environments'][$environmentName]['resources'] ?? null) != $allocation) {
                 throw ValidationException::withMessages(['resources' => 'The held worker reservation does not match this site.']);
             }
+            $workerSizeId = $hold['environments'][$environmentName]['size_id'] ?? null;
+            if ($workerSizeId !== null && $workerSizeId !== ($size['id'] ?? null)) {
+                throw ValidationException::withMessages(['resources' => 'The held worker reservation does not match this hosting size.']);
+            }
         }
         $routing = app(CloudflareRouting::class);
         try {
             $publicUrl = $routing->siteUrl($data['slug'], $environmentName, $workerId);
+            if ($publicUrl === null && app(CloudflareApi::class)->automaticDomains()) {
+                $routing->automaticSiteUrl($data['slug'], $environmentName);
+                app(CloudflareWorkerSetup::class)->prepare(WorkerConnection::findOrFail($workerId));
+                $publicUrl = $routing->siteUrl($data['slug'], $environmentName, $workerId);
+            }
             if ($publicUrl === null) {
                 throw ValidationException::withMessages(['worker_connection_id' => Copy::text('messages.users.site-creation.cloudflare-required')]);
             }
@@ -91,7 +108,7 @@ class OrganizationSiteProvisioner
                 $environment = $site->environments()->create([
                     'name' => $environmentName, 'worker_site_slug' => $data['slug'], 'worker_connection_id' => $workerId,
                     'status' => 'provisioning', 'worker_claim_confirmed' => false, 'pending_url' => $publicUrl,
-                    'resource_allocation' => $allocation, 'size_snapshot' => ['name' => $size['name'], 'allocation' => $allocation],
+                    'resource_allocation' => $allocation, 'size_snapshot' => ['id' => $size['id'] ?? null, 'name' => $size['name'], 'allocation' => $allocation],
                 ]);
                 app(EnvironmentUptime::class)->setEnabled($environment, (bool) ($data['uptime_enabled'] ?? false));
                 app(SiteEnvironmentOperations::class)->reserveAddress($environment, $publicUrl);
@@ -114,6 +131,9 @@ class OrganizationSiteProvisioner
                 'public_url' => $publicUrl, 'managed_ingress' => true];
             if ($resourceHoldId !== null) {
                 $payload['resource_hold_id'] = $resourceHoldId;
+            }
+            if ($workerSizeId !== null) {
+                $payload['size_id'] = $workerSizeId;
             }
             $result = AerisWorker::forConnection($connection)->createSite($payload);
             if ($environmentName !== 'development' && ($result['environment'] ?? null) !== $environmentName) {

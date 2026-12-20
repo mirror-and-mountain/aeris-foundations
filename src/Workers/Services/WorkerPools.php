@@ -47,6 +47,11 @@ class WorkerPools
             return;
         }
         $pool = $worker->workerPool()->firstOrFail();
+        if ($pool->provider_size_id !== null
+            && ($worker->connection_status !== 'online' || ! $worker->checked_at?->gte(now()->subMinutes(5))
+                || ! $this->supportsEnvironmentLimit($pool, $worker->resource_status))) {
+            throw ValidationException::withMessages(['worker_connection_id' => Copy::text('pages.provider-sizes.worker-limit-required')]);
+        }
         $usage = app(WorkerUsage::class);
         $siteIds = $usage->siteIds($worker->id);
         $sites = Site::whereIn('id', $siteIds)->get(['id', 'slug', 'organization_id']);
@@ -85,6 +90,18 @@ class WorkerPools
      */
     public function ready(WorkerConnection $worker): bool
     {
+        return $this->resourcesReady($worker)
+            && app(CloudflareWorkerCompatibility::class)->status($worker)['operational'];
+    }
+
+    /**
+     * Check capacity and runtime readiness before attempting routing setup.
+     *
+     * @param  WorkerConnection  $worker  Pool member.
+     * @return bool Whether observed worker resources and runtime are ready.
+     */
+    public function resourcesReady(WorkerConnection $worker): bool
+    {
         $status = $worker->resource_status;
 
         return $worker->connection_status === 'online' && $worker->checked_at?->gte(now()->subMinutes(5))
@@ -97,7 +114,84 @@ class WorkerPools
             && is_int($status['remaining']['cpu_millis'] ?? null) && $status['remaining']['cpu_millis'] >= 0
             && is_int($status['remaining']['memory_mb'] ?? null) && $status['remaining']['memory_mb'] >= 0
             && is_int($status['disk_remaining_mb'] ?? null) && $status['disk_remaining_mb'] >= 0
-            && app(CloudflareWorkerCompatibility::class)->status($worker)['operational'];
+            && ($worker->worker_pool_id === null || ($worker->workerPool !== null
+                && $this->supportsEnvironmentLimit($worker->workerPool, $status)));
+    }
+
+    /**
+     * Confirm a sized pool member reports and enforces the exact configured environment limit.
+     *
+     * @param  WorkerPool  $pool  Destination policy.
+     * @param  mixed  $status  Worker capacity observation.
+     * @return bool
+     */
+    public function supportsEnvironmentLimit(WorkerPool $pool, mixed $status): bool
+    {
+        if ($pool->provider_size_id === null) {
+            return true;
+        }
+        $size = $pool->providerSize;
+
+        if (! ($size !== null && $size->usage === $pool->mode && is_array($status)
+            && ($status['environment_limit_supported'] ?? null) === true
+            && is_int($status['max_environments'] ?? null) && $status['max_environments'] === $size->max_environments
+            && is_int($status['environment_slots_used'] ?? null) && $status['environment_slots_used'] >= 0
+            && is_int($status['environments_registered'] ?? null) && $status['environments_registered'] >= 0
+            && $status['environment_slots_used'] >= $status['environments_registered']
+            && $status['environment_slots_used'] <= $size->max_environments)) {
+            return false;
+        }
+        foreach (['development', 'staging', 'production'] as $environment) {
+            $limit = $size->{"max_{$environment}_environments"};
+            if (($status['environment_type_limits_supported'] ?? false) !== true) {
+                if ($limit > 0) {
+                    return false;
+                }
+
+                continue;
+            }
+            $actual = $status['environment_type_limits'][$environment] ?? null;
+            $used = $status['environment_type_slots_used'][$environment] ?? null;
+            if (! is_int($actual) || $actual !== $limit || ! is_int($used) || $used < 0
+                || ($limit > 0 && $used > $limit)) {
+                return false;
+            }
+        }
+
+        try {
+            $expected = $size->hostingSizePolicy();
+        } catch (ValidationException) {
+            return false;
+        }
+        $actual = $status['hosting_size_policy'] ?? [];
+        if ($expected === []) {
+            return $actual === [];
+        }
+        $used = $status['hosting_size_slots_used'] ?? null;
+        if (($status['hosting_size_policy_supported'] ?? false) !== true || ! is_array($actual) || ! is_array($used)
+            || array_diff_key($expected, $actual) || array_diff_key($actual, $expected)
+            || array_diff_key($expected, $used) || array_diff_key($used, $expected)) {
+            return false;
+        }
+        foreach ($expected as $environment => $sizes) {
+            if (! is_array($actual[$environment]) || ! is_array($used[$environment])
+                || array_diff_key($sizes, $actual[$environment]) || array_diff_key($actual[$environment], $sizes)
+                || array_diff_key($sizes, $used[$environment]) || array_diff_key($used[$environment], $sizes)) {
+                return false;
+            }
+            foreach ($sizes as $id => $rule) {
+                $reported = $actual[$environment][$id];
+                $count = $used[$environment][$id];
+                if (! is_array($reported) || ($reported['max_environments'] ?? null) !== $rule['max_environments']
+                    || ($reported['resources'] ?? null) != $rule['resources']
+                    || ! is_int($count) || $count < 0
+                    || ($rule['max_environments'] > 0 && $count > $rule['max_environments'])) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     /**

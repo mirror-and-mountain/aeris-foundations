@@ -16,6 +16,7 @@ use MM\Aeris\CustomerPortal\Services\Stripe;
 use MM\Aeris\CustomerPortal\Services\StripeCustomerForOrganization;
 use MM\Aeris\CustomerPortal\Services\StripeLog;
 use MM\Aeris\Http\Controllers\Controller;
+use MM\Aeris\Portal\Services\InstanceCurrency;
 use Throwable;
 
 class StripeWebhookController extends Controller
@@ -134,6 +135,9 @@ class StripeWebhookController extends Controller
                     && ($object['payment_status'] ?? null) === 'paid';
                 if ($paid && (! is_string($object['subscription'] ?? null) || ! preg_match('/\Asub_[A-Za-z0-9]+\z/', $object['subscription']))) {
                     throw new InvalidStripeEvent('Subscription is missing.');
+                }
+                if ($paid) {
+                    app(InstanceCurrency::class)->recordSale();
                 }
                 PortalStripeEvent::create(['event_id' => $event['id'], 'event_type' => $type, 'checkout_session_id' => $session, 'processed_at' => now()]);
                 $purchase->checkout_session_id = $session;

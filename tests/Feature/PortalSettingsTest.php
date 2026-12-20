@@ -4,8 +4,13 @@ namespace Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
+use MM\Aeris\CustomerPortal\Models\PortalPurchase;
+use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
+use MM\Aeris\CustomerPortal\Models\ServiceSubscription;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Features\Models\FeatureConfiguration;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
@@ -13,6 +18,7 @@ use MM\Aeris\Integrations\Cloudflare\Services\CloudflareStatus;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
+use MM\Aeris\Sites\Services\EnvironmentSizes;
 use Mockery;
 use RuntimeException;
 use Tests\Concerns\UsesPortalAuthentication;
@@ -44,6 +50,73 @@ class PortalSettingsTest extends TestCase
             ->assertSee('<link rel="icon" href="'.asset('favicon.ico').'">', false);
         $this->assertDatabaseCount('portal_settings', 0);
         $this->get('/branding/logo')->assertNotFound();
+    }
+
+    /**
+     * An unsold instance can change currency without converting saved plan prices.
+     *
+     * @return void
+     */
+    public function test_currency_change_requires_plans_to_be_explicitly_repriced(): void
+    {
+        $plan = PortalPlan::create(['name' => 'Launch', 'service_type' => 'wordpress-hosting',
+            'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']]);
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->get(route('settings.edit'))->assertOk()->assertSee('Instance currency');
+        $this->put(route('settings.currency.update'), ['currency' => 'gbp', 'expected_currency' => 'USD'])
+            ->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('instance_currency', ['id' => 1, 'currency' => 'GBP']);
+        $this->assertSame('USD', $plan->fresh()->currency);
+        $this->assertSame(1200, $plan->fresh()->monthly_price);
+        $this->assertFalse($plan->fresh()->choice(EnvironmentSizes::current())['available']);
+        $this->put(route('settings.currency.update'), ['currency' => 'EUR', 'expected_currency' => 'USD'])
+            ->assertSessionHasErrors('currency');
+        $this->assertDatabaseHas('instance_currency', ['id' => 1, 'currency' => 'GBP']);
+        $this->expectException(ValidationException::class);
+        $plan->fresh()->snapshot();
+    }
+
+    /**
+     * A confirmed sale locks the currency even if the subscription is later deleted.
+     *
+     * @return void
+     */
+    public function test_currency_remains_locked_after_a_sale_is_removed(): void
+    {
+        $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
+        $plan = PortalPlan::create(['name' => 'Launch', 'currency' => 'USD', 'environments' => []]);
+        $subscription = ServiceSubscription::create(['service_type' => 'wordpress-hosting', 'organization_id' => $organization->id,
+            'portal_plan_id' => $plan->id, 'title' => 'Sale', 'payment_method' => 'invoice', 'stripe_subscription_id' => 'sub_example']);
+        $this->assertNotNull(DB::table('instance_currency')->where('id', 1)->value('locked_at'));
+        $subscription->delete();
+        $this->withSession(['auth.password_confirmed_at' => time()])
+            ->put(route('settings.currency.update'), ['currency' => 'GBP', 'expected_currency' => 'USD'])
+            ->assertSessionHasErrors('currency');
+        $this->assertDatabaseHas('instance_currency', ['id' => 1, 'currency' => 'USD']);
+    }
+
+    /**
+     * Prevent a currency change while an outstanding checkout may still succeed.
+     *
+     * @return void
+     */
+    public function test_currency_change_waits_for_a_definitively_expired_checkout(): void
+    {
+        $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
+        $plan = PortalPlan::create(['name' => 'Launch', 'currency' => 'USD', 'environments' => []]);
+        $order = PortalSiteRequest::create(['organization_id' => $organization->id, 'portal_plan_id' => $plan->id,
+            'title' => 'Example', 'slug' => 'example', 'plan_snapshot' => []]);
+        $purchase = PortalPurchase::create(['organization_id' => $organization->id, 'portal_site_request_id' => $order->id,
+            'reference' => str_repeat('a', 32), 'hold_id' => str_repeat('b', 32), 'hold_environments' => [],
+            'state' => 'released', 'checkout_session_id' => 'cs_test_example']);
+        $this->withSession(['auth.password_confirmed_at' => time()])
+            ->put(route('settings.currency.update'), ['currency' => 'GBP', 'expected_currency' => 'USD'])
+            ->assertSessionHasErrors('currency');
+        DB::table('portal_stripe_events')->insert(['event_id' => 'evt_expired', 'event_type' => 'checkout.session.expired',
+            'checkout_session_id' => $purchase->checkout_session_id, 'processed_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
+        $this->put(route('settings.currency.update'), ['currency' => 'GBP', 'expected_currency' => 'USD'])
+            ->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('instance_currency', ['id' => 1, 'currency' => 'GBP']);
     }
 
     /**

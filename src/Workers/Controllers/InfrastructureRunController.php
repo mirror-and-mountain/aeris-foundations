@@ -5,7 +5,9 @@ namespace MM\Aeris\Workers\Controllers;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Integrations\GitHub\Services\InfrastructureActions;
@@ -25,6 +27,11 @@ class InfrastructureRunController extends Controller
     public function index(WorkerPool $pool): View
     {
         abort_unless(app(WorkerPools::class)->enabled(), 404);
+        $runs = DB::table('infrastructure_runs')->where('worker_pool_id', $pool->id)->latest()->limit(25)->get();
+        $events = Schema::hasTable('infrastructure_run_events')
+            ? DB::table('infrastructure_run_events')->whereIn('infrastructure_run_id', $runs->pluck('id'))
+                ->orderBy('created_at')->get()->groupBy('infrastructure_run_id')
+            : collect();
 
         return view('aeris::workers.pools.runs', [
             'pool' => $pool,
@@ -33,7 +40,10 @@ class InfrastructureRunController extends Controller
                 'dedicated-site' => 'krystal-ubuntu-dedicated',
                 'dedicated-organization' => 'krystal-ubuntu-organization',
             },
-            'runs' => DB::table('infrastructure_runs')->where('worker_pool_id', $pool->id)->latest()->limit(25)->get(),
+            'profiles' => Schema::hasTable('provisioning_profiles') && $pool->provider_size_id !== null
+                ? DB::table('provisioning_profiles')->where('provider_size_id', $pool->provider_size_id)->orderBy('name')->get()
+                : collect(),
+            'runs' => $runs, 'events' => $events,
         ]);
     }
 
@@ -49,7 +59,8 @@ class InfrastructureRunController extends Controller
     {
         abort_unless(app(WorkerPools::class)->enabled() && $pool->enabled, 404);
         $data = $request->validate([
-            'profile' => ['required', 'regex:/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/D'],
+            'profile' => ['required_without:profile_id', 'nullable', 'regex:/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/D'],
+            'profile_id' => ['nullable', 'integer', 'min:1'],
             'preflight' => ['required', 'boolean'],
             'private_address' => ['required', 'string', 'max:18', function ($attribute, $value, $fail): void {
                 [$ip, $prefix] = array_pad(explode('/', $value, 2), 2, '');
@@ -69,15 +80,75 @@ class InfrastructureRunController extends Controller
         ]);
         $target = $github->target();
         $id = (string) Str::uuid();
-        DB::table('infrastructure_runs')->insert($target + $data + [
-            'id' => $id, 'worker_pool_id' => $pool->id, 'status' => 'unconfirmed',
-            'created_at' => now(), 'updated_at' => now(),
-        ]);
-        $run = $github->dispatch([
-            'environment' => $target['environment'], 'pool_id' => (string) $pool->id,
-            'request_id' => $id, 'profile' => $data['profile'], 'pool_mode' => $pool->mode,
-            'private_address' => $data['private_address'], 'preflight' => $data['preflight'] ? 'true' : 'false',
-        ]);
+        if (($data['profile_id'] ?? null) !== null) {
+            if (! Schema::hasTable('provider_size_catalog') || ! Schema::hasTable('provisioning_profile_catalog')
+                || ! Schema::hasTable('provisioning_profiles') || ! Schema::hasColumn('infrastructure_runs', 'profile_payload')
+                || ! Schema::hasColumn('infrastructure_runs', 'installation_policy')) {
+                abort(response(Copy::text('pages.provisioning-profiles.migration-required'), 503)->header('Content-Type', 'text/plain; charset=UTF-8'));
+            }
+        }
+        $inputs = DB::transaction(function () use ($data, $id, $pool, $target): array {
+            if (($data['profile_id'] ?? null) !== null) {
+                $providerCatalog = DB::table('provider_size_catalog')->where('id', 1)->lockForUpdate()->first();
+                $profileCatalog = DB::table('provisioning_profile_catalog')->where('id', 1)->lockForUpdate()->first();
+                abort_unless($providerCatalog && $profileCatalog, 503);
+            }
+            $current = WorkerPool::lockForUpdate()->findOrFail($pool->id);
+            abort_unless($current->enabled, 404);
+            $inputs = [
+                'environment' => $target['environment'], 'pool_id' => (string) $current->id,
+                'request_id' => $id, 'profile' => '', 'pool_mode' => $current->mode,
+                'private_address' => $data['private_address'], 'preflight' => $data['preflight'] ? 'true' : 'false',
+            ];
+            $snapshot = [];
+            if (($data['profile_id'] ?? null) !== null) {
+                $profile = DB::table('provisioning_profiles')->where('id', $data['profile_id'])->lockForUpdate()->first();
+                $size = $current->providerSize;
+                if (! $profile || ! $size || (int) $profile->provider_size_id !== $size->id
+                    || $size->usage !== $current->mode || ! filled($size->package_id)) {
+                    throw ValidationException::withMessages(['profile_id' => Copy::text('pages.provisioning-profiles.profile-unavailable')]);
+                }
+                $inputs['profile'] = 'portal-'.$profile->id;
+                $inputs['profile_json'] = json_encode(['schema_version' => 1, 'pool_mode' => $current->mode,
+                    'system_disk_gb' => (int) $profile->system_disk_gb,
+                    'worker' => ['api_port' => (int) $profile->api_port, 'site_cpu_millis' => (int) $profile->site_cpu_millis,
+                        'site_memory_mb' => (int) $profile->site_memory_mb, 'site_disk_mb' => (int) $profile->site_disk_mb]], JSON_THROW_ON_ERROR);
+                $inputs['package_id'] = $size->package_id;
+                $hostingPolicy = $size->hostingSizePolicy();
+                foreach ($hostingPolicy as &$sizes) {
+                    $sizes = (object) $sizes;
+                }
+                unset($sizes);
+                $installationPolicy = [
+                    'schema_version' => 1,
+                    'site_disk_mb' => (int) $profile->site_disk_mb,
+                    'resources' => [
+                        'cpu_millis' => (int) $profile->site_cpu_millis,
+                        'memory_mb' => (int) $profile->site_memory_mb,
+                        'max_environments' => $size->max_environments,
+                        'environment_type_limits' => [
+                            'development' => $size->max_development_environments,
+                            'staging' => $size->max_staging_environments,
+                            'production' => $size->max_production_environments,
+                        ],
+                        'hosting_size_policy' => (object) $hostingPolicy,
+                    ],
+                ];
+                $snapshot = ['profile_payload' => $inputs['profile_json'], 'profile_name' => $profile->name,
+                    'provider_package_id' => $inputs['package_id'],
+                    'installation_policy' => json_encode($installationPolicy, JSON_THROW_ON_ERROR)];
+            } else {
+                $inputs['profile'] = $data['profile'];
+            }
+            DB::table('infrastructure_runs')->insert($target + $snapshot + [
+                'id' => $id, 'worker_pool_id' => $current->id, 'status' => 'unconfirmed', 'profile' => $inputs['profile'],
+                'preflight' => $data['preflight'], 'private_address' => $data['private_address'],
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+
+            return $inputs;
+        });
+        $run = $github->dispatch($inputs);
         DB::table('infrastructure_runs')->where('id', $id)->update(['run_id' => $run, 'status' => 'queued', 'updated_at' => now()]);
 
         return to_route('infrastructure.runs.index', $pool)->with('status', Copy::text('messages.infrastructure-runs.sent'));

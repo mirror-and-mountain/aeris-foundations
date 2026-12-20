@@ -39,11 +39,11 @@ class WorkerBundleTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
     }
 
-    private function fixtureBuilder(bool $symlink = false, bool $supportsSizing = true, bool $supportsCloudflared = true): WorkerBundle
+    private function fixtureBuilder(bool $symlink = false, bool $supportsSizing = true, bool $supportsCloudflared = true, bool $supportsCapacityPolicy = true): WorkerBundle
     {
-        return new class($symlink, $supportsSizing, $supportsCloudflared) extends WorkerBundle
+        return new class($symlink, $supportsSizing, $supportsCloudflared, $supportsCapacityPolicy) extends WorkerBundle
         {
-            public function __construct(private bool $symlink, private bool $supportsSizing, private bool $supportsCloudflared) {}
+            public function __construct(private bool $symlink, private bool $supportsSizing, private bool $supportsCloudflared, private bool $supportsCapacityPolicy) {}
 
             protected function compile(string $source, WorkerPrivateFiles $files, array $data): void
             {
@@ -52,6 +52,7 @@ class WorkerBundleTest extends TestCase
                 mkdir($source.'/internal/cli', 0700, true);
                 file_put_contents($source.'/internal/cli/install.go', implode('; ', array_filter([
                     $this->supportsSizing ? 'const bundleResourceSizingVersion = 1' : null,
+                    $this->supportsCapacityPolicy ? 'const bundleCapacityPolicyVersion = 1' : null,
                     $this->supportsCloudflared ? 'CloudflaredRequired bool `json:"cloudflared_required,omitempty"`; if bundle.CloudflaredRequired && !connectors.Available()' : null,
                 ])));
                 file_put_contents($source.'/deploy/bundle/install.sh', "#!/bin/sh\nexit 0\n");
@@ -110,6 +111,37 @@ class WorkerBundleTest extends TestCase
             $this->expectException(WorkerBundleFailure::class);
             $this->expectExceptionMessage('does not support bundle resource defaults');
             $builder->build($this->data + ['resource_defaults' => ['cpu_millis' => 3600, 'memory_mb' => 7373]], $files);
+        } finally {
+            $files->clean();
+        }
+    }
+
+    /**
+     * Only package capacity limits when the selected installer supports them.
+     *
+     * @return void
+     */
+    public function test_bundle_capacity_policies_require_a_compatible_worker_version(): void
+    {
+        $resources = ['cpu_millis' => 3600, 'memory_mb' => 7373, 'max_environments' => 4,
+            'environment_type_limits' => ['development' => 2], 'hosting_size_policy' => (object) []];
+        $files = new WorkerPrivateFiles;
+        try {
+            $result = $this->fixtureBuilder()->build($this->data + ['resource_defaults' => $resources], $files);
+            $tar = new PharData($result['archive']);
+            $metadata = json_decode($tar['bundle.json']->getContent(), flags: JSON_THROW_ON_ERROR);
+            $this->assertSame(4, $metadata->resources->max_environments);
+            $this->assertSame(2, $metadata->resources->environment_type_limits->development);
+            $this->assertSame([], get_object_vars($metadata->resources->hosting_size_policy));
+        } finally {
+            $files->clean();
+        }
+
+        $files = new WorkerPrivateFiles;
+        try {
+            $this->expectException(WorkerBundleFailure::class);
+            $this->expectExceptionMessage('does not support bundle capacity policies');
+            $this->fixtureBuilder(supportsCapacityPolicy: false)->build($this->data + ['resource_defaults' => $resources], $files);
         } finally {
             $files->clean();
         }

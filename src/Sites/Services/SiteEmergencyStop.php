@@ -302,6 +302,7 @@ class SiteEmergencyStop
                     }
                     if ($current->worker_action_pending === 'resources') {
                         $current->resource_allocation = $state['resources'];
+                        $current->size_snapshot = EnvironmentSizes::snapshotFromWorker($current->name, $state);
                         $plan = $site->resource_plan;
                         if ($plan !== null) {
                             $plan[$current->name] = $state['resources'];

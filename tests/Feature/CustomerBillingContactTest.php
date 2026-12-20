@@ -146,7 +146,7 @@ class CustomerBillingContactTest extends TestCase
         $this->put($url, ['billing_name' => 'Accounts', 'billing_email' => 'accounts@example.test'])
             ->assertSessionHas('status', fn ($status) => str_contains($status, 'could not be updated'));
         $this->assertSame('accounts@example.test', $this->organization->fresh()->billing_email);
-        $this->get(route('organizations.settings', $this->organization))->assertOk()
+        $this->get(route('organizations.settings', ['organization' => $this->organization, 'section' => 'billing']))->assertOk()
             ->assertSee('The latest billing contact change has not reached Stripe yet.')->assertSee('Accounts');
         $this->signIn($this->owner);
         $this->get(route('customer.organizations.settings', ['organization' => $this->organization, 'section' => 'billing']))->assertOk()

@@ -22,6 +22,7 @@ use MM\Aeris\CustomerPortal\Services\CustomerSettings;
 use MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Http\Controllers\Controller;
+use MM\Aeris\Portal\Services\InstanceCurrency;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Support\Copy;
@@ -142,6 +143,16 @@ class OperatorWordPressHostingController extends Controller
         }
         $offer = DB::transaction(function () use ($request, $organization, $plan, $owner, $data): ServiceOffer {
             Models::organization()::query()->lockForUpdate()->findOrFail($organization);
+            $currency = app(InstanceCurrency::class)->current(true)->currency;
+            $plan = PortalPlan::whereKey($plan->id)->lockForUpdate()->firstOrFail();
+            if (! $plan->enabled || $plan->archived_at !== null || $plan->currency !== $currency) {
+                throw ValidationException::withMessages(['plan' => Copy::text('pages.customer-portals.provision-plan-unavailable')]);
+            }
+            try {
+                $plan->snapshot();
+            } catch (ValidationException) {
+                throw ValidationException::withMessages(['plan' => Copy::text('pages.customer-portals.provision-plan-unavailable')]);
+            }
             if (Site::where('slug', $data['slug'])->exists() || PortalPurchase::where('reserved_slug', $data['slug'])->exists()
                 || ServiceOffer::where('state', 'open')->where('service_type', WordPressHosting::ID)->get()
                     ->contains(fn (ServiceOffer $offer): bool => ($offer->details['slug'] ?? null) === $data['slug'])) {
@@ -187,7 +198,8 @@ class OperatorWordPressHostingController extends Controller
     private function plans(): Builder
     {
         return PortalPlan::query()->where('service_type', WordPressHosting::ID)->where('enabled', true)
-            ->whereNull('archived_at')->orderBy('name');
+            ->whereNull('archived_at')
+            ->where('currency', app(InstanceCurrency::class)->current()->currency)->orderBy('name');
     }
 
     /**

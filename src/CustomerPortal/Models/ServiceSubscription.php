@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
+use MM\Aeris\Portal\Services\InstanceCurrency;
 use MM\Aeris\Support\Models;
 
 class ServiceSubscription extends Model
@@ -16,6 +17,21 @@ class ServiceSubscription extends Model
         'payment_method', 'stripe_subscription_id', 'stripe_product_id', 'stripe_subscription_status', 'billing_status',
         'invoice_due_days', 'billing_issue_at', 'billing_period_end', 'cancellation_requested_at', 'cancellation_effective_at',
         'billing_error', 'stripe_synced_at'];
+
+    /**
+     * Retain the currency lock after a paid Stripe subscription is recorded.
+     *
+     * @return void
+     */
+    protected static function booted(): void
+    {
+        static::saving(function (self $subscription): void {
+            if ($subscription->isDirty('stripe_subscription_id') && $subscription->stripe_subscription_id !== null
+                && ! $subscription->isComplimentary()) {
+                app(InstanceCurrency::class)->recordSale();
+            }
+        });
+    }
 
     /**
      * Cast subscription billing timestamps.

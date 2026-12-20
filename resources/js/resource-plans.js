@@ -63,24 +63,59 @@ const reservationTotals = (plan, states, restoreStopped) => {
     return total;
 };
 
-export const environmentSizeCatalog = (sizes, workers, copy) => ({
+export const environmentSizeCatalog = (sizes, workers, copy, allocationDefaults = {}) => ({
     sizes,
     workers,
     copy,
+    allocationDefaults,
     referenceWorker: '',
     nextId: 0,
-    add(environment) {
-        this.sizes[environment].push({id: 'new-' + Date.now() + '-' + this.nextId++, name: '', cpu_millis: '', memory_mb: '', disk_mb: 0});
+    init() {
+        for (const [environment, rows] of Object.entries(this.sizes)) {
+            for (const size of rows) this.prepare(size, environment);
+        }
     },
-    estimate(size) {
+    prepare(size, environment) {
+        const hasAllocation = !!size.allocation;
+        size.customAllocation = size.custom_allocation ?? hasAllocation;
+        size.allocation = {...JSON.parse(JSON.stringify(this.allocationDefaults[environment] ?? {})), ...size.allocation};
+    },
+    add(environment) {
+        const size = {id: 'new-' + Date.now() + '-' + this.nextId++, name: '', cpu_millis: '', memory_mb: '', disk_mb: 0};
+        this.prepare(size, environment);
+        this.sizes[environment].push(size);
+    },
+    services(environment) {
+        return environment === 'development'
+            ? ['wordpress', 'database', 'setup', 'ssh', 'dev_tools', 'editor', 'test_db']
+            : ['wordpress', 'database', 'setup', 'ssh'];
+    },
+    toggleCustom(size, environment) {
+        size.customError = false;
+        if (!size.customAllocation) return;
+        const total = field => this.services(environment).reduce((sum, service) => sum + Number(size.allocation[service]?.[field] || 0), 0);
+        if (total('cpu_millis') !== Number(size.cpu_millis) || total('memory_mb') !== Number(size.memory_mb)) {
+            size.customAllocation = false;
+            size.customError = true;
+        }
+    },
+    updateTotals(size, environment) {
+        for (const field of ['cpu_millis', 'memory_mb']) {
+            size[field] = this.services(environment).reduce((total, service) => total + Number(size.allocation[service]?.[field] || 0), 0);
+        }
+    },
+    estimate(size, environment) {
         const capacity = this.workers[this.referenceWorker];
         if (!this.referenceWorker) return this.copy['select-worker'];
         if (!capacity?.configured || !capacity.budget) return this.copy.unverified;
         const cpu = Number(size.cpu_millis), memory = Number(size.memory_mb), disk = Number(size.disk_mb);
         if (!Number.isInteger(cpu) || cpu <= 0 || !Number.isInteger(memory) || memory <= 0 || !Number.isInteger(disk) || disk < 0) return '—';
         if (disk > 0 && !capacity.disk_quota_supported) return this.copy['quota-unavailable'];
+        const totalLimit = capacity.environment_limit_supported && capacity.max_environments > 0 ? capacity.max_environments : Infinity;
+        const typeLimit = capacity.environment_type_limits_supported && capacity.environment_type_limits?.[environment] > 0
+            ? capacity.environment_type_limits[environment] : Infinity;
         return Math.min(Math.floor(capacity.budget.cpu_millis / cpu), Math.floor(capacity.budget.memory_mb / memory),
-            disk > 0 ? Math.floor(capacity.disk_budget_mb / disk) : Infinity);
+            disk > 0 ? Math.floor(capacity.disk_budget_mb / disk) : Infinity, totalLimit, typeLimit);
     },
 });
 
@@ -472,7 +507,7 @@ export const siteResourcePlan = (endpoints, initialPlan, restored, copy, profile
     },
 });
 
-export const environmentResourceAllocation = (profiles, allocation, environment, endpoint, copy, existing = true) => ({
+export const environmentResourceAllocation = (profiles, allocation, environment, endpoint, copy, existing = true, sizes = [], selectedSize = '') => ({
     ...resourceProfiles(Object.fromEntries(Object.entries(profiles).map(([name, limits]) => [name, {[environment]: limits}])),
         {[environment]: allocation}, copy.profiles),
     edited: false,
@@ -481,6 +516,21 @@ export const environmentResourceAllocation = (profiles, allocation, environment,
     loading: false,
     error: '',
     request: 0,
+    sizes,
+    selectedSize,
+    selectHostingSize() {
+        const selected = this.sizes.find(size => size.id === this.selectedSize);
+        if (selected) this.plan[environment] = JSON.parse(JSON.stringify(selected.allocation));
+    },
+    get selectedSizeMatches() {
+        if (!this.selectedSize) return true;
+        const size = this.sizes.find(option => option.id === this.selectedSize);
+        if (!size) return false;
+        return Object.entries(size.allocation).every(([service, limits]) => service === 'disk_mb'
+            ? this.plan[environment].disk_mb === limits
+            : this.plan[environment][service]?.cpu_millis === limits.cpu_millis
+                && this.plan[environment][service]?.memory_mb === limits.memory_mb);
+    },
     init() {
         return this.loadCapacity();
     },
@@ -491,6 +541,7 @@ export const environmentResourceAllocation = (profiles, allocation, environment,
         if (this.error) return this.error;
         if (!this.capacity || this.loading) return copy['resize-checking'];
         if (!validResourceAllocation(this.plan[environment], environment)) return copy['invalid-plan'];
+        if (!this.selectedSizeMatches) return copy['resize-size-mismatch'];
         if (!existing && this.environmentProfileIndex(environment) < 0) return copy['choose-size'];
         if (existing && this.plan[environment].disk_mb !== allocation.disk_mb
             && (this.plan[environment].disk_mb === 0 || allocation.disk_mb === 0)) return copy['disk-change'];

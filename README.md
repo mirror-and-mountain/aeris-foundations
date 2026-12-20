@@ -106,6 +106,27 @@ a request UUID, records the attempt, dispatches once and links to GitHub. Refres
 status manually. If unconfirmed, check GitHub by request ID before submitting again.
 Workflow success does not mean a VM was created or a worker is ready.
 
+**Infrastructure > Provisioning profiles** defines non-secret system disk,
+worker API port and site CPU, memory and disk allowances against a provider
+machine size. The pool preparation form offers profiles for its own machine
+size, records the selected settings and package, and sends that snapshot to the
+connector. The provider size needs a package permalink. Publish and pin a
+reviewed connector version that accepts `profile_json` and `package_id` before
+using portal profiles; older repository profiles remain available for preview.
+Each run also records the machine's total, per-type and per-hosting-size limits,
+including the selected hosting-size allocations, as an installation policy.
+This snapshot is for inspection and future provisioning; preview does not install
+or enforce it. These profiles do not create or enroll workers. Do not put
+credentials in them.
+
+The provisioning event receiver is available after its migration, but no current
+dispatch creates a live provisioning run. Future live runs require an exact
+40-character connector commit and a GitHub OIDC identity bound to the recorded
+run, environment and request UUID. Events are journaled and can be reconciled by
+ID; a connector's installation report does not mark a worker ready. Enrollment
+is not implemented and the capability response explicitly reports it as
+unavailable, so the helper will not send live events yet.
+
 Sites always belong to an organisation, and organisations are always available.
 Organisations and sites use ULID primary keys, including in browser/API URLs and
 foreign keys. Other resource identifiers (such as environments and workers) remain
@@ -115,8 +136,12 @@ integrations instead of resetting the database. Back up the database before runn
 `php artisan migrate`; conversion to ULIDs cannot be rolled back to numeric IDs.
 Creating a site, in the portal or through `POST /api/v1/sites` (portal-wide
 tokens must send `organization_id`), requires the Cloudflare Domains & Tunnels
-integration to be connected and the selected worker to have a working Cloudflare
-tunnel. Until then, Aeris blocks creation and explains what is missing.
+integration to be connected. When an assigned worker has no enabled routing,
+Aeris prepares its managed tunnel for the first site and independently checks
+the connector before enabling routing. An unavailable or uncertain tunnel
+blocks site creation and retains its reservation for inspection. Customer
+checkout also prepares routing for an otherwise-ready pool worker before
+requesting a capacity hold; unconfirmed routing cannot be used for checkout.
 
 Site resource plans may contain a nonempty subset of development, staging and
 production allocations. Missing types cannot be created or cloned, and site
@@ -620,6 +645,16 @@ service limits, such as managed DNS. Update workers before using these controls:
 workers without `resource_overhead` metadata cannot be resized through the new
 portal. Stopped production environments retain credit for these services;
 confirmed stopped development and staging environments release CPU and memory.
+Newer workers also report `new_environment_overhead` for placement previews.
+Migration previews do not reserve destination capacity. Workers supporting
+renewable restore holds reserve the full allocation and overhead of every
+moving environment before source backups start, including stopped environments.
+The hold is renewed during the move and released after all restores settle.
+If it expires or its outcome is uncertain, inspect the operation before
+releasing it; the portal does not replace an expired hold. Older workers use
+unreserved previews that account for running environments and one sequential
+stopped restore at peak. Workers without overhead metadata may underestimate
+capacity.
 
 ## SSH and development access
 
@@ -652,8 +687,10 @@ SSH access; keepalives and SFTP traffic alone do not. Close browser editing and
 disable SSH separately before backups, synchronization or other data operations.
 Disabling SSH retains public keys and does not close the browser editor. Legacy
 desktop editor sessions must be closed before enabling native SSH. SSH outside
-Development requires a worker that reports `environment_ssh_supported`; SSH
-sidecars reserve 512 MB on Development (for VS Code Server) and 256 MB elsewhere.
+Development requires a worker that reports `environment_ssh_supported`. The suggested SSH memory is
+512 MiB for Development and 256 MiB elsewhere. A Development SSH container at
+256 MiB has run out of memory with VS Code; 512 MiB is only a starting point and
+should be tested with the intended workload. Saved sizes are not changed.
 
 User-chosen short names and custom domains are not automatically renamed.
 Duplicate short names and exact verified or actively reserved domains return
@@ -951,8 +988,11 @@ Selective synchronization can be requested with
 `GET /api/v1/sites/{site}/environments/{environment}/sync-tables`.
 Clone with `POST /api/v1/sites/{site}/clone`, `source`, `destination` and
 `confirmation: "overwrite"`. For a new destination, optionally specify an
-organization-assigned `worker_connection_id`; it must have environment capacity. The clone
-inherits its source's common resource limits. The full database and administrator
+organization-assigned `worker_connection_id`; it must have environment capacity.
+For a new noncommercial destination, optionally specify a catalog `size_id`; its exact
+limits are used. Without a size, the clone inherits the source's common resource
+limits; a worker with a hosting-size policy requires an available catalog size.
+The full database and administrator
 accounts are copied. Existing destinations remain on their current worker.
 Both requests return an operation ID; inspect it
 at `GET /api/v1/sites/{site}/synchronizations/{id}` or

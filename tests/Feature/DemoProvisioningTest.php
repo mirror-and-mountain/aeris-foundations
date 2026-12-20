@@ -63,9 +63,10 @@ class DemoProvisioningTest extends TestCase
      * @param  bool  $ambiguous  Fail the password-bearing worker request.
      * @param  bool  $realRouting  Exercise Cloudflare routing against a simulated provider.
      * @param  bool  $browser  Reserve through the authenticated Demo settings action.
+     * @param  bool  $sizePolicy  Require a classified hosting size.
      * @return array{DemoRequest, ApiToken, object} Request, owner and mutable observations.
      */
-    private function fixture(bool $ambiguous = false, bool $realRouting = false, bool $browser = false): array
+    private function fixture(bool $ambiguous = false, bool $realRouting = false, bool $browser = false, bool $sizePolicy = false): array
     {
         $worker = WorkerConnection::create(['name' => 'Demo worker', 'url' => 'http://127.0.0.1:8081', 'token' => str_repeat('a', 32)]);
         $deployment = CloudflareDeployment::create(['worker_key' => $realRouting ? 'worker:'.$worker->id : 'demo', 'worker_connection_id' => $worker->id,
@@ -75,7 +76,8 @@ class DemoProvisioningTest extends TestCase
         $source = Organization::create(['slug' => 'demo-org', 'name' => 'Demo organization'])->sites()->create(['slug' => 'source', 'title' => 'Source', 'resource_plan' => ResourcePlans::fromAllocation($allocation, 'development')]);
         $source->environments()->create(['name' => 'development', 'worker_site_slug' => 'source', 'worker_connection_id' => $worker->id,
             'status' => 'ready', 'worker_claim_confirmed' => true, 'port' => 8082, 'url' => 'https://source.example.test',
-            'resource_allocation' => $allocation]);
+            'resource_allocation' => $allocation,
+            'size_snapshot' => $sizePolicy ? ['id' => 'basic', 'name' => 'Basic', 'allocation' => $allocation] : null]);
         PortalSetting::current()->fill(['demo_site_enabled' => true, 'demo_source_site_id' => $source->id])->saveOrFail();
         $feature = Mockery::mock(DemoFeature::class);
         $feature->shouldReceive('assertCloudflareReady')->zeroOrMoreTimes();
@@ -103,9 +105,9 @@ class DemoProvisioningTest extends TestCase
         $this->app->instance(CloudflareRouting::class, $routing);
         $observations = (object) ['demo' => null, 'starts' => 0, 'ambiguous' => $ambiguous,
             'site_missing' => false, 'site_stopped' => false, 'site_removed' => false, 'site_mismatch' => false,
-            'cancel_active' => false, 'cancels' => 0, 'purges' => 0, 'dns' => null,
+            'cancel_active' => false, 'cancels' => 0, 'purges' => 0, 'dns' => null, 'create' => null, 'size_mismatch' => false,
             'ingress' => [['hostname' => 'unrelated.example.test', 'service' => 'http://localhost:9000'], ['service' => 'http_status:404']]];
-        Http::fake(function (Request $request) use ($observations, $allocation, $deployment) {
+        Http::fake(function (Request $request) use ($observations, $allocation, $deployment, $sizePolicy) {
             $url = $request->url();
             if (str_starts_with($url, 'https://api.cloudflare.com/')) {
                 if (str_contains($url, '/dns_records')) {
@@ -137,8 +139,19 @@ class DemoProvisioningTest extends TestCase
                 return Http::response(['success' => true, 'result' => $result]);
             }
             if (str_ends_with($url, '/v1/worker')) {
+                $capacity = $this->workerCapacity();
+                if ($sizePolicy) {
+                    $capacity += ['hosting_size_policy_supported' => true,
+                        'hosting_size_policy' => ['development' => ['basic' => ['max_environments' => 2, 'resources' => $allocation]]],
+                        'hosting_size_slots_used' => ['development' => ['basic' => 1]]];
+                }
+
                 return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'demo_restore_supported' => true,
-                    'resources' => $this->workerCapacity()]);
+                    'resources' => $capacity]);
+            }
+            if ($request->method() === 'GET' && str_ends_with($url, '/v1/sites/source')) {
+                return Http::response(['slug' => 'source', 'title' => 'Source', 'port' => 8082, 'url' => 'https://source.example.test',
+                    'status' => 'ready', 'environment' => 'development', 'size_id' => 'basic', 'resources' => $allocation]);
             }
             $demo = $observations->demo;
             if ($request->method() === 'PUT' && str_ends_with($url, '/bundle')) {
@@ -148,6 +161,7 @@ class DemoProvisioningTest extends TestCase
             }
             if ($request->method() === 'POST' && str_ends_with($url, '/demo-restores')) {
                 $observations->starts++;
+                $observations->create = $request['restore']['create'];
                 if ($observations->ambiguous) {
                     throw new ConnectionException('uncertain');
                 }
@@ -184,11 +198,16 @@ class DemoProvisioningTest extends TestCase
                 return Http::response([], 404);
             }
 
-            return Http::response(['slug' => $demo->slug, 'title' => 'Demo', 'port' => 8083, 'url' => $demo->url,
+            $site = ['slug' => $demo->slug, 'title' => 'Demo', 'port' => 8083, 'url' => $demo->url,
                 'status' => $observations->site_removed ? 'removed' : ($observations->site_stopped ? 'stopped' : 'ready'), 'is_demo' => true,
                 'theme_slug' => $observations->site_mismatch ? 'other' : 'source', 'environment' => 'development',
                 'resources' => $allocation, 'demo_provision_by' => now()->addHours(2)->toRfc3339String(),
-                'demo_expires_at' => ($observations->site_stopped ? now()->subMinute() : now()->addHour())->toRfc3339String()]);
+                'demo_expires_at' => ($observations->site_stopped ? now()->subMinute() : now()->addHour())->toRfc3339String()];
+            if ($sizePolicy) {
+                $site['size_id'] = $observations->size_mismatch ? 'other' : 'basic';
+            }
+
+            return Http::response($site);
         });
         $issued = ApiToken::issue('Demo', ['demos:write']);
         $token = $issued['token'];
@@ -271,6 +290,7 @@ class DemoProvisioningTest extends TestCase
         $this->assertSame('uploaded', $service->advance($demo)->phase);
         $service->advance($demo);
         $this->assertSame(1, $observations->starts);
+        $this->assertArrayNotHasKey('size_id', $observations->create);
         $this->assertNull(DemoCredential::findOrFail($demo->id)->available_at);
         $ready = $service->advance($demo);
         $this->assertSame('ready', $ready->state);
@@ -280,6 +300,44 @@ class DemoProvisioningTest extends TestCase
         $this->assertNotEmpty($credentials['password']);
         $service->advance($demo);
         $this->assertSame(1, $observations->starts);
+    }
+
+    /**
+     * Preserve the admitted size across restore, verification, and cleanup.
+     *
+     * @return void
+     */
+    public function test_demo_uses_and_verifies_its_reserved_hosting_size(): void
+    {
+        [$demo, , $observations] = $this->fixture(realRouting: true, sizePolicy: true);
+        $this->assertSame('basic', $demo->fresh()->worker_size_id);
+        $service = app(DemoProvisioning::class);
+        $service->advance($demo);
+        $service->advance($demo);
+        $this->assertSame('basic', $observations->create['size_id']);
+        $observations->size_mismatch = true;
+        try {
+            $service->advance($demo);
+            $this->fail('A different hosting size must not be published.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('does not match', $exception->getMessage());
+        }
+        $this->assertNull(DemoCredential::findOrFail($demo->id)->available_at);
+        $observations->size_mismatch = false;
+        $this->assertSame('ready', $service->advance($demo)->state);
+        $demo->update(['expires_at' => now()->subMinute()]);
+        $observations->site_stopped = true;
+        $observations->site_removed = true;
+        $observations->size_mismatch = true;
+        try {
+            app(DemoCleanup::class)->advance($demo);
+            $this->fail('Cleanup must not remove a differently classified site.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('does not match', $exception->getMessage());
+        }
+        $this->assertSame(0, $observations->purges);
+        $observations->size_mismatch = false;
+        $this->assertTrue(app(DemoCleanup::class)->advance($demo));
     }
 
     /**

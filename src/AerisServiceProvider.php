@@ -47,6 +47,7 @@ use MM\Aeris\Portal\Services\QueueWorkerHealth;
 use MM\Aeris\Providers\AppServiceProvider;
 use MM\Aeris\Support\Models;
 use MM\Aeris\Users\Models\User;
+use MM\Aeris\Workers\Controllers\InfrastructureEventController;
 use RuntimeException;
 
 class AerisServiceProvider extends ServiceProvider
@@ -202,6 +203,12 @@ class AerisServiceProvider extends ServiceProvider
             Route::middleware(['web', TrustPortalProxies::class])->group(__DIR__.'/../routes/web.php');
             Route::middleware([TrustPortalProxies::class, 'throttle:120,1'])
                 ->post('/stripe/webhook', StripeWebhookController::class)->name('stripe.webhook');
+            Route::middleware([TrustPortalProxies::class, PortalAccess::class, 'throttle:30,1'])
+                ->group(function (): void {
+                    Route::get('/api/v1/infrastructure/provisioning/capabilities', [InfrastructureEventController::class, 'capabilities']);
+                    Route::post('/api/v1/infrastructure/provisioning/events', [InfrastructureEventController::class, 'store']);
+                    Route::get('/api/v1/infrastructure/provisioning/events/{event}', [InfrastructureEventController::class, 'show'])->whereUuid('event');
+                });
             Route::middleware([TrustPortalProxies::class, 'throttle:120,1', AuthenticatePortalApi::class, PortalAccess::class])
                 ->group(__DIR__.'/../routes/api.php');
         }

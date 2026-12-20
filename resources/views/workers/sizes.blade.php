@@ -44,13 +44,14 @@
             </table>
         </div>
     </section>
-    @php($estimateWorkers = $workers->mapWithKeys(fn ($worker) => [$worker->id => is_array($worker->resource_status) ? array_intersect_key($worker->resource_status, array_flip(['configured', 'budget', 'disk_quota_supported', 'disk_budget_mb'])) : null]))
+    @php($estimateWorkers = $workers->mapWithKeys(fn ($worker) => [$worker->id => is_array($worker->resource_status) ? array_intersect_key($worker->resource_status, array_flip(['configured', 'budget', 'disk_quota_supported', 'disk_budget_mb', 'environment_limit_supported', 'max_environments', 'environment_type_limits_supported', 'environment_type_limits'])) : null]))
+    @php($serviceLabels = collect(['wordpress', 'database', 'setup', 'ssh', 'dev_tools', 'editor', 'test_db'])->mapWithKeys(fn ($service) => [$service => \MM\Aeris\Support\Copy::text('forms.sites.resource-plan.services.'.$service)]))
     <form class="card" method="post" action="{{ route('infrastructure.sizes.update') }}"
         x-data="environmentSizeCatalog(@js(old('sizes', $sizes)), @js($estimateWorkers), @js([
             'select-worker' => \MM\Aeris\Support\Copy::text('pages.infrastructure.estimate-select'),
             'unverified' => \MM\Aeris\Support\Copy::text('pages.infrastructure.estimate-unverified'),
             'quota-unavailable' => \MM\Aeris\Support\Copy::text('pages.infrastructure.estimate-quota-unavailable'),
-        ]))">
+        ]), @js($allocationDefaults))">
         @csrf
         @method('PUT')
         <label for="estimate-worker">@copy('pages.infrastructure.estimate-worker')</label>
@@ -71,6 +72,7 @@
                             <th scope="col">@copy('pages.infrastructure.cpu')</th>
                             <th scope="col">@copy('pages.infrastructure.memory')</th>
                             <th scope="col">@copy('pages.infrastructure.storage')</th>
+                            <th scope="col">@copy('pages.infrastructure.allocation-heading')</th>
                             <th scope="col">@copy('pages.infrastructure.estimate-heading')</th>
                             <th scope="col"><span class="sr-only">@copy('pages.infrastructure.remove')</span></th>
                         </tr></thead>
@@ -79,10 +81,31 @@
                                 <tr>
                                     <td><input type="hidden" :name="'sizes[{{ $environment }}][' + index + '][id]'" x-model="size.id">
                                         <input :name="'sizes[{{ $environment }}][' + index + '][name]'" x-model="size.name" aria-label="@copy('pages.infrastructure.name')" maxlength="80" required></td>
-                                    <td><input type="number" :name="'sizes[{{ $environment }}][' + index + '][cpu_millis]'" x-model.number="size.cpu_millis" aria-label="@copy('pages.infrastructure.cpu')" min="{{ $environment === 'development' ? 70 : 40 }}" max="1000000" required></td>
-                                    <td><input type="number" :name="'sizes[{{ $environment }}][' + index + '][memory_mb]'" x-model.number="size.memory_mb" aria-label="@copy('pages.infrastructure.memory')" min="{{ $environment === 'development' ? 112 : 64 }}" max="1048576" required></td>
+                                    <td><input type="number" :name="'sizes[{{ $environment }}][' + index + '][cpu_millis]'" x-model.number="size.cpu_millis" :readonly="size.customAllocation" aria-label="@copy('pages.infrastructure.cpu')" min="{{ $environment === 'development' ? 70 : 40 }}" max="1000000" required></td>
+                                    <td><input type="number" :name="'sizes[{{ $environment }}][' + index + '][memory_mb]'" x-model.number="size.memory_mb" :readonly="size.customAllocation" aria-label="@copy('pages.infrastructure.memory')" min="{{ $environment === 'development' ? 112 : 64 }}" max="1048576" required></td>
                                     <td><input type="number" :name="'sizes[{{ $environment }}][' + index + '][disk_mb]'" x-model.number="size.disk_mb" aria-label="@copy('pages.infrastructure.storage')" min="0" max="1048576" required></td>
-                                    <td x-text="estimate(size)"></td>
+                                    <td>
+                                        <details>
+                                            <summary>@copy('pages.infrastructure.allocation-heading')</summary>
+                                            <label class="checkbox-label"><input type="checkbox" x-model="size.customAllocation" x-on:change="toggleCustom(size, '{{ $environment }}')"> @copy('pages.infrastructure.allocation-custom')</label>
+                                            <p class="notice" x-show="size.customError" x-cloak>@copy('pages.infrastructure.allocation-save-first')</p>
+                                            <p class="field-help">@copy('pages.infrastructure.allocation-help')</p>
+                                            <div x-show="size.customAllocation">
+                                                <template x-for="service in services('{{ $environment }}')" :key="service">
+                                                    <div>
+                                                        <strong x-text="@js($serviceLabels)[service]"></strong>
+                                                        <label>@copy('pages.infrastructure.cpu')
+                                                            <input type="number" :name="'sizes[{{ $environment }}][' + index + '][allocation][' + service + '][cpu_millis]'" x-model.number="size.allocation[service].cpu_millis" x-on:input="updateTotals(size, '{{ $environment }}')" :disabled="!size.customAllocation" min="10" max="1000000" required>
+                                                        </label>
+                                                        <label>@copy('pages.infrastructure.memory')
+                                                            <input type="number" :name="'sizes[{{ $environment }}][' + index + '][allocation][' + service + '][memory_mb]'" x-model.number="size.allocation[service].memory_mb" x-on:input="updateTotals(size, '{{ $environment }}')" :disabled="!size.customAllocation" min="16" max="1048576" required>
+                                                        </label>
+                                                    </div>
+                                                </template>
+                                            </div>
+                                        </details>
+                                    </td>
+                                    <td x-text="estimate(size, '{{ $environment }}')"></td>
                                     <td><button type="button" class="button button-secondary" x-on:click="sizes.{{ $environment }}.splice(index, 1)" :disabled="sizes.{{ $environment }}.length === 1">@copy('pages.infrastructure.remove')</button></td>
                                 </tr>
                             </template>

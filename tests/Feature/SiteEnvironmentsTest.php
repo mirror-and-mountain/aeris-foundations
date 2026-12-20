@@ -30,6 +30,7 @@ use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Organizations\Services\DomainDns;
+use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Jobs\ReconcileSiteEnvironment;
 use MM\Aeris\Sites\Jobs\RunSiteEnvironmentSync;
 use MM\Aeris\Sites\Models\Site;
@@ -38,6 +39,7 @@ use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Sites\Models\SiteSyncRun;
 use MM\Aeris\Sites\Services\EnvironmentDeletionCleanup;
+use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Sites\Services\ResourceAllocations;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
@@ -247,6 +249,72 @@ class SiteEnvironmentsTest extends TestCase
         $this->assertSame(1024, $environment->fresh()->resource_allocation['ssh']['memory_mb']);
         $this->assertSame(1024, $site->fresh()->resource_plan['development']['ssh']['memory_mb']);
         Http::assertSentCount(6);
+    }
+
+    /**
+     * A resize credits its current size but not a different, identical allocation.
+     *
+     * @return void
+     */
+    public function test_classified_resize_preserves_identity_and_enforces_target_slots(): void
+    {
+        $catalog = EnvironmentSizes::defaults();
+        $catalog['development'][1] = array_replace($catalog['development'][0], ['id' => 'other', 'name' => 'Other']);
+        $settings = PortalSetting::current();
+        $settings->environment_sizes = $catalog;
+        $settings->saveOrFail();
+        $allocation = EnvironmentSizes::options()['development'][0]['allocation'];
+        $this->assertSame('other', EnvironmentSizes::options()['development'][1]['id']);
+        $this->assertEquals($allocation, EnvironmentSizes::options()['development'][1]['allocation']);
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $environment->update(['status' => 'stopped', 'resource_allocation' => $allocation,
+            'size_snapshot' => ['id' => 'basic', 'name' => 'Basic', 'allocation' => $allocation]]);
+        $sizeId = 'basic';
+        $used = ['basic' => 1, 'other' => 1];
+        Http::fake(function ($request) use (&$sizeId, &$used, $allocation) {
+            if (str_ends_with($request->url(), '/v1/worker')) {
+                $capacity = $this->workerCapacity() + [
+                    'hosting_size_policy_supported' => true,
+                    'hosting_size_policy' => ['development' => [
+                        'basic' => ['max_environments' => 1, 'resources' => $allocation],
+                        'other' => ['max_environments' => 1, 'resources' => $allocation],
+                    ]],
+                    'hosting_size_slots_used' => ['development' => $used],
+                ];
+
+                return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $capacity]);
+            }
+            if ($request->method() === 'PUT') {
+                $this->assertStringEndsWith('/hosting-size', $request->url());
+                $sizeId = $request->data()['size_id'];
+            }
+
+            return Http::response(array_replace($this->workerSite(), [
+                'status' => 'stopped', 'environment' => 'development', 'size_id' => $sizeId,
+                'resources' => array_reverse($allocation, true),
+                'reserved_resources' => ['cpu_millis' => 0, 'memory_mb' => 0, 'disk_mb' => 0],
+            ]));
+        });
+        $input = ['size' => 'basic', 'resource_disk_mb' => $allocation['disk_mb']];
+        foreach ($allocation as $service => $limits) {
+            if ($service !== 'disk_mb') {
+                foreach ($limits as $unit => $value) {
+                    $input["resource_{$service}_{$unit}"] = $value;
+                }
+            }
+        }
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/resources";
+        $this->put($path, $input)->assertSessionHasNoErrors();
+        $input['size'] = 'other';
+        $this->put($path, $input)->assertSessionHasErrors('resources');
+        $this->assertNull($environment->fresh()->worker_action_pending);
+        $this->assertSame('basic', $environment->fresh()->size_snapshot['id']);
+        $used['other'] = 0;
+        session()->forget('errors');
+        $this->put($path, $input)->assertSessionHasNoErrors();
+        $this->assertSame('other', $environment->fresh()->size_snapshot['id']);
+        Http::assertSentCount(8);
     }
 
     /**
@@ -836,6 +904,27 @@ class SiteEnvironmentsTest extends TestCase
         $this->delete($base.'/ssh')->assertSessionHasNoErrors();
         $this->assertSame([$public], $environment->fresh()->ssh_public_keys);
         Http::assertNotSent(fn ($request) => $request->method() === 'DELETE' && str_ends_with($request->url(), '/theme-editor'));
+    }
+
+    /**
+     * Explain that organization permission does not configure worker SSH.
+     *
+     * @return void
+     */
+    public function test_unavailable_ssh_includes_worker_configuration_guidance(): void
+    {
+        $this->editorCloudflare();
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $status = $this->nativeSSHStatus();
+        $status['available'] = false;
+        $status['unavailable_reason'] = 'Configure an externally reachable SSH bind address and public host.';
+        Http::fake(['*/development-ssh' => Http::response($status)]);
+
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/ssh")
+            ->assertOk()->assertSee($status['unavailable_reason'])
+            ->assertSee('Organization permission alone does not configure the worker.')
+            ->assertSee('aeris configure')->assertDontSee('Enable SSH access</button>', false);
     }
 
     /**
@@ -3009,7 +3098,8 @@ class SiteEnvironmentsTest extends TestCase
         $plan = ResourcePlans::profiles()['standard'];
         $site->update(['resource_plan' => $plan]);
         $environment = $site->developmentEnvironment;
-        $environment->update(['resource_allocation' => $plan['development'], 'worker_action_pending' => 'resources', 'status' => 'stopped']);
+        $environment->update(['resource_allocation' => $plan['development'], 'worker_action_pending' => 'resources', 'status' => 'stopped',
+            'size_snapshot' => ['id' => 'basic', 'name' => 'Basic', 'allocation' => $plan['development']]]);
         $allocation = ResourcePlans::profiles()['lightweight']['development'];
         $staging = ResourcePlans::profiles()['lightweight']['staging'];
         $confirmed = $plan;
@@ -3026,10 +3116,32 @@ class SiteEnvironmentsTest extends TestCase
         $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/recover",
             ['confirmation' => 'example', 'inspected' => '1'])->assertRedirect()->assertSessionHasNoErrors();
         $this->assertSame($allocation, $environment->fresh()->resource_allocation);
+        $this->assertNull($environment->fresh()->size_snapshot);
         $this->assertSame($allocation, $site->fresh()->resource_plan['development']);
         $this->assertSame($staging, $site->fresh()->resource_plan['staging']);
         $this->assertNull($environment->fresh()->worker_action_pending);
         Http::assertSentCount(1);
+    }
+
+    /**
+     * Recover a resize using the worker identity even when two sizes have equal limits.
+     *
+     * @return void
+     */
+    public function test_inspected_resize_replaces_the_old_size_with_the_worker_identity(): void
+    {
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $allocation = ResourceAllocations::defaults('development');
+        $environment->update(['resource_allocation' => $allocation, 'worker_action_pending' => 'resources', 'status' => 'stopped',
+            'size_snapshot' => ['id' => 'basic', 'name' => 'Basic', 'allocation' => $allocation]]);
+        Http::fake(['127.0.0.1:8081/v1/sites' => Http::response([array_replace($this->workerSite(), [
+            'status' => 'stopped', 'resources' => $allocation, 'size_id' => 'standard',
+        ])])]);
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/recover",
+            ['confirmation' => 'example', 'inspected' => '1'])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame('standard', $environment->fresh()->size_snapshot['id']);
+        $this->assertSame($allocation, $environment->fresh()->size_snapshot['allocation']);
     }
 
     /**

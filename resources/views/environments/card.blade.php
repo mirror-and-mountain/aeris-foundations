@@ -147,6 +147,23 @@
                                 </select></label>
                                 @if ($cloneWorkers->isEmpty())<p>@copy('pages.sites.show.environment-card.clone-no-workers')</p>@endif
                                 <p class="muted">@copy('pages.sites.show.environment-card.clone-worker-help')</p>
+                                @if (! $site->customerRequest()->exists())
+                                    @foreach ($cloneTargets as $name)
+                                        @if (! $site->environments->contains('name', $name))
+                                            <div x-cloak x-show="cloneDestination === @js($name)">
+                                                <label>@copy('pages.sites.show.environment-card.clone-size')
+                                                    <select name="size" :disabled="cloneDestination !== @js($name)">
+                                                        <option value="">@copy('pages.sites.show.environment-card.clone-size-custom')</option>
+                                                        @foreach (\MM\Aeris\Sites\Services\EnvironmentSizes::options()[$name] ?? [] as $size)
+                                                            <option value="{{ $size['id'] }}">{{ $size['name'] }} — {{ $size['cpu_millis'] }} mCPU / {{ $size['memory_mb'] }} MiB / {{ $size['disk_mb'] }} MiB disk</option>
+                                                        @endforeach
+                                                    </select>
+                                                </label>
+                                                <p class="muted">@copy('pages.sites.show.environment-card.clone-size-help')</p>
+                                            </div>
+                                        @endif
+                                    @endforeach
+                                @endif
                             </div>
                         @endif
                         <div class="dialog-actions">
@@ -292,7 +309,8 @@
                     x-data="{ resourceReady: false }" x-on:resource-allocation-status="resourceReady = $event.detail.ready">
                     @csrf @method('PUT')
                     @include('aeris::environments.resource-fields', ['resourceDefaults' => $limits, 'resourceEnvironment' => 'resourceEnvironment',
-                        'resourceProfileName' => $environment->name, 'resourceCapacityEndpoint' => route($routePrefix.'.resources.capacity', $parameters)])
+                        'resourceProfileName' => $environment->name, 'resourceCapacityEndpoint' => route($routePrefix.'.resources.capacity', $parameters),
+                        'resourceSizeOptions' => \MM\Aeris\Sites\Services\EnvironmentSizes::options()[$environment->name] ?? []])
                     <button type="submit" :disabled="!resourceReady">@copy('forms.sites.environment-resources.update')</button>
                 </form>
             @elseif ($operatorControls)

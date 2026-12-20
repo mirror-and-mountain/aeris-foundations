@@ -140,6 +140,8 @@ class AerisWorker
         foreach ($environments as $name => $environment) {
             if (! is_array($environment) || ! is_string($environment['slug'] ?? null)
                 || ! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $environment['slug'])
+                || (array_key_exists('size_id', $environment) && (! is_string($environment['size_id'])
+                    || ! preg_match('/\A[A-Za-z0-9_-]{1,64}\z/', $environment['size_id'])))
                 || ! is_array($environment['resources'] ?? null) || isset($slugs[$environment['slug']])) {
                 throw new RuntimeException('Invalid resource hold.');
             }
@@ -173,6 +175,38 @@ class AerisWorker
         $this->validateHoldId($id);
 
         return $this->validatedResourceHold($id, $this->request('GET', '/v1/resource-holds/'.$id)->json());
+    }
+
+    /**
+     * Renew an exact worker hold using a retry-stable observed and requested expiry.
+     *
+     * @param  array<string, mixed>  $hold  Previously verified worker hold.
+     * @param  string  $expiresAt  Requested whole-second UTC deadline.
+     * @return array<string, mixed> Confirmed renewed hold.
+     */
+    public function renewResourceHold(array $hold, string $expiresAt): array
+    {
+        $id = $hold['id'] ?? null;
+        if (! is_string($id)) {
+            throw new RuntimeException('Invalid resource hold.');
+        }
+        $this->validateHoldId($id);
+        $hold = $this->validatedResourceHold($id, $hold);
+        $expiry = \DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:s\Z', $expiresAt, new \DateTimeZone('UTC'));
+        if (! $expiry || $expiry->format('Y-m-d\TH:i:s\Z') !== $expiresAt
+            || ! preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z\z/', $hold['expires_at'])) {
+            throw new RuntimeException('Invalid resource hold renewal deadline.');
+        }
+        $result = $this->request('POST', '/v1/resource-holds/'.$id.'/renew', [
+            'expected_expires_at' => $hold['expires_at'], 'expires_at' => $expiresAt,
+        ])->json();
+        $renewed = $this->validatedResourceHold($id, $result);
+        if ($renewed['root_slug'] !== $hold['root_slug'] || $renewed['environments'] != $hold['environments']
+            || $renewed['expires_at'] !== $expiresAt) {
+            throw new RuntimeException('The worker returned a different resource hold.');
+        }
+
+        return $renewed;
     }
 
     /**
@@ -222,6 +256,8 @@ class AerisWorker
         foreach ($value['environments'] as $name => $environment) {
             if (! is_array($environment) || ! is_string($environment['slug'] ?? null)
                 || ! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $environment['slug'])
+                || (array_key_exists('size_id', $environment) && (! is_string($environment['size_id'])
+                    || ! preg_match('/\A[A-Za-z0-9_-]{1,64}\z/', $environment['size_id'])))
                 || ! is_array($environment['resources'] ?? null) || isset($slugs[$environment['slug']])) {
                 throw new RuntimeException('The worker returned an invalid resource hold.');
             }
@@ -475,6 +511,12 @@ class AerisWorker
             && WorkerConnection::whereKey($this->connectionId)->whereNotNull('pending_tls_renewal')->exists();
     }
 
+    /**
+     * Validate worker-reported capacity, including optional environment-slot support.
+     *
+     * @param  mixed  $status  Untrusted worker response.
+     * @return bool
+     */
     private function validResourceStatus(mixed $status): bool
     {
         if (! is_array($status) || ! is_string($status['host_id'] ?? null)
@@ -503,9 +545,86 @@ class AerisWorker
                 return false;
             }
         }
+        if (array_key_exists('new_environment_overhead', $status)
+            && (! is_array($status['new_environment_overhead']) || count($status['new_environment_overhead']) !== 2
+                || ! is_int($status['new_environment_overhead']['cpu_millis'] ?? null)
+                || $status['new_environment_overhead']['cpu_millis'] < 0 || $status['new_environment_overhead']['cpu_millis'] > 1000000
+                || ! is_int($status['new_environment_overhead']['memory_mb'] ?? null)
+                || $status['new_environment_overhead']['memory_mb'] < 0 || $status['new_environment_overhead']['memory_mb'] > 1048576)) {
+            return false;
+        }
         if (array_key_exists('environments_registered', $status)
             && (! is_int($status['environments_registered']) || $status['environments_registered'] < 0)) {
             return false;
+        }
+        if (array_key_exists('environment_limit_supported', $status) && ! is_bool($status['environment_limit_supported'])) {
+            return false;
+        }
+        if (($status['environment_limit_supported'] ?? false) === true
+            && (! is_int($status['environments_registered'] ?? null) || $status['environments_registered'] < 0)) {
+            return false;
+        }
+        foreach (['max_environments', 'environment_slots_used'] as $field) {
+            if ((($status['environment_limit_supported'] ?? false) === true || array_key_exists($field, $status))
+                && (! is_int($status[$field] ?? null) || $status[$field] < 0)) {
+                return false;
+            }
+        }
+        if (isset($status['environment_slots_used'], $status['environments_registered'])
+            && $status['environment_slots_used'] < $status['environments_registered']) {
+            return false;
+        }
+        if (array_key_exists('environment_type_limits_supported', $status) && ! is_bool($status['environment_type_limits_supported'])) {
+            return false;
+        }
+        if (($status['environment_type_limits_supported'] ?? false) === true) {
+            foreach (['environment_type_limits', 'environment_type_slots_used'] as $field) {
+                if (! is_array($status[$field] ?? null) || count($status[$field]) !== 3) {
+                    return false;
+                }
+                foreach (['development', 'staging', 'production'] as $environment) {
+                    if (! is_int($status[$field][$environment] ?? null) || $status[$field][$environment] < 0
+                        || ($field === 'environment_type_limits' && $status[$field][$environment] > 1000000)) {
+                        return false;
+                    }
+                }
+            }
+            if (isset($status['environment_slots_used']) && array_sum($status['environment_type_slots_used']) !== $status['environment_slots_used']) {
+                return false;
+            }
+        }
+        if (array_key_exists('hosting_size_policy_supported', $status) && ! is_bool($status['hosting_size_policy_supported'])) {
+            return false;
+        }
+        if (isset($status['hosting_size_policy']) || isset($status['hosting_size_slots_used'])) {
+            if (($status['hosting_size_policy_supported'] ?? false) !== true
+                || ! is_array($status['hosting_size_policy'] ?? null) || $status['hosting_size_policy'] === []
+                || ! is_array($status['hosting_size_slots_used'] ?? null)
+                || array_diff_key($status['hosting_size_policy'], $status['hosting_size_slots_used'])
+                || array_diff_key($status['hosting_size_slots_used'], $status['hosting_size_policy'])) {
+                return false;
+            }
+            $total = 0;
+            foreach ($status['hosting_size_policy'] as $environment => $sizes) {
+                $used = $status['hosting_size_slots_used'][$environment];
+                if (! in_array($environment, ResourcePlans::ENVIRONMENTS, true) || ! is_array($sizes) || $sizes === []
+                    || count($sizes) > 50 || ! is_array($used) || array_diff_key($sizes, $used) || array_diff_key($used, $sizes)) {
+                    return false;
+                }
+                foreach ($sizes as $id => $rule) {
+                    if ((! is_string($id) && ! is_int($id)) || ! preg_match('/\A[A-Za-z0-9_-]{1,64}\z/', (string) $id)
+                        || ! is_array($rule) || ! is_int($rule['max_environments'] ?? null)
+                        || $rule['max_environments'] < 0 || $rule['max_environments'] > 1000000
+                        || ! ResourceAllocations::valid($rule['resources'] ?? null, $environment)
+                        || ! is_int($used[$id]) || $used[$id] < 0) {
+                        return false;
+                    }
+                    $total += $used[$id];
+                }
+            }
+            if (isset($status['environment_slots_used']) && $total !== $status['environment_slots_used']) {
+                return false;
+            }
         }
         if (array_key_exists('hostname', $status)
             && (! is_string($status['hostname']) || $status['hostname'] === '' || strlen($status['hostname']) > 255
@@ -796,6 +915,9 @@ class AerisWorker
         if (isset($data['resources']) && ($site['resources'] ?? null) !== $data['resources']) {
             throw new RuntimeException('The worker did not confirm the requested resource allocation.');
         }
+        if (isset($data['size_id']) && ($site['size_id'] ?? null) !== $data['size_id']) {
+            throw new RuntimeException('The worker did not confirm the requested hosting size.');
+        }
         if ($site['slug'] !== $data['slug']) {
             throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-unexpected-site'));
         }
@@ -822,6 +944,29 @@ class AerisWorker
         $site = $this->site($this->request('PUT', '/v1/sites/'.$slug.'/resources', $allocation)->json());
         if ($site['slug'] !== $slug || ($site['resources'] ?? null) !== $allocation) {
             throw new RuntimeException('The worker did not confirm the requested resource allocation.');
+        }
+
+        return $site;
+    }
+
+    /**
+     * Update a stopped environment to an explicitly identified hosting size.
+     *
+     * @param  string  $slug  Worker environment identifier.
+     * @param  string  $sizeId  Selected hosting-size identity.
+     * @param  array<string, mixed>  $allocation  Exact size allocation.
+     * @return array<string, mixed> Verified worker environment.
+     */
+    public function updateHostingSize(string $slug, string $sizeId, array $allocation): array
+    {
+        if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug) || ! preg_match('/\A[A-Za-z0-9_-]{1,64}\z/', $sizeId)) {
+            throw new RuntimeException('Invalid environment or hosting size identifier.');
+        }
+        $site = $this->site($this->request('PUT', '/v1/sites/'.$slug.'/hosting-size', [
+            'size_id' => $sizeId, 'resources' => $allocation,
+        ])->json());
+        if ($site['slug'] !== $slug || ($site['size_id'] ?? null) !== $sizeId || ($site['resources'] ?? null) != $allocation) {
+            throw new RuntimeException('The worker did not confirm the requested hosting size and resource allocation.');
         }
 
         return $site;
@@ -1769,6 +1914,26 @@ class AerisWorker
     }
 
     /**
+     * Discover whether the worker can renew and consume capacity holds during restores.
+     *
+     * @return bool Whether both required capabilities are advertised.
+     */
+    public function supportsRestoreResourceHolds(): bool
+    {
+        $data = $this->request('GET', '/v1/worker', timeout: 5)->json();
+        if (! is_array($data) || ($data['service'] ?? null) !== 'aeris-worker' || ($data['api_version'] ?? null) !== '1') {
+            throw new RuntimeException('The worker returned invalid recovery capabilities.');
+        }
+        foreach (['restore_resource_holds_supported', 'resource_hold_renewal_supported'] as $field) {
+            if (array_key_exists($field, $data) && ! is_bool($data[$field])) {
+                throw new RuntimeException('The worker returned invalid recovery capabilities.');
+            }
+        }
+
+        return ($data['restore_resource_holds_supported'] ?? false) && ($data['resource_hold_renewal_supported'] ?? false);
+    }
+
+    /**
      * Stream a completed bundle to a private file without loading it into memory.
      *
      * @param  string  $slug  Confirmed worker site identifier.
@@ -1950,6 +2115,10 @@ class AerisWorker
         if (array_key_exists('environment', $value) && ! in_array($value['environment'], ['development', 'staging', 'production'], true)) {
             throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-invalid-environment-name'));
         }
+        if (array_key_exists('size_id', $value) && (! is_string($value['size_id'])
+            || ! preg_match('/\A[A-Za-z0-9_-]{1,64}\z/', $value['size_id']))) {
+            throw new RuntimeException('The worker returned an invalid hosting size identity.');
+        }
         if (array_key_exists('resources', $value) && ! ResourceAllocations::valid($value['resources'], $value['environment'] ?? 'development')) {
             throw new RuntimeException('The worker returned invalid resource limits.');
         }
@@ -2015,7 +2184,7 @@ class AerisWorker
             'url' => $value['url'],
             'status' => $value['status'],
             'error' => $value['error'] ?? null,
-        ] + array_intersect_key($value, array_flip(['theme_slug', 'source_site_slug', 'environment', 'resources',
+        ] + array_intersect_key($value, array_flip(['theme_slug', 'source_site_slug', 'environment', 'size_id', 'resources',
             'reserved_resources', 'resource_overhead', 'uptime', 'is_demo', 'demo_provision_by', 'demo_expires_at',
             'runtime_reference', 'runtime_version', 'mariadb_series']));
     }

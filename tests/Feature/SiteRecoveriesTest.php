@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
@@ -31,6 +32,7 @@ use MM\Aeris\Sites\Models\RuntimeUpgradeRun;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Sites\Models\SiteSyncRun;
+use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Sites\Services\ResourceAllocations;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Sites\Services\SiteEmergencyStop;
@@ -218,6 +220,7 @@ class SiteRecoveriesTest extends TestCase
             'size_id' => 'basic', 'uptime_enabled' => true])
             ->assertAccepted()->assertJsonPath('data.kind', 'fresh')->json('data.id');
         $this->assertSame('Basic', $site->environments()->where('name', 'staging')->firstOrFail()->size_snapshot['name']);
+        $this->assertSame('basic', $site->environments()->where('name', 'staging')->firstOrFail()->size_snapshot['id']);
         $this->assertTrue($site->environments()->where('name', 'staging')->firstOrFail()->uptime_enabled);
         $seed = SiteRecovery::findOrFail($seedId);
         $result = app(SiteRecoveries::class)->reconcile($seed->fresh());
@@ -925,6 +928,77 @@ class SiteRecoveriesTest extends TestCase
     }
 
     /**
+     * A new clone uses an explicitly selected size and cannot exceed its worker cap.
+     *
+     * @return void
+     */
+    public function test_new_clone_reserves_selected_hosting_size_on_a_policy_worker(): void
+    {
+        [$site] = $this->site(true);
+        $worker = $this->destination();
+        $size = EnvironmentSizes::options()['staging'][0];
+        $capacity = $this->workerCapacity() + [
+            'hosting_size_policy_supported' => true,
+            'hosting_size_policy' => ['staging' => [
+                $size['id'] => ['max_environments' => 1, 'resources' => $size['allocation']],
+            ]],
+            'hosting_size_slots_used' => ['staging' => [$size['id'] => 1]],
+        ];
+        $this->fakeWorkers($site, destinationCapacity: $capacity);
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/clone";
+        $input = ['source' => 'development', 'destination' => 'staging', 'confirmation' => 'overwrite',
+            'worker_connection_id' => $worker->id];
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")
+            ->assertOk()->assertSee('Hosting size for the new environment');
+        $this->post($path, $input)->assertSessionHasErrors('resources');
+        $this->post($path, $input + ['size' => 'missing'])->assertSessionHasErrors('size');
+        $this->post($path, $input + ['size' => $size['id']])->assertSessionHasErrors('resources');
+        $this->assertDatabaseCount('site_recoveries', 0);
+        $this->assertNull($site->rootEnvironment->fresh()->worker_action_pending);
+        $capacity['hosting_size_slots_used']['staging'][$size['id']] = 0;
+        $this->fakeWorkers($site, destinationCapacity: $capacity);
+        session()->forget('errors');
+        $this->post($path, $input + ['size' => $size['id']])->assertSessionHasNoErrors();
+        $staging = $site->environments()->where('name', 'staging')->firstOrFail();
+        $recovery = SiteRecovery::firstOrFail();
+        $this->assertSame($size['id'], $staging->size_snapshot['id']);
+        $this->assertSame($size['allocation'], $staging->resource_allocation);
+        $this->assertSame($size['id'], $recovery->environments[0]['create']['size_id']);
+        $this->assertSame($size['allocation'], $recovery->environments[0]['create']['resources']);
+        $this->fakeWorkers($site->fresh(), destinationCapacity: $capacity);
+        $this->complete($recovery);
+        $this->assertSame('ready', $recovery->fresh()->state);
+        $this->assertTrue($staging->fresh()->worker_claim_confirmed);
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/restores')
+            && ($request['create']['size_id'] ?? null) === $size['id']);
+    }
+
+    /**
+     * Do not substitute newly changed source limits after destination preflight.
+     *
+     * @return void
+     */
+    public function test_new_clone_rejects_source_resource_changes_after_capacity_preflight(): void
+    {
+        [$site] = $this->site(true);
+        $worker = $this->destination();
+        $this->fakeWorkers($site, destinationCapacity: $this->workerCapacity(), onCapacity: function () use ($site): void {
+            $source = $site->rootEnvironment->fresh();
+            $allocation = $source->resource_allocation;
+            $allocation['ssh']['memory_mb'] += 64;
+            $source->update(['resource_allocation' => $allocation]);
+        });
+        try {
+            app(SiteRecoveries::class)->clone($site->fresh(), 'development', 'staging', $worker->id);
+            $this->fail('A changed source allocation must be reviewed again.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('resources', $exception->errors());
+        }
+        $this->assertDatabaseCount('site_recoveries', 0);
+        $this->assertSame(1, $site->environments()->count());
+    }
+
+    /**
      * A new remote clone can use a verified existing worker-local group.
      *
      * @return void
@@ -1007,12 +1081,14 @@ class SiteRecoveriesTest extends TestCase
         $this->fakeWorkers($site);
         $this->withToken(ApiToken::issue('Organization', ['sites:write'], $site->organization_id)['secret']);
         $input = ['source' => 'development', 'destination' => 'staging', 'confirmation' => 'overwrite',
-            'worker_connection_id' => $worker->id];
+            'worker_connection_id' => $worker->id, 'size_id' => 'basic'];
         $url = "/api/v1/sites/{$site->id}/clone";
         $this->postJson($url, $input)->assertNotFound();
         $site->organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
         $this->postJson($url, $input)->assertAccepted();
-        $this->assertSame($worker->id, $site->environments()->where('name', 'staging')->firstOrFail()->worker_connection_id);
+        $staging = $site->environments()->where('name', 'staging')->firstOrFail();
+        $this->assertSame($worker->id, $staging->worker_connection_id);
+        $this->assertSame('basic', $staging->size_snapshot['id']);
     }
 
     /**
@@ -1145,6 +1221,27 @@ class SiteRecoveriesTest extends TestCase
         $this->fakeWorkers($site->fresh());
         $this->complete($recovery);
         $this->assertSame('ready', $recovery->fresh()->state);
+    }
+
+    /**
+     * Persist the destination's confirmed stopped state after migration.
+     *
+     * @return void
+     */
+    public function test_migration_preserves_a_stopped_environment_status(): void
+    {
+        [$site] = $this->site();
+        $site->rootEnvironment->update(['status' => 'stopped']);
+        $site = $site->fresh();
+        $destination = $this->destination();
+        $this->fakeWorkers($site);
+
+        $recovery = app(SiteRecoveries::class)->migrate($site, $destination->id);
+        $this->complete($recovery);
+
+        $this->assertSame('ready', $recovery->fresh()->state);
+        $this->assertSame('stopped', $site->rootEnvironment->fresh()->status);
+        $this->assertSame($destination->id, $site->rootEnvironment->fresh()->worker_connection_id);
     }
 
     /**
@@ -2669,7 +2766,7 @@ class SiteRecoveriesTest extends TestCase
             'password' => str_repeat('z', 32)])->assertSessionHasErrors('url');
         $this->assertModelExists($destination);
         $this->assertSame('https://destination.example.test', $destination->fresh()->url);
-        Http::assertSentCount(3);
+        Http::assertSentCount(4);
     }
 
     /**
@@ -2854,6 +2951,414 @@ class SiteRecoveriesTest extends TestCase
     }
 
     /**
+     * Carry a selected size through destination admission and restoration.
+     *
+     * @return void
+     */
+    public function test_migration_preserves_a_classified_hosting_size_on_a_compatible_worker(): void
+    {
+        [$site] = $this->site();
+        $destination = $this->destination();
+        $allocation = $site->rootEnvironment->resource_allocation;
+        $site->rootEnvironment->update(['size_snapshot' => ['id' => 'basic', 'name' => 'Basic', 'allocation' => $allocation]]);
+        $site = $site->fresh();
+        $capacity = $this->workerCapacity() + ['hosting_size_policy_supported' => true,
+            'hosting_size_policy' => ['development' => ['basic' => ['max_environments' => 1, 'resources' => $allocation]]],
+            'hosting_size_slots_used' => ['development' => ['basic' => 0]]];
+        $this->fakeWorkers($site, destinationCapacity: $capacity, sourceSizeId: 'basic');
+        $preview = app(SiteRecoveries::class)->migrationResources($site, $destination->id);
+        $this->assertSame('basic', $preview['hosting_size_ids']['development']);
+        $recovery = app(SiteRecoveries::class)->migrate($site, $destination->id, resourcePlan: $preview['resource_plan']);
+        $this->assertSame('basic', $recovery->environments[0]['create']['size_id']);
+        $this->complete($recovery);
+        $this->assertSame('ready', $recovery->fresh()->state);
+        $this->assertSame('basic', $site->rootEnvironment->fresh()->size_snapshot['id']);
+    }
+
+    /**
+     * Reserve all destination allocations before stopping the source and release after restoration.
+     *
+     * @return void
+     */
+    public function test_migration_uses_a_durable_destination_capacity_hold(): void
+    {
+        [$site] = $this->site();
+        $site->rootEnvironment->update(['status' => 'stopped']);
+        $site = $site->fresh();
+        $destination = $this->destination();
+        $this->fakeWorkers($site, holdsSupported: true);
+        $service = app(SiteRecoveries::class);
+        $preview = $service->migrationResources($site, $destination->id);
+        $this->assertTrue($preview['hold_supported']);
+        $this->assertSame('ready', $preview['reservation_states']['development']);
+        $recovery = $service->migrate($site, $destination->id, resourcePlan: $preview['resource_plan']);
+        $hold = $recovery->routing['capacity_hold'];
+        $this->assertSame('planned', $hold['state']);
+        $this->assertSame($hold['id'], $recovery->environments[0]['create']['resource_hold_id']);
+
+        $service->reconcile($recovery);
+        $this->assertSame('creating', $recovery->fresh()->routing['capacity_hold']['state']);
+        $this->assertDatabaseCount('site_backups', 0);
+        $service->reconcile($recovery);
+        $this->assertSame('active', $recovery->fresh()->routing['capacity_hold']['state']);
+        $this->assertDatabaseCount('site_backups', 0);
+        $this->complete($recovery);
+
+        $this->assertSame('ready', $recovery->fresh()->state);
+        $this->assertSame('released', $recovery->fresh()->routing['capacity_hold']['state']);
+        Http::assertSent(fn ($request) => $request->method() === 'POST'
+            && str_ends_with($request->url(), '/restores')
+            && ($request['create']['resource_hold_id'] ?? null) === $hold['id']);
+        Http::assertSent(fn ($request) => $request->method() === 'DELETE'
+            && str_ends_with($request->url(), '/v1/resource-holds/'.$hold['id']));
+    }
+
+    /**
+     * Reconcile a lost create response without changing the hold identity.
+     *
+     * @return void
+     */
+    public function test_migration_retries_an_ambiguous_capacity_hold_creation(): void
+    {
+        [$site] = $this->site();
+        $destination = $this->destination();
+        $fail = true;
+        $this->fakeWorkers($site, holdsSupported: true, onHold: function ($request) use (&$fail): void {
+            if ($fail && $request->method() === 'POST' && str_ends_with($request->url(), '/v1/resource-holds')) {
+                $fail = false;
+                throw new ConnectionException('Lost hold response');
+            }
+        });
+        $service = app(SiteRecoveries::class);
+        $recovery = $service->migrate($site, $destination->id);
+        $service->reconcile($recovery);
+        try {
+            $service->reconcile($recovery);
+            $this->fail('The lost response must remain uncertain.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('may have completed', $exception->getMessage());
+        }
+        $this->assertSame('creating', $recovery->fresh()->routing['capacity_hold']['state']);
+        $service->reconcile($recovery);
+        $this->assertSame('active', $recovery->fresh()->routing['capacity_hold']['state']);
+        $this->complete($recovery);
+        $this->assertSame('ready', $recovery->fresh()->state);
+    }
+
+    /**
+     * Resume an inspected queued migration without skipping hold acquisition.
+     *
+     * @return void
+     */
+    public function test_resuming_before_hold_creation_still_reserves_before_source_backup(): void
+    {
+        [$site] = $this->site();
+        $destination = $this->destination();
+        $this->fakeWorkers($site, holdsSupported: true);
+        $service = app(SiteRecoveries::class);
+        $recovery = $service->migrate($site, $destination->id);
+        $recovery->update(['error' => 'The worker could not be contacted.']);
+        $service->pause($recovery);
+        $this->assertSame('unknown', $recovery->fresh()->state);
+        $recovery->fresh()->update(['state' => 'running', 'error' => null]);
+
+        $service->reconcile($recovery);
+        $this->assertSame('creating', $recovery->fresh()->routing['capacity_hold']['state']);
+        $service->reconcile($recovery);
+        $this->assertSame('active', $recovery->fresh()->routing['capacity_hold']['state']);
+        $this->assertDatabaseCount('site_backups', 0);
+        $this->complete($recovery);
+        $this->assertSame('ready', $recovery->fresh()->state);
+    }
+
+    /**
+     * Release an inspected reservation without changing the source placement.
+     *
+     * @return void
+     */
+    public function test_releasing_a_paused_migration_releases_its_hold(): void
+    {
+        [$site] = $this->site();
+        $destination = $this->destination();
+        $this->fakeWorkers($site, holdsSupported: true);
+        $service = app(SiteRecoveries::class);
+        $recovery = $service->migrate($site, $destination->id);
+        $service->reconcile($recovery);
+        $service->reconcile($recovery);
+        $holdId = $recovery->fresh()->routing['capacity_hold']['id'];
+        $recovery->fresh()->update(['error' => 'The operation requires inspection.']);
+        $service->pause($recovery);
+        $service->release($recovery->fresh());
+
+        $this->assertSame('cancelled', $recovery->fresh()->state);
+        $this->assertSame($site->rootEnvironment->worker_connection_id, $site->rootEnvironment->fresh()->worker_connection_id);
+        $this->assertNull($site->rootEnvironment->fresh()->worker_action_pending);
+        Http::assertSent(fn ($request) => $request->method() === 'DELETE'
+            && str_ends_with($request->url(), '/v1/resource-holds/'.$holdId));
+    }
+
+    /**
+     * Persist a renewal request before contacting the worker and replay it after a lost response.
+     *
+     * @return void
+     */
+    public function test_migration_replays_an_ambiguous_hold_renewal(): void
+    {
+        [$site] = $this->site();
+        $destination = $this->destination();
+        $fail = true;
+        $this->fakeWorkers($site, holdsSupported: true, onHold: function ($request) use (&$fail): void {
+            if ($fail && str_ends_with($request->url(), '/renew')) {
+                $fail = false;
+                throw new ConnectionException('Lost renewal response');
+            }
+        });
+        $service = app(SiteRecoveries::class);
+        $recovery = $service->migrate($site, $destination->id);
+        $service->reconcile($recovery);
+        $service->reconcile($recovery);
+        $this->travel(35)->minutes();
+        $service->reconcile($recovery);
+        $pending = $recovery->fresh()->routing['capacity_hold']['renewal'];
+        try {
+            $service->reconcile($recovery);
+            $this->fail('The lost renewal response must remain uncertain.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('may have completed', $exception->getMessage());
+        }
+        $this->assertSame($pending, $recovery->fresh()->routing['capacity_hold']['renewal']);
+        $service->reconcile($recovery);
+        $this->assertSame($pending, $recovery->fresh()->routing['capacity_hold']['confirmed']['expires_at']);
+        $this->complete($recovery);
+        $this->assertSame('ready', $recovery->fresh()->state);
+    }
+
+    /**
+     * Never create a new hold after an ambiguous request has aged beyond the safe retry window.
+     *
+     * @return void
+     */
+    public function test_migration_fences_stale_hold_creation_before_source_mutation(): void
+    {
+        [$site] = $this->site();
+        $destination = $this->destination();
+        $this->fakeWorkers($site, holdsSupported: true);
+        $service = app(SiteRecoveries::class);
+        $recovery = $service->migrate($site, $destination->id);
+        $service->reconcile($recovery);
+        $this->travel(51)->minutes();
+        try {
+            $service->reconcile($recovery);
+            $this->fail('An expired creation window must require inspection.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('outcome is uncertain', $exception->getMessage());
+        }
+        $this->assertDatabaseCount('site_backups', 0);
+        Http::assertNotSent(fn ($request) => $request->method() === 'POST'
+            && str_ends_with($request->url(), '/v1/resource-holds'));
+    }
+
+    /**
+     * Do not continue a partially restored migration after its hold expires.
+     *
+     * @return void
+     */
+    public function test_migration_does_not_replace_an_expired_hold_after_a_partial_restore(): void
+    {
+        [$site] = $this->site();
+        $site->environments()->create(['name' => 'staging', 'worker_site_slug' => 'example-staging',
+            'worker_connection_id' => $site->rootEnvironment->worker_connection_id, 'worker_claim_confirmed' => true,
+            'status' => 'ready', 'url' => 'http://localhost:18083', 'port' => 18083,
+            'resource_allocation' => ResourceAllocations::defaults('staging')]);
+        $site = $site->fresh();
+        $destination = $this->destination();
+        $this->fakeWorkers($site, holdsSupported: true);
+        $service = app(SiteRecoveries::class);
+        $recovery = $service->migrate($site, $destination->id);
+        for ($step = 0; $step < 30 && $recovery->fresh()->environments[0]['result'] === null; $step++) {
+            $service->reconcile($recovery);
+        }
+        $this->assertNotNull($recovery->fresh()->environments[0]['result']);
+        $this->assertNull($recovery->fresh()->environments[1]['result']);
+        $this->travel(61)->minutes();
+        try {
+            $service->reconcile($recovery);
+            $this->fail('An expired hold must prevent further restores.');
+        } catch (RuntimeException $exception) {
+            $this->assertNotSame('', $exception->getMessage());
+        }
+        $this->assertSame('active', $recovery->fresh()->routing['capacity_hold']['state']);
+        $this->assertNull($recovery->fresh()->environments[1]['result']);
+        $creates = Http::recorded(fn ($request) => $request->method() === 'POST'
+            && str_ends_with($request->url(), '/v1/resource-holds'));
+        $this->assertCount(1, $creates);
+    }
+
+    /**
+     * Release retries are safe when the worker deleted the hold but the response was lost.
+     *
+     * @return void
+     */
+    public function test_migration_retries_an_ambiguous_capacity_hold_release(): void
+    {
+        [$site] = $this->site();
+        $destination = $this->destination();
+        $fail = true;
+        $this->fakeWorkers($site, holdsSupported: true, onHold: function ($request) use (&$fail): void {
+            if ($fail && $request->method() === 'DELETE') {
+                $fail = false;
+                throw new ConnectionException('Lost release response');
+            }
+        });
+        $service = app(SiteRecoveries::class);
+        $recovery = $service->migrate($site, $destination->id);
+        try {
+            $this->complete($recovery);
+            $this->fail('A lost release response must remain uncertain.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('may have completed', $exception->getMessage());
+        }
+        $this->assertSame('active', $recovery->fresh()->routing['capacity_hold']['state']);
+        $this->assertNotNull($recovery->fresh()->environments[0]['result']);
+        $this->complete($recovery);
+        $this->assertSame('released', $recovery->fresh()->routing['capacity_hold']['state']);
+        $this->assertSame('ready', $recovery->fresh()->state);
+    }
+
+    /**
+     * Do not substitute a different size identity with identical resources.
+     *
+     * @return void
+     */
+    public function test_migration_rejects_a_source_hosting_size_identity_mismatch(): void
+    {
+        [$site] = $this->site();
+        $destination = $this->destination();
+        $allocation = $site->rootEnvironment->resource_allocation;
+        $site->rootEnvironment->update(['size_snapshot' => ['id' => 'basic', 'name' => 'Basic', 'allocation' => $allocation]]);
+        $this->fakeWorkers($site->fresh(), sourceSizeId: 'standard');
+
+        try {
+            app(SiteRecoveries::class)->migrationResources($site->fresh(), $destination->id);
+            $this->fail('A different source hosting size must require reconciliation.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('hosting size differs', $exception->getMessage());
+        }
+        $this->assertDatabaseCount('site_recoveries', 0);
+    }
+
+    /**
+     * Reject a migration preview when total or type slots are already full.
+     *
+     * @return void
+     */
+    public function test_migration_preview_checks_worker_environment_slots(): void
+    {
+        [$site] = $this->site();
+        $site->rootEnvironment->update(['status' => 'stopped']);
+        $site = $site->fresh();
+        $destination = $this->destination();
+        $limits = ['development' => 1, 'staging' => 0, 'production' => 0];
+        foreach ([
+            ['max_environments' => 1, 'environment_type_slots_used' => ['development' => 0, 'staging' => 0, 'production' => 1]],
+            ['max_environments' => 2, 'environment_type_slots_used' => ['development' => 1, 'staging' => 0, 'production' => 0]],
+        ] as $case) {
+            $capacity = $this->workerCapacity() + $case + ['environment_limit_supported' => true,
+                'environments_registered' => 1, 'environment_slots_used' => 1,
+                'environment_type_limits_supported' => true, 'environment_type_limits' => $limits];
+            $this->fakeWorkers($site, destinationCapacity: $capacity);
+            $this->getJson(route('organizations.sites.migration-resources', [$site->organization_id, $site]).'?worker_connection_id='.$destination->id)
+                ->assertUnprocessable()->assertJsonValidationErrors('resources');
+        }
+        $capacity = $this->workerCapacity() + ['environment_limit_supported' => true,
+            'max_environments' => 2, 'environments_registered' => 1, 'environment_slots_used' => 1,
+            'environment_type_limits_supported' => true, 'environment_type_limits' => $limits,
+            'environment_type_slots_used' => ['development' => 0, 'staging' => 0, 'production' => 1]];
+        $this->fakeWorkers($site, destinationCapacity: $capacity);
+        $this->getJson(route('organizations.sites.migration-resources', [$site->organization_id, $site]).'?worker_connection_id='.$destination->id)
+            ->assertOk();
+        $this->assertDatabaseCount('site_recoveries', 0);
+    }
+
+    /**
+     * Include destination service overhead for running and sequentially restored environments.
+     *
+     * @return void
+     */
+    public function test_migration_preview_accounts_for_destination_environment_overhead(): void
+    {
+        [$site] = $this->site();
+        $site->rootEnvironment->update(['status' => 'stopped']);
+        foreach (['staging' => 'stopped', 'production' => 'ready'] as $name => $state) {
+            $site->environments()->create(['name' => $name, 'worker_site_slug' => 'example-'.$name,
+                'worker_connection_id' => $site->rootEnvironment->worker_connection_id, 'worker_claim_confirmed' => true,
+                'status' => $state, 'url' => 'http://localhost:18083', 'port' => 18083,
+                'resource_allocation' => ResourceAllocations::defaults($name)]);
+        }
+        $site = $site->fresh();
+        $destination = $this->destination();
+        $plan = ResourcePlans::forSite($site);
+        $total = ResourcePlans::reservationTotal($plan, ['development' => 'stopped', 'staging' => 'stopped', 'production' => 'ready'], true);
+        $capacity = array_replace($this->workerCapacity(), [
+            'remaining' => ['cpu_millis' => $total['cpu_millis'] + 200, 'memory_mb' => $total['memory_mb'] + 128],
+            'new_environment_overhead' => ['cpu_millis' => 100, 'memory_mb' => 64],
+        ]);
+        $this->fakeWorkers($site, destinationCapacity: $capacity);
+        $preview = app(SiteRecoveries::class)->migrationResources($site, $destination->id, $plan);
+        $this->assertSame($total['cpu_millis'], $preview['status']['remaining']['cpu_millis']);
+        $this->assertSame($total['memory_mb'], $preview['status']['remaining']['memory_mb']);
+        $this->assertSame(['cpu_millis' => 200, 'memory_mb' => 128], $preview['placement_overhead']);
+
+        $capacity['remaining']['cpu_millis']--;
+        $this->fakeWorkers($site, destinationCapacity: $capacity);
+        try {
+            app(SiteRecoveries::class)->migrationResources($site, $destination->id, $plan);
+            $this->fail('A move must not exceed destination capacity after overhead.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('resources', $exception->errors());
+        }
+        $this->assertDatabaseCount('site_recoveries', 0);
+    }
+
+    /**
+     * A renewable hold must budget the full allocations of all stopped environments.
+     *
+     * @return void
+     */
+    public function test_hold_backed_migration_preview_budgets_every_stopped_environment(): void
+    {
+        [$site] = $this->site();
+        $site->rootEnvironment->update(['status' => 'stopped']);
+        $site->environments()->create(['name' => 'staging', 'worker_site_slug' => 'example-staging',
+            'worker_connection_id' => $site->rootEnvironment->worker_connection_id, 'worker_claim_confirmed' => true,
+            'status' => 'stopped', 'url' => 'http://localhost:18083', 'port' => 18083,
+            'resource_allocation' => ResourceAllocations::defaults('staging')]);
+        $site = $site->fresh();
+        $destination = $this->destination();
+        $plan = ResourcePlans::forSite($site);
+        $states = ['development' => 'ready', 'staging' => 'ready'];
+        $total = ResourcePlans::reservationTotal($plan, $states, true);
+        $capacity = array_replace($this->workerCapacity(), [
+            'remaining' => ['cpu_millis' => $total['cpu_millis'] + 200, 'memory_mb' => $total['memory_mb'] + 128],
+            'new_environment_overhead' => ['cpu_millis' => 100, 'memory_mb' => 64],
+        ]);
+        $this->fakeWorkers($site, destinationCapacity: $capacity, holdsSupported: true);
+        $preview = app(SiteRecoveries::class)->migrationResources($site, $destination->id, $plan);
+        $this->assertSame($states, $preview['reservation_states']);
+        $this->assertSame($total, $preview['totals']);
+        $this->assertSame(['cpu_millis' => 200, 'memory_mb' => 128], $preview['placement_overhead']);
+
+        $capacity['remaining']['memory_mb']--;
+        $this->fakeWorkers($site, destinationCapacity: $capacity, holdsSupported: true);
+        try {
+            app(SiteRecoveries::class)->migrationResources($site, $destination->id, $plan);
+            $this->fail('The full held allocation must fit after worker overhead.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('resources', $exception->errors());
+        }
+    }
+
+    /**
      * Require explicit approval and fund future slots before restoring the first environment.
      *
      * @return void
@@ -2861,6 +3366,9 @@ class SiteRecoveriesTest extends TestCase
     public function test_migration_resizing_requires_the_reviewed_resource_plan_and_keeps_source_limits(): void
     {
         [$site] = $this->site();
+        $site->rootEnvironment->update(['size_snapshot' => ['id' => 'basic', 'name' => 'Basic',
+            'allocation' => $site->rootEnvironment->resource_allocation]]);
+        $site = $site->fresh();
         $destination = $this->destination();
         $capacity = array_replace($this->workerCapacity(), [
             'budget' => ['cpu_millis' => 2500, 'memory_mb' => 5120],
@@ -2885,6 +3393,7 @@ class SiteRecoveriesTest extends TestCase
         $this->assertSame('ready', $recovery->fresh()->state);
         $this->assertSame($preview['resource_plan'], $site->fresh()->resource_plan);
         $this->assertSame($preview['resource_plan']['development'], $site->rootEnvironment->fresh()->resource_allocation);
+        $this->assertNull($site->rootEnvironment->fresh()->size_snapshot);
     }
 
     /**
@@ -3123,9 +3632,10 @@ class SiteRecoveriesTest extends TestCase
      * @param  bool  $externalRestoreSupported  Advertise explicit external source validation.
      * @param  bool  $themeEditorOpen  Simulate an active development editor.
      * @param  bool  $wrongRestoredResources  Return different limits for a created destination.
+     * @param  string|null  $sourceSizeId  Hosting size reported by the source worker.
      * @return void
      */
-    private function fakeWorkers(Site $site, bool $failRestore = false, bool $closeUpload = false, ?array $destinationCapacity = null, bool $omitRestoredPlan = false, ?\Closure $onUpload = null, bool $externalRestoreSupported = true, bool $themeEditorOpen = false, bool $wrongRestoredResources = false, bool $wrongRemoteGroup = false): void
+    private function fakeWorkers(Site $site, bool $failRestore = false, bool $closeUpload = false, ?array $destinationCapacity = null, bool $omitRestoredPlan = false, ?\Closure $onUpload = null, bool $externalRestoreSupported = true, bool $themeEditorOpen = false, bool $wrongRestoredResources = false, bool $wrongRemoteGroup = false, ?\Closure $onCapacity = null, ?string $sourceSizeId = null, bool $holdsSupported = false, ?\Closure $onHold = null): void
     {
         $site->load('environments', 'rootEnvironment');
         Http::swap(new Factory);
@@ -3137,6 +3647,9 @@ class SiteRecoveriesTest extends TestCase
                 $states[$key] = ['slug' => $environment->worker_site_slug, 'title' => 'Example', 'port' => $environment->port,
                     'url' => $environment->url, 'status' => $environment->status, 'error' => null, 'theme_slug' => $site->slug, 'environment' => $environment->name,
                     'resources' => $environment->resource_allocation, 'reserve_all_environments' => $site->reserve_all_environments];
+                if ($sourceSizeId !== null) {
+                    $states[$key]['size_id'] = $sourceSizeId;
+                }
                 if ($wrongRemoteGroup && $environment->worker_connection_id !== $site->rootEnvironment->worker_connection_id) {
                     $states[$key]['theme_slug'] = 'another-theme';
                 }
@@ -3150,13 +3663,43 @@ class SiteRecoveriesTest extends TestCase
                 }
             }
         }
-        Http::fake(function ($request, $options) use (&$states, $site, $failRestore, $closeUpload, $destinationCapacity, $omitRestoredPlan, $onUpload, $externalRestoreSupported, $themeEditorOpen, $wrongRestoredResources) {
+        $holds = [];
+        Http::fake(function ($request, $options) use (&$states, &$holds, $site, $failRestore, $closeUpload, $destinationCapacity, $omitRestoredPlan, $onUpload, $externalRestoreSupported, $themeEditorOpen, $wrongRestoredResources, $onCapacity, $holdsSupported, $onHold) {
             if (str_ends_with($request->url(), '/v1/worker')) {
+                if (str_starts_with($request->url(), 'https://destination.')) {
+                    $onCapacity?->__invoke();
+                }
+
                 return Http::response(['service' => 'aeris-worker', 'api_version' => '1',
                     'restores_supported' => true, 'external_restore_supported' => $externalRestoreSupported,
                     'backup_keep_stopped_supported' => true, 'theme_editor_supported' => $themeEditorOpen,
+                    'restore_resource_holds_supported' => $holdsSupported, 'resource_hold_renewal_supported' => $holdsSupported,
                     'resources' => str_starts_with($request->url(), 'https://destination.') && $destinationCapacity !== null
                         ? $destinationCapacity : $this->workerCapacity()]);
+            }
+            if ($holdsSupported && str_contains($request->url(), '/v1/resource-holds')) {
+                $id = $request['id'] ?? basename(str_ends_with($request->url(), '/renew') ? dirname($request->url()) : $request->url());
+                if ($request->method() !== 'DELETE' && isset($holds[$id])
+                    && now()->greaterThanOrEqualTo(CarbonImmutable::parse($holds[$id]['expires_at']))) {
+                    return Http::response([], 409);
+                }
+                if ($request->method() === 'POST' && str_ends_with($request->url(), '/v1/resource-holds')) {
+                    $holds[$id] ??= ['id' => $id, 'root_slug' => $request['root_slug'], 'environments' => $request['environments'],
+                        'expires_at' => now()->utc()->addHour()->format('Y-m-d\TH:i:s\Z')];
+                } elseif ($request->method() === 'POST') {
+                    if (! isset($holds[$id]) || ! in_array($holds[$id]['expires_at'], [$request['expected_expires_at'], $request['expires_at']], true)) {
+                        return Http::response([], 409);
+                    }
+                    $holds[$id]['expires_at'] = $request['expires_at'];
+                } elseif ($request->method() === 'DELETE') {
+                    unset($holds[$id]);
+                    $onHold?->__invoke($request);
+
+                    return Http::response('', 204);
+                }
+                $onHold?->__invoke($request);
+
+                return isset($holds[$id]) ? Http::response($holds[$id]) : Http::response([], 404);
             }
             if ($themeEditorOpen && str_ends_with($request->url(), '/theme-editor')) {
                 return Http::response(['state' => 'ready', 'theme_path' => '/var/www/html/public/wp-content/themes/example',
@@ -3214,6 +3757,9 @@ class SiteRecoveriesTest extends TestCase
                     }
                     if (isset($create['source_site_slug'])) {
                         $states[$key]['source_site_slug'] = $create['source_site_slug'];
+                    }
+                    if (isset($create['size_id'])) {
+                        $states[$key]['size_id'] = $create['size_id'];
                     }
                     if ($wrongRestoredResources) {
                         $states[$key]['resources']['wordpress']['memory_mb'] += 64;

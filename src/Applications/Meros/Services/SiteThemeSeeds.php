@@ -71,12 +71,16 @@ class SiteThemeSeeds
         if ($localRoot !== null) {
             $operations->assertWorkerGroupRoot($site, $localRoot, $destination);
         }
-        ResourcePlans::checkEnvironment($destination, $allocation, $name, requireSize: true);
         $size = EnvironmentSizes::assertAvailable($allocation, $name, $sizeId);
+        if ($sizeId === null) {
+            unset($size['id']);
+        }
+        $capacity = ResourcePlans::checkEnvironment($destination, $allocation, $name, requireSize: true, sizeId: $size['id'] ?? null);
+        $workerSizeId = ($capacity['hosting_size_policy_supported'] ?? false) === true ? ($size['id'] ?? null) : null;
 
         try {
-            return Cache::lock('site-automation:'.$site->id, 240)->block(5, function () use ($site, $root, $localRoot, $name, $workerId, $allocation, $url, $automatic, $operations, $uptimeEnabled, $size): SiteRecovery {
-                return DB::transaction(function () use ($site, $root, $localRoot, $name, $workerId, $allocation, $url, $automatic, $operations, $uptimeEnabled, $size): SiteRecovery {
+            return Cache::lock('site-automation:'.$site->id, 240)->block(5, function () use ($site, $root, $localRoot, $name, $workerId, $allocation, $url, $automatic, $operations, $uptimeEnabled, $size, $workerSizeId): SiteRecovery {
+                return DB::transaction(function () use ($site, $root, $localRoot, $name, $workerId, $allocation, $url, $automatic, $operations, $uptimeEnabled, $size, $workerSizeId): SiteRecovery {
                     $current = Site::lockForUpdate()->findOrFail($site->id);
                     if (! $current->allowsEnvironment($name)) {
                         throw ValidationException::withMessages(['name' => Copy::text('messages.sites.environments.plan.not-included')]);
@@ -109,7 +113,7 @@ class SiteThemeSeeds
                         }.'-'.Str::lower(Str::random(6)),
                         'worker_claim_confirmed' => false, 'status' => 'provisioning', 'pending_url' => $url,
                         'resource_allocation' => $allocation,
-                        'size_snapshot' => ['name' => $size['name'], 'allocation' => $allocation],
+                        'size_snapshot' => ['id' => $size['id'] ?? null, 'name' => $size['name'], 'allocation' => $allocation],
                     ]);
                     app(EnvironmentUptime::class)->setEnabled($target, $uptimeEnabled);
                     if ($url !== null) {
@@ -118,6 +122,9 @@ class SiteThemeSeeds
                     $members->push($target);
                     $payload = ['theme_slug' => $current->slug, 'environment' => $name, 'title' => $current->title,
                         'resources' => $allocation, 'managed_ingress' => $automatic && $url !== null];
+                    if ($workerSizeId !== null) {
+                        $payload['size_id'] = $workerSizeId;
+                    }
                     if ($url !== null) {
                         $payload['public_url'] = $url;
                     }
@@ -266,7 +273,7 @@ class SiteThemeSeeds
                 if ($entry['local_root_environment_id'] ?? null) {
                     app(SiteEnvironmentOperations::class)->assertWorkerGroupRoot($site, SiteEnvironment::findOrFail($entry['local_root_environment_id']), $destination);
                 }
-                ResourcePlans::checkEnvironment($destination, $entry['create']['resources'], $entry['name']);
+                ResourcePlans::checkEnvironment($destination, $entry['create']['resources'], $entry['name'], sizeId: $entry['create']['size_id'] ?? null);
                 $this->advance($recovery, ['phase' => 'creating'], $authorize);
                 try {
                     $payload = $entry['create'] + [
@@ -370,6 +377,7 @@ class SiteThemeSeeds
                             && ($observed['environment'] ?? null) === $entry['name']
                             && ($observed['source_site_slug'] ?? '') === ($entry['create']['source_site_slug'] ?? '')
                             && ($observed['resources'] ?? null) == $entry['create']['resources']
+                            && (! isset($entry['create']['size_id']) || ($observed['size_id'] ?? null) === $entry['create']['size_id'])
                             && (! isset($entry['create']['public_url']) || $observed['url'] === $entry['create']['public_url'])
                             && (! $target->worker_claim_confirmed || ($target->url === $observed['url'] && $target->port === $observed['port'])), 409);
                         if ($entry['create']['managed_ingress'] ?? false) {

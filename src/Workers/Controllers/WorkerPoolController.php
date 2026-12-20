@@ -6,6 +6,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
@@ -97,6 +98,14 @@ class WorkerPoolController extends Controller
     {
         $data = $this->validated($request);
         DB::transaction(function () use ($data): void {
+            if (($data['provider_size_id'] ?? null) !== null) {
+                $catalog = DB::table('provider_size_catalog')->where('id', 1)->lockForUpdate()->first();
+                abort_unless($catalog !== null, 503);
+                $size = DB::table('provider_sizes')->where('id', $data['provider_size_id'])->lockForUpdate()->first();
+                if ($size === null || $size->usage !== $data['mode']) {
+                    throw ValidationException::withMessages(['provider_size_id' => Copy::text('pages.provider-sizes.pool-mode')]);
+                }
+            }
             $pool = WorkerPool::create(Arr::except($data, 'workers'));
             $this->assign($pool, $data['workers'] ?? []);
         });
@@ -132,8 +141,10 @@ class WorkerPoolController extends Controller
     private function form(WorkerPool $pool): View
     {
         abort_unless(app(WorkerPools::class)->enabled(), 404);
+        $this->requireProviderSizeSchema();
 
         return view('aeris::workers.pools.form', ['pool' => $pool,
+            'providerSizes' => DB::table('provider_sizes')->orderBy('provider')->orderBy('name')->get(),
             'workers' => WorkerConnection::whereNull('worker_pool_id')
                 ->when($pool->exists, fn ($query) => $query->orWhere('worker_pool_id', $pool->id))->orderBy('name')->get(),
             'selectedWorkers' => $pool->exists ? $pool->workers()->pluck('id')->all() : []]);
@@ -149,9 +160,11 @@ class WorkerPoolController extends Controller
     private function validated(Request $request, ?WorkerPool $pool = null): array
     {
         abort_unless(app(WorkerPools::class)->enabled(), 404);
+        $this->requireProviderSizeSchema();
         $data = $request->validate([
             'name' => ['required', 'string', 'max:100', Rule::unique('worker_pools')->ignore($pool?->id)],
             'mode' => $pool === null ? ['required', Rule::in(WorkerPool::MODES)] : ['prohibited'],
+            'provider_size_id' => $pool === null ? ['nullable', 'integer', Rule::exists('provider_sizes', 'id')] : ['prohibited'],
             'enabled' => ['required', 'boolean'],
             'minimum_spare_workers' => ['required', 'integer', 'min:0', 'max:1000'],
             'maximum_workers' => ['required', 'integer', 'min:1', 'max:1000', 'gte:minimum_spare_workers'],
@@ -170,6 +183,20 @@ class WorkerPoolController extends Controller
         }
 
         return $data;
+    }
+
+    /**
+     * Explain required migrations before displaying or saving provider-size bindings.
+     *
+     * @return void
+     */
+    private function requireProviderSizeSchema(): void
+    {
+        if (! Schema::hasTable('provider_size_catalog') || ! Schema::hasTable('provider_sizes')
+            || ! Schema::hasColumn('worker_pools', 'provider_size_id')) {
+            abort(response(Copy::text('pages.provider-sizes.migration-required'), 503)
+                ->header('Content-Type', 'text/plain; charset=UTF-8'));
+        }
     }
 
     /**

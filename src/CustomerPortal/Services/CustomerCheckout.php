@@ -14,6 +14,8 @@ use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerSetup;
+use MM\Aeris\Portal\Services\InstanceCurrency;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Support\Copy;
@@ -72,6 +74,7 @@ class CustomerCheckout
                         throw ValidationException::withMessages(['checkout' => 'This order changed. Refresh it before starting another checkout.']);
                     }
                 }
+                app(InstanceCurrency::class)->current(true);
                 $plan = PortalPlan::whereKey($data['plan'])->where('enabled', true)->whereNull('archived_at')->lockForUpdate()->firstOrFail();
                 if (! isset(app(Features::class)->serviceTypes()[$plan->service_type])) {
                     throw ValidationException::withMessages(['plan' => 'This service is not currently offered.']);
@@ -145,7 +148,7 @@ class CustomerCheckout
                         throw ValidationException::withMessages(['worker_connection_id' => Copy::text('messages.worker-pools.plan-pool')]);
                     }
                     app(WorkerPools::class)->assertPlacement($current, $purchase->organization_id, $data['slug'], $purchase->hold_id);
-                    if ($poolId !== null && ! app(WorkerPools::class)->ready($current)) {
+                    if ($poolId !== null && ! app(WorkerPools::class)->resourcesReady($current)) {
                         throw ValidationException::withMessages(['worker_connection_id' => Copy::text('messages.worker-pools.not-ready')]);
                     }
                     $purchase->update(['worker_connection_id' => $current->id]);
@@ -154,14 +157,38 @@ class CustomerCheckout
                 });
                 $worker = AerisWorker::forConnection($connection);
                 $status = ResourcePlans::status($worker);
+                if ($poolId !== null) {
+                    $pool = $connection->workerPool()->firstOrFail();
+                    if (! app(WorkerPools::class)->supportsEnvironmentLimit($pool, $status)) {
+                        throw new RuntimeException(Copy::text('pages.provider-sizes.worker-limit-required'));
+                    }
+                }
                 if (($status['resource_holds_supported'] ?? false) !== true) {
                     continue;
                 }
-                ResourcePlans::assertCapacity($status, $plan);
+                ResourcePlans::assertEnvironmentSlots($status, array_keys($plan));
+                ResourcePlans::assertCapacity(ResourcePlans::placementCapacity($status, count($plan)), $plan);
+                foreach ($plan as $name => $allocation) {
+                    ResourcePlans::assertHostingSizeCapacity($status, $name,
+                        $purchase->siteRequest->plan_snapshot['environments'][$name]['id'] ?? null, $allocation);
+                }
                 if ($poolId !== null && $worker->runtimeDefault() === null) {
                     throw new RuntimeException(Copy::text('messages.worker-pools.not-ready'));
                 }
                 $this->assertRoutable($purchase, $data['slug'], $connection->id);
+                if ($poolId !== null && ! app(WorkerPools::class)->ready($connection->fresh())) {
+                    throw new RuntimeException(Copy::text('messages.worker-pools.not-ready'));
+                }
+                $environments = $purchase->hold_environments;
+                foreach ($environments as $name => &$environment) {
+                    unset($environment['size_id']);
+                    $id = $purchase->siteRequest->plan_snapshot['environments'][$name]['id'] ?? null;
+                    if (($status['hosting_size_policy_supported'] ?? false) === true && is_string($id)) {
+                        $environment['size_id'] = $id;
+                    }
+                }
+                unset($environment);
+                $purchase->update(['hold_environments' => $environments]);
                 $attempted = true;
                 $hold = $worker->createResourceHold($purchase->hold_id, $data['slug'], $purchase->hold_environments);
                 $purchase->update(['hold_expires_at' => $hold['expires_at']]);
@@ -229,8 +256,17 @@ class CustomerCheckout
     {
         $root = collect($purchase->hold_environments)->search(fn (array $held): bool => $held['slug'] === $slug);
         $routing = app(CloudflareRouting::class);
-        if (! is_string($root) || $routing->siteUrl($slug, $root, $workerId) === null) {
+        if (! is_string($root)) {
             throw new RuntimeException(Copy::text('messages.users.site-creation.cloudflare-required'));
+        }
+        if ($routing->siteUrl($slug, $root, $workerId) === null) {
+            if ($routing->automaticSiteUrl($slug, $root) === null) {
+                throw new RuntimeException(Copy::text('messages.users.site-creation.cloudflare-required'));
+            }
+            app(CloudflareWorkerSetup::class)->prepare(WorkerConnection::findOrFail($workerId));
+            if ($routing->siteUrl($slug, $root, $workerId) === null) {
+                throw new RuntimeException(Copy::text('messages.users.site-creation.cloudflare-required'));
+            }
         }
         $routing->ensureWorkerTunnel($workerId);
     }

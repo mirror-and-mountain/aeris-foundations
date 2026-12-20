@@ -3,6 +3,7 @@ import test from 'node:test';
 
 globalThis.window = {location: {href: 'http://localhost/site'}, addEventListener() {}, removeEventListener() {}};
 const {siteResourcePlan, siteMigrationResources, environmentResourceAllocation, portalSizePicker, environmentSizeCatalog} = await import('../../resources/js/resource-plans.js');
+const {providerSizes} = await import('../../resources/js/provider-sizes.js');
 
 const standardPlan = () => Object.fromEntries(['development', 'staging', 'production'].map(name => [name, {
     ...Object.fromEntries(['wordpress', 'database', 'setup', 'ssh', 'dev_tools', 'editor', 'test_db'].map(service => {
@@ -12,6 +13,23 @@ const standardPlan = () => Object.fromEntries(['development', 'staging', 'produc
     })),
     disk_mb: 0,
 }]));
+
+test('provider hosting policy includes all sizes and tracks edited limits', () => {
+    const allocations = standardPlan();
+    const catalog = Object.fromEntries(Object.keys(allocations).map(environment => [environment, [
+        {id: 'basic', name: 'Basic', allocation: allocations[environment]},
+        {id: 'standard', name: 'Standard', allocation: allocations[environment]},
+    ]]));
+    const editor = providerSizes([{id: 1, hosting_size_limits: {development: {basic: 2}}}], catalog);
+    const policy = JSON.parse(editor.policy(editor.sizes[0]));
+    assert.equal(policy.development.basic.max_environments, 2);
+    assert.equal(policy.production.standard.max_environments, 0);
+    assert.deepEqual(policy.development.basic.resources, allocations.development);
+    editor.sizes[0].hosting_size_limits.development.basic = 0;
+    assert.equal(editor.policy(editor.sizes[0]), '{}');
+    editor.add();
+    assert.equal(editor.sizes[1].hosting_size_limits.production.basic, 0);
+});
 
 const capacity = () => ({
     configured: true, environment_reservations: true, full_site_reservations: false, hybrid_reservations: true, sites_remaining: 1, sites_reserved: 0, site_limit: 1, legacy_sites: 0,
@@ -28,6 +46,7 @@ const copy = {
     'minimum-capacity': 'below allowed minimum',
     'resize-checking': 'checking resize', 'resize-capacity': 'above available capacity', 'disk-change': 'storage migration required',
     'resize-overhead-unavailable': 'update worker for overhead',
+    'resize-size-mismatch': 'select a matching size',
     profiles: {
         custom: 'Custom limits', invalid: 'invalid profiles', fits: 'fits CPU/RAM', 'too-large': 'too large',
         'funded-limit': 'above reserved limits', 'within-allowance': 'within allowance', 'above-allowance': 'above allowance',
@@ -68,8 +87,46 @@ test('size estimates use total worker allowance and enforced disk quotas, not re
     assert.equal(catalog.estimate(sizes.development[0]), 4);
     worker.disk_quota_supported = false;
     assert.equal(catalog.estimate(sizes.development[0]), 'no quotas');
+    sizes.development[0].disk_mb = 0;
+    worker.environment_limit_supported = true;
+    worker.max_environments = 4;
+    worker.environment_type_limits_supported = true;
+    worker.environment_type_limits = {development: 2};
+    assert.equal(catalog.estimate(sizes.development[0], 'development'), 2);
+    worker.environment_type_limits.development = 0;
+    assert.equal(catalog.estimate(sizes.development[0], 'development'), 4);
     catalog.add('development');
     assert.equal(sizes.development.length, 2);
+});
+
+test('custom container limits update hosting size totals', () => {
+    const allocation = standardPlan().development;
+    const sizes = {development: [{id: 'basic', name: 'Basic', cpu_millis: 3000, memory_mb: 3072,
+        disk_mb: 0, custom_allocation: false, allocation}]};
+    const catalog = environmentSizeCatalog(sizes, {}, {}, {development: allocation});
+    catalog.init();
+    assert.equal(sizes.development[0].customAllocation, false);
+    sizes.development[0].allocation.ssh.memory_mb = 1024;
+    catalog.updateTotals(sizes.development[0], 'development');
+    assert.equal(sizes.development[0].memory_mb, 3840);
+    assert.equal(sizes.development[0].cpu_millis, 3000);
+    sizes.development[0].customAllocation = true;
+    sizes.development[0].memory_mb++;
+    catalog.toggleCustom(sizes.development[0], 'development');
+    assert.equal(sizes.development[0].customAllocation, false);
+    assert.equal(sizes.development[0].customError, true);
+});
+
+test('new sizes can initialize from reactive allocation defaults without sharing limits', () => {
+    const defaults = new Proxy(standardPlan().development, {});
+    const sizes = {development: []};
+    const catalog = environmentSizeCatalog(sizes, {}, {}, {development: defaults});
+
+    catalog.add('development');
+    catalog.add('development');
+    sizes.development[0].allocation.ssh.memory_mb = 1024;
+    assert.equal(sizes.development[1].allocation.ssh.memory_mb, 256);
+    assert.equal(defaults.ssh.memory_mb, 256);
 });
 
 test('portal sizes require a worker capacity check and retain their disk allocation', async t => {
@@ -148,6 +205,21 @@ test('a remote fresh environment depends on resources rather than site slots', a
     create.applyProfile(0);
     assert.equal(create.allowanceProblem, '');
     assert.equal(create.profileAvailable(0), true);
+});
+
+test('a resize applies the chosen size and rejects later mismatched edits', () => {
+    const allocation = profiles().lightweight.development;
+    const sizes = [{id: 'small', name: 'Small', allocation}];
+    const editor = environmentResourceAllocation(profiles(), standardPlan().development, 'development', '/capacity', copy, true, sizes);
+    editor.selectedSize = 'small';
+    editor.selectHostingSize();
+    assert.deepEqual(editor.plan.development, allocation);
+    assert.equal(editor.selectedSizeMatches, true);
+    editor.plan.development.ssh.memory_mb += 64;
+    assert.equal(editor.selectedSizeMatches, false);
+    assert.notEqual(sizes[0].allocation.ssh.memory_mb, editor.plan.development.ssh.memory_mb);
+    editor.selectedSize = '';
+    assert.equal(editor.selectedSizeMatches, true);
 });
 
 test('three discrete site profiles replace all CPU/RAM limits but preserve each disk choice', () => {

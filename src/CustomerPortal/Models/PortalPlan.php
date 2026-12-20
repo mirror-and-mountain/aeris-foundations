@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Features\ServiceType;
+use MM\Aeris\Portal\Services\InstanceCurrency;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Models\WorkerPool;
@@ -15,7 +16,7 @@ use MM\Aeris\Workers\Services\WorkerPools;
 
 class PortalPlan extends Model
 {
-    protected $fillable = ['service_type', 'name', 'enabled', 'archived_at', 'currency', 'monthly_price', 'yearly_price', 'environments', 'included_domains', 'worker_pool_id'];
+    protected $fillable = ['service_type', 'name', 'enabled', 'archived_at', 'currency', 'monthly_price', 'yearly_price', 'environments', 'included_domains', 'worker_pool_id', 'provider_size_id'];
 
     /**
      * Get the optional worker placement and isolation policy.
@@ -64,7 +65,7 @@ class PortalPlan extends Model
      */
     protected function casts(): array
     {
-        return ['worker_pool_id' => 'integer', 'enabled' => 'boolean', 'archived_at' => 'datetime', 'monthly_price' => 'integer',
+        return ['worker_pool_id' => 'integer', 'provider_size_id' => 'integer', 'enabled' => 'boolean', 'archived_at' => 'datetime', 'monthly_price' => 'integer',
             'yearly_price' => 'integer', 'environments' => 'array', 'included_domains' => 'array',
             'stripe_livemode' => 'boolean', 'stripe_synced_at' => 'datetime'];
     }
@@ -87,9 +88,15 @@ class PortalPlan extends Model
      */
     public function snapshot(): array
     {
+        if ($this->currency !== app(InstanceCurrency::class)->current()->currency) {
+            throw ValidationException::withMessages(['plan' => Copy::text('pages.instance-currency.plan-unavailable')]);
+        }
         $pool = $this->worker_pool_id === null ? null : $this->workerPool()->firstOrFail();
         if ($pool !== null && (! app(WorkerPools::class)->enabled() || ! $pool->enabled)) {
             throw ValidationException::withMessages(['plan' => Copy::text('messages.worker-pools.disabled')]);
+        }
+        if (! $this->providerPlacementMatches($pool)) {
+            throw ValidationException::withMessages(['plan' => Copy::text('pages.provider-sizes.plan-inactive')]);
         }
         $environments = [];
         foreach ($this->environments as $environment => $id) {
@@ -98,10 +105,31 @@ class PortalPlan extends Model
                 'allocation' => EnvironmentSizes::allocation($size, $environment)];
         }
 
+        $provider = $pool?->providerSize;
+
         return ($pool === null ? [] : ['worker_pool' => ['id' => $pool->id, 'name' => $pool->name, 'mode' => $pool->mode]])
+            + ($provider === null ? [] : ['provider_size' => ['id' => $provider->id, 'provider' => $provider->provider,
+                'name' => $provider->name, 'usage' => $provider->usage, 'max_environments' => $provider->max_environments]])
             + ['name' => $this->name, 'currency' => $this->currency, 'monthly_price' => $this->monthly_price,
                 'yearly_price' => $this->yearly_price, 'environments' => $environments,
                 'included_domains' => array_values(array_intersect($this->included_domains ?? [], array_keys($environments)))];
+    }
+
+    /**
+     * Verify the plan and pool reference the same provider size and fit its environment limit.
+     *
+     * @param  WorkerPool|null  $pool  Selected pool, if any.
+     * @return bool
+     */
+    public function providerPlacementMatches(?WorkerPool $pool): bool
+    {
+        if ($this->provider_size_id === null) {
+            return $pool?->provider_size_id === null;
+        }
+        $size = $pool?->providerSize;
+
+        return $pool !== null && $size !== null && $pool->provider_size_id === $this->provider_size_id
+            && $size->usage === $pool->mode && count($this->environments ?? []) <= $size->max_environments;
     }
 
     /**
@@ -136,7 +164,8 @@ class PortalPlan extends Model
 
         return ['id' => $this->id, 'name' => $this->name, 'currency' => $this->currency,
             'monthly' => $this->monthly_price, 'yearly' => $this->yearly_price, 'environments' => $environments,
-            'available' => ! collect($environments)->contains(fn (array $environment): bool => $environment['size'] === null)
+            'available' => $this->providerPlacementMatches($this->workerPool) && $this->currency === app(InstanceCurrency::class)->current()->currency
+                && ! collect($environments)->contains(fn (array $environment): bool => $environment['size'] === null)
                 && ($this->worker_pool_id === null || (app(WorkerPools::class)->enabled() && $this->workerPool?->enabled === true))];
     }
 }

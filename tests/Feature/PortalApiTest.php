@@ -475,6 +475,7 @@ class PortalApiTest extends TestCase
         }
         $siteId = $this->postJson('/api/v1/sites', $input)->assertAccepted()
             ->assertJsonPath('data.environments.0.size_snapshot.name', 'Custom')
+            ->assertJsonPath('data.environments.0.size_snapshot.id', 'custom')
             ->assertJsonPath('data.environments.0.uptime_enabled', $enabled)
             ->assertJsonPath('data.environments.0.uptime_state', $enabled ? 'pending' : 'disabled')
             ->json('data.id');
@@ -606,6 +607,7 @@ class PortalApiTest extends TestCase
         $siteId = $this->postJson('/api/v1/sites', $input)->assertAccepted()
             ->assertJsonPath('data.organization_id', $organization->id)->assertDontSee('safe-site-password')
             ->assertJsonPath('data.environments.0.size_snapshot.name', 'Basic')
+            ->assertJsonPath('data.environments.0.size_snapshot.id', 'basic')
             ->assertJsonPath('data.environments.0.uptime_enabled', true)
             ->assertJsonPath('data.environments.0.uptime_state', 'pending')->json('data.id');
         $site = Site::findOrFail($siteId);
@@ -618,6 +620,7 @@ class PortalApiTest extends TestCase
         $capacityAvailable = true;
         $childId = $this->postJson($base, $input + ['name' => 'staging'])->assertAccepted()
             ->assertJsonPath('data.size_snapshot.name', 'Basic')
+            ->assertJsonPath('data.size_snapshot.id', 'basic')
             ->assertJsonPath('data.uptime_enabled', true)->assertJsonPath('data.uptime_state', 'pending')->json('data.id');
         $child = $site->environments()->findOrFail($childId);
         $this->postJson("$base/{$childId}/lifecycle", ['action' => 'stop'])->assertOk()->assertJsonPath('data.status', 'stopped');

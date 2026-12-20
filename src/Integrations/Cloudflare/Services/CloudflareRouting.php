@@ -565,6 +565,22 @@ class CloudflareRouting
         if (! $this->api->workerDomains($workerId)) {
             return null;
         }
+
+        return $this->automaticSiteUrl($slug, $environment);
+    }
+
+    /**
+     * Validate a prospective automatic hostname before preparing a worker.
+     *
+     * @param  string  $slug  The stable theme slug.
+     * @param  string  $environment  The environment name.
+     * @return string|null The HTTPS origin when automatic routing is enabled.
+     */
+    public function automaticSiteUrl(string $slug, string $environment): ?string
+    {
+        if (! $this->api->automaticDomains()) {
+            return null;
+        }
         $zone = $this->api->setting('zone_name');
         if (! is_string($zone) || $zone === '') {
             throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.test-and-save-the-cloudflare-zone-id'));

@@ -99,7 +99,11 @@ class ResourceAllocations
      */
     public static function recommendedMinimum(array $allocation): array
     {
-        foreach (self::RECOMMENDED_MINIMUMS as $service => $limits) {
+        $minimums = self::RECOMMENDED_MINIMUMS;
+        if ($allocation['dev_tools']['memory_mb'] > 0) {
+            $minimums['ssh']['memory_mb'] = 512;
+        }
+        foreach ($minimums as $service => $limits) {
             foreach ($limits as $unit => $floor) {
                 $allocation[$service][$unit] = min($allocation[$service][$unit], $floor);
             }
@@ -222,7 +226,7 @@ class ResourceAllocations
      * @param  AerisWorker  $worker  Authorized worker client.
      * @param  array<string, mixed>  $old  Previously verified allocation.
      * @param  string  $slug  Worker environment identifier.
-     * @return array{capacity: array<string, mixed>, credit: array<string, int>, overhead: array<string, int>} Authoritative edit capacity, credit and service overhead.
+     * @return array{capacity: array<string, mixed>, credit: array<string, int>, overhead: array<string, int>, size_id: string|null} Authoritative edit capacity, credit and service overhead.
      */
     public static function editCapacity(AerisWorker $worker, array $old, string $slug): array
     {
@@ -250,7 +254,7 @@ class ResourceAllocations
             }
         }
 
-        return ['capacity' => $status, 'credit' => $credit, 'overhead' => $overhead];
+        return ['capacity' => $status, 'credit' => $credit, 'overhead' => $overhead, 'size_id' => $observed['size_id'] ?? null];
     }
 
     /**

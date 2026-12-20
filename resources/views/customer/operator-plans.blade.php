@@ -5,6 +5,7 @@
     <h2>{{ $serviceType->plansTitle }}</h2>
     <p>@copy('pages.services.plans.intro')</p>
     <p>@copy('pages.customer-portals.plan-stripe-intro')</p>
+    <p><a href="{{ route('customer-plans.transitions', $serviceType->id) }}">@copy('pages.services.plan-transitions.title')</a></p>
     <p class="muted">@copy('pages.services.plans.delete-help')</p>
     @if ($stripeAvailable)
         <p><a class="button" href="{{ route('customer-plans.create', $serviceType->id) }}">@copy('pages.services.plans.create', ['plan' => $serviceType->planTitle])</a></p>
@@ -22,7 +23,10 @@
                 <td><a href="{{ route('customer-plans.edit', $plan->id) }}">{{ $plan->name }}</a></td>
                 <td>@foreach (($serviceType->summary)($plan) as $line) <div>{{ $line }}</div> @endforeach</td>
                 <td>{{ $plan->currency }} @if ($plan->monthly_price !== null) @copy('pages.services.plans.per-month', ['amount' => $plan->monthly_price]) @endif @if ($plan->yearly_price !== null) @copy('pages.services.plans.per-year', ['amount' => $plan->yearly_price]) @endif</td>
-                <td>@copy($plan->archived_at ? 'pages.services.plans.status-archived' : ($plan->enabled ? 'pages.services.plans.status-enabled' : 'pages.services.plans.status-disabled'))</td>
+                <td>@copy($plan->archived_at ? 'pages.services.plans.status-archived' : ($plan->enabled ? 'pages.services.plans.status-enabled' : 'pages.services.plans.status-disabled'))
+                    @if ($plan->provider_size_id !== null && ! $plan->providerPlacementMatches($plan->workerPool))<p class="notice">@copy('pages.provider-sizes.plan-inactive')</p>@endif
+                    @if ($plan->currency !== $instanceCurrency)<p class="notice">@copy('pages.instance-currency.plan-unavailable')</p>@endif
+                </td>
                 <td>
                     @if ($catalog->linked($plan))
                         <span class="status status-ready">@copy('pages.customer-portals.plan-stripe-linked')</span> <code>{{ $plan->stripe_product_id }}</code>

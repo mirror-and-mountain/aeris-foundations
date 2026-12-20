@@ -50,6 +50,7 @@
             </form>
         @elseif ($ssh && ! $ssh['available'])
             <p class="notice">{{ $ssh['unavailable_reason'] }}</p>
+            <p class="muted">@copy('pages.sites.environments.ssh.'.($customer ? 'unavailable-customer-help' : 'unavailable-operator-help'))</p>
         @endif
         @if ($sshOpen && $sshHostname && $cloudflareEnabled)
             <div class="mt-5" x-show="status.state === 'ready'">

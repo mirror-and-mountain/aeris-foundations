@@ -18,6 +18,7 @@ use MM\Aeris\CustomerPortal\Controllers\OperatorCustomerController;
 use MM\Aeris\CustomerPortal\Controllers\OperatorOrderController;
 use MM\Aeris\CustomerPortal\Controllers\OperatorSubscriptionController;
 use MM\Aeris\CustomerPortal\Controllers\OperatorWordPressHostingController;
+use MM\Aeris\CustomerPortal\Controllers\PlanTransitionController;
 use MM\Aeris\CustomerPortal\Controllers\StripeIntegrationController;
 use MM\Aeris\CustomerPortal\Middleware\CustomerPortalEnabled;
 use MM\Aeris\Demos\Controllers\DemoSettingsController;
@@ -49,6 +50,8 @@ use MM\Aeris\Sites\Controllers\SiteTransferCancellationController;
 use MM\Aeris\Users\Controllers\OperatorUserController;
 use MM\Aeris\Workers\Controllers\EnvironmentSizeController;
 use MM\Aeris\Workers\Controllers\InfrastructureRunController;
+use MM\Aeris\Workers\Controllers\ProviderSizeController;
+use MM\Aeris\Workers\Controllers\ProvisioningProfileController;
 use MM\Aeris\Workers\Controllers\WorkerBundleController;
 use MM\Aeris\Workers\Controllers\WorkerConnectionController;
 use MM\Aeris\Workers\Controllers\WorkerIdentityController;
@@ -113,6 +116,8 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::get('/customer-plans', [CustomerPlanController::class, 'home'])->name('customer-plans.home');
                     Route::get('/customer-plans/{serviceType}', [CustomerPlanController::class, 'index'])->where('serviceType', '[a-z][a-z0-9_.-]*')->name('customer-plans.index');
                     Route::get('/customer-plans/{serviceType}/create', [CustomerPlanController::class, 'create'])->where('serviceType', '[a-z][a-z0-9_.-]*')->name('customer-plans.create');
+                    Route::get('/customer-plans/{serviceType}/transitions', [PlanTransitionController::class, 'edit'])->where('serviceType', '[a-z][a-z0-9_.-]*')->name('customer-plans.transitions');
+                    Route::put('/customer-plans/{serviceType}/transitions', [PlanTransitionController::class, 'update'])->where('serviceType', '[a-z][a-z0-9_.-]*')->name('customer-plans.transitions.update');
                     Route::post('/customer-plans/{serviceType}', [CustomerPlanController::class, 'store'])->where('serviceType', '[a-z][a-z0-9_.-]*')->name('customer-plans.store');
                     Route::get('/customer-plans/{plan}/edit', [CustomerPlanController::class, 'edit'])->whereNumber('plan')->name('customer-plans.edit');
                     Route::put('/customer-plans/{plan}', [CustomerPlanController::class, 'update'])->whereNumber('plan')->name('customer-plans.update');
@@ -327,9 +332,14 @@ Route::middleware(PortalAccess::class)->group(function (): void {
 
             Route::middleware('password.confirm')->group(function (): void {
                 Route::get('/settings/mail', [MailSettingsController::class, 'edit'])->name('settings.mail');
+                Route::put('/settings/currency', [PortalSettingsController::class, 'updateCurrency'])->name('settings.currency.update');
                 Route::put('/settings/mail', [MailSettingsController::class, 'update'])->name('settings.mail.update');
                 Route::post('/settings/mail/test', [MailSettingsController::class, 'test'])->middleware('throttle:6,1')->name('settings.mail.test');
                 Route::get('/infrastructure/sizes', [EnvironmentSizeController::class, 'edit'])->name('infrastructure.sizes');
+                Route::get('/infrastructure/provider-sizes', [ProviderSizeController::class, 'edit'])->name('infrastructure.provider-sizes');
+                Route::put('/infrastructure/provider-sizes', [ProviderSizeController::class, 'update'])->name('infrastructure.provider-sizes.update');
+                Route::get('/infrastructure/profiles', [ProvisioningProfileController::class, 'edit'])->name('infrastructure.profiles');
+                Route::put('/infrastructure/profiles', [ProvisioningProfileController::class, 'update'])->name('infrastructure.profiles.update');
                 Route::get('/infrastructure/settings', [WorkerPoolController::class, 'settings'])->name('infrastructure.settings');
                 Route::put('/infrastructure/settings', [WorkerPoolController::class, 'updateSettings'])->name('infrastructure.settings.update');
                 Route::get('/infrastructure/pools', [WorkerPoolController::class, 'index'])->name('infrastructure.pools.index');

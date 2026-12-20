@@ -16,6 +16,7 @@ use MM\Aeris\CustomerPortal\Services\Stripe;
 use MM\Aeris\Demos\Services\DemoFeature;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Portal\Models\PortalSetting;
+use MM\Aeris\Portal\Services\InstanceCurrency;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 use RuntimeException;
@@ -32,7 +33,28 @@ class PortalSettingsController extends Controller
     {
         return view('aeris::settings.edit', [
             'settings' => PortalSetting::current(),
+            'instanceCurrency' => app(InstanceCurrency::class)->current(),
         ]);
+    }
+
+    /**
+     * Save the instance-wide billing currency before any sale.
+     *
+     * @param  Request  $request  Operator input.
+     * @param  InstanceCurrency  $currency  Currency policy.
+     * @return RedirectResponse
+     */
+    public function updateCurrency(Request $request, InstanceCurrency $currency): RedirectResponse
+    {
+        try {
+            $data = $request->validate(['currency' => ['required', 'string', 'regex:/\A[A-Za-z]{3}\z/'],
+                'expected_currency' => ['required', 'string', 'regex:/\A[A-Z]{3}\z/']]);
+            $currency->change(strtoupper($data['currency']), $data['expected_currency']);
+        } catch (ValidationException $exception) {
+            throw $exception->redirectTo(route('settings.edit'));
+        }
+
+        return redirect()->route('settings.edit')->with('status', Copy::text('pages.instance-currency.saved'));
     }
 
     /**

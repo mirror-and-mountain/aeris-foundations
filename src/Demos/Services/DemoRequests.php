@@ -59,7 +59,23 @@ class DemoRequests
         $worker = AerisWorker::forConnection(WorkerConnection::findOrFail($workerId));
         $worker->checkDemoRestoreSupport();
         $plan = ResourcePlans::fromAllocation($environment->resource_allocation, 'development');
-        ResourcePlans::assertCapacity(ResourcePlans::status($worker), $plan, states: ['development' => 'provisioning']);
+        $status = ResourcePlans::status($worker);
+        $snapshot = $environment->size_snapshot;
+        $sizeId = is_array($snapshot) && ($snapshot['allocation'] ?? null) == $environment->resource_allocation
+            && is_string($snapshot['id'] ?? null) && preg_match('/\A[A-Za-z0-9_-]{1,64}\z/', $snapshot['id'])
+            ? $snapshot['id'] : null;
+        ResourcePlans::assertEnvironmentSlots($status, ['development']);
+        ResourcePlans::assertCapacity(ResourcePlans::placementCapacity($status, 1), $plan, states: ['development' => 'provisioning']);
+        ResourcePlans::assertHostingSizeCapacity($status, 'development', $sizeId, $environment->resource_allocation);
+        $workerSizeId = ($status['hosting_size_policy_supported'] ?? false) === true ? $sizeId : null;
+        if ($workerSizeId !== null) {
+            $observed = $worker->getSite($environment->worker_site_slug);
+            if (($observed['environment'] ?? null) !== 'development' || ($observed['status'] ?? null) !== 'ready'
+                || ($observed['resources'] ?? null) != $environment->resource_allocation
+                || (isset($observed['size_id']) && $observed['size_id'] !== $workerSizeId)) {
+                throw ValidationException::withMessages(['demo' => 'The demo source hosting size or resources differ from the worker. Reconcile the source before requesting a clone.']);
+            }
+        }
         $slug = 'demo-'.bin2hex(random_bytes(12));
         $routing = app(CloudflareRouting::class);
         $url = $routing->siteUrl($slug, 'development', $workerId);
@@ -67,7 +83,7 @@ class DemoRequests
             throw ValidationException::withMessages(['demo' => 'The demo worker must have Cloudflare routing enabled.']);
         }
 
-        return DB::transaction(function () use ($token, $hash, $source, $environment, $workerId, $plan, $slug, $url, $routing, $authorize): DemoRequest {
+        return DB::transaction(function () use ($token, $hash, $source, $environment, $workerId, $workerSizeId, $plan, $slug, $url, $routing, $authorize): DemoRequest {
             $authorize?->__invoke();
             $owner = ApiToken::query()->lockForUpdate()->findOrFail($token->id);
             abort_unless($owner->organization_id === null && $owner->allows('demos:write'), 403);
@@ -95,7 +111,9 @@ class DemoRequests
             $current = SiteEnvironment::query()->lockForUpdate()->findOrFail($environment->id);
             abort_unless($current->site_id === $source->id && $current->worker_connection_id === $workerId
                 && $current->name === 'development' && $current->worker_site_slug === $environment->worker_site_slug
-                && $current->resource_allocation === $environment->resource_allocation, 409);
+                && $current->status === 'ready' && $current->worker_claim_confirmed
+                && $current->resource_allocation === $environment->resource_allocation
+                && $current->size_snapshot === $environment->size_snapshot, 409);
             abort_unless($routing->siteUrl($slug, 'development', $workerId) === $url, 409);
             $backup = app(SiteBackups::class)->queue($current);
             $backup->update(['provenance' => 'demo']);
@@ -104,7 +122,7 @@ class DemoRequests
                 'api_token_id' => $owner->id, 'idempotency_hash' => $hash, 'source_site_id' => $source->id,
                 'source_environment_id' => $current->id, 'site_id' => $site->id, 'worker_connection_id' => $workerId,
                 'backup_id' => $backup->id, 'restore_id' => (string) Str::uuid(), 'slug' => $slug,
-                'source_slug' => $source->slug, 'url' => $url, 'resources' => $current->resource_allocation,
+                'source_slug' => $source->slug, 'url' => $url, 'resources' => $current->resource_allocation, 'worker_size_id' => $workerSizeId,
                 'reset_tables' => $tables, 'lifetime_seconds' => $settings->demo_lifetime_seconds,
                 'provision_by' => now()->addHours(4), 'state' => 'queued', 'phase' => 'backup',
             ]);
