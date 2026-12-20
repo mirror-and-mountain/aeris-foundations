@@ -75,6 +75,11 @@ class NativeFeatures
                 fn (IntegrationRecord $record): bool => $record->enabled && filled($record->credentials['secret_key'] ?? null)
                     && filled($record->credentials['webhook_secret'] ?? null)),
         ]));
+        $features->register(new Feature('aeris.github', 'GitHub', integrations: [
+            new Integration('github', 'GitHub', 'aeris::integrations.github.card',
+                fn (IntegrationRecord $record): bool => $record->enabled && filled($record->settings['app_id'] ?? null)
+                    && filled($record->settings['installation_id'] ?? null) && filled($record->credentials['private_key'] ?? null)),
+        ]));
         $features->register(new Feature('aeris.wordpress-hosting', Copy::text('pages.services.wordpress-hosting.title'),
             enabled: fn (): bool => PortalSetting::current()->wordpress_hosting_enabled ?? true));
         $features->register(new Feature('aeris.customer-services', Copy::text('pages.customer-portals.feature-title'),

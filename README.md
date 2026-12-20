@@ -83,8 +83,23 @@ Workers are still registered manually. No automatic replenishment or destruction
 
 #### GitHub Actions preparation
 
-Install a GitHub App with **Actions: read and write** only on the reviewed private
-connector repository. Configure the portal environment, then refresh cached config:
+Create a GitHub App with the repository permissions **Actions: read and write**
+and **Metadata: read-only**, and install it only on your connector repositories
+(public templates or private, customised copies). Under **Settings > Integrations
+> GitHub**, save the App ID, default installation ID and private key (`.pem`).
+The key is stored encrypted and never shown again. Use **Check App** to confirm the
+App and installation with GitHub.
+
+Add each connector repository, workflow file, ref and GitHub Environment on the
+same page, with an installation ID when the repository belongs to another account.
+**Check access** confirms the App can read the repository and that the workflow is
+active, without dispatching it. Choose a default connector, or select a connector
+on each provisioning profile. Runs record the repository and installation they
+were sent to.
+
+Existing installs can keep the legacy environment settings below; they apply only
+while no GitHub App is saved in the integration, and the repository settings only
+while no default connector is chosen:
 
 ```dotenv
 AERIS_GITHUB_APP_ID=123
@@ -96,8 +111,9 @@ AERIS_GITHUB_ENVIRONMENT=katapult-test
 AERIS_GITHUB_WORKFLOW=provision-worker.yml
 ```
 
-Mount the RSA private key read-only outside the web root. Use a protected branch
-or tag; the workflow must also exist on the default branch. Configure the connector
+When using the environment fallback, mount the RSA private key read-only outside
+the web root. Use a protected branch or tag; the workflow must also exist on the
+default branch. Configure the connector
 Variables and read-only Katapult Secret in its protected GitHub Environment.
 The configured workflow is trusted code: review it before granting access.
 Run migrations, then open **Worker pools > GitHub Actions**. Enter a reserved
@@ -113,19 +129,40 @@ size, records the selected settings and package, and sends that snapshot to the
 connector. The provider size needs a package permalink. Publish and pin a
 reviewed connector version that accepts `profile_json` and `package_id` before
 using portal profiles; older repository profiles remain available for preview.
+For future automatic provisioning, each profile may specify a worker version tag,
+runtime version tag and immutable runtime digest reference; supply all three or
+leave all three blank. Runs snapshot the selection separately from `profile_json`.
+Preview and preflight continue to use the connector's GitHub Environment release
+settings. Validation checks the release formats only, not whether they exist, are
+compatible or whether the runtime digest corresponds to the specified version.
 Each run also records the machine's total, per-type and per-hosting-size limits,
 including the selected hosting-size allocations, as an installation policy.
-This snapshot is for inspection and future provisioning; preview does not install
-or enforce it. These profiles do not create or enroll workers. Do not put
-credentials in them.
+An authenticated live connector can retrieve and validate its own recorded
+policy and profile identity; preview does not install or enforce it. The disk
+allowance still requires separate worker disk-quota configuration. These profiles
+do not create or enroll workers. Do not put credentials in them.
 
 The provisioning event receiver is available after its migration, but no current
 dispatch creates a live provisioning run. Future live runs require an exact
 40-character connector commit and a GitHub OIDC identity bound to the recorded
-run, environment and request UUID. Events are journaled and can be reconciled by
-ID; a connector's installation report does not mark a worker ready. Enrollment
-is not implemented and the capability response explicitly reports it as
-unavailable, so the helper will not send live events yet.
+run, environment and request UUID. The `installation_policy` capability and
+request-scoped endpoint expose only a validated recorded snapshot, not current
+catalog settings. A live policy request also requires a valid recorded release
+snapshot; runs without one are rejected. The bootstrap-token endpoint returns a
+run-scoped credential encrypted at rest and valid for 30 minutes; the worker
+bundle endpoint accepts it once, only from the run's recorded private IP. The
+optional connector bootstrap path can retrieve that token using OIDC and place
+it in private cloud-init user-data; the current workflow still does not request
+it or create a VM. Provisioning bundles also carry the selected immutable runtime
+version and digest; supported workers validate and apply that release as their
+default for new environments before opening the API. Bundle
+compilation runs on the durable `worker-bundles` queue. The generated worker
+connection remains unverified; downloading or installing a bundle does not mark
+it ready. Events are journaled and can be reconciled by ID; enrollment and
+independent readiness checks are not implemented. The capability response still
+reports enrollment as unavailable. Live dispatch remains disabled until the
+complete install/enrollment/readiness path is tested.
+Live dispatch remains gated.
 
 Sites always belong to an organisation, and organisations are always available.
 Organisations and sites use ULID primary keys, including in browser/API URLs and

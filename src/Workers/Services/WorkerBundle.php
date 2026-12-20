@@ -51,7 +51,7 @@ class WorkerBundle
     /**
      * Build and package a worker within a single 600-second process budget.
      *
-     * @param  array{name: string, url: string, version: string, os: string, arch: string}  $data  Validated public parameters.
+     * @param  array{name: string, url: string, version: string, os: string, arch: string, unattended?: bool, runtime_version?: string, runtime_reference?: string}  $data  Validated public parameters; unattended requires non-interactive installer support.
      * @param  WorkerPrivateFiles  $files  Private job workspace.
      * @return array{archive: string, token: string, tls_identity: array<string, string>} Secret-bearing result, never logged.
      */
@@ -69,6 +69,8 @@ class WorkerBundle
         $supportsSizing = false;
         $supportsCapacityPolicy = false;
         $supportsCloudflared = false;
+        $supportsUnattendedInstall = false;
+        $supportsRuntimeDefault = false;
         if (! is_link($installer) && is_file($installer)) {
             $installerSource = file_get_contents($installer);
             if ($installerSource === false) {
@@ -76,6 +78,8 @@ class WorkerBundle
             }
             $supportsSizing = str_contains($installerSource, 'const bundleResourceSizingVersion = 1');
             $supportsCapacityPolicy = str_contains($installerSource, 'const bundleCapacityPolicyVersion = 1');
+            $supportsUnattendedInstall = str_contains($installerSource, 'const bundleUnattendedInstallVersion = 1');
+            $supportsRuntimeDefault = str_contains($installerSource, 'const bundleRuntimeDefaultVersion = 1');
             $supportsCloudflared = preg_match('/\bCloudflaredRequired\s+bool\s+`json:"cloudflared_required(?:,omitempty)?"`/', $installerSource) === 1
                 && str_contains($installerSource, 'if bundle.CloudflaredRequired && !connectors.Available()');
         }
@@ -88,6 +92,19 @@ class WorkerBundle
         }
         if (! $supportsCloudflared) {
             throw new WorkerBundleFailure('The selected worker version does not enforce the required cloudflared installation. Select a newer worker release.');
+        }
+        if (($data['unattended'] ?? false) === true && ! $supportsUnattendedInstall) {
+            throw new WorkerBundleFailure('The selected worker version does not support unattended provisioning. Select a newer worker release.');
+        }
+        if (isset($data['runtime_version']) || isset($data['runtime_reference'])) {
+            if (! self::validVersion($data['runtime_version'] ?? '')
+                || ! is_string($data['runtime_reference'] ?? null)
+                || preg_match('#\Aghcr\.io/mirror-and-mountain/aeris-worker-release@sha256:[a-f0-9]{64}\z#', $data['runtime_reference']) !== 1) {
+                throw new WorkerBundleFailure('The selected runtime release is incomplete or invalid.');
+            }
+            if (! $supportsRuntimeDefault) {
+                throw new WorkerBundleFailure('The selected worker version does not support provisioning runtime defaults. Select a newer worker release.');
+            }
         }
         $bundle = $files->path.'/bundle';
         mkdir($bundle, 0700);
@@ -134,8 +151,12 @@ class WorkerBundle
         if (isset($data['resource_defaults'])) {
             $metadata['resources'] = $data['resource_defaults'];
         }
+        if (isset($data['runtime_version'], $data['runtime_reference'])) {
+            $metadata['runtime_version'] = $data['runtime_version'];
+            $metadata['runtime_reference'] = $data['runtime_reference'];
+        }
         if ($supportsSizing) {
-            $files->write('bundle/RESOURCE-SIZING.txt', "The site allowance limits total environment reservations. The installer checks the actual container host and prompts for CPU and memory. On Docker Desktop or a shared host, other workloads share the detected capacity; leave them enough headroom.\n\nTo override defaults during installation, run:\n  ./install.sh --cpu-millis 2000 --memory-mb 4096\n\nDefine environment sizes in the portal under Infrastructure. Disk quotas are configured separately on the worker. A size may not fit the remaining resources; admission checks still apply.\n");
+            $files->write('bundle/RESOURCE-SIZING.txt', "The site allowance limits total environment reservations. The installer checks the actual container host and prompts for CPU and memory in interactive mode. Unattended installs use these bundled defaults and still validate them against detected capacity. On Docker Desktop or a shared host, other workloads share the detected capacity; leave them enough headroom.\n\nTo override defaults during installation, run:\n  ./install.sh --cpu-millis 2000 --memory-mb 4096\n\nDefine environment sizes in the portal under Infrastructure. Disk quotas are configured separately on the worker. A size may not fit the remaining resources; admission checks still apply.\n");
         }
         $files->write('bundle/bundle.json', json_encode($metadata, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
         $archive = $files->path.'/worker.tar.gz';

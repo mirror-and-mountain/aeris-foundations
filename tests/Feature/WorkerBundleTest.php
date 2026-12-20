@@ -39,11 +39,16 @@ class WorkerBundleTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
     }
 
-    private function fixtureBuilder(bool $symlink = false, bool $supportsSizing = true, bool $supportsCloudflared = true, bool $supportsCapacityPolicy = true): WorkerBundle
-    {
-        return new class($symlink, $supportsSizing, $supportsCloudflared, $supportsCapacityPolicy) extends WorkerBundle
+    private function fixtureBuilder(
+        bool $symlink = false,
+        bool $supportsSizing = true,
+        bool $supportsCloudflared = true,
+        bool $supportsCapacityPolicy = true,
+        bool $supportsRuntimeDefault = true,
+    ): WorkerBundle {
+        return new class($symlink, $supportsSizing, $supportsCloudflared, $supportsCapacityPolicy, $supportsRuntimeDefault) extends WorkerBundle
         {
-            public function __construct(private bool $symlink, private bool $supportsSizing, private bool $supportsCloudflared, private bool $supportsCapacityPolicy) {}
+            public function __construct(private bool $symlink, private bool $supportsSizing, private bool $supportsCloudflared, private bool $supportsCapacityPolicy, private bool $supportsRuntimeDefault) {}
 
             protected function compile(string $source, WorkerPrivateFiles $files, array $data): void
             {
@@ -51,8 +56,10 @@ class WorkerBundleTest extends TestCase
                 mkdir($source.'/deploy/wordpress', 0700);
                 mkdir($source.'/internal/cli', 0700, true);
                 file_put_contents($source.'/internal/cli/install.go', implode('; ', array_filter([
+                    'const bundleUnattendedInstallVersion = 1',
                     $this->supportsSizing ? 'const bundleResourceSizingVersion = 1' : null,
                     $this->supportsCapacityPolicy ? 'const bundleCapacityPolicyVersion = 1' : null,
+                    $this->supportsRuntimeDefault ? 'const bundleRuntimeDefaultVersion = 1' : null,
                     $this->supportsCloudflared ? 'CloudflaredRequired bool `json:"cloudflared_required,omitempty"`; if bundle.CloudflaredRequired && !connectors.Available()' : null,
                 ])));
                 file_put_contents($source.'/deploy/bundle/install.sh', "#!/bin/sh\nexit 0\n");
@@ -173,6 +180,70 @@ class WorkerBundleTest extends TestCase
             $this->expectException(WorkerBundleFailure::class);
             $this->expectExceptionMessage('does not enforce the required cloudflared installation');
             $this->fixtureBuilder(supportsSizing: false, supportsCloudflared: false)->build($this->data, $files);
+        } finally {
+            $files->clean();
+        }
+    }
+
+    /**
+     * Keep manual bundles working, but refuse unattended provisioning bundles from interactive-only installers.
+     *
+     * @return void
+     */
+    public function test_provisioning_bundles_require_unattended_installer_support(): void
+    {
+        $builder = new class extends WorkerBundle
+        {
+            protected function compile(string $source, WorkerPrivateFiles $files, array $data): void
+            {
+                mkdir($source.'/deploy/bundle', 0700, true);
+                mkdir($source.'/deploy/wordpress', 0700, true);
+                mkdir($source.'/internal/cli', 0700, true);
+                file_put_contents($source.'/internal/cli/install.go', 'const bundleResourceSizingVersion = 1; const bundleCapacityPolicyVersion = 1; CloudflaredRequired bool `json:"cloudflared_required,omitempty"`; if bundle.CloudflaredRequired && !connectors.Available()');
+                file_put_contents($source.'/deploy/bundle/install.sh', "#!/bin/sh\nexit 0\n");
+                file_put_contents($source.'/deploy/bundle/install-cloudflared.sh', "#!/bin/sh\nexit 0\n");
+                file_put_contents($source.'/deploy/wordpress/compose.yml', "services: {}\n");
+                $files->write('aeris', 'fixture binary', 0700);
+            }
+        };
+        $files = new WorkerPrivateFiles;
+        try {
+            $this->assertNotEmpty($builder->build($this->data, $files)['archive']);
+        } finally {
+            $files->clean();
+        }
+        $files = new WorkerPrivateFiles;
+        try {
+            $this->expectException(WorkerBundleFailure::class);
+            $this->expectExceptionMessage('does not support unattended provisioning');
+            $builder->build($this->data + ['unattended' => true], $files);
+        } finally {
+            $files->clean();
+        }
+    }
+
+    public function test_provisioning_bundle_applies_snapshotted_runtime_default_only_when_supported(): void
+    {
+        $selection = [
+            'runtime_version' => 'v2.3.4',
+            'runtime_reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release@sha256:'.str_repeat('a', 64),
+        ];
+        $files = new WorkerPrivateFiles;
+        try {
+            $result = $this->fixtureBuilder()->build($this->data + $selection, $files);
+            $tar = new PharData($result['archive']);
+            $metadata = json_decode($tar['bundle.json']->getContent(), true);
+            $this->assertSame($selection['runtime_version'], $metadata['runtime_version']);
+            $this->assertSame($selection['runtime_reference'], $metadata['runtime_reference']);
+        } finally {
+            $files->clean();
+        }
+
+        $files = new WorkerPrivateFiles;
+        try {
+            $this->expectException(WorkerBundleFailure::class);
+            $this->expectExceptionMessage('does not support provisioning runtime defaults');
+            $this->fixtureBuilder(supportsRuntimeDefault: false)->build($this->data + $selection, $files);
         } finally {
             $files->clean();
         }

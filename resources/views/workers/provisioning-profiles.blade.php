@@ -32,8 +32,24 @@
                             @endforeach
                         </select>
                     </label>
+                    <label>@copy('pages.provisioning-profiles.connector')
+                        <select :name="'profiles[' + index + '][provisioning_connector_id]'" x-model="profile.provisioning_connector_id">
+                            <option value="">@copy('pages.provisioning-profiles.connector-default')</option>
+                            @foreach ($connectors as $connector)
+                                <option value="{{ $connector->id }}">{{ $connector->name }} ({{ $connector->repository }})</option>
+                            @endforeach
+                        </select>
+                        <span class="field-help">@copy('pages.provisioning-profiles.connector-help') <a href="{{ route('settings.integrations.github') }}">@copy('pages.provisioning-profiles.connector-manage')</a></span>
+                    </label>
                     @foreach (['system_disk_gb' => ['disk', 10, 1000000], 'api_port' => ['port', 1024, 65535], 'site_cpu_millis' => ['cpu', 1, 1000000000], 'site_memory_mb' => ['memory', 1, 1000000000], 'site_disk_mb' => ['site-disk', 1, 1000000000]] as $field => [$label, $min, $max])
                         <label>@copy('pages.provisioning-profiles.'.$label)<input type="number" :name="'profiles[' + index + '][{{ $field }}]'" x-model="profile.{{ $field }}" min="{{ $min }}" max="{{ $max }}" required></label>
+                    @endforeach
+                </div>
+                <h4>@copy('pages.provisioning-profiles.releases')</h4>
+                <p class="field-help">@copy('pages.provisioning-profiles.releases-help')</p>
+                <div class="form-grid">
+                    @foreach (['worker_version' => 'worker-version', 'runtime_version' => 'runtime-version', 'runtime_reference' => 'runtime-reference'] as $field => $label)
+                        <label>@copy('pages.provisioning-profiles.'.$label)<input :name="'profiles[' + index + '][{{ $field }}]'" x-model="profile.{{ $field }}" maxlength="{{ $field === 'runtime_reference' ? 160 : 100 }}" autocomplete="off"></label>
                     @endforeach
                 </div>
             </section>

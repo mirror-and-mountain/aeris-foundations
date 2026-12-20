@@ -28,6 +28,8 @@ use MM\Aeris\Integrations\Cloudflare\Controllers\CloudflareRoutingController;
 use MM\Aeris\Integrations\Cloudflare\Controllers\CloudflareStatusController;
 use MM\Aeris\Integrations\Cloudflare\Controllers\CloudflareTunnelController;
 use MM\Aeris\Integrations\Controllers\IntegrationController;
+use MM\Aeris\Integrations\GitHub\Controllers\GitHubConnectorController;
+use MM\Aeris\Integrations\GitHub\Controllers\GitHubIntegrationController;
 use MM\Aeris\Organizations\Controllers\OrganizationDirectoryController;
 use MM\Aeris\Organizations\Controllers\OrganizationDomainController;
 use MM\Aeris\Organizations\Controllers\OrganizationManagementController;
@@ -95,6 +97,14 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::get('/billing-recovery/{purchase}', [OperatorBillingController::class, 'show'])->name('billing-recovery.show');
                 Route::get('/settings/integrations/stripe', [StripeIntegrationController::class, 'show'])->name('settings.integrations.stripe');
                 Route::put('/settings/integrations/stripe', [StripeIntegrationController::class, 'update'])->name('settings.integrations.stripe.update');
+                Route::get('/settings/integrations/github', [GitHubIntegrationController::class, 'show'])->name('settings.integrations.github');
+                Route::put('/settings/integrations/github', [GitHubIntegrationController::class, 'update'])->name('settings.integrations.github.update');
+                Route::delete('/settings/integrations/github', [GitHubIntegrationController::class, 'destroy'])->name('settings.integrations.github.destroy');
+                Route::post('/settings/integrations/github/check', [GitHubIntegrationController::class, 'check'])->middleware('throttle:12,1')->name('settings.integrations.github.check');
+                Route::post('/settings/integrations/github/connectors', [GitHubConnectorController::class, 'store'])->name('settings.integrations.github.connectors.store');
+                Route::put('/settings/integrations/github/connectors/{connector}', [GitHubConnectorController::class, 'update'])->whereNumber('connector')->name('settings.integrations.github.connectors.update');
+                Route::delete('/settings/integrations/github/connectors/{connector}', [GitHubConnectorController::class, 'destroy'])->whereNumber('connector')->name('settings.integrations.github.connectors.destroy');
+                Route::post('/settings/integrations/github/connectors/{connector}/check', [GitHubConnectorController::class, 'check'])->whereNumber('connector')->middleware('throttle:12,1')->name('settings.integrations.github.connectors.check');
                 Route::middleware(CustomerPortalEnabled::class)->group(function (): void {
                     Route::get('/customers', [OperatorCustomerAccountController::class, 'index'])->name('management.customers.index');
                     Route::get('/customers/{customer}/edit', [OperatorCustomerAccountController::class, 'edit'])

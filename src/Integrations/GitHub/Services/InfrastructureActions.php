@@ -4,74 +4,113 @@ namespace MM\Aeris\Integrations\GitHub\Services;
 
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Support\Copy;
 
 class InfrastructureActions
 {
     /**
-     * Limit dispatch to the operator-configured workflow, never a submitted URL.
+     * Use the GitHub integration's App credentials.
      *
-     * @return array<string, string>
+     * @param  GitHubApp  $app  GitHub App credentials and client.
+     * @return void
      */
-    public function target(): array
+    public function __construct(private GitHubApp $app) {}
+
+    private const RULES = [
+        'repository' => '~^[a-zA-Z0-9-]+/[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,99}$~D',
+        'workflow' => '~^[a-zA-Z0-9_-][a-zA-Z0-9._-]*\.ya?ml$~D',
+        'ref' => '~^[a-zA-Z0-9_-][a-zA-Z0-9._/-]*$~D',
+        'environment' => '~^[a-zA-Z0-9_-][a-zA-Z0-9._ -]*$~D',
+    ];
+
+    /**
+     * Resolve an operator-managed connector, or the default connector, never a submitted URL.
+     *
+     * @param  object|null  $connector  Stored provisioning connector row; null uses the GitHub integration's
+     *                                  default connector, then the environment default.
+     * @return array{repository: string, workflow: string, ref: string, environment: string, installation_id: string}
+     */
+    public function target(?object $connector = null): array
     {
-        $config = config('aeris.github_infrastructure');
-        $rules = [
-            'repository' => '~^[a-zA-Z0-9-]+/[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,99}$~D',
-            'workflow' => '~^[a-zA-Z0-9_-][a-zA-Z0-9._-]*\.ya?ml$~D',
-            'ref' => '~^[a-zA-Z0-9_-][a-zA-Z0-9._/-]*$~D',
-            'environment' => '~^[a-zA-Z0-9_-][a-zA-Z0-9._ -]*$~D',
-        ];
-        foreach ($rules as $name => $pattern) {
-            if (! preg_match($pattern, (string) ($config[$name] ?? '')) || strlen($config[$name]) > 255) {
-                throw $this->error('configuration');
-            }
+        $connector ??= $this->app->defaultConnector();
+        $source = $connector === null ? (array) config('aeris.github_infrastructure') : (array) $connector;
+        $installation = (string) (($source['installation_id'] ?? null) ?: ($this->app->credentials()['installation_id'] ?? ''));
+        if (! self::valid($source) || ! GitHubApp::validId($installation)) {
+            throw $this->error('configuration');
         }
 
-        return array_intersect_key($config, $rules);
+        return array_intersect_key($source, self::RULES) + ['installation_id' => $installation];
     }
 
     /**
-     * Exchange a short-lived RS256 app assertion for one repository's Actions permission.
+     * Describe the target used by runs without a selected connector; credentials are checked on dispatch.
      *
+     * @return array{repository: string, workflow: string, ref: string, environment: string}|null
+     */
+    public function defaultTarget(): ?array
+    {
+        $source = (array) ($this->app->defaultConnector() ?? config('aeris.github_infrastructure'));
+
+        return self::valid($source) ? array_intersect_key($source, self::RULES) : null;
+    }
+
+    /**
+     * Check a connector's repository, workflow, ref and environment formats.
+     *
+     * @param  array<string, mixed>  $target  Candidate target values.
+     * @return bool
+     */
+    public static function valid(array $target): bool
+    {
+        foreach (self::RULES as $name => $pattern) {
+            $value = $target[$name] ?? null;
+            if (! is_string($value) || strlen($value) > 255 || ! preg_match($pattern, $value)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Build an authenticated client for one repository's Actions permission.
+     *
+     * @param  array<string, string>  $target  Resolved target with an installation ID.
+     * @param  string  $access  Actions permission level: read or write.
      * @return PendingRequest
      */
-    private function client(): PendingRequest
+    private function client(array $target, string $access = 'write'): PendingRequest
     {
-        $config = config('aeris.github_infrastructure');
-        $repository = $this->target()['repository'];
-        $path = $config['key_path'] ?? '';
-        if (! ctype_digit((string) ($config['app_id'] ?? '')) || ! ctype_digit((string) ($config['installation_id'] ?? ''))
-            || ! is_file($path) || ! is_readable($path)) {
+        return $this->installationClient($target, $access) ?? throw $this->error('authentication');
+    }
+
+    /**
+     * Exchange a short-lived RS256 app assertion for an installation token scoped to one repository.
+     *
+     * @param  array<string, string>  $target  Resolved target with an installation ID.
+     * @param  string  $access  Actions permission level: read or write.
+     * @return PendingRequest|null Null when GitHub refuses or cannot be reached; configuration faults still throw.
+     */
+    private function installationClient(array $target, string $access): ?PendingRequest
+    {
+        $credentials = $this->app->credentials();
+        if ($credentials === null || ! GitHubApp::validId((string) ($target['installation_id'] ?? '')) || ! self::valid($target)) {
             throw $this->error('configuration');
         }
-        $key = openssl_pkey_get_private(file_get_contents($path));
-        if (! $key || openssl_pkey_get_details($key)['type'] !== OPENSSL_KEYTYPE_RSA) {
-            throw $this->error('configuration');
-        }
-        $encode = static fn (string $value): string => rtrim(strtr(base64_encode($value), '+/', '-_'), '=');
-        $now = time();
-        $payload = $encode('{"alg":"RS256","typ":"JWT"}').'.'.$encode(json_encode([
-            'iat' => $now - 60, 'exp' => $now + 480, 'iss' => (string) $config['app_id'],
-        ], JSON_THROW_ON_ERROR));
-        if (! openssl_sign($payload, $signature, $key, OPENSSL_ALGO_SHA256)) {
-            throw $this->error('configuration');
-        }
-        $http = Http::baseUrl('https://api.github.com')->accept('application/vnd.github+json')
-            ->withHeaders(['X-GitHub-Api-Version' => '2026-03-10'])->withoutRedirecting()->connectTimeout(5)->timeout(12);
+        $assertion = $this->app->assertion($credentials) ?? throw $this->error('configuration');
+        $http = $this->app->http();
         try {
-            $response = $http->withToken($payload.'.'.$encode($signature))
-                ->post('/app/installations/'.$config['installation_id'].'/access_tokens', [
-                    'repositories' => [explode('/', $repository)[1]], 'permissions' => ['actions' => 'write'],
+            $response = $http->withToken($assertion)
+                ->post('/app/installations/'.$target['installation_id'].'/access_tokens', [
+                    'repositories' => [explode('/', $target['repository'])[1]], 'permissions' => ['actions' => $access],
                 ]);
         } catch (ConnectionException) {
-            throw $this->error('authentication');
+            return null;
         }
         $token = $response->json('token');
         if (! $response->created() || ! is_string($token) || $token === '') {
-            throw $this->error('authentication');
+            return null;
         }
 
         return $http->withToken($token);
@@ -81,12 +120,13 @@ class InfrastructureActions
      * Dispatch once and require GitHub's correlated run identifier.
      *
      * @param  array<string, string>  $inputs  Non-secret workflow inputs.
+     * @param  array<string, string>|null  $target  Resolved target; null uses the environment default.
      * @return int
      */
-    public function dispatch(array $inputs): int
+    public function dispatch(array $inputs, ?array $target = null): int
     {
-        $target = $this->target();
-        $client = $this->client();
+        $target ??= $this->target();
+        $client = $this->client($target);
         try {
             $response = $client->post("/repos/{$target['repository']}/actions/workflows/{$target['workflow']}/dispatches",
                 ['ref' => $target['ref'], 'inputs' => $inputs]);
@@ -102,16 +142,17 @@ class InfrastructureActions
     }
 
     /**
-     * Read a recorded run from the configured repository.
+     * Read a recorded run from the repository and installation it was dispatched to.
      *
      * @param  int  $id  GitHub workflow run ID.
+     * @param  array<string, string>|null  $target  Recorded run target; null uses the environment default.
      * @return string
      */
-    public function status(int $id): string
+    public function status(int $id, ?array $target = null): string
     {
-        $repo = $this->target()['repository'];
+        $target ??= $this->target();
         try {
-            $response = $this->client()->get("/repos/{$repo}/actions/runs/{$id}");
+            $response = $this->client($target, 'read')->get("/repos/{$target['repository']}/actions/runs/{$id}");
         } catch (ConnectionException) {
             throw $this->error('refresh');
         }
@@ -122,6 +163,36 @@ class InfrastructureActions
         }
 
         return $status;
+    }
+
+    /**
+     * Confirm the GitHub App can reach a connector repository and its active workflow without dispatching.
+     *
+     * @param  array<string, string>  $target  Resolved connector target.
+     * @return array{status: string, visibility: string|null}
+     */
+    public function check(array $target): array
+    {
+        $client = $this->installationClient($target, 'read');
+        if ($client === null) {
+            return ['status' => 'installation', 'visibility' => null];
+        }
+        try {
+            $repository = $client->get("/repos/{$target['repository']}");
+            if (! $repository->ok() || $repository->json('full_name') === null
+                || strcasecmp((string) $repository->json('full_name'), $target['repository']) !== 0) {
+                return ['status' => 'repository', 'visibility' => null];
+            }
+            $visibility = $repository->json('private') === true ? 'private' : 'public';
+            $workflow = $client->get("/repos/{$target['repository']}/actions/workflows/{$target['workflow']}");
+        } catch (ConnectionException) {
+            return ['status' => 'unreachable', 'visibility' => null];
+        }
+        if (! $workflow->ok()) {
+            return ['status' => 'workflow', 'visibility' => $visibility];
+        }
+
+        return ['status' => $workflow->json('state') === 'active' ? 'ready' : 'workflow_disabled', 'visibility' => $visibility];
     }
 
     /**

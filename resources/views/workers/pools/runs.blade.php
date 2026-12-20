@@ -16,18 +16,21 @@
         <p>@copy('pages.infrastructure-runs.katapult-scopes-create') <a href="https://docs.katapult.io/docs/api/core/post-organization-virtual-machines-build-from-spec"><code>virtual_machines</code></a>.</p>
         <p>@copy('pages.infrastructure-runs.katapult-scopes-ssh')</p>
     </details>
-    @if (!config('aeris.github_infrastructure.repository'))
-        <p>@copy('pages.infrastructure-runs.setup')</p>
+    @if (! $defaultTarget && $profiles->whereNotNull('provisioning_connector_id')->isEmpty())
+        <p>@copy('pages.infrastructure-runs.setup') <a href="{{ route('settings.integrations.github') }}">@copy('pages.integrations.github.title')</a></p>
     @elseif ($pool->enabled)
         <form method="POST" action="{{ route('infrastructure.runs.store', $pool) }}" x-data="{profileId: @js((string) old('profile_id', ''))}">
             @csrf
-            <p>{{ config('aeris.github_infrastructure.repository') }} / {{ config('aeris.github_infrastructure.workflow') }} @ {{ config('aeris.github_infrastructure.ref') }} ({{ config('aeris.github_infrastructure.environment') }})</p>
+            @if ($defaultTarget)
+                <p>@copy('pages.provisioning-profiles.connector-default'): {{ $defaultTarget['repository'] }} / {{ $defaultTarget['workflow'] }} @ {{ $defaultTarget['ref'] }} ({{ $defaultTarget['environment'] }})</p>
+            @endif
             @if ($profiles->isNotEmpty())
                 <label for="profile-id">@copy('pages.provisioning-profiles.prepare-label')</label>
                 <select id="profile-id" name="profile_id" x-model="profileId">
                     <option value="">@copy('pages.provisioning-profiles.legacy')</option>
                     @foreach ($profiles as $entry)
-                        <option value="{{ $entry->id }}">{{ $entry->name }}</option>
+                        @php($entryConnector = $connectors[$entry->provisioning_connector_id ?? 0] ?? null)
+                        <option value="{{ $entry->id }}">{{ $entry->name }} — {{ $entryConnector ? $entryConnector->name.' ('.$entryConnector->repository.')' : \MM\Aeris\Support\Copy::text('pages.provisioning-profiles.connector-default') }}</option>
                     @endforeach
                 </select>
                 <p class="field-help">@copy('pages.provisioning-profiles.prepare-help')</p>
@@ -66,6 +69,11 @@
                         <summary>@copy('pages.provisioning-profiles.snapshot')</summary>
                         <p>@copy('pages.provisioning-profiles.package'): {{ $run->provider_package_id }}</p>
                         <pre class="overflow-x-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{{ $run->profile_payload }}</pre>
+                        @if ($run->release_snapshot ?? null)
+                            <h4>@copy('pages.provisioning-profiles.releases')</h4>
+                            <p>@copy('pages.provisioning-profiles.release-snapshot-help')</p>
+                            <pre class="overflow-x-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{{ $run->release_snapshot }}</pre>
+                        @endif
                         @if ($run->installation_policy ?? null)
                             <h4>@copy('pages.provisioning-profiles.installation-policy')</h4>
                             <p>@copy('pages.provisioning-profiles.installation-policy-help')</p>
@@ -75,12 +83,10 @@
                 @endif
                 @if ($run->run_id)
                     <a href="https://github.com/{{ $run->repository }}/actions/runs/{{ $run->run_id }}">{{ $run->repository }} #{{ $run->run_id }}</a>
-                    @if ($run->repository === config('aeris.github_infrastructure.repository'))
-                        <form method="POST" action="{{ route('infrastructure.runs.refresh', [$pool, $run->id]) }}">
-                            @csrf
-                            <button type="submit">@copy('pages.infrastructure-runs.refresh')</button>
-                        </form>
-                    @endif
+                    <form method="POST" action="{{ route('infrastructure.runs.refresh', [$pool, $run->id]) }}">
+                        @csrf
+                        <button type="submit">@copy('pages.infrastructure-runs.refresh')</button>
+                    </form>
                 @endif
             </div>
         @endforeach

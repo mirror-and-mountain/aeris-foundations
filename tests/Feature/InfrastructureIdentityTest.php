@@ -4,10 +4,21 @@ namespace Tests\Feature;
 
 use Firebase\JWT\JWT;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use MM\Aeris\Integrations\GitHub\Services\InfrastructureIdentity;
+use MM\Aeris\Sites\Services\ResourceAllocations;
+use MM\Aeris\Workers\Jobs\BuildProvisioningWorkerBundle;
+use MM\Aeris\Workers\Models\WorkerConnection;
+use MM\Aeris\Workers\Services\InfrastructureInstallationPolicy;
+use MM\Aeris\Workers\Services\WorkerBundle;
+use MM\Aeris\Workers\Services\WorkerBundleArchive;
+use MM\Aeris\Workers\Services\WorkerPrivateFiles;
+use Mockery;
 use OpenSSLAsymmetricKey;
 use RuntimeException;
 use Tests\TestCase;
@@ -49,7 +60,10 @@ class InfrastructureIdentityTest extends TestCase
             'repository' => 'example/infra', 'workflow' => 'provision-worker.yml', 'ref' => $this->sha,
             'environment' => 'production', 'profile' => 'test', 'private_address' => '10.0.0.2/24',
             'preflight' => false, 'operation' => 'provision', 'run_id' => 12345, 'status' => 'queued',
-            'profile_payload' => json_encode(['worker' => ['api_port' => 8443]], JSON_THROW_ON_ERROR),
+            'profile_payload' => json_encode(['schema_version' => 1, 'pool_mode' => 'shared', 'system_disk_gb' => 80,
+                'worker' => ['api_port' => 8443, 'site_cpu_millis' => 3600, 'site_memory_mb' => 7373,
+                    'site_disk_mb' => 60000]], JSON_THROW_ON_ERROR),
+            'release_snapshot' => json_encode($this->releaseSelection(), JSON_THROW_ON_ERROR),
             'created_at' => now(), 'updated_at' => now()]);
     }
 
@@ -186,6 +200,291 @@ class InfrastructureIdentityTest extends TestCase
         $this->withToken($this->token())->postJson($url, array_replace($event, [
             'event_id' => (string) Str::uuid(), 'phase' => 'failed', 'error_code' => 'failed',
         ]))->assertStatus(409);
+    }
+
+    /**
+     * Deliver the recorded policy only to its authenticated run, preserving numeric size IDs.
+     *
+     * @return void
+     */
+    public function test_installation_policy_is_request_scoped_and_preserves_the_snapshot(): void
+    {
+        $policy = $this->installationPolicy();
+        $encoded = json_encode($policy, JSON_THROW_ON_ERROR);
+        DB::table('infrastructure_runs')->where('id', $this->runId)->update(['installation_policy' => $encoded]);
+        $url = '/api/v1/infrastructure/provisioning/installation-policy';
+        $this->getJson($url)->assertUnauthorized();
+        $this->withToken($this->token(['aud' => 'aeris-provisioning:'.Str::uuid()]))->getJson($url)->assertUnauthorized();
+        $response = $this->withToken($this->token())->getJson($url)->assertOk()
+            ->assertHeader('Cache-Control', 'no-store, private')
+            ->assertJson(['contract_version' => 1, 'request_id' => $this->runId,
+                'pool_id' => DB::table('infrastructure_runs')->where('id', $this->runId)->value('worker_pool_id'),
+                'profile' => 'test', 'pool_mode' => 'shared', 'private_address' => '10.0.0.2/24', 'api_port' => 8443,
+                'releases' => $this->releaseSelection()]);
+        $received = json_decode($response->getContent(), flags: JSON_THROW_ON_ERROR)->installation_policy;
+        $this->assertEquals(json_decode($encoded, flags: JSON_THROW_ON_ERROR), $received);
+        $this->assertIsObject($received->resources->hosting_size_policy->development);
+        $this->assertSame(1, $received->resources->hosting_size_policy->development->{'0'}->max_environments);
+        $this->assertSame(2, $received->resources->hosting_size_policy->development->{'1'}->max_environments);
+        $this->assertDatabaseCount('worker_connections', 0);
+
+        DB::table('infrastructure_runs')->where('id', $this->runId)->update(['status' => 'success']);
+        $this->withToken($this->token())->getJson($url)->assertOk();
+        DB::table('infrastructure_runs')->where('id', $this->runId)->update(['operation' => 'preview']);
+        $this->withToken($this->token())->getJson($url)->assertUnauthorized();
+    }
+
+    /**
+     * Refuse missing, malformed, mismatched or unsupported policy snapshots.
+     *
+     * @return void
+     */
+    public function test_installation_policy_rejects_invalid_recorded_snapshots(): void
+    {
+        $url = '/api/v1/infrastructure/provisioning/installation-policy';
+        $invalid = [
+            null, '{',
+            array_replace($this->installationPolicy(), ['schema_version' => 2]),
+            array_replace($this->installationPolicy(), ['site_disk_mb' => 1]),
+            array_replace($this->installationPolicy(), ['secret' => 'not part of the contract']),
+        ];
+        $wrongResources = $this->installationPolicy();
+        $wrongResources['resources']['cpu_millis'] = '3600';
+        $invalid[] = $wrongResources;
+        $wrongSizes = $this->installationPolicy();
+        $wrongSizes['resources']['hosting_size_policy'] = ['production' => []];
+        $invalid[] = $wrongSizes;
+        $wrongAllocation = $this->installationPolicy();
+        $wrongAllocation['resources']['hosting_size_policy'] = (object) ['production' => (object) [
+            'basic' => ['max_environments' => 1, 'resources' => ResourceAllocations::defaults('development')],
+        ]];
+        $invalid[] = $wrongAllocation;
+        foreach ($invalid as $value) {
+            $encoded = is_array($value) ? json_encode($value, JSON_THROW_ON_ERROR) : $value;
+            DB::table('infrastructure_runs')->where('id', $this->runId)->update(['installation_policy' => $encoded]);
+            $this->withToken($this->token())->getJson($url)->assertStatus(409)
+                ->assertJson(['message' => 'The recorded installation policy is unavailable or invalid.'])
+                ->assertDontSee('not part of the contract');
+        }
+    }
+
+    /**
+     * Do not hand off a policy when its recorded profile no longer matches.
+     *
+     * @return void
+     */
+    public function test_installation_policy_rejects_a_malformed_or_mismatched_profile(): void
+    {
+        $run = DB::table('infrastructure_runs')->where('id', $this->runId)->first();
+        $profile = json_decode($run->profile_payload, true, flags: JSON_THROW_ON_ERROR);
+        $invalid = [
+            '{',
+            json_encode(array_replace($profile, ['schema_version' => 2]), JSON_THROW_ON_ERROR),
+            json_encode(array_replace($profile, ['pool_mode' => 'unknown']), JSON_THROW_ON_ERROR),
+            json_encode(array_replace($profile, ['system_disk_gb' => 60]), JSON_THROW_ON_ERROR),
+            json_encode(array_replace($profile, ['worker' => array_replace($profile['worker'], ['api_port' => 443])]), JSON_THROW_ON_ERROR),
+            json_encode(array_replace($profile, ['worker' => array_replace($profile['worker'], ['site_memory_mb' => 1024])]), JSON_THROW_ON_ERROR),
+        ];
+        DB::table('infrastructure_runs')->where('id', $this->runId)->update([
+            'installation_policy' => json_encode($this->installationPolicy(), JSON_THROW_ON_ERROR),
+        ]);
+        foreach ($invalid as $value) {
+            DB::table('infrastructure_runs')->where('id', $this->runId)->update(['profile_payload' => $value]);
+            $this->withToken($this->token())->getJson('/api/v1/infrastructure/provisioning/installation-policy')
+                ->assertStatus(409);
+        }
+    }
+
+    /**
+     * Require a complete immutable release selection before installation policy handoff.
+     *
+     * @return void
+     */
+    public function test_installation_policy_requires_valid_recorded_releases(): void
+    {
+        DB::table('infrastructure_runs')->where('id', $this->runId)->update([
+            'installation_policy' => json_encode($this->installationPolicy(), JSON_THROW_ON_ERROR),
+        ]);
+        foreach ([null, '{', json_encode(['worker_version' => 'latest'], JSON_THROW_ON_ERROR),
+            json_encode(array_replace($this->releaseSelection(), ['runtime_reference' => 'image:latest']), JSON_THROW_ON_ERROR)] as $value) {
+            DB::table('infrastructure_runs')->where('id', $this->runId)->update(['release_snapshot' => $value]);
+            $this->withToken($this->token())->getJson('/api/v1/infrastructure/provisioning/installation-policy')
+                ->assertStatus(409);
+        }
+    }
+
+    /**
+     * Advertise policy retrieval only when the snapshot migration is installed.
+     *
+     * @return void
+     */
+    public function test_installation_policy_requires_its_migration(): void
+    {
+        $this->withToken($this->token())->getJson('/api/v1/infrastructure/provisioning/capabilities')
+            ->assertOk()->assertJson(['installation_policy' => true, 'bootstrap_bundle' => true, 'enrollment' => false]);
+        Schema::table('infrastructure_runs', fn ($table) => $table->dropColumn('installation_policy'));
+        $this->withToken($this->token())->getJson('/api/v1/infrastructure/provisioning/capabilities')
+            ->assertOk()->assertJson(['installation_policy' => false, 'enrollment' => false]);
+        $this->withToken($this->token())->getJson('/api/v1/infrastructure/provisioning/installation-policy')
+            ->assertStatus(503);
+    }
+
+    /**
+     * Issue an idempotent, short-lived token and queue its immutable run-specific bundle.
+     *
+     * @return void
+     */
+    public function test_bootstrap_token_requires_a_pinned_live_run_and_is_encrypted_at_rest(): void
+    {
+        Queue::fake();
+        config(['queue.connections.database' => ['driver' => 'database', 'retry_after' => 1200]]);
+        DB::table('infrastructure_runs')->where('id', $this->runId)->update([
+            'installation_policy' => json_encode($this->installationPolicy(), JSON_THROW_ON_ERROR),
+        ]);
+        $url = '/api/v1/infrastructure/provisioning/bootstrap-token';
+        $this->postJson($url)->assertUnauthorized();
+        $this->withToken($this->token())->postJson($url)->assertOk()
+            ->assertJson(['contract_version' => 1, 'request_id' => $this->runId,
+                'bundle_url' => url('/api/v1/infrastructure/provisioning/worker-bundle')]);
+        $issued = $this->withToken($this->token())->postJson($url)->assertOk();
+        $firstToken = $issued->json('bootstrap_token');
+        $this->assertMatchesRegularExpression('/\A[a-f0-9]{64}\z/', $firstToken);
+        $run = DB::table('infrastructure_runs')->where('id', $this->runId)->first();
+        $this->assertSame(hash('sha256', $firstToken), $run->bootstrap_token_hash);
+        $this->assertNotSame($firstToken, $run->bootstrap_token_encrypted);
+        $this->assertSame($firstToken, Crypt::decryptString($run->bootstrap_token_encrypted));
+        $this->assertSame('queued', $run->bundle_state);
+        Queue::assertPushed(BuildProvisioningWorkerBundle::class, 2);
+        DB::table('infrastructure_runs')->where('id', $this->runId)->update(['operation' => 'preview']);
+        $this->withToken($this->token())->postJson($url)->assertUnauthorized();
+    }
+
+    /**
+     * Wait for a ready bundle, bind it to the recorded private IP and consume it once.
+     *
+     * @return void
+     */
+    public function test_worker_bundle_download_is_private_address_bound_and_single_use(): void
+    {
+        config(['aeris.access_mode' => 'local', 'aeris.trusted_proxies' => ['127.0.0.1']]);
+        $url = '/api/v1/infrastructure/provisioning/worker-bundle';
+        $server = ['REMOTE_ADDR' => '127.0.0.1', 'HTTP_HOST' => 'localhost', 'HTTP_X_FORWARDED_FOR' => '10.0.0.2'];
+        $this->withServerVariables($server)->getJson($url)->assertUnauthorized();
+        DB::table('infrastructure_runs')->where('id', $this->runId)->update([
+            'bootstrap_token_hash' => hash('sha256', str_repeat('a', 64)),
+            'bootstrap_token_expires_at' => now()->addMinutes(30),
+            'bootstrap_token_used_at' => null,
+            'bundle_state' => 'building',
+        ]);
+        $token = str_repeat('a', 64);
+        $this->withServerVariables($server)->withToken($token)->getJson($url)
+            ->assertStatus(202)->assertHeader('Retry-After', '10')->assertJson(['state' => 'building']);
+        $this->withServerVariables(array_replace($server, ['HTTP_X_FORWARDED_FOR' => '10.0.0.3']))->withToken($token)->getJson($url)
+            ->assertNotFound();
+
+        $worker = WorkerConnection::create([
+            'name' => 'Provisioned test worker',
+            'url' => 'https://10.0.0.2:8443',
+            'token' => str_repeat('b', 64),
+            'tls_identity' => ['ca_cert' => 'ca', 'client_cert' => 'cert', 'client_key' => 'key'],
+            'source_version' => 'v1.0.0',
+            'bundle_platform' => 'linux/amd64',
+            'tls_expires_at' => now()->addDays(825),
+        ]);
+        DB::table('infrastructure_runs')->where('id', $this->runId)->update([
+            'worker_connection_id' => $worker->id,
+            'bundle_state' => 'ready',
+        ]);
+        $files = new WorkerPrivateFiles;
+        try {
+            $archive = $files->write('provisioning.tar.gz', 'private worker archive');
+            app(WorkerBundleArchive::class)->store($this->runId, $archive);
+            $response = $this->withServerVariables($server)->withToken($token)->get($url)
+                ->assertOk()->assertDownload('aeris-worker-v1.0.0-linux-amd64.tar.gz');
+            $this->assertSame('private worker archive', $response->streamedContent());
+            $this->assertSame('consumed', DB::table('infrastructure_runs')->where('id', $this->runId)->value('bundle_state'));
+            $this->withServerVariables($server)->withToken($token)->getJson($url)
+                ->assertUnauthorized();
+        } finally {
+            $files->clean();
+        }
+    }
+
+    /**
+     * Build exclusively from the run's release and resource snapshots, registering no readiness.
+     *
+     * @return void
+     */
+    public function test_provisioning_bundle_job_uses_the_immutable_run_snapshots(): void
+    {
+        DB::table('infrastructure_runs')->where('id', $this->runId)->update([
+            'installation_policy' => json_encode($this->installationPolicy(), JSON_THROW_ON_ERROR),
+            'bundle_state' => 'queued',
+            'bootstrap_token_hash' => hash('sha256', str_repeat('c', 64)),
+            'bootstrap_token_expires_at' => now()->addMinutes(30),
+        ]);
+        $archive = tempnam(sys_get_temp_dir(), 'aeris-provisioning-');
+        $this->assertNotFalse($archive);
+        file_put_contents($archive, 'worker bundle bytes');
+        $builder = Mockery::mock(WorkerBundle::class);
+        $builder->shouldReceive('build')->once()->withArgs(function (array $data) {
+            $this->assertSame('https://10.0.0.2:8443', $data['url']);
+            $this->assertSame('v1.0.0', $data['version']);
+            $this->assertSame('v1.0.0', $data['runtime_version']);
+            $this->assertSame($this->releaseSelection()['runtime_reference'], $data['runtime_reference']);
+            $this->assertSame('linux', $data['os']);
+            $this->assertSame('amd64', $data['arch']);
+            $this->assertSame(3600, $data['resource_defaults']['cpu_millis']);
+            $this->assertSame(7373, $data['resource_defaults']['memory_mb']);
+            $this->assertSame(4, $data['resource_defaults']['max_environments']);
+
+            return true;
+        })->andReturn(['archive' => $archive, 'token' => str_repeat('d', 64),
+            'tls_identity' => ['ca_cert' => 'ca', 'client_cert' => 'cert', 'client_key' => 'key']]);
+        try {
+            (new BuildProvisioningWorkerBundle($this->runId))->handle(
+                $builder, app(InfrastructureInstallationPolicy::class),
+                app(WorkerBundleArchive::class),
+            );
+            $run = DB::table('infrastructure_runs')->where('id', $this->runId)->first();
+            $this->assertSame('ready', $run->bundle_state);
+            $this->assertNotNull($run->worker_connection_id);
+            $worker = WorkerConnection::findOrFail($run->worker_connection_id);
+            $this->assertSame((int) $run->worker_pool_id, $worker->worker_pool_id);
+            $this->assertSame('unknown', $worker->connection_status);
+            $this->assertSame('worker bundle bytes', app(WorkerBundleArchive::class)->read($this->runId));
+        } finally {
+            unlink($archive);
+            app(WorkerBundleArchive::class)->delete($this->runId);
+        }
+    }
+
+    /**
+     * Build a policy containing distinct numeric hosting-size identifiers.
+     *
+     * @return array<string, mixed>
+     */
+    private function installationPolicy(): array
+    {
+        return ['schema_version' => 1, 'site_disk_mb' => 60000, 'resources' => [
+            'cpu_millis' => 3600, 'memory_mb' => 7373, 'max_environments' => 4,
+            'environment_type_limits' => ['development' => 2, 'staging' => 0, 'production' => 1],
+            'hosting_size_policy' => (object) ['development' => (object) [
+                '0' => ['max_environments' => 1, 'resources' => ResourceAllocations::defaults('development')],
+                '1' => ['max_environments' => 2, 'resources' => ResourceAllocations::defaults('development')],
+            ]],
+        ]];
+    }
+
+    /**
+     * Build a syntactically valid immutable release selection.
+     *
+     * @return array<string, string>
+     */
+    private function releaseSelection(): array
+    {
+        return ['worker_version' => 'v1.0.0', 'runtime_version' => 'v1.0.0',
+            'runtime_reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release@sha256:'.str_repeat('a', 64)];
     }
 
     /**

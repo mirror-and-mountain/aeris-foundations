@@ -11,6 +11,7 @@ use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Workers\Services\ProvisioningRelease;
 use MM\Aeris\Workers\Services\WorkerPools;
 
 class ProvisioningProfileController extends Controller
@@ -30,6 +31,7 @@ class ProvisioningProfileController extends Controller
             'catalog' => $catalog,
             'profiles' => DB::table('provisioning_profiles')->orderBy('id')->get(),
             'sizes' => DB::table('provider_sizes')->orderBy('provider')->orderBy('name')->get(),
+            'connectors' => DB::table('provisioning_connectors')->orderBy('name')->get(),
         ]);
     }
 
@@ -46,7 +48,7 @@ class ProvisioningProfileController extends Controller
             'catalog_ready' => ['accepted'],
             'version' => ['required', 'integer', 'min:0'],
             'profiles' => ['sometimes', 'array', 'max:100'],
-            'profiles.*' => ['required', 'array:id,name,provider_size_id,system_disk_gb,api_port,site_cpu_millis,site_memory_mb,site_disk_mb'],
+            'profiles.*' => ['required', 'array:id,name,provider_size_id,system_disk_gb,api_port,site_cpu_millis,site_memory_mb,site_disk_mb,worker_version,runtime_version,runtime_reference,provisioning_connector_id'],
             'profiles.*.id' => ['nullable', 'integer', 'distinct', Rule::exists('provisioning_profiles', 'id')],
             'profiles.*.name' => ['required', 'string', 'max:100', 'distinct'],
             'profiles.*.provider_size_id' => ['required', 'integer', Rule::exists('provider_sizes', 'id')],
@@ -55,6 +57,10 @@ class ProvisioningProfileController extends Controller
             'profiles.*.site_cpu_millis' => ['required', 'integer', 'between:1,1000000000'],
             'profiles.*.site_memory_mb' => ['required', 'integer', 'between:1,1000000000'],
             'profiles.*.site_disk_mb' => ['required', 'integer', 'between:1,1000000000'],
+            'profiles.*.worker_version' => ['nullable', 'string', 'max:100'],
+            'profiles.*.runtime_version' => ['nullable', 'string', 'max:100'],
+            'profiles.*.runtime_reference' => ['nullable', 'string', 'max:160'],
+            'profiles.*.provisioning_connector_id' => ['nullable', 'integer', Rule::exists('provisioning_connectors', 'id')],
         ]);
         DB::transaction(function () use ($data): void {
             $providerCatalog = DB::table('provider_size_catalog')->where('id', 1)->lockForUpdate()->first();
@@ -68,7 +74,16 @@ class ProvisioningProfileController extends Controller
             if (DB::table('provisioning_profiles')->whereIn('id', $ids)->count() !== count($ids)) {
                 throw ValidationException::withMessages(['profiles' => Copy::text('pages.provisioning-profiles.changed')]);
             }
-            foreach ($rows as $index => $row) {
+            foreach ($rows as $index => &$row) {
+                $release = [];
+                foreach (['worker_version', 'runtime_version', 'runtime_reference'] as $field) {
+                    $release[$field] = ($row[$field] ?? '') === '' ? null : $row[$field];
+                    $row[$field] = $release[$field];
+                }
+                if (count(array_filter($release, fn ($value) => $value !== null)) > 0 && ! ProvisioningRelease::valid($release)) {
+                    throw ValidationException::withMessages(["profiles.$index" => Copy::text('pages.provisioning-profiles.release-invalid')]);
+                }
+                $row['provisioning_connector_id'] = ($row['provisioning_connector_id'] ?? '') === '' ? null : (int) $row['provisioning_connector_id'];
                 $size = DB::table('provider_sizes')->where('id', $row['provider_size_id'])->lockForUpdate()->first();
                 if (! $size || $row['system_disk_gb'] > $size->storage_gb
                     || $row['site_disk_mb'] >= $row['system_disk_gb'] * 1000
@@ -77,6 +92,7 @@ class ProvisioningProfileController extends Controller
                     throw ValidationException::withMessages(["profiles.$index" => Copy::text('pages.provisioning-profiles.capacity-invalid')]);
                 }
             }
+            unset($row);
             DB::table('provisioning_profiles')->whereNotIn('id', $ids)->delete();
             foreach ($rows as $row) {
                 $id = $row['id'] ?? null;
@@ -103,7 +119,11 @@ class ProvisioningProfileController extends Controller
     private function requireSchema(): void
     {
         abort_unless(app(WorkerPools::class)->enabled(), 404);
-        if (! Schema::hasTable('provisioning_profile_catalog') || ! Schema::hasTable('provisioning_profiles')) {
+        if (! Schema::hasTable('provisioning_profile_catalog') || ! Schema::hasTable('provisioning_profiles')
+            || ! Schema::hasColumn('provisioning_profiles', 'worker_version')
+            || ! Schema::hasColumn('provisioning_profiles', 'runtime_version')
+            || ! Schema::hasColumn('provisioning_profiles', 'runtime_reference')
+            || ! Schema::hasColumn('provisioning_profiles', 'provisioning_connector_id')) {
             abort(response(Copy::text('pages.provisioning-profiles.migration-required'), 503)->header('Content-Type', 'text/plain; charset=UTF-8'));
         }
     }

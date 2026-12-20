@@ -13,6 +13,7 @@ use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Integrations\GitHub\Services\InfrastructureActions;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Models\WorkerPool;
+use MM\Aeris\Workers\Services\ProvisioningRelease;
 use MM\Aeris\Workers\Services\WorkerPools;
 use Symfony\Component\HttpFoundation\IpUtils;
 
@@ -22,9 +23,10 @@ class InfrastructureRunController extends Controller
      * Show the configured target and recent preparation runs for one pool.
      *
      * @param  WorkerPool  $pool  Selected policy.
+     * @param  InfrastructureActions  $github  Configured GitHub App.
      * @return View
      */
-    public function index(WorkerPool $pool): View
+    public function index(WorkerPool $pool, InfrastructureActions $github): View
     {
         abort_unless(app(WorkerPools::class)->enabled(), 404);
         $runs = DB::table('infrastructure_runs')->where('worker_pool_id', $pool->id)->latest()->limit(25)->get();
@@ -43,6 +45,9 @@ class InfrastructureRunController extends Controller
             'profiles' => Schema::hasTable('provisioning_profiles') && $pool->provider_size_id !== null
                 ? DB::table('provisioning_profiles')->where('provider_size_id', $pool->provider_size_id)->orderBy('name')->get()
                 : collect(),
+            'connectors' => Schema::hasTable('provisioning_connectors')
+                ? DB::table('provisioning_connectors')->get()->keyBy('id') : collect(),
+            'defaultTarget' => $github->defaultTarget(),
             'runs' => $runs, 'events' => $events,
         ]);
     }
@@ -78,16 +83,32 @@ class InfrastructureRunController extends Controller
                 }
             }],
         ]);
-        $target = $github->target();
+        if (! Schema::hasColumn('infrastructure_runs', 'provisioning_connector_id')) {
+            abort(response(Copy::text('pages.provisioning-profiles.migration-required'), 503)->header('Content-Type', 'text/plain; charset=UTF-8'));
+        }
         $id = (string) Str::uuid();
+        $connector = null;
         if (($data['profile_id'] ?? null) !== null) {
             if (! Schema::hasTable('provider_size_catalog') || ! Schema::hasTable('provisioning_profile_catalog')
                 || ! Schema::hasTable('provisioning_profiles') || ! Schema::hasColumn('infrastructure_runs', 'profile_payload')
-                || ! Schema::hasColumn('infrastructure_runs', 'installation_policy')) {
+                || ! Schema::hasColumn('infrastructure_runs', 'installation_policy')
+                || ! Schema::hasColumn('infrastructure_runs', 'release_snapshot')
+                || ! Schema::hasColumn('provisioning_profiles', 'worker_version')
+                || ! Schema::hasColumn('provisioning_profiles', 'runtime_version')
+                || ! Schema::hasColumn('provisioning_profiles', 'runtime_reference')
+                || ! Schema::hasColumn('provisioning_profiles', 'provisioning_connector_id')) {
                 abort(response(Copy::text('pages.provisioning-profiles.migration-required'), 503)->header('Content-Type', 'text/plain; charset=UTF-8'));
             }
+            $connectorId = DB::table('provisioning_profiles')->where('id', $data['profile_id'])->value('provisioning_connector_id');
+            if ($connectorId !== null) {
+                $connector = DB::table('provisioning_connectors')->where('id', $connectorId)->first();
+                if (! $connector) {
+                    throw ValidationException::withMessages(['profile_id' => Copy::text('pages.provisioning-profiles.connector-changed')]);
+                }
+            }
         }
-        $inputs = DB::transaction(function () use ($data, $id, $pool, $target): array {
+        $target = $github->target($connector);
+        $inputs = DB::transaction(function () use ($data, $id, $pool, $target, $connector): array {
             if (($data['profile_id'] ?? null) !== null) {
                 $providerCatalog = DB::table('provider_size_catalog')->where('id', 1)->lockForUpdate()->first();
                 $profileCatalog = DB::table('provisioning_profile_catalog')->where('id', 1)->lockForUpdate()->first();
@@ -104,6 +125,9 @@ class InfrastructureRunController extends Controller
             if (($data['profile_id'] ?? null) !== null) {
                 $profile = DB::table('provisioning_profiles')->where('id', $data['profile_id'])->lockForUpdate()->first();
                 $size = $current->providerSize;
+                if ($profile && ($profile->provisioning_connector_id === null ? null : (int) $profile->provisioning_connector_id) !== $connector?->id) {
+                    throw ValidationException::withMessages(['profile_id' => Copy::text('pages.provisioning-profiles.connector-changed')]);
+                }
                 if (! $profile || ! $size || (int) $profile->provider_size_id !== $size->id
                     || $size->usage !== $current->mode || ! filled($size->package_id)) {
                     throw ValidationException::withMessages(['profile_id' => Copy::text('pages.provisioning-profiles.profile-unavailable')]);
@@ -114,6 +138,13 @@ class InfrastructureRunController extends Controller
                     'worker' => ['api_port' => (int) $profile->api_port, 'site_cpu_millis' => (int) $profile->site_cpu_millis,
                         'site_memory_mb' => (int) $profile->site_memory_mb, 'site_disk_mb' => (int) $profile->site_disk_mb]], JSON_THROW_ON_ERROR);
                 $inputs['package_id'] = $size->package_id;
+                $release = ['worker_version' => $profile->worker_version, 'runtime_version' => $profile->runtime_version,
+                    'runtime_reference' => $profile->runtime_reference];
+                if (count(array_filter($release, fn ($value) => $value !== null)) === 0) {
+                    $release = null;
+                } elseif (! ProvisioningRelease::valid($release)) {
+                    throw ValidationException::withMessages(['profile_id' => Copy::text('pages.provisioning-profiles.release-invalid')]);
+                }
                 $hostingPolicy = $size->hostingSizePolicy();
                 foreach ($hostingPolicy as &$sizes) {
                     $sizes = (object) $sizes;
@@ -136,26 +167,28 @@ class InfrastructureRunController extends Controller
                 ];
                 $snapshot = ['profile_payload' => $inputs['profile_json'], 'profile_name' => $profile->name,
                     'provider_package_id' => $inputs['package_id'],
-                    'installation_policy' => json_encode($installationPolicy, JSON_THROW_ON_ERROR)];
+                    'installation_policy' => json_encode($installationPolicy, JSON_THROW_ON_ERROR),
+                    'release_snapshot' => $release === null ? null : json_encode($release, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)];
             } else {
                 $inputs['profile'] = $data['profile'];
             }
             DB::table('infrastructure_runs')->insert($target + $snapshot + [
-                'id' => $id, 'worker_pool_id' => $current->id, 'status' => 'unconfirmed', 'profile' => $inputs['profile'],
+                'id' => $id, 'worker_pool_id' => $current->id, 'provisioning_connector_id' => $connector?->id,
+                'status' => 'unconfirmed', 'profile' => $inputs['profile'],
                 'preflight' => $data['preflight'], 'private_address' => $data['private_address'],
                 'created_at' => now(), 'updated_at' => now(),
             ]);
 
             return $inputs;
         });
-        $run = $github->dispatch($inputs);
+        $run = $github->dispatch($inputs, $target);
         DB::table('infrastructure_runs')->where('id', $id)->update(['run_id' => $run, 'status' => 'queued', 'updated_at' => now()]);
 
         return to_route('infrastructure.runs.index', $pool)->with('status', Copy::text('messages.infrastructure-runs.sent'));
     }
 
     /**
-     * Refresh GitHub status without changing pool membership or readiness.
+     * Refresh GitHub status from the recorded repository and installation without changing pool membership or readiness.
      *
      * @param  WorkerPool  $pool  Owning pool.
      * @param  string  $run  Local request UUID.
@@ -166,9 +199,9 @@ class InfrastructureRunController extends Controller
     {
         abort_unless(app(WorkerPools::class)->enabled(), 404);
         $record = DB::table('infrastructure_runs')->where('worker_pool_id', $pool->id)->where('id', $run)->first();
-        abort_unless($record && $record->run_id && $record->repository === $github->target()['repository'], 404);
+        abort_unless($record && $record->run_id, 404);
         DB::table('infrastructure_runs')->where('id', $run)->update([
-            'status' => $github->status($record->run_id), 'updated_at' => now(),
+            'status' => $github->status((int) $record->run_id, $github->target($record)), 'updated_at' => now(),
         ]);
 
         return to_route('infrastructure.runs.index', $pool);

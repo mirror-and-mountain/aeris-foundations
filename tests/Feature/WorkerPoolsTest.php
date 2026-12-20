@@ -17,6 +17,7 @@ use MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerCompatibility;
 use MM\Aeris\Integrations\GitHub\Services\InfrastructureActions;
+use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Portal\Services\InstanceCurrency;
@@ -27,6 +28,7 @@ use MM\Aeris\Users\Models\User;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Models\WorkerPool;
 use MM\Aeris\Workers\Services\AerisWorker;
+use MM\Aeris\Workers\Services\InfrastructureInstallationPolicy;
 use MM\Aeris\Workers\Services\WorkerPools;
 use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
@@ -86,7 +88,7 @@ class WorkerPoolsTest extends TestCase
         $pool = $this->pool('dedicated-organization');
         $this->get(route('infrastructure.runs.index', $pool))->assertNotFound();
         $this->enablePolicies();
-        $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('Configure the infrastructure GitHub App')
+        $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('Configure the GitHub integration')
             ->assertSee('virtual_networks:read')->assertSee('security_groups:read')
             ->assertSee('virtual_machine_packages:read')->assertSee('disk_templates:read')
             ->assertSee('separate token for the explicit billable VM creation test');
@@ -206,26 +208,44 @@ class WorkerPoolsTest extends TestCase
             'monthly_cost' => 1000, 'created_at' => now(), 'updated_at' => now(),
         ]);
         $row = ['name' => 'Shared workers', 'provider_size_id' => $size, 'system_disk_gb' => 80,
-            'api_port' => 8443, 'site_cpu_millis' => 3600, 'site_memory_mb' => 7373, 'site_disk_mb' => 60000];
+            'api_port' => 8443, 'site_cpu_millis' => 3600, 'site_memory_mb' => 7373, 'site_disk_mb' => 60000,
+            'worker_version' => 'v1.0.0-beta.14', 'runtime_version' => 'v1.0.0-beta.14',
+            'runtime_reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release@sha256:'.str_repeat('a', 64)];
         $url = route('infrastructure.profiles.update');
-        $this->get(route('infrastructure.profiles'))->assertOk()->assertSee('Provisioning profiles');
+        $this->get(route('infrastructure.profiles'))->assertOk()->assertSee('Provisioning profiles')
+            ->assertSee('Worker version tag')->assertSee('Runtime release digest reference');
         $this->put($url, ['catalog_ready' => 1, 'version' => 0, 'profiles' => [$row]])->assertSessionHasNoErrors();
         $profile = DB::table('provisioning_profiles')->sole();
         $this->assertSame('Shared workers', $profile->name);
+        $this->assertSame($row['runtime_reference'], $profile->runtime_reference);
         $this->put($url, ['catalog_ready' => 1, 'version' => 0, 'profiles' => []])->assertSessionHasErrors('profiles');
         $this->put($url, ['catalog_ready' => 1, 'version' => 1, 'profiles' => [
             array_replace($row, ['id' => $profile->id, 'site_memory_mb' => 7374]),
         ]])->assertSessionHasErrors('profiles.0');
         $this->assertSame(7373, DB::table('provisioning_profiles')->sole()->site_memory_mb);
+        foreach ([
+            ['worker_version' => 'latest'],
+            ['runtime_version' => null],
+            ['runtime_reference' => 'image:latest'],
+            ['worker_version' => 'v1.0.0-01'],
+        ] as $invalid) {
+            $this->put($url, ['catalog_ready' => 1, 'version' => 1, 'profiles' => [
+                array_replace($row, ['id' => $profile->id], $invalid),
+            ]])->assertSessionHasErrors('profiles.0');
+        }
         $this->put(route('infrastructure.provider-sizes.update'), [
             'catalog_ready' => 1, 'version' => 0, 'currency' => app(InstanceCurrency::class)->current()->currency,
         ])->assertSessionHasErrors('sizes');
         $this->assertDatabaseHas('provider_sizes', ['id' => $size]);
 
         $pool = WorkerPool::create($this->policyInput() + ['provider_size_id' => $size]);
-        config(['aeris.github_infrastructure.repository' => 'example/infra']);
+        config(['aeris.github_infrastructure' => ['repository' => 'example/infra', 'workflow' => 'provision-worker.yml',
+            'ref' => 'main', 'environment' => 'test']]);
         $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('Shared workers');
         $actions = $this->mock(InfrastructureActions::class);
+        $actions->shouldReceive('defaultTarget')->andReturn([
+            'repository' => 'example/infra', 'workflow' => 'provision-worker.yml', 'ref' => 'main', 'environment' => 'test',
+        ]);
         $actions->shouldReceive('target')->twice()->andReturn([
             'repository' => 'example/infra', 'workflow' => 'provision-worker.yml', 'ref' => 'main', 'environment' => 'test',
         ]);
@@ -235,7 +255,8 @@ class WorkerPoolsTest extends TestCase
 
             return DB::transactionLevel() === $testTransactionLevel && DB::table('infrastructure_runs')->where('id', $inputs['request_id'])->exists()
                 && $inputs['profile'] === 'portal-'.$profile->id && $inputs['package_id'] === 'rock-8'
-                && $terms['pool_mode'] === 'shared' && $terms['worker']['site_memory_mb'] === 7373;
+                && $terms['pool_mode'] === 'shared' && $terms['worker']['site_memory_mb'] === 7373
+                && ! array_key_exists('worker_version', $terms['worker']);
         })->andReturn(987);
         $this->post(route('infrastructure.runs.store', $pool), [
             'profile_id' => $profile->id, 'preflight' => 1, 'private_address' => '10.42.0.20/24',
@@ -244,6 +265,9 @@ class WorkerPoolsTest extends TestCase
         $this->assertSame('Shared workers', $run->profile_name);
         $this->assertSame('rock-8', $run->provider_package_id);
         $this->assertSame(7373, json_decode($run->profile_payload, true, flags: JSON_THROW_ON_ERROR)['worker']['site_memory_mb']);
+        $release = json_decode($run->release_snapshot, true, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame(['worker_version' => $row['worker_version'], 'runtime_version' => $row['runtime_version'],
+            'runtime_reference' => $row['runtime_reference']], $release);
         $policy = json_decode($run->installation_policy, flags: JSON_THROW_ON_ERROR);
         $this->assertSame(1, $policy->schema_version);
         $this->assertSame(60000, $policy->site_disk_mb);
@@ -255,17 +279,212 @@ class WorkerPoolsTest extends TestCase
         $this->assertSame([], get_object_vars($policy->resources->hosting_size_policy));
         $this->get(route('infrastructure.runs.index', $pool))->assertOk()
             ->assertSee('Recorded profile settings')->assertSee('rock-8')
+            ->assertSee('Provisioning releases')->assertSee($row['runtime_reference'])
             ->assertSee('Recorded capacity policy')->assertSee('Preparation does not install or enforce them.');
         $this->put($url, ['catalog_ready' => 1, 'version' => 1, 'profiles' => [
-            array_replace($row, ['id' => $profile->id, 'site_memory_mb' => 5000]),
+            array_replace($row, ['id' => $profile->id, 'site_memory_mb' => 5000, 'worker_version' => 'v1.0.1']),
         ]])->assertSessionHasNoErrors();
         $this->assertSame(7373, json_decode(DB::table('infrastructure_runs')->sole()->profile_payload, true, flags: JSON_THROW_ON_ERROR)['worker']['site_memory_mb']);
+        $this->assertSame($release, json_decode(DB::table('infrastructure_runs')->sole()->release_snapshot, true, flags: JSON_THROW_ON_ERROR));
 
         $other = $this->pool('dedicated-site');
         $this->post(route('infrastructure.runs.store', $other), [
             'profile_id' => $profile->id, 'preflight' => 1, 'private_address' => '10.42.0.21/24',
         ])->assertSessionHasErrors('profile_id');
         $this->assertDatabaseCount('infrastructure_runs', 1);
+    }
+
+    /**
+     * Manage connector targets for customised private repositories and check App access without dispatching.
+     *
+     * @return void
+     */
+    public function test_operator_can_manage_and_check_private_connector_repositories(): void
+    {
+        $this->enablePolicies();
+        $file = $this->githubAppKey(['installation_id' => '456']);
+        $url = route('settings.integrations.github.connectors.store');
+        $connector = ['name' => 'Custom Katapult', 'repository' => 'acme/private-connector',
+            'workflow' => 'provision-worker.yml', 'ref' => 'main', 'environment' => 'aeris', 'installation_id' => '789'];
+        $this->get(route('settings.integrations.github'))->assertOk()->assertSee('Connecting a private or customised connector')
+            ->assertSee('No default connector is set')->assertSee('Using the legacy AERIS_GITHUB_* environment settings');
+        foreach ([['repository' => 'https://github.com/acme/x'], ['workflow' => '../x.yml'], ['installation_id' => 'abc'], ['ref' => 'bad ref']] as $invalid) {
+            $this->post($url, array_replace($connector, $invalid))->assertSessionHasErrors();
+        }
+        $this->post($url, $connector)->assertSessionHasNoErrors();
+        $this->post($url, $connector)->assertSessionHasErrors('name');
+        $id = DB::table('provisioning_connectors')->sole()->id;
+
+        Http::fake([
+            'https://api.github.com/app/installations/789/access_tokens' => Http::sequence()
+                ->push(['token' => 'scoped-read'], 201)->push(['token' => 'scoped-read'], 201)->pushStatus(422),
+            'https://api.github.com/repos/acme/private-connector' => Http::response(['full_name' => 'acme/private-connector', 'private' => true]),
+            'https://api.github.com/repos/acme/private-connector/actions/workflows/provision-worker.yml' => Http::sequence()
+                ->push(['state' => 'active'])->pushStatus(404),
+        ]);
+        $check = route('settings.integrations.github.connectors.check', $id);
+        $this->post($check)->assertSessionHas('status_type', 'success');
+        $this->assertDatabaseHas('provisioning_connectors', ['id' => $id, 'check_status' => 'ready', 'check_visibility' => 'private']);
+        Http::assertSent(fn ($request) => $request->url() === 'https://api.github.com/app/installations/789/access_tokens'
+            && $request['repositories'] === ['private-connector'] && $request['permissions'] === ['actions' => 'read']);
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), '/dispatches'));
+        $this->post($check)->assertSessionHas('status_type', 'warning');
+        $this->assertDatabaseHas('provisioning_connectors', ['id' => $id, 'check_status' => 'workflow']);
+        $this->post($check)->assertSessionHas('status_type', 'warning');
+        $this->assertDatabaseHas('provisioning_connectors', ['id' => $id, 'check_status' => 'installation', 'check_visibility' => null]);
+        $this->get(route('settings.integrations.github'))->assertOk()->assertSee('App not installed')->assertDontSee('scoped-read');
+
+        $this->put(route('settings.integrations.github.connectors.update', $id), array_replace($connector, ['ref' => 'v2']))->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('provisioning_connectors', ['id' => $id, 'ref' => 'v2', 'check_status' => null]);
+
+        $size = DB::table('provider_sizes')->insertGetId([
+            'provider' => 'Katapult', 'name' => 'Rock', 'package_id' => 'rock-8', 'memory_gb' => 8, 'cpu_cores' => 4,
+            'storage_gb' => 100, 'usage' => 'shared', 'max_environments' => 4, 'monthly_cost' => 1000,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $this->put(route('infrastructure.profiles.update'), ['catalog_ready' => 1, 'version' => 0, 'profiles' => [[
+            'name' => 'Shared workers', 'provider_size_id' => $size, 'system_disk_gb' => 80, 'api_port' => 8443,
+            'site_cpu_millis' => 3600, 'site_memory_mb' => 7373, 'site_disk_mb' => 60000, 'provisioning_connector_id' => $id,
+        ]]])->assertSessionHasNoErrors();
+        $this->assertSame($id, DB::table('provisioning_profiles')->sole()->provisioning_connector_id);
+        $this->get(route('settings.integrations.github'))->assertSee('Used by 1 provisioning profiles.');
+        $this->delete(route('settings.integrations.github.connectors.destroy', $id))->assertSessionHasErrors('connector');
+        $this->assertDatabaseHas('provisioning_connectors', ['id' => $id]);
+        fclose($file);
+    }
+
+    /**
+     * Dispatch and refresh through a profile's connector and its own App installation.
+     *
+     * @return void
+     */
+    public function test_profile_connector_dispatches_to_its_repository_and_installation(): void
+    {
+        $this->enablePolicies();
+        $file = $this->githubAppKey(['installation_id' => '456', 'repository' => 'example/infra',
+            'workflow' => 'provision-worker.yml', 'ref' => 'main', 'environment' => 'test']);
+        $connector = DB::table('provisioning_connectors')->insertGetId([
+            'name' => 'Custom', 'repository' => 'acme/private-connector', 'workflow' => 'custom.yml',
+            'ref' => 'release', 'environment' => 'aeris', 'installation_id' => '789',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $size = DB::table('provider_sizes')->insertGetId([
+            'provider' => 'Katapult', 'name' => 'Rock', 'package_id' => 'rock-8', 'memory_gb' => 8, 'cpu_cores' => 4,
+            'storage_gb' => 100, 'usage' => 'shared', 'max_environments' => 4, 'monthly_cost' => 1000,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $profile = DB::table('provisioning_profiles')->insertGetId([
+            'name' => 'Shared workers', 'provider_size_id' => $size, 'system_disk_gb' => 80, 'api_port' => 8443,
+            'site_cpu_millis' => 3600, 'site_memory_mb' => 7373, 'site_disk_mb' => 60000,
+            'provisioning_connector_id' => $connector, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $pool = WorkerPool::create($this->policyInput() + ['provider_size_id' => $size]);
+        Http::fake([
+            'https://api.github.com/app/installations/789/access_tokens' => Http::response(['token' => 'custom-installation'], 201),
+            'https://api.github.com/repos/acme/private-connector/actions/workflows/custom.yml/dispatches' => Http::response(['workflow_run_id' => 55]),
+            'https://api.github.com/repos/acme/private-connector/actions/runs/55' => Http::response(['id' => 55, 'status' => 'in_progress']),
+        ]);
+        $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('Shared workers — Custom (acme/private-connector)');
+        $this->post(route('infrastructure.runs.store', $pool), [
+            'profile_id' => $profile, 'preflight' => 1, 'private_address' => '10.42.0.20/24',
+        ])->assertSessionHasNoErrors();
+        $run = DB::table('infrastructure_runs')->sole();
+        $this->assertSame(['acme/private-connector', 'custom.yml', 'release', 'aeris', '789', $connector, 55],
+            [$run->repository, $run->workflow, $run->ref, $run->environment, $run->installation_id, $run->provisioning_connector_id, $run->run_id]);
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/dispatches') && $request['ref'] === 'release'
+            && $request['inputs']['environment'] === 'aeris' && $request->hasHeader('Authorization', 'Bearer custom-installation'));
+
+        DB::table('provisioning_connectors')->where('id', $connector)->update(['repository' => 'acme/other', 'installation_id' => '999']);
+        $this->post(route('infrastructure.runs.refresh', [$pool, $run->id]))->assertSessionHasNoErrors();
+        $this->assertSame('in_progress', DB::table('infrastructure_runs')->sole()->status);
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), '/installations/456/')
+            || str_contains($request->url(), '/installations/999/') || str_contains($request->url(), 'acme/other'));
+        fclose($file);
+    }
+
+    /**
+     * Save the GitHub App under Settings → Integrations; it overrides environment settings and never echoes the key.
+     *
+     * @return void
+     */
+    public function test_github_integration_saves_app_credentials_and_default_connector(): void
+    {
+        $this->enablePolicies();
+        $file = $this->githubAppKey(['installation_id' => '111', 'repository' => 'example/infra',
+            'workflow' => 'provision-worker.yml', 'ref' => 'main', 'environment' => 'test']);
+        $this->get(route('settings.integrations'))->assertOk()->assertSee('GitHub App for provisioning connector workflows')
+            ->assertSee(route('settings.integrations.github'));
+        $this->get(route('settings.integrations.github'))->assertOk()
+            ->assertSee('Using the legacy AERIS_GITHUB_* environment settings')
+            ->assertSee('Legacy environment target: example/infra / provision-worker.yml @ main (test)');
+
+        openssl_pkey_export(openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]), $pem);
+        openssl_pkey_export(openssl_pkey_new(['curve_name' => 'prime256v1', 'private_key_type' => OPENSSL_KEYTYPE_EC]), $ecPem);
+        $url = route('settings.integrations.github.update');
+        $settings = ['app_id' => '321', 'installation_id' => '654'];
+        $this->put($url, $settings)->assertSessionHasErrors('private_key');
+        $this->put($url, $settings + ['private_key' => $ecPem])->assertSessionHasErrors('private_key');
+        $this->put($url, ['app_id' => 'abc', 'installation_id' => '654', 'private_key' => $pem])->assertSessionHasErrors('app_id');
+        $this->assertDatabaseMissing('integrations', ['provider' => 'github']);
+        $connector = DB::table('provisioning_connectors')->insertGetId([
+            'name' => 'Custom', 'repository' => 'acme/private-connector', 'workflow' => 'custom.yml',
+            'ref' => 'release', 'environment' => 'aeris', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $this->put($url, $settings + ['private_key' => $pem, 'default_connector_id' => $connector])->assertSessionHasNoErrors();
+        $this->put($url, ['app_id' => '322', 'installation_id' => '654', 'default_connector_id' => $connector])->assertSessionHasNoErrors();
+        $record = Integration::where('provider', 'github')->sole();
+        $this->assertSame(trim($pem), trim($record->credentials['private_key']));
+        $this->assertSame(['app_id' => '322', 'installation_id' => '654', 'default_connector_id' => $connector], $record->settings);
+        $this->assertStringNotContainsString('PRIVATE KEY', (string) DB::table('integrations')->where('provider', 'github')->value('credentials'));
+        $this->get(route('settings.integrations.github'))->assertOk()->assertSee('Using the App saved here.')
+            ->assertSee('A private key is saved.')->assertDontSee(substr(trim($pem), 40, 40))
+            ->assertDontSee('Legacy environment target');
+        $this->get(route('settings.integrations'))->assertOk()->assertSee('Connected');
+        $this->delete(route('settings.integrations.github.connectors.destroy', $connector))->assertSessionHasErrors('connector');
+
+        Http::fake([
+            'https://api.github.com/app' => Http::response(['id' => 322, 'slug' => 'aeris-provisioning']),
+            'https://api.github.com/app/installations/654' => Http::response(['account' => ['login' => 'acme']]),
+            'https://api.github.com/app/installations/654/access_tokens' => Http::response(['token' => 'saved-app'], 201),
+            'https://api.github.com/repos/acme/private-connector/actions/workflows/custom.yml/dispatches' => Http::response(['workflow_run_id' => 77]),
+        ]);
+        $this->post(route('settings.integrations.github.check'))->assertSessionHas('status_type', 'success')
+            ->assertSessionHas('status', 'GitHub confirmed the App (aeris-provisioning) and its installation on acme.');
+        $this->assertSame('ready', $record->fresh()->settings['check_status']);
+
+        $pool = WorkerPool::create($this->policyInput());
+        $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('acme/private-connector / custom.yml @ release (aeris)');
+        $this->post(route('infrastructure.runs.store', $pool), [
+            'profile' => 'krystal-ubuntu-organization', 'preflight' => 1, 'private_address' => '10.42.0.20/24',
+        ])->assertSessionHasNoErrors();
+        $run = DB::table('infrastructure_runs')->sole();
+        $this->assertSame(['acme/private-connector', 'custom.yml', '654'], [$run->repository, $run->workflow, $run->installation_id]);
+        Http::assertSent(fn ($request) => $request->url() === 'https://api.github.com/app/installations/654/access_tokens'
+            && str_contains($request->header('Authorization')[0] ?? '', '.'));
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), '/installations/111/') || str_contains($request->url(), 'example/infra'));
+
+        $this->delete(route('settings.integrations.github.destroy'))->assertSessionHasNoErrors();
+        $this->assertDatabaseMissing('integrations', ['provider' => 'github']);
+        $this->get(route('settings.integrations.github'))->assertOk()->assertSee('Using the legacy AERIS_GITHUB_* environment settings');
+        fclose($file);
+    }
+
+    /**
+     * Configure the infrastructure GitHub App with a temporary RSA signing key.
+     *
+     * @param  array<string, string>  $config  Extra infrastructure settings.
+     * @return resource Open temporary key file; close it after the test.
+     */
+    private function githubAppKey(array $config)
+    {
+        $file = tmpfile();
+        $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+        openssl_pkey_export($key, $pem);
+        fwrite($file, $pem);
+        fflush($file);
+        config(['aeris.github_infrastructure' => $config + ['app_id' => '123', 'key_path' => stream_get_meta_data($file)['uri']]]);
+
+        return $file;
     }
 
     /**
@@ -324,6 +543,8 @@ class WorkerPoolsTest extends TestCase
         $settings->environment_sizes = $catalog;
         $settings->saveOrFail();
         $this->assertSame($recorded, DB::table('infrastructure_runs')->sole()->installation_policy);
+        $validated = app(InfrastructureInstallationPolicy::class)->forRun(DB::table('infrastructure_runs')->sole());
+        $this->assertEquals($policy, $validated['policy']);
     }
 
     /**
@@ -337,9 +558,7 @@ class WorkerPoolsTest extends TestCase
         $pool = $this->pool();
         Schema::table('infrastructure_runs', fn ($table) => $table->dropColumn('installation_policy'));
         $actions = $this->mock(InfrastructureActions::class);
-        $actions->shouldReceive('target')->once()->andReturn([
-            'repository' => 'example/infra', 'workflow' => 'provision-worker.yml', 'ref' => 'main', 'environment' => 'test',
-        ]);
+        $actions->shouldNotReceive('target');
         $actions->shouldNotReceive('dispatch');
 
         $this->post(route('infrastructure.runs.store', $pool), [

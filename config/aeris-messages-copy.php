@@ -15,7 +15,7 @@
 
 return [
     'infrastructure-runs' => [
-        'configuration' => 'Check the GitHub App configuration, signing key and workflow target.',
+        'configuration' => 'Check the GitHub integration (App ID, installation ID and private key) and the connector target.',
         'authentication' => 'GitHub App authentication failed. Check the installation and repository access.',
         'address' => 'Supply a usable private IPv4 host and subnet prefix.',
         'rejected' => 'GitHub rejected the dispatch. Check Actions permissions, workflow inputs and ref.',
