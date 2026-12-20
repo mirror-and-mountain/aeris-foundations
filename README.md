@@ -6,10 +6,7 @@ ready application.
 
 ## Documentation
 
-See [Aeris documentation](https://github.com/mirror-and-mountain/aeris-docs),
-[package setup](https://github.com/mirror-and-mountain/aeris-docs/blob/main/portal/package-setup.md),
-[portal workflows](https://github.com/mirror-and-mountain/aeris-docs/blob/main/portal/workflows.md),
-and the [portal API](https://github.com/mirror-and-mountain/aeris-docs/blob/main/api/portal.md). The prospective repository
+See [Aeris documentation](https://github.com/mirror-and-mountain/aeris-docs). The prospective repository
 `https://github.com/mirror-and-mountain/aeris-docs` is not yet published.
 
 ## Portal customisation
@@ -37,9 +34,7 @@ favicon.
   `Alerts`, `Backups`, `Workers`, `Api`, `Applications/Meros`, `Integrations/Cloudflare`),
   with controllers, models, services and jobs inside each domain.
 
-See [portal structure and customisation](https://github.com/mirror-and-mountain/aeris-docs/blob/main/development/portal-customization.md)
-and [interface copy](https://github.com/mirror-and-mountain/aeris-docs/blob/main/development/interface-copy.md)
-for examples and migration notes. Existing development hosts must update old
+Existing development hosts must update old
 namespace/view overrides and drain queues before deploying the namespace move.
 Restart long-lived consumers, rebuild caches and republish assets afterward.
 The structure supports future extension; provisioning still targets Meros/WordPress.
@@ -1144,6 +1139,3 @@ npm run test:js
 vendor/bin/phpunit
 vendor/bin/pint --test
 ```
-
-See [testing](https://github.com/mirror-and-mountain/aeris-docs/blob/main/development/foundations-testing.md) and
-[extension guides](https://github.com/mirror-and-mountain/aeris-docs/blob/main/development/README.md) for details.
