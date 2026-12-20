@@ -11,19 +11,11 @@
         $source = $credentials['source'] ?? 'none';
     @endphp
     <section class="card">
-        <h2>@copy('pages.integrations.github.app-title')</h2>
+        <h2>@copy('pages.integrations.github.app-title') @include('aeris::guides.trigger', ['guide' => 'integrations.github.app', 'title' => \MM\Aeris\Support\Copy::text('pages.integrations.github.app-guide')])</h2>
         <p>@copy('pages.integrations.github.source-'.$source)</p>
         @if (isset($settings['check_status']))
             <p class="field-help">@copy('pages.integrations.github.last-check', ['status' => \MM\Aeris\Support\Copy::text('pages.integrations.github.statuses.'.$settings['check_status']), 'time' => (string) ($settings['checked_at'] ?? '')])</p>
         @endif
-        <details>
-            <summary>@copy('pages.integrations.github.app-steps-title')</summary>
-            <ol>
-                @foreach (['create', 'permissions', 'key', 'install'] as $step)
-                    <li>@copy('pages.integrations.github.app-steps.'.$step)</li>
-                @endforeach
-            </ol>
-        </details>
         <form method="post" action="{{ route('settings.integrations.github.update') }}" x-data="{busy:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
             @csrf
             @method('PUT')
@@ -73,19 +65,11 @@
         @endif
     </section>
 
-    <h2>@copy('pages.integrations.github.connectors.title')</h2>
+    <h2>@copy('pages.integrations.github.connectors.title') @include('aeris::guides.trigger', ['guide' => 'integrations.github.connectors', 'title' => \MM\Aeris\Support\Copy::text('pages.integrations.github.connectors.guide')])</h2>
     @if (! $connectorsAvailable)
         <p>@copy('pages.integrations.github.connectors-unavailable')</p>
     @else
         <p>@copy('pages.integrations.github.connectors.intro')</p>
-        <details>
-            <summary>@copy('pages.integrations.github.connectors.private-title')</summary>
-            <ol>
-                @foreach (['private-template', 'private-install', 'private-installation-id', 'private-helper', 'private-check'] as $step)
-                    <li>@copy('pages.integrations.github.connectors.'.$step)</li>
-                @endforeach
-            </ol>
-        </details>
         @if (! isset($settings['default_connector_id']))
             <p class="field-help">
                 @if ($environmentTarget)

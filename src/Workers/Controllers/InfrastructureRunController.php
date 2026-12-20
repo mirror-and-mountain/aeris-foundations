@@ -37,11 +37,6 @@ class InfrastructureRunController extends Controller
 
         return view('aeris::workers.pools.runs', [
             'pool' => $pool,
-            'profile' => match ($pool->mode) {
-                'shared' => 'krystal-ubuntu-shared',
-                'dedicated-site' => 'krystal-ubuntu-dedicated',
-                'dedicated-organization' => 'krystal-ubuntu-organization',
-            },
             'profiles' => Schema::hasTable('provisioning_profiles') && $pool->provider_size_id !== null
                 ? DB::table('provisioning_profiles')->where('provider_size_id', $pool->provider_size_id)->orderBy('name')->get()
                 : collect(),
@@ -64,8 +59,7 @@ class InfrastructureRunController extends Controller
     {
         abort_unless(app(WorkerPools::class)->enabled() && $pool->enabled, 404);
         $data = $request->validate([
-            'profile' => ['required_without:profile_id', 'nullable', 'regex:/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/D'],
-            'profile_id' => ['nullable', 'integer', 'min:1'],
+            'profile_id' => ['required', 'integer', 'min:1'],
             'preflight' => ['required', 'boolean'],
             'private_address' => ['required', 'string', 'max:18', function ($attribute, $value, $fail): void {
                 [$ip, $prefix] = array_pad(explode('/', $value, 2), 2, '');
@@ -83,37 +77,31 @@ class InfrastructureRunController extends Controller
                 }
             }],
         ]);
-        if (! Schema::hasColumn('infrastructure_runs', 'provisioning_connector_id')) {
+        if (! Schema::hasColumn('infrastructure_runs', 'provisioning_connector_id')
+            || ! Schema::hasTable('provider_size_catalog') || ! Schema::hasTable('provisioning_profile_catalog')
+            || ! Schema::hasTable('provisioning_profiles') || ! Schema::hasColumn('infrastructure_runs', 'profile_payload')
+            || ! Schema::hasColumn('infrastructure_runs', 'installation_policy')
+            || ! Schema::hasColumn('infrastructure_runs', 'release_snapshot')
+            || ! Schema::hasColumn('provisioning_profiles', 'worker_version')
+            || ! Schema::hasColumn('provisioning_profiles', 'runtime_version')
+            || ! Schema::hasColumn('provisioning_profiles', 'runtime_reference')
+            || ! Schema::hasColumn('provisioning_profiles', 'provisioning_connector_id')) {
             abort(response(Copy::text('pages.provisioning-profiles.migration-required'), 503)->header('Content-Type', 'text/plain; charset=UTF-8'));
         }
         $id = (string) Str::uuid();
         $connector = null;
-        if (($data['profile_id'] ?? null) !== null) {
-            if (! Schema::hasTable('provider_size_catalog') || ! Schema::hasTable('provisioning_profile_catalog')
-                || ! Schema::hasTable('provisioning_profiles') || ! Schema::hasColumn('infrastructure_runs', 'profile_payload')
-                || ! Schema::hasColumn('infrastructure_runs', 'installation_policy')
-                || ! Schema::hasColumn('infrastructure_runs', 'release_snapshot')
-                || ! Schema::hasColumn('provisioning_profiles', 'worker_version')
-                || ! Schema::hasColumn('provisioning_profiles', 'runtime_version')
-                || ! Schema::hasColumn('provisioning_profiles', 'runtime_reference')
-                || ! Schema::hasColumn('provisioning_profiles', 'provisioning_connector_id')) {
-                abort(response(Copy::text('pages.provisioning-profiles.migration-required'), 503)->header('Content-Type', 'text/plain; charset=UTF-8'));
-            }
-            $connectorId = DB::table('provisioning_profiles')->where('id', $data['profile_id'])->value('provisioning_connector_id');
-            if ($connectorId !== null) {
-                $connector = DB::table('provisioning_connectors')->where('id', $connectorId)->first();
-                if (! $connector) {
-                    throw ValidationException::withMessages(['profile_id' => Copy::text('pages.provisioning-profiles.connector-changed')]);
-                }
+        $connectorId = DB::table('provisioning_profiles')->where('id', $data['profile_id'])->value('provisioning_connector_id');
+        if ($connectorId !== null) {
+            $connector = DB::table('provisioning_connectors')->where('id', $connectorId)->first();
+            if (! $connector) {
+                throw ValidationException::withMessages(['profile_id' => Copy::text('pages.provisioning-profiles.connector-changed')]);
             }
         }
         $target = $github->target($connector);
         $inputs = DB::transaction(function () use ($data, $id, $pool, $target, $connector): array {
-            if (($data['profile_id'] ?? null) !== null) {
-                $providerCatalog = DB::table('provider_size_catalog')->where('id', 1)->lockForUpdate()->first();
-                $profileCatalog = DB::table('provisioning_profile_catalog')->where('id', 1)->lockForUpdate()->first();
-                abort_unless($providerCatalog && $profileCatalog, 503);
-            }
+            $providerCatalog = DB::table('provider_size_catalog')->where('id', 1)->lockForUpdate()->first();
+            $profileCatalog = DB::table('provisioning_profile_catalog')->where('id', 1)->lockForUpdate()->first();
+            abort_unless($providerCatalog && $profileCatalog, 503);
             $current = WorkerPool::lockForUpdate()->findOrFail($pool->id);
             abort_unless($current->enabled, 404);
             $inputs = [
@@ -121,57 +109,52 @@ class InfrastructureRunController extends Controller
                 'request_id' => $id, 'profile' => '', 'pool_mode' => $current->mode,
                 'private_address' => $data['private_address'], 'preflight' => $data['preflight'] ? 'true' : 'false',
             ];
-            $snapshot = [];
-            if (($data['profile_id'] ?? null) !== null) {
-                $profile = DB::table('provisioning_profiles')->where('id', $data['profile_id'])->lockForUpdate()->first();
-                $size = $current->providerSize;
-                if ($profile && ($profile->provisioning_connector_id === null ? null : (int) $profile->provisioning_connector_id) !== $connector?->id) {
-                    throw ValidationException::withMessages(['profile_id' => Copy::text('pages.provisioning-profiles.connector-changed')]);
-                }
-                if (! $profile || ! $size || (int) $profile->provider_size_id !== $size->id
-                    || $size->usage !== $current->mode || ! filled($size->package_id)) {
-                    throw ValidationException::withMessages(['profile_id' => Copy::text('pages.provisioning-profiles.profile-unavailable')]);
-                }
-                $inputs['profile'] = 'portal-'.$profile->id;
-                $inputs['profile_json'] = json_encode(['schema_version' => 1, 'pool_mode' => $current->mode,
-                    'system_disk_gb' => (int) $profile->system_disk_gb,
-                    'worker' => ['api_port' => (int) $profile->api_port, 'site_cpu_millis' => (int) $profile->site_cpu_millis,
-                        'site_memory_mb' => (int) $profile->site_memory_mb, 'site_disk_mb' => (int) $profile->site_disk_mb]], JSON_THROW_ON_ERROR);
-                $inputs['package_id'] = $size->package_id;
-                $release = ['worker_version' => $profile->worker_version, 'runtime_version' => $profile->runtime_version,
-                    'runtime_reference' => $profile->runtime_reference];
-                if (count(array_filter($release, fn ($value) => $value !== null)) === 0) {
-                    $release = null;
-                } elseif (! ProvisioningRelease::valid($release)) {
-                    throw ValidationException::withMessages(['profile_id' => Copy::text('pages.provisioning-profiles.release-invalid')]);
-                }
-                $hostingPolicy = $size->hostingSizePolicy();
-                foreach ($hostingPolicy as &$sizes) {
-                    $sizes = (object) $sizes;
-                }
-                unset($sizes);
-                $installationPolicy = [
-                    'schema_version' => 1,
-                    'site_disk_mb' => (int) $profile->site_disk_mb,
-                    'resources' => [
-                        'cpu_millis' => (int) $profile->site_cpu_millis,
-                        'memory_mb' => (int) $profile->site_memory_mb,
-                        'max_environments' => $size->max_environments,
-                        'environment_type_limits' => [
-                            'development' => $size->max_development_environments,
-                            'staging' => $size->max_staging_environments,
-                            'production' => $size->max_production_environments,
-                        ],
-                        'hosting_size_policy' => (object) $hostingPolicy,
-                    ],
-                ];
-                $snapshot = ['profile_payload' => $inputs['profile_json'], 'profile_name' => $profile->name,
-                    'provider_package_id' => $inputs['package_id'],
-                    'installation_policy' => json_encode($installationPolicy, JSON_THROW_ON_ERROR),
-                    'release_snapshot' => $release === null ? null : json_encode($release, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)];
-            } else {
-                $inputs['profile'] = $data['profile'];
+            $profile = DB::table('provisioning_profiles')->where('id', $data['profile_id'])->lockForUpdate()->first();
+            $size = $current->providerSize;
+            if ($profile && ($profile->provisioning_connector_id === null ? null : (int) $profile->provisioning_connector_id) !== $connector?->id) {
+                throw ValidationException::withMessages(['profile_id' => Copy::text('pages.provisioning-profiles.connector-changed')]);
             }
+            if (! $profile || ! $size || (int) $profile->provider_size_id !== $size->id
+                || $size->usage !== $current->mode || ! filled($size->package_id)) {
+                throw ValidationException::withMessages(['profile_id' => Copy::text('pages.provisioning-profiles.profile-unavailable')]);
+            }
+            $inputs['profile'] = 'portal-'.$profile->id;
+            $inputs['profile_json'] = json_encode(['schema_version' => 1, 'pool_mode' => $current->mode,
+                'system_disk_gb' => (int) $profile->system_disk_gb,
+                'worker' => ['api_port' => (int) $profile->api_port, 'site_cpu_millis' => (int) $profile->site_cpu_millis,
+                    'site_memory_mb' => (int) $profile->site_memory_mb, 'site_disk_mb' => (int) $profile->site_disk_mb]], JSON_THROW_ON_ERROR);
+            $inputs['package_id'] = $size->package_id;
+            $release = ['worker_version' => $profile->worker_version, 'runtime_version' => $profile->runtime_version,
+                'runtime_reference' => $profile->runtime_reference];
+            if (count(array_filter($release, fn ($value) => $value !== null)) === 0) {
+                $release = null;
+            } elseif (! ProvisioningRelease::valid($release)) {
+                throw ValidationException::withMessages(['profile_id' => Copy::text('pages.provisioning-profiles.release-invalid')]);
+            }
+            $hostingPolicy = $size->hostingSizePolicy();
+            foreach ($hostingPolicy as &$sizes) {
+                $sizes = (object) $sizes;
+            }
+            unset($sizes);
+            $installationPolicy = [
+                'schema_version' => 1,
+                'site_disk_mb' => (int) $profile->site_disk_mb,
+                'resources' => [
+                    'cpu_millis' => (int) $profile->site_cpu_millis,
+                    'memory_mb' => (int) $profile->site_memory_mb,
+                    'max_environments' => $size->max_environments,
+                    'environment_type_limits' => [
+                        'development' => $size->max_development_environments,
+                        'staging' => $size->max_staging_environments,
+                        'production' => $size->max_production_environments,
+                    ],
+                    'hosting_size_policy' => (object) $hostingPolicy,
+                ],
+            ];
+            $snapshot = ['profile_payload' => $inputs['profile_json'], 'profile_name' => $profile->name,
+                'provider_package_id' => $inputs['package_id'],
+                'installation_policy' => json_encode($installationPolicy, JSON_THROW_ON_ERROR),
+                'release_snapshot' => $release === null ? null : json_encode($release, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)];
             DB::table('infrastructure_runs')->insert($target + $snapshot + [
                 'id' => $id, 'worker_pool_id' => $current->id, 'provisioning_connector_id' => $connector?->id,
                 'status' => 'unconfirmed', 'profile' => $inputs['profile'],

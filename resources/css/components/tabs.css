@@ -17,6 +17,11 @@
         @apply border-primary text-primary-text;
     }
 
+    /* One-line definition of the active tab, shown directly below the tab row. */
+    .section-nav + .section-intro {
+        @apply -mt-3 mb-6 max-w-3xl text-fg-muted;
+    }
+
     /* Secondary tabs within one section, such as a feature's per-service settings. */
     .section-subnav {
         @apply mb-6 flex flex-wrap gap-2;

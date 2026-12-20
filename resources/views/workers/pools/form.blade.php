@@ -3,7 +3,9 @@
 @section('content')
     @include('aeris::workers.infrastructure-navigation', ['activeTab' => 'pools'])
     <h2>@copy($pool->exists ? 'pages.worker-pools.edit' : 'pages.worker-pools.create') @include('aeris::guides.trigger', ['guide' => 'workers.pools.overview', 'title' => \MM\Aeris\Support\Copy::text('pages.worker-pools.title')])</h2>
-    <p>@copy('pages.provider-sizes.pool-relationship')</p>
+    @if ($pool->exists)
+        <p><a href="{{ route('infrastructure.runs.index', $pool) }}" wire:navigate>@copy('pages.infrastructure-runs.title')</a></p>
+    @endif
     <form method="POST" action="{{ $pool->exists ? route('infrastructure.pools.update', $pool) : route('infrastructure.pools.store') }}"
         x-data="workerPoolForm(@js($providerSizes->map(fn ($size) => ['id' => $size->id, 'usage' => $size->usage])->values()), @js($pool->exists ? $pool->mode : old('mode', $pool->mode)), @js($pool->exists ? '' : old('provider_size_id', '')))"
         @unless ($pool->exists) x-init="changeProvider(providerId)" @endunless>

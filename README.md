@@ -50,13 +50,16 @@ enabled. **General Settings > Security** controls whether operators must use
 two-factor authentication. It is off by default for development instances;
 always enable it in production. This replaces the former
 `AERIS_MANAGEMENT_REQUIRE_MFA` environment variable. **Infrastructure** has
-**Workers**, **WordPress Hosting Sizes**, **Backups** and hosting-gated
-**General settings** tabs.
+**General**, **Backups**, **Workers**, **Machine sizes**, **Hosting sizes**,
+**Profiles** and **Pools** tabs; General and Machine sizes need hosting
+management, and Profiles and Pools need infrastructure policies. Each tab shows
+a one-line definition, and the **How infrastructure fits together** guide
+explains how they relate and the setup order.
 
 ### Infrastructure policies
 
 With WordPress Hosting enabled, super administrators can opt into **Infrastructure
-> General settings > Infrastructure policies**. This setting is off by default, preserving
+> General > Infrastructure policies**. This setting is off by default, preserving
 the existing manual-worker setup. Run `php artisan migrate` when updating an
 existing application; no workers or plans are assigned to pools automatically.
 
@@ -81,7 +84,7 @@ setting pauses new pooled orders without reassigning sites or removing their
 isolation. Existing owned work can finish. Pool policies have no delete action.
 Workers are still registered manually. No automatic replenishment or destruction.
 
-#### GitHub Actions preparation
+#### Provisioning runs
 
 Create a GitHub App with the repository permissions **Actions: read and write**
 and **Metadata: read-only**, and install it only on your connector repositories
@@ -92,8 +95,10 @@ App and installation with GitHub.
 
 Add each connector repository, workflow file, ref and GitHub Environment on the
 same page, with an installation ID when the repository belongs to another account.
-**Check access** confirms the App can read the repository and that the workflow is
-active, without dispatching it. Choose a default connector, or select a connector
+**Check access** confirms the App can read the repository, that the workflow is
+active and that the GitHub Environment exists without required reviewers, without
+dispatching it. Environments are not copied from template repositories, so create
+one in each connector copy. Choose a default connector, or select a connector
 on each provisioning profile. Runs record the repository and installation they
 were sent to.
 
@@ -116,7 +121,7 @@ the web root. Use a protected branch or tag; the workflow must also exist on the
 default branch. Configure the connector
 Variables and read-only Katapult Secret in its protected GitHub Environment.
 The configured workflow is trusted code: review it before granting access.
-Run migrations, then open **Worker pools > GitHub Actions**. Enter a reserved
+Run migrations, then open a pool and choose **Provisioning runs**. Enter a reserved
 private address with prefix and choose preview or preflight. The portal generates
 a request UUID, records the attempt, dispatches once and links to GitHub. Refresh
 status manually. If unconfirmed, check GitHub by request ID before submitting again.

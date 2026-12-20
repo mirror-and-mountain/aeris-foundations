@@ -2,43 +2,28 @@
 @section('title', \MM\Aeris\Support\Copy::text('pages.infrastructure-runs.title'))
 @section('content')
     @include('aeris::workers.infrastructure-navigation', ['activeTab' => 'pools'])
-    <h2>@copy('pages.infrastructure-runs.title')</h2>
+    <nav class="breadcrumb" aria-label="@copy('pages.infrastructure-runs.breadcrumb')"><a href="{{ route('infrastructure.pools.index') }}" wire:navigate>@copy('pages.worker-pools.title')</a> / <a href="{{ route('infrastructure.pools.edit', $pool) }}" wire:navigate>{{ $pool->name }}</a> / <span aria-current="page">@copy('pages.infrastructure-runs.title')</span></nav>
+    <h2>@copy('pages.infrastructure-runs.title') @include('aeris::guides.trigger', ['guide' => 'workers.pools.runs', 'title' => \MM\Aeris\Support\Copy::text('pages.infrastructure-runs.guide')])</h2>
     <p class="notice">@copy('pages.infrastructure-runs.help', ['pool' => $pool->name])</p>
-    <details>
-        <summary>@copy('pages.infrastructure-runs.katapult-scopes-title')</summary>
-        <p>@copy('pages.infrastructure-runs.katapult-scopes-read')</p>
-        <ul>
-            <li><a href="https://docs.katapult.io/docs/api/core/get-organization-virtual-networks"><code>virtual_networks:read</code></a></li>
-            <li><a href="https://docs.katapult.io/docs/api/core/get-organization-security-groups"><code>security_groups:read</code></a></li>
-            <li><a href="https://docs.katapult.io/docs/api/core/get-virtual-machine-packages"><code>virtual_machine_packages:read</code></a></li>
-            <li><a href="https://docs.katapult.io/docs/api/core/get-disk-template-versions"><code>disk_templates:read</code></a></li>
-        </ul>
-        <p>@copy('pages.infrastructure-runs.katapult-scopes-create') <a href="https://docs.katapult.io/docs/api/core/post-organization-virtual-machines-build-from-spec"><code>virtual_machines</code></a>.</p>
-        <p>@copy('pages.infrastructure-runs.katapult-scopes-ssh')</p>
-    </details>
-    @if (! $defaultTarget && $profiles->whereNotNull('provisioning_connector_id')->isEmpty())
+    @if ($profiles->isEmpty())
+        <p>@copy('pages.infrastructure-runs.no-profiles')</p>
+        <p><a href="{{ route('infrastructure.pools.edit', $pool) }}" wire:navigate>@copy('pages.infrastructure-runs.edit-pool')</a> · <a href="{{ route('infrastructure.profiles') }}" wire:navigate>@copy('pages.provisioning-profiles.title')</a></p>
+    @elseif (! $defaultTarget && $profiles->whereNotNull('provisioning_connector_id')->isEmpty())
         <p>@copy('pages.infrastructure-runs.setup') <a href="{{ route('settings.integrations.github') }}">@copy('pages.integrations.github.title')</a></p>
     @elseif ($pool->enabled)
-        <form method="POST" action="{{ route('infrastructure.runs.store', $pool) }}" x-data="{profileId: @js((string) old('profile_id', ''))}">
+        <form method="POST" action="{{ route('infrastructure.runs.store', $pool) }}">
             @csrf
             @if ($defaultTarget)
                 <p>@copy('pages.provisioning-profiles.connector-default'): {{ $defaultTarget['repository'] }} / {{ $defaultTarget['workflow'] }} @ {{ $defaultTarget['ref'] }} ({{ $defaultTarget['environment'] }})</p>
             @endif
-            @if ($profiles->isNotEmpty())
-                <label for="profile-id">@copy('pages.provisioning-profiles.prepare-label')</label>
-                <select id="profile-id" name="profile_id" x-model="profileId">
-                    <option value="">@copy('pages.provisioning-profiles.legacy')</option>
-                    @foreach ($profiles as $entry)
-                        @php($entryConnector = $connectors[$entry->provisioning_connector_id ?? 0] ?? null)
-                        <option value="{{ $entry->id }}">{{ $entry->name }} — {{ $entryConnector ? $entryConnector->name.' ('.$entryConnector->repository.')' : \MM\Aeris\Support\Copy::text('pages.provisioning-profiles.connector-default') }}</option>
-                    @endforeach
-                </select>
-                <p class="field-help">@copy('pages.provisioning-profiles.prepare-help')</p>
-            @endif
-            <div x-show="!profileId">
-                <label for="profile">@copy('pages.infrastructure-runs.profile')</label>
-                <input name="profile" id="profile" value="{{ old('profile', $profile) }}" maxlength="64" :disabled="!!profileId" :required="!profileId">
-            </div>
+            <label for="profile-id">@copy('pages.provisioning-profiles.prepare-label')</label>
+            <select id="profile-id" name="profile_id" required>
+                @foreach ($profiles as $entry)
+                    @php($entryConnector = $connectors[$entry->provisioning_connector_id ?? 0] ?? null)
+                    <option value="{{ $entry->id }}" @selected((string) old('profile_id') === (string) $entry->id)>{{ $entry->name }} — {{ $entryConnector ? $entryConnector->name.' ('.$entryConnector->repository.')' : \MM\Aeris\Support\Copy::text('pages.provisioning-profiles.connector-default') }}</option>
+                @endforeach
+            </select>
+            <p class="field-help">@copy('pages.provisioning-profiles.prepare-help')</p>
             <label for="private_address">@copy('pages.infrastructure-runs.address')</label>
             <input name="private_address" id="private_address" value="{{ old('private_address') }}" maxlength="18" required>
             <input type="hidden" name="preflight" value="0">

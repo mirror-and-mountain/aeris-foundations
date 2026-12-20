@@ -4,8 +4,7 @@
 
 @section('content')
     @include('aeris::workers.infrastructure-navigation', ['activeTab' => 'sizes'])
-    <h2>@copy('pages.infrastructure.sizes')</h2>
-    <p>@copy('pages.infrastructure.description')</p>
+    <h2>@copy('pages.infrastructure.sizes') @include('aeris::guides.trigger', ['guide' => 'workers.sizes.overview', 'title' => \MM\Aeris\Support\Copy::text('pages.infrastructure.sizes-guide')])</h2>
     <p>@copy('pages.infrastructure.storage-help')</p>
     <section class="card">
         <h3>@copy('pages.infrastructure.headroom-title')</h3>

@@ -10,6 +10,8 @@
 |   .field-help      help text separated from its field by other elements
 |   .form-section    consistent spacing between form sections
 |   .form-grid       responsive multi-column field layout
+|   .form-grid-full  grid field spanning every column, e.g. one with help text
+|   label > .field-help  help text inside a label, shown as normal muted text
 */
 
 @layer components {
@@ -109,6 +111,18 @@
 
     .form-grid {
         @apply grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] items-end gap-x-4;
+    }
+
+    .form-grid > .form-grid-full {
+        @apply col-span-full;
+    }
+
+    .form-grid + :is(h3, h4) {
+        @apply mt-6;
+    }
+
+    label > .field-help {
+        @apply mt-1.5 block max-w-xl text-sm/5 font-normal text-fg-muted;
     }
 
     .form-grid > :where(div, label) input,

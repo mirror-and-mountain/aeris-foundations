@@ -2,8 +2,7 @@
 @section('title', \MM\Aeris\Support\Copy::text('pages.provider-sizes.title'))
 @section('content')
     @include('aeris::workers.infrastructure-navigation', ['activeTab' => 'provider-sizes'])
-    <h2>@copy('pages.provider-sizes.title')</h2>
-    <p>@copy('pages.provider-sizes.intro')</p>
+    <h2>@copy('pages.provider-sizes.title') @include('aeris::guides.trigger', ['guide' => 'workers.provider-sizes.overview', 'title' => \MM\Aeris\Support\Copy::text('pages.provider-sizes.guide')])</h2>
     <p class="notice">@copy('pages.provider-sizes.inactive')</p>
     @php
         $inputSizes = old('sizes', $sizes);
@@ -37,7 +36,7 @@
                 <div class="form-grid">
                     <label>@copy('pages.provider-sizes.provider')<input :name="'sizes[' + index + '][provider]'" x-model="size.provider" maxlength="100" required></label>
                     <label>@copy('pages.provider-sizes.name')<input :name="'sizes[' + index + '][name]'" x-model="size.name" maxlength="100" required></label>
-                    <label>@copy('pages.provider-sizes.package')<input :name="'sizes[' + index + '][package_id]'" x-model="size.package_id" maxlength="100"></label>
+                    <label class="form-grid-full">@copy('pages.provider-sizes.package')<input :name="'sizes[' + index + '][package_id]'" x-model="size.package_id" maxlength="100"><span class="field-help">@copy('pages.provider-sizes.package-help')</span></label>
                     @foreach (['memory_gb' => 'memory', 'cpu_cores' => 'cpu', 'storage_gb' => 'storage'] as $field => $label)
                         <label>@copy('pages.provider-sizes.'.$label)<input type="number" :name="'sizes[' + index + '][{{ $field }}]'" x-model="size.{{ $field }}" min="1" max="1000000" required></label>
                     @endforeach

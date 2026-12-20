@@ -42,7 +42,7 @@ text is separated from its field by other elements.
 | `.dialog`, `.dialog-sm`, `.dialog-md`, `.dialog-lg` | `components/dialog.css` |
 | Contextual-help drawer | `components/drawer.css` |
 | `.action-bar`, `.icon-action`, `.action-menu` | `components/menu.css` |
-| `.section-nav` tabs | `components/tabs.css` |
+| `.section-nav` tabs, `.section-intro` tab definition | `components/tabs.css` |
 | `.section-subnav` secondary tabs | `components/tabs.css` |
 | `.spinner`, `.progress-track` | `components/loader.css` |
 | Disclosure headings and operation-review sections | `components/details.css` |

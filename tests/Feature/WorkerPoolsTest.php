@@ -60,11 +60,11 @@ class WorkerPoolsTest extends TestCase
      */
     public function test_policies_are_off_by_default_and_require_hosting_and_a_super_admin(): void
     {
-        $this->get(route('workers.index'))->assertOk()->assertDontSee('Worker pools');
+        $this->get(route('workers.index'))->assertOk()->assertDontSee(route('infrastructure.pools.index'));
         $this->get(route('infrastructure.settings'))->assertOk()->assertSee('Infrastructure policies');
         $this->get(route('infrastructure.pools.index'))->assertNotFound();
         $this->put(route('infrastructure.settings.update'), ['worker_pools_enabled' => 1])->assertRedirect();
-        $this->get(route('workers.index'))->assertOk()->assertSee('Worker pools');
+        $this->get(route('workers.index'))->assertOk()->assertSee(route('infrastructure.pools.index'));
         $this->get(route('infrastructure.pools.index'))->assertOk()->assertSee('No worker pools yet.');
         $this->get(route('infrastructure.pools.create'))->assertOk()->assertSee('Dedicated to an organization');
         $operator = auth('web')->user();
@@ -85,13 +85,16 @@ class WorkerPoolsTest extends TestCase
      */
     public function test_operator_can_dispatch_and_refresh_preparation_without_registering_workers(): void
     {
-        $pool = $this->pool('dedicated-organization');
+        $empty = $this->pool();
+        [$pool, $profile] = $this->profiledPool('dedicated-organization');
         $this->get(route('infrastructure.runs.index', $pool))->assertNotFound();
         $this->enablePolicies();
+        $this->get(route('infrastructure.runs.index', $empty))->assertOk()->assertSee('No provisioning profile matches this pool')
+            ->assertSee(route('infrastructure.profiles'))->assertDontSee('name="profile_id"', false);
         $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('Configure the GitHub integration')
             ->assertSee('virtual_networks:read')->assertSee('security_groups:read')
             ->assertSee('virtual_machine_packages:read')->assertSee('disk_templates:read')
-            ->assertSee('separate token for the explicit billable VM creation test');
+            ->assertSee('separate token for the billable VM creation test');
         $file = tmpfile();
         $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
         openssl_pkey_export($key, $pem);
@@ -100,7 +103,8 @@ class WorkerPoolsTest extends TestCase
         config(['aeris.github_infrastructure' => ['app_id' => '123', 'installation_id' => '456',
             'key_path' => stream_get_meta_data($file)['uri'], 'repository' => 'example/infra',
             'ref' => 'main', 'environment' => 'test', 'workflow' => 'provision-worker.yml']]);
-        $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('krystal-ubuntu-organization');
+        $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('Profile dedicated-organization')
+            ->assertSee(route('infrastructure.pools.edit', $pool));
         Http::fake([
             'https://api.github.com/app/installations/456/access_tokens' => Http::response(['token' => 'test-installation'], 201),
             'https://api.github.com/repos/example/infra/actions/workflows/provision-worker.yml/dispatches' => Http::sequence()
@@ -108,16 +112,17 @@ class WorkerPoolsTest extends TestCase
             'https://api.github.com/repos/example/infra/actions/runs/987' => Http::response(['id' => 987, 'conclusion' => 'success']),
         ]);
         $url = route('infrastructure.runs.store', $pool);
-        $data = ['profile' => 'krystal-ubuntu-organization', 'preflight' => 1, 'private_address' => '10.42.0.20/24'];
+        $data = ['profile_id' => $profile, 'preflight' => 1, 'private_address' => '10.42.0.20/24'];
         $this->post($url, $data)->assertRedirect()->assertSessionHasNoErrors();
         $run = DB::table('infrastructure_runs')->sole();
         $this->assertSame(987, $run->run_id);
         Http::assertSent(fn ($request) => $request->url() === 'https://api.github.com/app/installations/456/access_tokens'
             && $request['repositories'] === ['infra'] && $request['permissions'] === ['actions' => 'write']);
         Http::assertSent(fn ($request) => $request->hasHeader('Authorization', 'Bearer test-installation')
-            && $request['inputs'] === ['environment' => 'test', 'pool_id' => (string) $pool->id,
-                'request_id' => $run->id, 'profile' => $data['profile'], 'pool_mode' => $pool->mode,
-                'private_address' => '10.42.0.20/24', 'preflight' => 'true']);
+            && collect($request['inputs'])->except('profile_json')->sortKeys()->all() === collect(['environment' => 'test',
+                'pool_id' => (string) $pool->id, 'request_id' => $run->id, 'profile' => 'portal-'.$profile, 'package_id' => 'rock-8',
+                'pool_mode' => $pool->mode, 'private_address' => '10.42.0.20/24', 'preflight' => 'true'])->sortKeys()->all()
+            && json_decode($request['inputs']['profile_json'], true)['pool_mode'] === $pool->mode);
         $this->post(route('infrastructure.runs.refresh', [$pool, $run->id]))->assertSessionHasNoErrors();
         $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('success')
             ->assertSee('https://github.com/example/infra/actions/runs/987')->assertDontSee('test-installation');
@@ -136,12 +141,14 @@ class WorkerPoolsTest extends TestCase
     public function test_preparation_requires_an_enabled_pool_and_private_host(): void
     {
         $this->enablePolicies();
-        $pool = $this->pool();
+        [$pool, $profile] = $this->profiledPool();
         $url = route('infrastructure.runs.store', $pool);
         foreach (['10.0.0.0/24', '10.0.0.255/24', '8.8.8.8/24', '192.168.0.1/8'] as $ip) {
-            $this->post($url, ['profile' => 'test', 'preflight' => 0, 'private_address' => $ip])
+            $this->post($url, ['profile_id' => $profile, 'preflight' => 0, 'private_address' => $ip])
                 ->assertSessionHasErrors('private_address');
         }
+        $this->post($url, ['profile' => 'krystal-ubuntu-shared', 'preflight' => 0, 'private_address' => '10.42.0.20/24'])
+            ->assertSessionHasErrors('profile_id');
         $pool->update(['enabled' => false]);
         $this->post($url)->assertNotFound();
         Http::assertNothingSent();
@@ -155,7 +162,7 @@ class WorkerPoolsTest extends TestCase
     public function test_preparation_rechecks_pool_before_journaling_dispatch(): void
     {
         $this->enablePolicies();
-        $pool = $this->pool();
+        [$pool, $profile] = $this->profiledPool();
         $actions = $this->mock(InfrastructureActions::class);
         $actions->shouldReceive('target')->once()->andReturnUsing(function () use ($pool): array {
             $pool->update(['enabled' => false]);
@@ -165,7 +172,7 @@ class WorkerPoolsTest extends TestCase
         $actions->shouldNotReceive('dispatch');
 
         $this->post(route('infrastructure.runs.store', $pool), [
-            'profile' => 'krystal-ubuntu-shared', 'preflight' => 0, 'private_address' => '10.42.0.20/24',
+            'profile_id' => $profile, 'preflight' => 0, 'private_address' => '10.42.0.20/24',
         ])->assertNotFound();
         $this->assertDatabaseCount('infrastructure_runs', 0);
     }
@@ -306,7 +313,7 @@ class WorkerPoolsTest extends TestCase
         $url = route('settings.integrations.github.connectors.store');
         $connector = ['name' => 'Custom Katapult', 'repository' => 'acme/private-connector',
             'workflow' => 'provision-worker.yml', 'ref' => 'main', 'environment' => 'aeris', 'installation_id' => '789'];
-        $this->get(route('settings.integrations.github'))->assertOk()->assertSee('Connecting a private or customised connector')
+        $this->get(route('settings.integrations.github'))->assertOk()->assertSee('Add a connector')
             ->assertSee('No default connector is set')->assertSee('Using the legacy AERIS_GITHUB_* environment settings');
         foreach ([['repository' => 'https://github.com/acme/x'], ['workflow' => '../x.yml'], ['installation_id' => 'abc'], ['ref' => 'bad ref']] as $invalid) {
             $this->post($url, array_replace($connector, $invalid))->assertSessionHasErrors();
@@ -317,10 +324,14 @@ class WorkerPoolsTest extends TestCase
 
         Http::fake([
             'https://api.github.com/app/installations/789/access_tokens' => Http::sequence()
+                ->push(['token' => 'scoped-read'], 201)->push(['token' => 'scoped-read'], 201)
                 ->push(['token' => 'scoped-read'], 201)->push(['token' => 'scoped-read'], 201)->pushStatus(422),
             'https://api.github.com/repos/acme/private-connector' => Http::response(['full_name' => 'acme/private-connector', 'private' => true]),
             'https://api.github.com/repos/acme/private-connector/actions/workflows/provision-worker.yml' => Http::sequence()
-                ->push(['state' => 'active'])->pushStatus(404),
+                ->push(['state' => 'active'])->pushStatus(404)->push(['state' => 'active'])->push(['state' => 'active']),
+            'https://api.github.com/repos/acme/private-connector/environments/aeris' => Http::sequence()
+                ->push(['name' => 'aeris', 'protection_rules' => [['type' => 'branch_policy']]])->pushStatus(404)
+                ->push(['name' => 'aeris', 'protection_rules' => [['type' => 'required_reviewers']]]),
         ]);
         $check = route('settings.integrations.github.connectors.check', $id);
         $this->post($check)->assertSessionHas('status_type', 'success');
@@ -330,6 +341,10 @@ class WorkerPoolsTest extends TestCase
         Http::assertNotSent(fn ($request) => str_contains($request->url(), '/dispatches'));
         $this->post($check)->assertSessionHas('status_type', 'warning');
         $this->assertDatabaseHas('provisioning_connectors', ['id' => $id, 'check_status' => 'workflow']);
+        $this->post($check)->assertSessionHas('status_type', 'warning');
+        $this->assertDatabaseHas('provisioning_connectors', ['id' => $id, 'check_status' => 'environment']);
+        $this->post($check)->assertSessionHas('status_type', 'warning');
+        $this->assertDatabaseHas('provisioning_connectors', ['id' => $id, 'check_status' => 'environment_reviewers']);
         $this->post($check)->assertSessionHas('status_type', 'warning');
         $this->assertDatabaseHas('provisioning_connectors', ['id' => $id, 'check_status' => 'installation', 'check_visibility' => null]);
         $this->get(route('settings.integrations.github'))->assertOk()->assertSee('App not installed')->assertDontSee('scoped-read');
@@ -452,10 +467,10 @@ class WorkerPoolsTest extends TestCase
             ->assertSessionHas('status', 'GitHub confirmed the App (aeris-provisioning) and its installation on acme.');
         $this->assertSame('ready', $record->fresh()->settings['check_status']);
 
-        $pool = WorkerPool::create($this->policyInput());
+        [$pool, $profile] = $this->profiledPool();
         $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('acme/private-connector / custom.yml @ release (aeris)');
         $this->post(route('infrastructure.runs.store', $pool), [
-            'profile' => 'krystal-ubuntu-organization', 'preflight' => 1, 'private_address' => '10.42.0.20/24',
+            'profile_id' => $profile, 'preflight' => 1, 'private_address' => '10.42.0.20/24',
         ])->assertSessionHasNoErrors();
         $run = DB::table('infrastructure_runs')->sole();
         $this->assertSame(['acme/private-connector', 'custom.yml', '654'], [$run->repository, $run->workflow, $run->installation_id]);
@@ -606,8 +621,8 @@ class WorkerPoolsTest extends TestCase
         $input = $this->policyInput() + ['provider_size_id' => $id];
         $this->get(route('infrastructure.pools.create'))->assertOk()
             ->assertSeeInOrder(['id="pool-provider-size"', 'Katapult — Rock 8', 'id="pool-mode"'], false)
-            ->assertSee('A provider size describes one machine.')
-            ->assertSee('Plans select a matching pool');
+            ->assertSee('A pool is a group of workers with the same machine size')
+            ->assertSee('Plans place new orders on a worker in their pool');
         $this->post(route('infrastructure.pools.store'), $input)->assertSessionHasErrors('provider_size_id');
         $input['mode'] = 'dedicated-site';
         $this->post(route('infrastructure.pools.store'), array_replace($input, ['spare_cpu_millis' => 100]))
@@ -1079,6 +1094,29 @@ class WorkerPoolsTest extends TestCase
     private function pool(string $mode = 'shared'): WorkerPool
     {
         return WorkerPool::create(array_replace($this->policyInput(), ['name' => 'Test '.$mode, 'mode' => $mode]));
+    }
+
+    /**
+     * Create a pool bound to a provider size with one matching provisioning profile.
+     *
+     * @param  string  $mode  Hosting isolation, also used as the provider size usage.
+     * @return array{0: WorkerPool, 1: int} The pool and the profile ID.
+     */
+    private function profiledPool(string $mode = 'shared'): array
+    {
+        $size = DB::table('provider_sizes')->insertGetId([
+            'provider' => 'Katapult', 'name' => 'Rock '.$mode, 'package_id' => 'rock-8', 'memory_gb' => 8, 'cpu_cores' => 4,
+            'storage_gb' => 100, 'usage' => $mode, 'max_environments' => 4, 'monthly_cost' => 1000,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $profile = DB::table('provisioning_profiles')->insertGetId([
+            'name' => 'Profile '.$mode, 'provider_size_id' => $size, 'system_disk_gb' => 80, 'api_port' => 8443,
+            'site_cpu_millis' => 3600, 'site_memory_mb' => 7373, 'site_disk_mb' => 60000,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $pool = WorkerPool::create(array_replace($this->policyInput(), ['name' => 'Test '.$mode, 'mode' => $mode, 'provider_size_id' => $size]));
+
+        return [$pool, $profile];
     }
 
     /**

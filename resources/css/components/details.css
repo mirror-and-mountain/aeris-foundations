@@ -1,6 +1,23 @@
-/* Disclosure widgets (<details>). */
+/*
+| Disclosure widgets (<details>).
+|
+| Inside forms and cards, a disclosure is separated from the fields above it
+| and its open content is spaced from the summary.
+*/
 
 @layer components {
+    :is(form, .card) details {
+        @apply mt-5;
+    }
+
+    :is(form, .card) details[open] > summary {
+        @apply mb-2;
+    }
+
+    :is(form, .card) details > :is(p, .field-help):first-of-type {
+        @apply mt-0;
+    }
+
     .section-summary {
         @apply inline-flex items-center gap-2 align-middle;
     }

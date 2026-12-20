@@ -2,21 +2,23 @@
 @section('title', \MM\Aeris\Support\Copy::text('pages.provisioning-profiles.title'))
 @section('content')
     @include('aeris::workers.infrastructure-navigation', ['activeTab' => 'profiles'])
-    <h2>@copy('pages.provisioning-profiles.title')</h2>
-    <p>@copy('pages.provisioning-profiles.intro')</p>
-    <p class="field-help">@copy('pages.provisioning-profiles.headroom')</p>
+    <h2>@copy('pages.provisioning-profiles.title') @include('aeris::guides.trigger', ['guide' => 'workers.profiles.overview', 'title' => \MM\Aeris\Support\Copy::text('pages.provisioning-profiles.guide')])</h2>
     @php
         $inputProfiles = old('profiles', $profiles->toArray());
         $inputProfiles = is_array($inputProfiles) ? array_values(array_filter($inputProfiles, fn ($profile) => is_array($profile) || is_object($profile))) : [];
     @endphp
+    @if ($sizes->isEmpty())
+        <p class="notice">@copy('pages.provisioning-profiles.no-sizes') <a href="{{ route('infrastructure.provider-sizes') }}" wire:navigate>@copy('pages.provider-sizes.title')</a></p>
+    @endif
     <form class="card" method="post" action="{{ route('infrastructure.profiles.update') }}"
         x-data="provisioningProfiles(@js($inputProfiles))">
         @csrf
         @method('PUT')
         <input type="hidden" name="catalog_ready" value="" :value="1">
         <input type="hidden" name="version" value="{{ old('version', $catalog->version) }}">
+        <p x-show="profiles.length === 0" @if ($inputProfiles !== []) x-cloak @endif>@copy('pages.provisioning-profiles.empty')</p>
         <template x-for="(profile, index) in profiles" :key="index">
-            <section class="form-section border-t border-line pt-5">
+            <section class="form-section border-t border-line pt-5 first-of-type:mt-0 first-of-type:border-t-0 first-of-type:pt-0">
                 <div class="flex flex-wrap items-center justify-between gap-3">
                     <h3 x-text="profile.name || @js(\MM\Aeris\Support\Copy::text('pages.provisioning-profiles.add'))"></h3>
                     <button type="button" class="button button-secondary" x-on:click="profiles.splice(index, 1)">@copy('pages.provisioning-profiles.remove')</button>
@@ -28,11 +30,11 @@
                         <select :name="'profiles[' + index + '][provider_size_id]'" x-model="profile.provider_size_id" required>
                             <option value="">@copy('pages.provisioning-profiles.choose')</option>
                             @foreach ($sizes as $size)
-                                <option value="{{ $size->id }}">{{ $size->provider }} — {{ $size->name }} ({{ $size->usage }})</option>
+                                <option value="{{ $size->id }}">{{ $size->provider }} — {{ $size->name }} ({{ \MM\Aeris\Support\Copy::text('pages.worker-pools.modes.'.$size->usage) }}{{ filled($size->package_id) ? '' : ', '.\MM\Aeris\Support\Copy::text('pages.provisioning-profiles.no-package') }})</option>
                             @endforeach
                         </select>
                     </label>
-                    <label>@copy('pages.provisioning-profiles.connector')
+                    <label class="form-grid-full">@copy('pages.provisioning-profiles.connector')
                         <select :name="'profiles[' + index + '][provisioning_connector_id]'" x-model="profile.provisioning_connector_id">
                             <option value="">@copy('pages.provisioning-profiles.connector-default')</option>
                             @foreach ($connectors as $connector)
@@ -55,7 +57,7 @@
             </section>
         </template>
         <div class="form-actions">
-            <button type="button" class="button button-secondary" x-on:click="add()">@copy('pages.provisioning-profiles.add')</button>
+            <button type="button" class="button button-secondary" x-on:click="add()" @disabled($sizes->isEmpty())>@copy('pages.provisioning-profiles.add')</button>
             <button type="submit">@copy('pages.provisioning-profiles.save')</button>
         </div>
     </form>

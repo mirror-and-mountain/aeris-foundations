@@ -1,14 +1,19 @@
+@php($manageHosting = auth('web')->user()?->role === \MM\Aeris\Enums\PortalRole::SuperAdmin && app(\MM\Aeris\Features\Features::class)->enabled('aeris.wordpress-hosting'))
+@php($poolsEnabled = $manageHosting && app(\MM\Aeris\Workers\Services\WorkerPools::class)->enabled())
 <h1>@copy('pages.infrastructure.title')</h1>
 <nav class="section-nav" aria-label="@copy('pages.infrastructure.title')">
-    <a href="{{ route('workers.index') }}" @if ($activeTab === 'workers') aria-current="page" @endif>@copy('pages.infrastructure.workers')</a>
-    <a href="{{ route('infrastructure.sizes') }}" @if ($activeTab === 'sizes') aria-current="page" @endif>@copy('pages.infrastructure.sizes')</a>
-    <a href="{{ route('backups.index') }}" @if ($activeTab === 'backups') aria-current="page" @endif>@copy('pages.infrastructure.backups')</a>
-    @if (auth('web')->user()?->role === \MM\Aeris\Enums\PortalRole::SuperAdmin && app(\MM\Aeris\Features\Features::class)->enabled('aeris.wordpress-hosting'))
-        <a href="{{ route('infrastructure.provider-sizes') }}" @if ($activeTab === 'provider-sizes') aria-current="page" @endif>@copy('pages.provider-sizes.title')</a>
-        @if (app(\MM\Aeris\Workers\Services\WorkerPools::class)->enabled())
-            <a href="{{ route('infrastructure.pools.index') }}" @if ($activeTab === 'pools') aria-current="page" @endif>@copy('pages.worker-pools.title')</a>
-            <a href="{{ route('infrastructure.profiles') }}" @if ($activeTab === 'profiles') aria-current="page" @endif>@copy('pages.provisioning-profiles.title')</a>
-        @endif
-        <a href="{{ route('infrastructure.settings') }}" @if ($activeTab === 'settings') aria-current="page" @endif>@copy('pages.settings.navigation.general')</a>
+    @if ($manageHosting)
+        <a href="{{ route('infrastructure.settings') }}" @if ($activeTab === 'settings') aria-current="page" @endif>@copy('pages.infrastructure.tabs.settings')</a>
+    @endif
+    <a href="{{ route('backups.index') }}" @if ($activeTab === 'backups') aria-current="page" @endif>@copy('pages.infrastructure.tabs.backups')</a>
+    <a href="{{ route('workers.index') }}" @if ($activeTab === 'workers') aria-current="page" @endif>@copy('pages.infrastructure.tabs.workers')</a>
+    @if ($manageHosting)
+        <a href="{{ route('infrastructure.provider-sizes') }}" @if ($activeTab === 'provider-sizes') aria-current="page" @endif>@copy('pages.infrastructure.tabs.provider-sizes')</a>
+    @endif
+    <a href="{{ route('infrastructure.sizes') }}" @if ($activeTab === 'sizes') aria-current="page" @endif>@copy('pages.infrastructure.tabs.sizes')</a>
+    @if ($poolsEnabled)
+        <a href="{{ route('infrastructure.profiles') }}" @if ($activeTab === 'profiles') aria-current="page" @endif>@copy('pages.infrastructure.tabs.profiles')</a>
+        <a href="{{ route('infrastructure.pools.index') }}" @if ($activeTab === 'pools') aria-current="page" @endif>@copy('pages.infrastructure.tabs.pools')</a>
     @endif
 </nav>
+<p class="section-intro">@copy('pages.infrastructure.definitions.'.$activeTab)@if ($manageHosting) @include('aeris::guides.trigger', ['guide' => 'workers.infrastructure.setup', 'title' => \MM\Aeris\Support\Copy::text('pages.infrastructure.guide')])@endif</p>

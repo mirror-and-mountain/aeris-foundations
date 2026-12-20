@@ -4,6 +4,7 @@ namespace MM\Aeris\Integrations\GitHub\Services;
 
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\Response;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Support\Copy;
 
@@ -185,14 +186,38 @@ class InfrastructureActions
             }
             $visibility = $repository->json('private') === true ? 'private' : 'public';
             $workflow = $client->get("/repos/{$target['repository']}/actions/workflows/{$target['workflow']}");
+            if (! $workflow->ok()) {
+                return ['status' => 'workflow', 'visibility' => $visibility];
+            }
+            if ($workflow->json('state') !== 'active') {
+                return ['status' => 'workflow_disabled', 'visibility' => $visibility];
+            }
+            $environment = $client->get("/repos/{$target['repository']}/environments/".rawurlencode($target['environment']));
         } catch (ConnectionException) {
             return ['status' => 'unreachable', 'visibility' => null];
         }
-        if (! $workflow->ok()) {
-            return ['status' => 'workflow', 'visibility' => $visibility];
+
+        return ['status' => $this->environmentStatus($environment), 'visibility' => $visibility];
+    }
+
+    /**
+     * Classify a connector environment response; required reviewers would hold every automated run.
+     *
+     * @param  Response  $environment  GitHub environment response.
+     * @return string
+     */
+    private function environmentStatus(Response $environment): string
+    {
+        if (! $environment->ok()) {
+            return $environment->status() === 404 ? 'environment' : 'unreachable';
+        }
+        foreach ((array) $environment->json('protection_rules', []) as $rule) {
+            if (is_array($rule) && ($rule['type'] ?? null) === 'required_reviewers') {
+                return 'environment_reviewers';
+            }
         }
 
-        return ['status' => $workflow->json('state') === 'active' ? 'ready' : 'workflow_disabled', 'visibility' => $visibility];
+        return 'ready';
     }
 
     /**
