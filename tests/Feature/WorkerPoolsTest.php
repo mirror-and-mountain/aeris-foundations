@@ -109,26 +109,32 @@ class WorkerPoolsTest extends TestCase
             'https://api.github.com/app/installations/456/access_tokens' => Http::response(['token' => 'test-installation'], 201),
             'https://api.github.com/repos/example/infra/actions/workflows/provision-worker.yml/dispatches' => Http::sequence()
                 ->push(['workflow_run_id' => 987])->pushStatus(504),
-            'https://api.github.com/repos/example/infra/actions/runs/987' => Http::response(['id' => 987, 'conclusion' => 'success']),
+            'https://api.github.com/repos/example/infra/actions/runs/987' => Http::sequence()
+                ->pushStatus(502)->push(['id' => 987, 'conclusion' => 'success', 'head_sha' => str_repeat('c', 40)]),
         ]);
         $url = route('infrastructure.runs.store', $pool);
         $data = ['profile_id' => $profile, 'preflight' => 1, 'private_address' => '10.42.0.20/24'];
         $this->post($url, $data)->assertRedirect()->assertSessionHasNoErrors();
         $run = DB::table('infrastructure_runs')->sole();
         $this->assertSame(987, $run->run_id);
+        $this->assertNull($run->commit_sha);
+        $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('commit not recorded yet');
         Http::assertSent(fn ($request) => $request->url() === 'https://api.github.com/app/installations/456/access_tokens'
             && $request['repositories'] === ['infra'] && $request['permissions'] === ['actions' => 'write']);
-        Http::assertSent(fn ($request) => $request->hasHeader('Authorization', 'Bearer test-installation')
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/dispatches')
+            && $request->hasHeader('Authorization', 'Bearer test-installation')
             && collect($request['inputs'])->except('profile_json')->sortKeys()->all() === collect(['environment' => 'test',
                 'pool_id' => (string) $pool->id, 'request_id' => $run->id, 'profile' => 'portal-'.$profile, 'package_id' => 'rock-8',
                 'pool_mode' => $pool->mode, 'private_address' => '10.42.0.20/24', 'preflight' => 'true'])->sortKeys()->all()
             && json_decode($request['inputs']['profile_json'], true)['pool_mode'] === $pool->mode);
         $this->post(route('infrastructure.runs.refresh', [$pool, $run->id]))->assertSessionHasNoErrors();
+        $this->assertSame(str_repeat('c', 40), DB::table('infrastructure_runs')->sole()->commit_sha);
         $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('success')
-            ->assertSee('https://github.com/example/infra/actions/runs/987')->assertDontSee('test-installation');
+            ->assertSee('https://github.com/example/infra/actions/runs/987')->assertDontSee('test-installation')
+            ->assertSee('https://github.com/example/infra/commit/'.str_repeat('c', 40));
         $this->post($url, $data)->assertSessionHasErrors('github');
         $this->assertDatabaseHas('infrastructure_runs', ['status' => 'unconfirmed', 'run_id' => null]);
-        Http::assertSentCount(6);
+        Http::assertSentCount(8);
         $this->assertSame(0, $pool->workers()->count());
         fclose($file);
     }
@@ -189,15 +195,16 @@ class WorkerPoolsTest extends TestCase
         $run = (string) Str::uuid();
         $event = (string) Str::uuid();
         DB::table('infrastructure_runs')->insert(['id' => $run, 'worker_pool_id' => $pool->id,
-            'repository' => 'example/infra', 'workflow' => 'provision-worker.yml', 'ref' => str_repeat('a', 40),
-            'environment' => 'test', 'profile' => 'test', 'private_address' => '10.0.0.2/24',
+            'repository' => 'example/infra', 'workflow' => 'provision-worker.yml', 'ref' => '1.x',
+            'commit_sha' => str_repeat('a', 40), 'environment' => 'test', 'profile' => 'test', 'private_address' => '10.0.0.2/24',
             'preflight' => false, 'operation' => 'provision', 'run_id' => 987, 'status' => 'in_progress',
             'created_at' => now(), 'updated_at' => now()]);
         DB::table('infrastructure_run_events')->insert(['id' => $event, 'infrastructure_run_id' => $run,
             'phase' => 'installation_reported', 'payload' => '{}', 'created_at' => now()]);
         $this->get(route('infrastructure.runs.index', $pool))->assertOk()
             ->assertSee('Provisioning / in_progress')->assertSee('Recorded provisioning events')
-            ->assertSee('not independent worker readiness')->assertSee('installation_reported')->assertSee($event);
+            ->assertSee('not independent worker readiness')->assertSee('installation_reported')->assertSee($event)
+            ->assertSee('Connector version')->assertSee('https://github.com/example/infra/commit/'.str_repeat('a', 40));
     }
 
     /**
@@ -397,7 +404,7 @@ class WorkerPoolsTest extends TestCase
         Http::fake([
             'https://api.github.com/app/installations/789/access_tokens' => Http::response(['token' => 'custom-installation'], 201),
             'https://api.github.com/repos/acme/private-connector/actions/workflows/custom.yml/dispatches' => Http::response(['workflow_run_id' => 55]),
-            'https://api.github.com/repos/acme/private-connector/actions/runs/55' => Http::response(['id' => 55, 'status' => 'in_progress']),
+            'https://api.github.com/repos/acme/private-connector/actions/runs/55' => Http::response(['id' => 55, 'status' => 'in_progress', 'head_sha' => str_repeat('d', 40)]),
         ]);
         $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('Shared workers — Custom (acme/private-connector)');
         $this->post(route('infrastructure.runs.store', $pool), [
@@ -406,6 +413,7 @@ class WorkerPoolsTest extends TestCase
         $run = DB::table('infrastructure_runs')->sole();
         $this->assertSame(['acme/private-connector', 'custom.yml', 'release', 'aeris', '789', $connector, 55],
             [$run->repository, $run->workflow, $run->ref, $run->environment, $run->installation_id, $run->provisioning_connector_id, $run->run_id]);
+        $this->assertSame(str_repeat('d', 40), $run->commit_sha);
         Http::assertSent(fn ($request) => str_ends_with($request->url(), '/dispatches') && $request['ref'] === 'release'
             && $request['inputs']['environment'] === 'aeris' && $request->hasHeader('Authorization', 'Bearer custom-installation'));
 

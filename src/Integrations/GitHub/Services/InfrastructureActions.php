@@ -143,13 +143,13 @@ class InfrastructureActions
     }
 
     /**
-     * Read a recorded run from the repository and installation it was dispatched to.
+     * Read a recorded run's status and the exact commit GitHub resolved its branch or tag to.
      *
      * @param  int  $id  GitHub workflow run ID.
      * @param  array<string, string>|null  $target  Recorded run target; null uses the environment default.
-     * @return string
+     * @return array{status: string, commit: string|null} Commit is null when GitHub has not reported a full SHA.
      */
-    public function status(int $id, ?array $target = null): string
+    public function run(int $id, ?array $target = null): array
     {
         $target ??= $this->target();
         try {
@@ -162,8 +162,10 @@ class InfrastructureActions
             || ! preg_match('/^[a-z_]{1,32}$/D', $status)) {
             throw $this->error('refresh');
         }
+        $commit = $response->json('head_sha');
 
-        return $status;
+        return ['status' => $status,
+            'commit' => is_string($commit) && preg_match('/\A[a-f0-9]{40}\z/', $commit) ? $commit : null];
     }
 
     /**

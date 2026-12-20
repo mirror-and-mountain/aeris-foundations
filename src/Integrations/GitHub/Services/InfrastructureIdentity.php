@@ -9,6 +9,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use RuntimeException;
 use stdClass;
@@ -78,8 +79,6 @@ class InfrastructureIdentity
             || ! is_string($claims->jti ?? null) || $claims->jti === '' || strlen($claims->jti) > 255
             || ($claims->iss ?? null) !== 'https://token.actions.githubusercontent.com'
             || ($claims->event_name ?? null) !== 'workflow_dispatch'
-            || ! is_string($run->ref) || ! preg_match('/\A[a-f0-9]{40}\z/', $run->ref)
-            || ($claims->sha ?? null) !== $run->ref || ($claims->workflow_sha ?? null) !== $run->ref
             || ($claims->repository ?? null) !== $run->repository || ($claims->environment ?? null) !== $run->environment
             || ($claims->sub ?? null) !== 'repo:'.$run->repository.':environment:'.$run->environment
             || ! is_string($claims->workflow_ref ?? null)
@@ -90,7 +89,38 @@ class InfrastructureIdentity
                 'cancelled', 'timed_out', 'action_required', 'neutral', 'skipped', 'stale', 'startup_failure'], true)) {
             throw new RuntimeException('Invalid provisioning identity.');
         }
+        $commit = $this->commit($run);
+        if (($claims->sha ?? null) !== $commit || ($claims->workflow_sha ?? null) !== $commit) {
+            throw new RuntimeException('Invalid provisioning identity.');
+        }
 
         return $run;
+    }
+
+    /**
+     * Use the commit recorded for the run, reading it from GitHub (never from the token) when dispatch could not record it.
+     *
+     * @param  stdClass  $run  Journaled provisioning run.
+     * @return string Full commit SHA GitHub ran.
+     */
+    private function commit(stdClass $run): string
+    {
+        $commit = $run->commit_sha ?? null;
+        if (is_string($commit) && preg_match('/\A[a-f0-9]{40}\z/', $commit)) {
+            return $commit;
+        }
+        $github = app(InfrastructureActions::class);
+        try {
+            $commit = $github->run((int) $run->run_id, $github->target($run))['commit'];
+        } catch (ValidationException) {
+            $commit = null;
+        }
+        if ($commit === null) {
+            throw new RuntimeException('GitHub provisioning identity could not be verified.', 503);
+        }
+        DB::table('infrastructure_runs')->where('id', $run->id)->whereNull('commit_sha')->update(['commit_sha' => $commit]);
+        $run->commit_sha = DB::table('infrastructure_runs')->where('id', $run->id)->value('commit_sha');
+
+        return $run->commit_sha;
     }
 }

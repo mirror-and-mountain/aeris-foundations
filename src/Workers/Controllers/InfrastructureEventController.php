@@ -316,7 +316,8 @@ class InfrastructureEventController extends Controller
     private function identity(Request $request): stdClass
     {
         abort_unless(Schema::hasTable('infrastructure_run_events')
-            && Schema::hasColumn('infrastructure_runs', 'operation'), 503, 'Provisioning migrations are required.');
+            && Schema::hasColumn('infrastructure_runs', 'operation')
+            && Schema::hasColumn('infrastructure_runs', 'commit_sha'), 503, 'Provisioning migrations are required.');
         try {
             return app(InfrastructureIdentity::class)->authenticate($request->bearerToken() ?? '');
         } catch (RuntimeException $exception) {

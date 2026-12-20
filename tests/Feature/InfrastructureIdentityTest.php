@@ -57,8 +57,8 @@ class InfrastructureIdentityTest extends TestCase
         $this->runId = (string) Str::uuid();
         $this->sha = str_repeat('a', 40);
         DB::table('infrastructure_runs')->insert(['id' => $this->runId, 'worker_pool_id' => $pool,
-            'repository' => 'example/infra', 'workflow' => 'provision-worker.yml', 'ref' => $this->sha,
-            'environment' => 'production', 'profile' => 'test', 'private_address' => '10.0.0.2/24',
+            'repository' => 'example/infra', 'workflow' => 'provision-worker.yml', 'ref' => '1.x',
+            'commit_sha' => $this->sha, 'environment' => 'production', 'profile' => 'test', 'private_address' => '10.0.0.2/24',
             'preflight' => false, 'operation' => 'provision', 'run_id' => 12345, 'status' => 'queued',
             'profile_payload' => json_encode(['schema_version' => 1, 'pool_mode' => 'shared', 'system_disk_gb' => 80,
                 'worker' => ['api_port' => 8443, 'site_cpu_millis' => 3600, 'site_memory_mb' => 7373,
@@ -108,9 +108,52 @@ class InfrastructureIdentityTest extends TestCase
                 $this->assertSame('Invalid provisioning identity.', $exception->getMessage());
             }
         }
-        DB::table('infrastructure_runs')->where('id', $this->runId)->update(['ref' => 'main']);
-        $this->expectException(RuntimeException::class);
+    }
+
+    /**
+     * A run whose commit was not recorded at dispatch reads it from GitHub, never from the token.
+     *
+     * @return void
+     */
+    public function test_records_the_dispatched_commit_from_github_before_trusting_claims(): void
+    {
+        $file = tmpfile();
+        $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+        openssl_pkey_export($key, $pem);
+        fwrite($file, $pem);
+        fflush($file);
+        config(['aeris.github_infrastructure' => ['app_id' => '123', 'installation_id' => '456',
+            'key_path' => stream_get_meta_data($file)['uri']]]);
+        Http::fake([
+            'https://api.github.com/app/installations/456/access_tokens' => Http::response(['token' => 'read-token'], 201),
+            'https://api.github.com/repos/example/infra/actions/runs/12345' => Http::sequence()
+                ->push(['id' => 12345, 'status' => 'in_progress', 'head_sha' => $this->sha])
+                ->push(['id' => 12345, 'status' => 'in_progress', 'head_sha' => str_repeat('b', 40)])
+                ->pushStatus(500),
+        ]);
+        $unrecorded = fn () => DB::table('infrastructure_runs')->where('id', $this->runId)->update(['commit_sha' => null]);
+
+        $unrecorded();
         app(InfrastructureIdentity::class)->authenticate($this->token());
+        $this->assertSame($this->sha, DB::table('infrastructure_runs')->where('id', $this->runId)->value('commit_sha'));
+
+        $unrecorded();
+        try {
+            app(InfrastructureIdentity::class)->authenticate($this->token());
+            $this->fail('A token for another commit must be rejected.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('Invalid provisioning identity.', $exception->getMessage());
+        }
+
+        $unrecorded();
+        try {
+            app(InfrastructureIdentity::class)->authenticate($this->token());
+            $this->fail('An unverifiable commit must not authenticate.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame(503, $exception->getCode());
+        }
+        $this->assertNull(DB::table('infrastructure_runs')->where('id', $this->runId)->value('commit_sha'));
+        fclose($file);
     }
 
     /**

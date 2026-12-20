@@ -82,6 +82,7 @@ class InfrastructureRunController extends Controller
             || ! Schema::hasTable('provisioning_profiles') || ! Schema::hasColumn('infrastructure_runs', 'profile_payload')
             || ! Schema::hasColumn('infrastructure_runs', 'installation_policy')
             || ! Schema::hasColumn('infrastructure_runs', 'release_snapshot')
+            || ! Schema::hasColumn('infrastructure_runs', 'commit_sha')
             || ! Schema::hasColumn('provisioning_profiles', 'worker_version')
             || ! Schema::hasColumn('provisioning_profiles', 'runtime_version')
             || ! Schema::hasColumn('provisioning_profiles', 'runtime_reference')
@@ -166,8 +167,30 @@ class InfrastructureRunController extends Controller
         });
         $run = $github->dispatch($inputs, $target);
         DB::table('infrastructure_runs')->where('id', $id)->update(['run_id' => $run, 'status' => 'queued', 'updated_at' => now()]);
+        $this->recordCommit($id, $run, $target, $github);
 
         return to_route('infrastructure.runs.index', $pool)->with('status', Copy::text('messages.infrastructure-runs.sent'));
+    }
+
+    /**
+     * Record the commit GitHub resolved the requested branch or tag to; a failed lookup is retried on refresh or callback.
+     *
+     * @param  string  $id  Local request UUID.
+     * @param  int  $run  GitHub workflow run ID.
+     * @param  array<string, string>  $target  Resolved dispatch target.
+     * @param  InfrastructureActions  $github  Configured GitHub App.
+     * @return void
+     */
+    private function recordCommit(string $id, int $run, array $target, InfrastructureActions $github): void
+    {
+        try {
+            $commit = $github->run($run, $target)['commit'];
+        } catch (ValidationException) {
+            return;
+        }
+        if ($commit !== null) {
+            DB::table('infrastructure_runs')->where('id', $id)->whereNull('commit_sha')->update(['commit_sha' => $commit]);
+        }
     }
 
     /**
@@ -183,9 +206,10 @@ class InfrastructureRunController extends Controller
         abort_unless(app(WorkerPools::class)->enabled(), 404);
         $record = DB::table('infrastructure_runs')->where('worker_pool_id', $pool->id)->where('id', $run)->first();
         abort_unless($record && $record->run_id, 404);
-        DB::table('infrastructure_runs')->where('id', $run)->update([
-            'status' => $github->status((int) $record->run_id, $github->target($record)), 'updated_at' => now(),
-        ]);
+        $remote = $github->run((int) $record->run_id, $github->target($record));
+        DB::table('infrastructure_runs')->where('id', $run)->update(['status' => $remote['status'], 'updated_at' => now()]
+            + ($remote['commit'] !== null && Schema::hasColumn('infrastructure_runs', 'commit_sha')
+                && ($record->commit_sha ?? null) === null ? ['commit_sha' => $remote['commit']] : []));
 
         return to_route('infrastructure.runs.index', $pool);
     }

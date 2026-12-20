@@ -68,6 +68,13 @@
                 @endif
                 @if ($run->run_id)
                     <a href="https://github.com/{{ $run->repository }}/actions/runs/{{ $run->run_id }}">{{ $run->repository }} #{{ $run->run_id }}</a>
+                    <p>@copy('pages.infrastructure-runs.version'): <code>{{ $run->ref }}</code>
+                        @if ($run->commit_sha ?? null)
+                            → <a href="https://github.com/{{ $run->repository }}/commit/{{ $run->commit_sha }}"><code>{{ substr($run->commit_sha, 0, 7) }}</code></a>
+                        @else
+                            → @copy('pages.infrastructure-runs.commit-pending')
+                        @endif
+                    </p>
                     <form method="POST" action="{{ route('infrastructure.runs.refresh', [$pool, $run->id]) }}">
                         @csrf
                         <button type="submit">@copy('pages.infrastructure-runs.refresh')</button>

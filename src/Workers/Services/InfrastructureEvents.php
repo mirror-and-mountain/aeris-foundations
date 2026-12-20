@@ -57,7 +57,8 @@ class InfrastructureEvents
         return DB::transaction(function () use ($identity, $event, $payload): string {
             $run = DB::table('infrastructure_runs')->where('id', $identity->id)->lockForUpdate()->first();
             if (! $run || $run->operation !== 'provision' || $run->run_id !== $identity->run_id
-                || $run->ref !== $identity->ref || $run->repository !== $identity->repository
+                || $run->ref !== $identity->ref || $run->commit_sha !== $identity->commit_sha
+                || $run->repository !== $identity->repository
                 || $run->workflow !== $identity->workflow || $run->environment !== $identity->environment
                 || $run->worker_pool_id !== $identity->worker_pool_id || $run->private_address !== $identity->private_address
                 || $run->profile_payload !== $identity->profile_payload) {
