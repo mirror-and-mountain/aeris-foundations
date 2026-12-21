@@ -1255,6 +1255,7 @@ return [
             'required-help' => 'Cloudflare and cloudflared are required to provision sites. Test compatibility to check the connector. Create Cloudflare tunnel is available when a recent check confirms no tunnel is assigned and no reservation exists. Manage existing or unresolved tunnels through the Cloudflare integration. Existing site addresses are not changed.',
             'setup' => 'Create Cloudflare tunnel',
             'setup-saved' => 'Cloudflare routing is ready. Existing site addresses were not changed.',
+            'automatic-failed' => 'Automatic Cloudflare setup failed or could not be confirmed. Inspect this worker and its retained tunnel reservations in the Cloudflare integration before using the manual setup or recovery actions.',
             'readiness-note' => 'These checks describe Cloudflare setup and compatibility, not worker health. Worker connectivity is shown on the Workers page. Public DNS and certificates are not verified here.',
             'states' => [
                 'local' => 'Local-only',
@@ -2779,7 +2780,7 @@ return [
         ],
         'worker' => 'Worker',
         'worker-ready' => 'ready in this pool',
-        'worker-waiting' => 'waiting for its first successful health check',
+        'worker-waiting' => 'waiting for worker health, runtime, capacity or Cloudflare readiness checks',
         'events' => 'Recorded provisioning events',
         'events-help' => 'Connector reports are not independent worker readiness checks. Inspect event IDs when reconciling an uncertain response.',
     ],

@@ -183,6 +183,9 @@
         <article class="card">
             <h2>@copy('pages.workers.routing.status-heading')</h2>
             <p>@copy('pages.workers.routing.required-help')</p>
+            @if ($worker->cloudflare_error)
+                <p class="notice warning">{{ $worker->cloudflare_error }}</p>
+            @endif
             <p><span class="status status-{{ $cloudflareReadiness['operational'] ? 'ready' : 'stopped' }}">@copy('pages.workers.routing.states.'.($cloudflareReadiness['operational'] ? 'operational' : 'not-operational'))</span>@unless ($cloudflareReadiness['operational']) {{ $cloudflareReadiness['message'] }} @endunless</p>
             <p>{{ $cloudflareReadiness['routing_message'] }}</p>
             <div class="action-bar">

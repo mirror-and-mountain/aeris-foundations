@@ -54,18 +54,23 @@ class CheckWorkerStatus implements ShouldQueue
                 return;
             }
             $changes = $updates->observe($snapshot);
-            DB::transaction(function () use ($snapshot, $changes): void {
+            $saved = DB::transaction(function () use ($snapshot, $changes): ?WorkerConnection {
                 $worker = WorkerConnection::whereKey($this->workerId)->lockForUpdate()->first();
                 if ($worker === null || $worker->status_check_lease !== $this->lease || $worker->status_check_expires_at?->isFuture() !== true) {
-                    return;
+                    return null;
                 }
                 foreach (['status_fence', 'url', 'token', 'tls_identity', 'update_state', 'update_version', 'checked_at', 'update_checked_at', 'installed_version'] as $field) {
                     if ($worker->getRawOriginal($field) !== $snapshot->getRawOriginal($field)) {
-                        return;
+                        return null;
                     }
                 }
                 $worker->fill($changes)->saveOrFail();
+
+                return $worker;
             });
+            if ($saved !== null) {
+                PrepareProvisionedWorker::dispatchIfNeeded($saved);
+            }
         } catch (Exception $exception) {
             $this->failed($exception);
         } finally {

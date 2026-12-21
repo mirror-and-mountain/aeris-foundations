@@ -7,6 +7,7 @@ A provisioning run starts the connector workflow for this pool. Choose a preview
 3. The profile's connector (or the default connector) shows **Access confirmed**.
 4. The connector's GitHub environment has its provider Variables and Secrets. For provisioning, it must also have `AERIS_ALLOW_PROVISIONING=true`, a `KATAPULT_API_TOKEN` secret with the `virtual_machines` scope, and the pinned `AERIS_GVISOR_RELEASE`.
 5. The selected profile has worker and runtime releases pinned. The bundle builder queue must be durable, with its retry-after value greater than 900 seconds.
+6. Cloudflare domain management is enabled, and the scheduler, worker monitoring queue and bundle builder queue are running. After the worker passes health, capacity and runtime checks, Aeris uses the bundle queue to create and verify its Cloudflare tunnel automatically.
 
 ## Start a run
 
@@ -19,8 +20,9 @@ A provisioning run starts the connector workflow for this pool. Choose a preview
 
 1. Open the linked GitHub run to see its progress.
 2. Choose **Refresh status** to update the run in Aeris.
-3. For provisioning, the progress and installer status are shown here. A worker is created in this pool and still needs its first successful health check before it is ready.
+3. For provisioning, the progress and installer status are shown here. A registered worker becomes ready only after its health, capacity, pinned runtime and Cloudflare routing have been verified.
 4. If a run's dispatch is unconfirmed or its outcome is uncertain, inspect the provider by the request ID before retrying. Never start another run with the same reserved address until the first outcome is reconciled.
+5. If automatic Cloudflare setup fails, inspect the worker's Cloudflare readiness message and any retained tunnel reservation in the Cloudflare integration. Automatic setup does not retry failed attempts or replace existing reservations; use the manual setup or recovery actions after inspection.
 
 ## Katapult API tokens
 

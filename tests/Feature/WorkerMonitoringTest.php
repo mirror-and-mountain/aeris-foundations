@@ -13,15 +13,23 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerSetup;
+use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
+use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Jobs\CheckEnvironmentStatus;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Services\EnvironmentStatusMonitor;
 use MM\Aeris\Workers\Jobs\CheckWorkerStatus;
+use MM\Aeris\Workers\Jobs\PrepareProvisionedWorker;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Models\WorkerPool;
+use MM\Aeris\Workers\Services\WorkerPools;
 use MM\Aeris\Workers\Services\WorkerStatusMonitor;
 use MM\Aeris\Workers\Services\WorkerUpdates;
+use Mockery;
 use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
 
@@ -543,5 +551,146 @@ class WorkerMonitoringTest extends TestCase
         $this->processCheck();
         $this->assertTrue($worker->fresh()->updates_supported);
         $this->assertNull($worker->fresh()->updates_unavailable_reason);
+    }
+
+    /**
+     * Register a downloaded provisioning bundle with enabled Cloudflare and pool policies.
+     *
+     * @return WorkerConnection Worker awaiting its first runtime and health observations.
+     */
+    private function provisionedWorker(): WorkerConnection
+    {
+        $settings = PortalSetting::current();
+        $settings->forceFill(['id' => 1, 'worker_pools_enabled' => true])->saveOrFail();
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true,
+            'credentials' => ['token' => 'read-token', 'write_token' => 'write-token'],
+            'settings' => ['connected' => true, 'domains_enabled' => true, 'zone_name' => 'example.test',
+                'account_id' => str_repeat('a', 32), 'zone_id' => str_repeat('b', 32)]]);
+        $pool = WorkerPool::create(['name' => 'Shared', 'mode' => 'shared', 'enabled' => true]);
+        $worker = $this->worker();
+        $worker->forceFill(['worker_pool_id' => $pool->id])->saveOrFail();
+        DB::table('infrastructure_runs')->insert([
+            'id' => (string) Str::uuid(), 'worker_pool_id' => $pool->id,
+            'worker_connection_id' => $worker->id, 'operation' => 'provision', 'bundle_state' => 'consumed',
+            'repository' => 'example/connector', 'workflow' => 'provision.yml', 'ref' => '1.x',
+            'environment' => 'production', 'profile' => 'test', 'private_address' => '10.42.0.20/24',
+            'preflight' => true, 'status' => 'success', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        return $worker;
+    }
+
+    /**
+     * Provision and verify a single tunnel after monitoring observes an install-ready worker.
+     *
+     * @return void
+     */
+    public function test_monitoring_automatically_prepares_provisioned_worker_routing_once(): void
+    {
+        $worker = $this->provisionedWorker();
+        $id = '12345678-1234-1234-1234-123456789abc';
+        $running = false;
+        Http::fake(function ($request) use ($id, &$running) {
+            if (str_ends_with($request->url(), '/runtime-default')) {
+                return Http::response(['release' => $this->workerRuntimeCandidate()]);
+            }
+            if (str_ends_with($request->url(), '/v1/worker')) {
+                return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'version' => 'v1.0.0',
+                    'updates_supported' => false, 'resources' => $this->workerCapacity() + ['resource_holds_supported' => true]]);
+            }
+            if (str_ends_with($request->url(), '/cloudflare/connector')) {
+                if ($request->method() === 'PUT') {
+                    $running = true;
+                }
+
+                return Http::response(['available' => true, 'running' => $running, 'enabled' => $running,
+                    'tunnel_id' => $running ? $id : null]);
+            }
+            if (str_ends_with($request->url(), '/token')) {
+                return Http::response(['success' => true, 'result' => str_repeat('t', 32)]);
+            }
+
+            return Http::response(['success' => true, 'result' => ['id' => $id, 'name' => $request['name'] ?? 'aeris']]);
+        });
+        app(WorkerStatusMonitor::class)->dispatchDue();
+        $this->processCheck();
+        $this->assertDatabaseCount('jobs', 1);
+        $this->assertStringNotContainsString($worker->token, DB::table('jobs')->sole()->payload);
+        PrepareProvisionedWorker::dispatchIfNeeded($worker->fresh());
+        $this->assertDatabaseCount('jobs', 1);
+        $job = Queue::connection('database')->pop('worker-bundles');
+        $this->assertInstanceOf(DatabaseJob::class, $job);
+        $this->app->make('queue.worker')->process('database', $job, new WorkerOptions(maxTries: 1, timeout: 900));
+        $this->assertTrue($job->isDeleted());
+        $this->assertDatabaseHas('cloudflare_deployments', ['worker_connection_id' => $worker->id,
+            'state' => 'running', 'tunnel_id' => $id]);
+        $this->assertTrue($worker->fresh()->cloudflare_enabled);
+        $this->assertTrue(app(WorkerPools::class)->ready($worker->fresh()));
+        $this->travel(61)->seconds();
+        app(WorkerStatusMonitor::class)->dispatchDue();
+        $this->processCheck();
+        $this->assertDatabaseCount('jobs', 0);
+    }
+
+    /**
+     * Do not change manual workers, disabled integrations or unfinished installations.
+     *
+     * @return void
+     */
+    public function test_automatic_routing_rechecks_eligibility_and_preserves_unresolved_reservations(): void
+    {
+        $worker = $this->provisionedWorker();
+        $setup = Mockery::mock(CloudflareWorkerSetup::class);
+        $setup->shouldNotReceive('prepare');
+        $job = new PrepareProvisionedWorker($worker->id);
+        $job->handle($setup);
+        $worker->forceFill(['connection_status' => 'online', 'checked_at' => now(),
+            'pool_runtime_ready' => true, 'pool_runtime_checked_at' => now(),
+            'resource_status' => $this->workerCapacity() + ['resource_holds_supported' => true]])->saveOrFail();
+        $integration = Integration::firstOrFail();
+        $integration->update(['enabled' => false]);
+        $job->handle($setup);
+        $integration->update(['enabled' => true]);
+        $worker->workerPool->update(['enabled' => false]);
+        $job->handle($setup);
+        $worker->workerPool->update(['enabled' => true]);
+        DB::table('infrastructure_runs')->update(['bundle_state' => 'ready']);
+        $job->handle($setup);
+        DB::table('infrastructure_runs')->update(['bundle_state' => 'consumed', 'worker_connection_id' => null]);
+        $job->handle($setup);
+        DB::table('infrastructure_runs')->update(['worker_connection_id' => $worker->id]);
+        CloudflareDeployment::create(['worker_key' => 'worker:'.$worker->id, 'worker_connection_id' => $worker->id,
+            'account_id' => str_repeat('a', 32), 'zone_id' => str_repeat('b', 32),
+            'name' => 'unresolved', 'state' => 'uncertain']);
+        $job->handle($setup);
+        PrepareProvisionedWorker::dispatchIfNeeded($worker->fresh());
+        $this->assertDatabaseCount('jobs', 0);
+        Http::assertNothingSent();
+    }
+
+    /**
+     * Retain a visible safe failure and refuse automatic retries even before reservation creation.
+     *
+     * @return void
+     */
+    public function test_failed_automatic_routing_is_visible_and_not_retried(): void
+    {
+        $worker = $this->provisionedWorker();
+        $worker->forceFill(['connection_status' => 'online', 'checked_at' => now(),
+            'pool_runtime_ready' => true, 'pool_runtime_checked_at' => now(),
+            'resource_status' => $this->workerCapacity() + ['resource_holds_supported' => true]])->saveOrFail();
+        $setup = Mockery::mock(CloudflareWorkerSetup::class);
+        $setup->shouldReceive('prepare')->once()->andThrow(new \RuntimeException('private-token-do-not-expose'));
+        $this->app->instance(CloudflareWorkerSetup::class, $setup);
+        PrepareProvisionedWorker::dispatchIfNeeded($worker->fresh());
+        $job = Queue::connection('database')->pop('worker-bundles');
+        $this->assertInstanceOf(DatabaseJob::class, $job);
+        $this->app->make('queue.worker')->process('database', $job, new WorkerOptions(maxTries: 1, timeout: 900));
+        $this->assertNotNull($worker->fresh()->cloudflare_error);
+        $this->assertFalse($worker->fresh()->cloudflare_enabled);
+        $this->get(route('workers.show', $worker))->assertOk()->assertSee($worker->fresh()->cloudflare_error)
+            ->assertDontSee('private-token-do-not-expose');
+        PrepareProvisionedWorker::dispatchIfNeeded($worker->fresh());
+        $this->assertDatabaseCount('jobs', 0);
     }
 }
