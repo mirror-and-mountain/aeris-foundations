@@ -663,6 +663,7 @@ return [
         'name' => 'Profile name',
         'provider' => 'Provider machine size',
         'choose' => 'Choose a machine size',
+        'provider-help' => 'For a new profile, this fills in the system disk and site allowances below, leaving recommended host headroom. Adjust them before saving.',
         'disk' => 'System disk (GB)',
         'port' => 'Worker API port',
         'cpu' => 'Site CPU allowance (millicores)',

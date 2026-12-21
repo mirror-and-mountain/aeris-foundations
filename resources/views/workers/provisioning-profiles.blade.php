@@ -11,7 +11,7 @@
         <p class="notice">@copy('pages.provisioning-profiles.no-sizes') <a href="{{ route('infrastructure.provider-sizes') }}" wire:navigate>@copy('pages.provider-sizes.title')</a></p>
     @endif
     <form class="card" method="post" action="{{ route('infrastructure.profiles.update') }}"
-        x-data="provisioningProfiles(@js($inputProfiles))">
+        x-data="provisioningProfiles(@js($inputProfiles), @js($sizes->map(fn ($size) => ['id' => $size->id, 'cpu_cores' => (int) $size->cpu_cores, 'memory_gb' => (int) $size->memory_gb, 'storage_gb' => (int) $size->storage_gb])->values()))">
         @csrf
         @method('PUT')
         <input type="hidden" name="catalog_ready" value="" :value="1">
@@ -25,14 +25,15 @@
                 </div>
                 <input type="hidden" :name="'profiles[' + index + '][id]'" x-model="profile.id">
                 <div class="form-grid">
-                    <label>@copy('pages.provisioning-profiles.name')<input :name="'profiles[' + index + '][name]'" x-model="profile.name" maxlength="100" required></label>
-                    <label>@copy('pages.provisioning-profiles.provider')
-                        <select :name="'profiles[' + index + '][provider_size_id]'" x-model="profile.provider_size_id" required>
+                    <label class="form-grid-full">@copy('pages.provisioning-profiles.name')<input :name="'profiles[' + index + '][name]'" x-model="profile.name" maxlength="100" required></label>
+                    <label class="form-grid-full">@copy('pages.provisioning-profiles.provider')
+                        <select :name="'profiles[' + index + '][provider_size_id]'" x-model="profile.provider_size_id" x-on:change="changeSize(profile)" required>
                             <option value="">@copy('pages.provisioning-profiles.choose')</option>
                             @foreach ($sizes as $size)
                                 <option value="{{ $size->id }}">{{ $size->provider }} — {{ $size->name }} ({{ \MM\Aeris\Support\Copy::text('pages.worker-pools.modes.'.$size->usage) }}{{ filled($size->package_id) ? '' : ', '.\MM\Aeris\Support\Copy::text('pages.provisioning-profiles.no-package') }})</option>
                             @endforeach
                         </select>
+                        <span class="field-help">@copy('pages.provisioning-profiles.provider-help')</span>
                     </label>
                     <label class="form-grid-full">@copy('pages.provisioning-profiles.connector')
                         <select :name="'profiles[' + index + '][provisioning_connector_id]'" x-model="profile.provisioning_connector_id">

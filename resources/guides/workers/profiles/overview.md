@@ -4,18 +4,20 @@ A provisioning profile holds the non-secret settings used to prepare a server of
 
 1. Add a machine size with a provider package ID under **Machine sizes**.
 2. Choose **Add profile** and enter a name.
-3. Select the machine size.
+3. Select the machine size. Aeris fills in the system disk and site allowances, leaving the recommended host headroom.
 4. Choose a connector, or leave the default connector from the GitHub integration.
-5. Enter the system disk size and worker API port.
-6. Enter the CPU, memory and disk allowance for sites.
+5. Check the system disk size and enter the worker API port.
+6. Check the CPU, memory and disk allowance for sites.
 7. Save.
+
+Suggestions apply only while adding a profile. Changing an existing profile's machine size keeps its saved disk and allowance values, so review them yourself.
 
 ## Site allowances
 
 Leave room for the host:
 
 - CPU and memory must leave at least 10% of the machine, and at least 250 millicores and 256 MiB.
-- Site disk must fit on the system disk with space to spare.
+- Site disk must fit on the system disk with space to spare. The suggestion leaves 25% of the system disk, at least 20 GB, for Ubuntu, container images, logs and backup work.
 
 These are checks, not guarantees. Verify real workloads and provider capacity.
 

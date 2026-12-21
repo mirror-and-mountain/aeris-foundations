@@ -306,7 +306,9 @@ class WorkerPoolsTest extends TestCase
             'runtime_reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release@sha256:'.str_repeat('a', 64)];
         $url = route('infrastructure.profiles.update');
         $this->get(route('infrastructure.profiles'))->assertOk()->assertSee('Provisioning profiles')
-            ->assertSee('Worker version tag')->assertSee('Runtime release digest reference');
+            ->assertSee('Worker version tag')->assertSee('Runtime release digest reference')
+            ->assertSee('x-on:change="changeSize(profile)"', false)
+            ->assertSee('\u0022cpu_cores\u0022:4,\u0022memory_gb\u0022:8,\u0022storage_gb\u0022:100', false);
         $this->put($url, ['catalog_ready' => 1, 'version' => 0, 'profiles' => [$row]])->assertSessionHasNoErrors();
         $profile = DB::table('provisioning_profiles')->sole();
         $this->assertSame('Shared workers', $profile->name);
