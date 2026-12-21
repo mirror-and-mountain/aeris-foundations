@@ -80,6 +80,53 @@ class InfrastructureIdentityTest extends TestCase
     }
 
     /**
+     * Accept GitHub's immutable subject only when its names and IDs match the signed claims.
+     *
+     * @return void
+     */
+    public function test_authenticates_immutable_github_subjects(): void
+    {
+        $claims = ['repository_owner_id' => '123', 'repository_id' => '456',
+            'sub' => 'repo:example@123/infra@456:environment:production'];
+        $run = app(InfrastructureIdentity::class)->authenticate($this->token($claims));
+        $this->assertSame($this->runId, $run->id);
+
+        foreach ([
+            ['repository_owner_id' => '124'],
+            ['repository_id' => '457'],
+            ['repository_owner_id' => null],
+            ['repository_id' => '456:environment:test'],
+            ['sub' => 'repo:other@123/infra@456:environment:production'],
+            ['sub' => 'repo:example@123/infra@456:environment:other'],
+            ['sha' => str_repeat('b', 40)],
+        ] as $invalid) {
+            try {
+                app(InfrastructureIdentity::class)->authenticate($this->token(array_replace($claims, $invalid)));
+                $this->fail('Mismatched immutable identity claims must be rejected.');
+            } catch (RuntimeException $exception) {
+                $this->assertSame('Invalid provisioning identity.', $exception->getMessage());
+            }
+        }
+    }
+
+    /**
+     * Match GitHub's escaped environment names in both default subject formats.
+     *
+     * @return void
+     */
+    public function test_authenticates_subjects_with_colons_in_environment_names(): void
+    {
+        DB::table('infrastructure_runs')->where('id', $this->runId)->update(['environment' => 'production:V1']);
+        foreach (['repo:example/infra', 'repo:example@123/infra@456'] as $subject) {
+            $run = app(InfrastructureIdentity::class)->authenticate($this->token([
+                'repository_owner_id' => '123', 'repository_id' => '456',
+                'environment' => 'production:V1', 'sub' => $subject.':environment:production%3AV1',
+            ]));
+            $this->assertSame($this->runId, $run->id);
+        }
+    }
+
+    /**
      * Reject claims that could bind another workflow, run, realm or request.
      *
      * @return void

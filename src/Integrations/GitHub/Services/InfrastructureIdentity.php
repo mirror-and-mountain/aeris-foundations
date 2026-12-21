@@ -71,6 +71,18 @@ class InfrastructureIdentity
             throw new RuntimeException('Invalid provisioning identity.');
         }
         $run = DB::table('infrastructure_runs')->where('id', $id)->first();
+        $subjects = [];
+        if ($run) {
+            $environment = str_replace(':', '%3A', $run->environment);
+            $subjects[] = 'repo:'.$run->repository.':environment:'.$environment;
+            $ownerId = $claims->repository_owner_id ?? null;
+            $repositoryId = $claims->repository_id ?? null;
+            if (is_string($ownerId) && preg_match('/\A[1-9][0-9]*\z/', $ownerId)
+                && is_string($repositoryId) && preg_match('/\A[1-9][0-9]*\z/', $repositoryId)) {
+                [$owner, $repository] = explode('/', $run->repository, 2);
+                $subjects[] = 'repo:'.$owner.'@'.$ownerId.'/'.$repository.'@'.$repositoryId.':environment:'.$environment;
+            }
+        }
         $now = time();
         if (! $run || ! is_int($claims->iat ?? null) || ! is_int($claims->nbf ?? null)
             || ! is_int($claims->exp ?? null) || $claims->iat > $now || $claims->iat < $now - 600
@@ -80,7 +92,7 @@ class InfrastructureIdentity
             || ($claims->iss ?? null) !== 'https://token.actions.githubusercontent.com'
             || ($claims->event_name ?? null) !== 'workflow_dispatch'
             || ($claims->repository ?? null) !== $run->repository || ($claims->environment ?? null) !== $run->environment
-            || ($claims->sub ?? null) !== 'repo:'.$run->repository.':environment:'.$run->environment
+            || ! in_array($claims->sub ?? null, $subjects, true)
             || ! is_string($claims->workflow_ref ?? null)
             || ! str_starts_with($claims->workflow_ref, $run->repository.'/.github/workflows/'.$run->workflow.'@')
             || ! ctype_digit((string) $run->run_id) || ($claims->run_id ?? null) !== (string) $run->run_id

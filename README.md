@@ -145,7 +145,10 @@ do not create or enroll workers. Do not put credentials in them.
 The provisioning event receiver is available after its migration, but no current
 dispatch creates a live provisioning run. Future live runs require an exact
 40-character connector commit and a GitHub OIDC identity bound to the recorded
-run, environment and request UUID. The `installation_policy` capability and
+run, environment and request UUID. Both GitHub's legacy and immutable-ID default
+environment subjects are supported; immutable subjects must match the signed
+owner/repository IDs as well as the recorded repository and environment.
+The `installation_policy` capability and
 request-scoped endpoint expose only a validated recorded snapshot, not current
 catalog settings. A live policy request also requires a valid recorded release
 snapshot; runs without one are rejected. The bootstrap-token endpoint returns a
