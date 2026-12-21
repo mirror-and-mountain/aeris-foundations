@@ -203,16 +203,16 @@ class AerisServiceProvider extends ServiceProvider
             Route::middleware(['web', TrustPortalProxies::class])->group(__DIR__.'/../routes/web.php');
             Route::middleware([TrustPortalProxies::class, 'throttle:120,1'])
                 ->post('/stripe/webhook', StripeWebhookController::class)->name('stripe.webhook');
-            Route::middleware([TrustPortalProxies::class, PortalAccess::class, 'throttle:30,1'])
+            Route::middleware([TrustPortalProxies::class, PortalAccess::class, 'throttle:30,1,provisioning-events:'])
                 ->group(function (): void {
                     Route::get('/api/v1/infrastructure/provisioning/capabilities', [InfrastructureEventController::class, 'capabilities']);
                     Route::get('/api/v1/infrastructure/provisioning/installation-policy', [InfrastructureEventController::class, 'installationPolicy']);
                     Route::post('/api/v1/infrastructure/provisioning/events', [InfrastructureEventController::class, 'store']);
                     Route::get('/api/v1/infrastructure/provisioning/events/{event}', [InfrastructureEventController::class, 'show'])->whereUuid('event');
                 });
-            Route::middleware([TrustPortalProxies::class, PortalAccess::class, 'throttle:6,1'])
+            Route::middleware([TrustPortalProxies::class, PortalAccess::class, 'throttle:6,1,provisioning-bootstrap:'])
                 ->post('/api/v1/infrastructure/provisioning/bootstrap-token', [InfrastructureEventController::class, 'bootstrapToken']);
-            Route::middleware([TrustPortalProxies::class, PortalAccess::class, 'throttle:60,1'])
+            Route::middleware([TrustPortalProxies::class, PortalAccess::class, 'throttle:60,1,provisioning-bundle:'])
                 ->get('/api/v1/infrastructure/provisioning/worker-bundle', [InfrastructureEventController::class, 'workerBundle']);
             Route::middleware([TrustPortalProxies::class, 'throttle:120,1', AuthenticatePortalApi::class, PortalAccess::class])
                 ->group(__DIR__.'/../routes/api.php');

@@ -153,6 +153,8 @@ request-scoped endpoint expose only a validated recorded snapshot, not current
 catalog settings. A live policy request also requires a valid recorded release
 snapshot; runs without one are rejected. Profile snapshots may also contain a
 `releases` object, which must match the run's separate immutable release snapshot.
+Events and policy discovery, bootstrap token issuance, and bundle retrieval
+use separate per-IP rate limits so discovery does not exhaust the token quota.
 The bootstrap-token endpoint returns a
 run-scoped credential encrypted at rest and valid for 30 minutes; the worker
 bundle endpoint accepts it once, only from the run's recorded private IP. The

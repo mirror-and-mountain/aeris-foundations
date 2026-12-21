@@ -481,6 +481,36 @@ class InfrastructureIdentityTest extends TestCase
     }
 
     /**
+     * Keep provisioning discovery traffic out of the bootstrap token's rate limit.
+     *
+     * @return void
+     */
+    public function test_provisioning_discovery_does_not_exhaust_the_bootstrap_rate_limit(): void
+    {
+        Queue::fake();
+        config(['queue.connections.database' => ['driver' => 'database', 'retry_after' => 1200]]);
+        DB::table('infrastructure_runs')->where('id', $this->runId)->update([
+            'installation_policy' => json_encode($this->installationPolicy(), JSON_THROW_ON_ERROR),
+        ]);
+        $base = '/api/v1/infrastructure/provisioning';
+        $this->withToken($this->token());
+        for ($i = 0; $i < 4; $i++) {
+            $this->getJson($base.'/events/'.Str::uuid())->assertNotFound();
+        }
+        $this->getJson($base.'/installation-policy')->assertOk();
+        $event = ['contract_version' => 1, 'event_id' => (string) Str::uuid(), 'request_id' => $this->runId,
+            'pool_id' => DB::table('infrastructure_runs')->where('id', $this->runId)->value('worker_pool_id'),
+            'phase' => 'requested', 'provider' => 'katapult'];
+        $this->postJson($base.'/events', $event)->assertOk();
+
+        for ($i = 0; $i < 6; $i++) {
+            $this->postJson($base.'/bootstrap-token')->assertOk();
+        }
+        $this->postJson($base.'/bootstrap-token')->assertStatus(429);
+        $this->getJson($base.'/events/'.$event['event_id'])->assertOk();
+    }
+
+    /**
      * Wait for a ready bundle, bind it to the recorded private IP and consume it once.
      *
      * @return void
