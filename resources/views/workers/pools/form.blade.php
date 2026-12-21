@@ -73,4 +73,18 @@
             <a class="button-secondary" href="{{ route('infrastructure.pools.index') }}" wire:navigate>@copy('pages.worker-pools.cancel')</a>
         </div>
     </form>
+    @if ($pool->exists)
+        <details class="card">
+            <summary>@copy('pages.worker-pools.delete')</summary>
+            <p>@copy('pages.worker-pools.delete-help')</p>
+            <form method="POST" action="{{ route('infrastructure.pools.destroy', $pool) }}">
+                @csrf
+                @method('DELETE')
+                <label for="delete-pool-confirmation">@copy('pages.worker-pools.delete-confirm', ['name' => $pool->name])</label>
+                <input id="delete-pool-confirmation" name="confirmation" required autocomplete="off">
+                <label class="checkbox-label"><input type="checkbox" name="inspected" value="1" required> @copy('pages.worker-pools.delete-inspected')</label>
+                <button type="submit" class="danger">@copy('pages.worker-pools.delete')</button>
+            </form>
+        </details>
+    @endif
 @endsection

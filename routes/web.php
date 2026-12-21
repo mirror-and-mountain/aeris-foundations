@@ -356,10 +356,12 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::get('/infrastructure/pools/{pool}/runs', [InfrastructureRunController::class, 'index'])->whereNumber('pool')->name('infrastructure.runs.index');
                 Route::post('/infrastructure/pools/{pool}/runs', [InfrastructureRunController::class, 'store'])->whereNumber('pool')->middleware('throttle:6,1')->name('infrastructure.runs.store');
                 Route::post('/infrastructure/pools/{pool}/runs/{run}', [InfrastructureRunController::class, 'refresh'])->whereNumber('pool')->whereUuid('run')->middleware('throttle:30,1')->name('infrastructure.runs.refresh');
+                Route::post('/infrastructure/pools/{pool}/runs/{run}/failure', [InfrastructureRunController::class, 'markFailed'])->whereNumber('pool')->whereUuid('run')->middleware('throttle:6,1')->name('infrastructure.runs.failure');
                 Route::get('/infrastructure/pools/create', [WorkerPoolController::class, 'create'])->name('infrastructure.pools.create');
                 Route::post('/infrastructure/pools', [WorkerPoolController::class, 'store'])->name('infrastructure.pools.store');
                 Route::get('/infrastructure/pools/{pool}/edit', [WorkerPoolController::class, 'edit'])->whereNumber('pool')->name('infrastructure.pools.edit');
                 Route::put('/infrastructure/pools/{pool}', [WorkerPoolController::class, 'update'])->whereNumber('pool')->name('infrastructure.pools.update');
+                Route::delete('/infrastructure/pools/{pool}', [WorkerPoolController::class, 'destroy'])->whereNumber('pool')->name('infrastructure.pools.destroy');
                 Route::put('/infrastructure/sizes', [EnvironmentSizeController::class, 'update'])->name('infrastructure.sizes.update');
                 Route::get('/workers', [WorkerConnectionController::class, 'index'])->name('workers.index');
                 Route::get('/workers/{worker}/usage', [WorkerResourceController::class, 'usage'])->middleware('throttle:6,1')->name('workers.usage');

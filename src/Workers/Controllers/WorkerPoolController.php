@@ -16,6 +16,7 @@ use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Models\WorkerPool;
+use MM\Aeris\Workers\Services\WorkerBundleArchive;
 use MM\Aeris\Workers\Services\WorkerPools;
 use MM\Aeris\Workers\Services\WorkerUsage;
 
@@ -130,6 +131,51 @@ class WorkerPoolController extends Controller
         });
 
         return redirect()->route('infrastructure.pools.index')->with('status', Copy::text('messages.worker-pools.saved'));
+    }
+
+    /**
+     * Delete an unused pool and its finished run history after explicit inspection.
+     *
+     * @param  Request  $request  Pool-name confirmation and external-resource acknowledgment.
+     * @param  WorkerPool  $pool  Pool to remove.
+     * @param  WorkerBundleArchive  $archives  Private provisioning bundle storage.
+     * @return RedirectResponse
+     */
+    public function destroy(Request $request, WorkerPool $pool, WorkerBundleArchive $archives): RedirectResponse
+    {
+        abort_unless(app(WorkerPools::class)->enabled(), 404);
+        $data = $request->validate([
+            'confirmation' => ['required', 'string'],
+            'inspected' => ['accepted'],
+        ]);
+        $archivesToDelete = DB::transaction(function () use ($pool, $data): array {
+            $current = WorkerPool::lockForUpdate()->findOrFail($pool->id);
+            if ($current->name !== $data['confirmation']) {
+                throw ValidationException::withMessages(['confirmation' => Copy::text('messages.worker-pools.delete-confirmation')]);
+            }
+            if ($current->workers()->exists() || $current->plans()->exists()
+                || DB::table('portal_site_requests')->where('plan_snapshot->worker_pool->id', $current->id)->exists()) {
+                throw ValidationException::withMessages(['pool' => Copy::text('messages.worker-pools.delete-in-use')]);
+            }
+            $runs = DB::table('infrastructure_runs')->where('worker_pool_id', $current->id)->lockForUpdate()->get();
+            foreach ($runs as $run) {
+                if (! in_array($run->status, ['success', 'failure', 'cancelled', 'timed_out', 'startup_failure', 'skipped', 'stale'], true)
+                    || in_array($run->bundle_state, ['queued', 'building'], true)) {
+                    throw ValidationException::withMessages(['pool' => Copy::text('messages.worker-pools.delete-active-runs')]);
+                }
+            }
+            $ids = $runs->pluck('id')->all();
+            DB::table('infrastructure_run_events')->whereIn('infrastructure_run_id', $ids)->delete();
+            DB::table('infrastructure_runs')->whereIn('id', $ids)->delete();
+            $current->deleteOrFail();
+
+            return $runs->where('bundle_state', 'ready')->pluck('id')->all();
+        });
+        foreach ($archivesToDelete as $id) {
+            $archives->delete($id);
+        }
+
+        return redirect()->route('infrastructure.pools.index')->with('status', Copy::text('messages.worker-pools.deleted'));
     }
 
     /**

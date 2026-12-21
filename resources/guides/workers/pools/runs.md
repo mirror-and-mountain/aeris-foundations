@@ -24,6 +24,8 @@ A provisioning run starts the connector workflow for this pool. Choose a preview
 4. If a run's dispatch is unconfirmed or its outcome is uncertain, inspect the provider by the request ID before retrying. Never start another run with the same reserved address until the first outcome is reconciled.
 5. If automatic Cloudflare setup fails, inspect the worker's Cloudflare readiness message and any retained tunnel reservation in the Cloudflare integration. Automatic setup does not retry failed attempts or replace existing reservations; use the manual setup or recovery actions after inspection.
 
+If GitHub reports success but the subsequent worker installation failed, inspect the worker and provider first. On that run, choose **Mark provisioning failed**, record a reason without credentials and type the run ID. Aeris records the operator's outcome separately from GitHub's result. It does not stop jobs, revoke credentials, delete servers or release reservations; reconcile those separately before retrying.
+
 ## Katapult API tokens
 
 A read-only preflight needs an organization-scoped API token with:

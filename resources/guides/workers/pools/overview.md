@@ -22,6 +22,8 @@ Select a pool on a hosting plan to bind new orders to its placement and isolatio
 
 Disabling a pool or infrastructure policies prevents new pool orders. It does not reassign existing sites or remove their isolation rules.
 
+An unused pool can be deleted from its edit page after typing its name and confirming that its external resources have been inspected. This permanently deletes the pool's local run history and events, not servers. Workers, plans, recorded site orders and unfinished runs prevent deletion.
+
 ## Provisioning
 
 Open a pool and choose **Provisioning runs** to preview, preflight or provision a worker using the profile for the pool's machine size. A provisioned worker is automatically added to that pool. See the Provisioning runs guide for required connector secrets, safety settings and reconciliation steps.

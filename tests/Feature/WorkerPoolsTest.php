@@ -287,6 +287,140 @@ class WorkerPoolsTest extends TestCase
     }
 
     /**
+     * Keep an operator's confirmed installation failure distinct from the GitHub workflow.
+     *
+     * @return void
+     */
+    public function test_operator_can_record_a_provisioning_failure_without_changing_github_status(): void
+    {
+        $this->enablePolicies();
+        $pool = $this->pool();
+        $run = $this->recordRun($pool);
+        $url = route('infrastructure.runs.failure', [$pool, $run]);
+        $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee('Mark provisioning failed')
+            ->assertSee('GitHub workflow')->assertSee($run);
+        DB::table('infrastructure_runs')->where('id', $run)->update(['run_id' => null]);
+        $this->get(route('infrastructure.runs.index', $pool))->assertOk()->assertSee($url);
+        DB::table('infrastructure_runs')->where('id', $run)->update(['run_id' => 987]);
+        $this->post($url, ['confirmation' => 'incorrect', 'reason' => 'Installer exceeded memory'])
+            ->assertSessionHasErrors('confirmation');
+        $this->post($url, ['confirmation' => $run])->assertSessionHasErrors('reason');
+        $this->assertDatabaseHas('infrastructure_runs', ['id' => $run, 'status' => 'success', 'operator_failed_at' => null]);
+        $this->post($url, ['confirmation' => $run, 'reason' => 'Installer exceeded memory'])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $record = DB::table('infrastructure_runs')->where('id', $run)->first();
+        $this->assertSame('success', $record->status);
+        $this->assertSame('Installer exceeded memory', $record->operator_failure_reason);
+        $this->assertSame((string) auth('web')->id(), $record->operator_failure_by);
+        $this->assertNotNull($record->operator_failed_at);
+        $this->get(route('infrastructure.runs.index', $pool))->assertOk()
+            ->assertSee('Provisioning marked failed by an operator')->assertSee('Installer exceeded memory')
+            ->assertDontSee($url);
+        $this->post($url, ['confirmation' => $run, 'reason' => 'Replace audit record'])
+            ->assertSessionHasErrors('confirmation');
+        $actions = $this->mock(InfrastructureActions::class);
+        $actions->shouldReceive('target')->once()->andReturn([]);
+        $actions->shouldReceive('run')->once()->andReturn(['status' => 'success', 'commit' => null]);
+        $this->post(route('infrastructure.runs.refresh', [$pool, $run]))->assertRedirect();
+        $this->assertDatabaseHas('infrastructure_runs', ['id' => $run, 'status' => 'success',
+            'operator_failure_reason' => 'Installer exceeded memory']);
+    }
+
+    /**
+     * Reject stale, unrelated and unauthorized failure confirmations.
+     *
+     * @return void
+     */
+    public function test_provisioning_failure_requires_a_successful_run_in_the_selected_pool_and_an_admin(): void
+    {
+        $this->enablePolicies();
+        $pool = $this->pool();
+        $other = $this->pool('dedicated-site');
+        $run = $this->recordRun($pool, 'in_progress');
+        $data = ['confirmation' => $run, 'reason' => 'Installer failed'];
+        $this->post(route('infrastructure.runs.failure', [$pool, $run]), $data)->assertSessionHasErrors('confirmation');
+        $this->post(route('infrastructure.runs.failure', [$other, $run]), $data)->assertNotFound();
+        DB::table('infrastructure_runs')->where('id', $run)->update(['status' => 'success', 'operation' => 'preview']);
+        $this->post(route('infrastructure.runs.failure', [$pool, $run]), $data)->assertSessionHasErrors('confirmation');
+        DB::table('infrastructure_runs')->where('id', $run)->update(['operation' => 'provision']);
+        $this->actingAs(User::create(['name' => 'Manager', 'role' => PortalRole::OrganizationManager,
+            'email' => 'restricted@example.test', 'password' => 'example-password']), 'web');
+        $this->post(route('infrastructure.runs.failure', [$pool, $run]), $data)->assertForbidden();
+        $this->assertDatabaseHas('infrastructure_runs', ['id' => $run, 'operator_failed_at' => null]);
+    }
+
+    /**
+     * Delete an unused pool and its finished local run history only after explicit confirmation.
+     *
+     * @return void
+     */
+    public function test_unused_pool_deletion_requires_confirmation_and_removes_finished_run_history(): void
+    {
+        $this->enablePolicies();
+        $pool = $this->pool();
+        $run = $this->recordRun($pool, 'in_progress');
+        $event = (string) Str::uuid();
+        DB::table('infrastructure_run_events')->insert(['id' => $event, 'infrastructure_run_id' => $run,
+            'phase' => 'requested', 'payload' => '{}', 'created_at' => now()]);
+        $url = route('infrastructure.pools.destroy', $pool);
+        $this->get(route('infrastructure.pools.edit', $pool))->assertSee('Delete worker pool')
+            ->assertSee('permanently deletes this pool');
+        $this->delete($url, ['confirmation' => 'wrong', 'inspected' => 1])->assertSessionHasErrors('confirmation');
+        $this->delete($url, ['confirmation' => $pool->name])->assertSessionHasErrors('inspected');
+        $this->delete($url, ['confirmation' => $pool->name, 'inspected' => 1])->assertSessionHasErrors('pool');
+        DB::table('infrastructure_runs')->where('id', $run)->update(['status' => 'failure', 'bundle_state' => 'building']);
+        $this->delete($url, ['confirmation' => $pool->name, 'inspected' => 1])->assertSessionHasErrors('pool');
+        DB::table('infrastructure_runs')->where('id', $run)->update(['bundle_state' => 'failed']);
+        $this->delete($url, ['confirmation' => $pool->name, 'inspected' => 1])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseMissing('worker_pools', ['id' => $pool->id]);
+        $this->assertDatabaseMissing('infrastructure_runs', ['id' => $run]);
+        $this->assertDatabaseMissing('infrastructure_run_events', ['id' => $event]);
+    }
+
+    /**
+     * Preserve pools referenced by workers, plans and immutable site-order snapshots.
+     *
+     * @return void
+     */
+    public function test_pool_deletion_refuses_workers_plans_and_recorded_orders(): void
+    {
+        $this->enablePolicies();
+        $pool = $this->pool();
+        $url = route('infrastructure.pools.destroy', $pool);
+        $data = ['confirmation' => $pool->name, 'inspected' => 1];
+        $worker = $this->worker($pool);
+        $this->delete($url, $data)->assertSessionHasErrors('pool');
+        $worker->forceFill(['worker_pool_id' => null])->saveOrFail();
+        $plan = PortalPlan::create(['name' => 'Pool plan', 'currency' => 'USD',
+            'environments' => ['production' => 'basic'], 'worker_pool_id' => $pool->id]);
+        $this->delete($url, $data)->assertSessionHasErrors('pool');
+        $plan->update(['worker_pool_id' => null]);
+        $organization = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        PortalSiteRequest::create(['organization_id' => $organization->id, 'slug' => 'first',
+            'title' => 'First', 'status' => 'ready', 'plan_snapshot' => ['worker_pool' => ['id' => $pool->id]]]);
+        $this->delete($url, $data)->assertSessionHasErrors('pool');
+        $this->assertDatabaseHas('worker_pools', ['id' => $pool->id]);
+    }
+
+    /**
+     * Restrict pool deletion to administrators with infrastructure policies enabled.
+     *
+     * @return void
+     */
+    public function test_pool_deletion_requires_enabled_policies_and_an_admin(): void
+    {
+        $pool = $this->pool();
+        $url = route('infrastructure.pools.destroy', $pool);
+        $data = ['confirmation' => $pool->name, 'inspected' => 1];
+        $this->delete($url, $data)->assertNotFound();
+        $this->enablePolicies();
+        $this->actingAs(User::create(['name' => 'Manager', 'role' => PortalRole::OrganizationManager,
+            'email' => 'restricted@example.test', 'password' => 'example-password']), 'web');
+        $this->delete($url, $data)->assertForbidden();
+        $this->assertDatabaseHas('worker_pools', ['id' => $pool->id]);
+    }
+
+    /**
      * Configure profiles and dispatch an immutable, pool-matched preparation snapshot.
      *
      * @return void
@@ -1185,6 +1319,25 @@ class WorkerPoolsTest extends TestCase
     private function pool(string $mode = 'shared'): WorkerPool
     {
         return WorkerPool::create(array_replace($this->policyInput(), ['name' => 'Test '.$mode, 'mode' => $mode]));
+    }
+
+    /**
+     * Create a provisioning run with an independently recorded connector outcome.
+     *
+     * @param  WorkerPool  $pool  Owning pool.
+     * @param  string  $status  GitHub workflow status.
+     * @return string Run UUID.
+     */
+    private function recordRun(WorkerPool $pool, string $status = 'success'): string
+    {
+        $id = (string) Str::uuid();
+        DB::table('infrastructure_runs')->insert(['id' => $id, 'worker_pool_id' => $pool->id,
+            'repository' => 'example/infra', 'workflow' => 'provision.yml', 'ref' => '1.x',
+            'environment' => 'test', 'profile' => 'test', 'private_address' => '10.0.0.2/24',
+            'operation' => 'provision', 'preflight' => true, 'run_id' => 987, 'status' => $status,
+            'created_at' => now(), 'updated_at' => now()]);
+
+        return $id;
     }
 
     /**

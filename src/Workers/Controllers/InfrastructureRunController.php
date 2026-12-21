@@ -46,6 +46,7 @@ class InfrastructureRunController extends Controller
                 ? DB::table('provisioning_connectors')->get()->keyBy('id') : collect(),
             'defaultTarget' => $github->defaultTarget(),
             'runs' => $runs, 'events' => $events,
+            'operatorFailureAvailable' => Schema::hasColumn('infrastructure_runs', 'operator_failed_at'),
             'workers' => Schema::hasColumn('infrastructure_runs', 'worker_connection_id')
                 ? WorkerConnection::whereIn('id', $runs->pluck('worker_connection_id')->filter())->get()->keyBy('id') : collect(),
         ]);
@@ -288,5 +289,39 @@ class InfrastructureRunController extends Controller
                 && ($record->commit_sha ?? null) === null ? ['commit_sha' => $remote['commit']] : []));
 
         return to_route('infrastructure.runs.index', $pool);
+    }
+
+    /**
+     * Record an inspected provisioning failure without changing the GitHub result or external resources.
+     *
+     * @param  Request  $request  Operator confirmation and reason.
+     * @param  WorkerPool  $pool  Owning pool.
+     * @param  string  $run  Local request UUID.
+     * @return RedirectResponse
+     */
+    public function markFailed(Request $request, WorkerPool $pool, string $run): RedirectResponse
+    {
+        abort_unless(app(WorkerPools::class)->enabled(), 404);
+        abort_unless(Schema::hasColumn('infrastructure_runs', 'operator_failed_at'), 503);
+        $data = $request->validate([
+            'confirmation' => ['required', 'string', 'in:'.$run],
+            'reason' => ['required', 'string', 'max:500'],
+        ]);
+        DB::transaction(function () use ($request, $pool, $run, $data): void {
+            $record = DB::table('infrastructure_runs')->where('worker_pool_id', $pool->id)
+                ->where('id', $run)->lockForUpdate()->first();
+            abort_unless($record, 404);
+            if ($record->operation !== 'provision' || $record->status !== 'success' || $record->operator_failed_at !== null) {
+                throw ValidationException::withMessages(['confirmation' => Copy::text('messages.infrastructure-runs.failure-unavailable')]);
+            }
+            DB::table('infrastructure_runs')->where('id', $run)->update([
+                'operator_failed_at' => now(),
+                'operator_failure_reason' => $data['reason'],
+                'operator_failure_by' => (string) $request->user('web')->getAuthIdentifier(),
+                'updated_at' => now(),
+            ]);
+        });
+
+        return to_route('infrastructure.runs.index', $pool)->with('status', Copy::text('messages.infrastructure-runs.failure-recorded'));
     }
 }

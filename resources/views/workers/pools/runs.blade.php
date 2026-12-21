@@ -40,7 +40,13 @@
         <h3>@copy('pages.infrastructure-runs.history')</h3>
         @foreach ($runs as $run)
             <div class="card">
-                <strong>@copy(($run->operation ?? 'preview') === 'provision' ? 'pages.infrastructure-runs.provision' : ($run->preflight ? 'pages.infrastructure-runs.preflight' : 'pages.infrastructure-runs.preview')) / {{ $run->status }}</strong>
+                <strong>@copy(($run->operation ?? 'preview') === 'provision' ? 'pages.infrastructure-runs.provision' : ($run->preflight ? 'pages.infrastructure-runs.preflight' : 'pages.infrastructure-runs.preview')) / {{ $run->status }}</strong> (@copy('pages.infrastructure-runs.github-result'))
+                @if ($run->operator_failed_at ?? null)
+                    <p class="notice warning"><strong>@copy('pages.infrastructure-runs.operator-failed')</strong><br>
+                        @copy('pages.infrastructure-runs.failure-reason'): {{ $run->operator_failure_reason }}<br>
+                        @copy('pages.infrastructure-runs.failure-by', ['id' => $run->operator_failure_by, 'time' => $run->operator_failed_at])
+                    </p>
+                @endif
                 <p>{{ $run->created_at }} / {{ $run->profile_name ?? $run->profile }} / {{ $run->private_address }}</p>
                 <code>{{ $run->id }}</code>
                 @if (($run->operation ?? 'preview') === 'provision')
@@ -93,6 +99,20 @@
                         @csrf
                         <button type="submit">@copy('pages.infrastructure-runs.refresh')</button>
                     </form>
+                @endif
+                @if ($operatorFailureAvailable && ($run->operation ?? 'preview') === 'provision' && $run->status === 'success' && ! ($run->operator_failed_at ?? null))
+                    <details>
+                        <summary>@copy('pages.infrastructure-runs.mark-failed')</summary>
+                        <p>@copy('pages.infrastructure-runs.failure-help')</p>
+                        <form method="POST" action="{{ route('infrastructure.runs.failure', [$pool, $run->id]) }}">
+                            @csrf
+                            <label for="failure-reason-{{ $run->id }}">@copy('pages.infrastructure-runs.failure-reason-label')</label>
+                            <textarea id="failure-reason-{{ $run->id }}" name="reason" maxlength="500" required></textarea>
+                            <label for="failure-confirmation-{{ $run->id }}">@copy('pages.infrastructure-runs.failure-confirm', ['id' => $run->id])</label>
+                            <input id="failure-confirmation-{{ $run->id }}" name="confirmation" autocomplete="off" required>
+                            <button type="submit">@copy('pages.infrastructure-runs.failure-submit')</button>
+                        </form>
+                    </details>
                 @endif
             </div>
         @endforeach
