@@ -34,9 +34,17 @@ class InfrastructureInstallationPolicy
                     throw new RuntimeException;
                 }
             }
+            $profileFields = ['schema_version', 'pool_mode', 'system_disk_gb', 'worker'];
+            if (is_object($profile) && property_exists($profile, 'releases')) {
+                $profileFields[] = 'releases';
+                if (! is_object($profile->releases) || ! ProvisioningRelease::valid((array) $profile->releases)
+                    || $releases === null || $profile->releases != $releases) {
+                    throw new RuntimeException;
+                }
+            }
             if (! $this->hasFields($policy, ['schema_version', 'site_disk_mb', 'resources'])
                 || $policy->schema_version !== 1
-                || ! $this->hasFields($profile, ['schema_version', 'pool_mode', 'system_disk_gb', 'worker'])
+                || ! $this->hasFields($profile, $profileFields)
                 || $profile->schema_version !== 1 || ! in_array($profile->pool_mode, ['shared', 'dedicated-site', 'dedicated-organization'], true)
                 || ! is_int($profile->system_disk_gb) || $profile->system_disk_gb < 10 || $profile->system_disk_gb > 1000000
                 || ! $this->hasFields($profile->worker, ['api_port', 'site_cpu_millis', 'site_memory_mb', 'site_disk_mb'])

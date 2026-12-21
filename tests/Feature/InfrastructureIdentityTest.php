@@ -325,6 +325,37 @@ class InfrastructureIdentityTest extends TestCase
     }
 
     /**
+     * Accept dispatched profile releases only when they match the immutable release snapshot.
+     *
+     * @return void
+     */
+    public function test_installation_policy_accepts_matching_dispatched_profile_releases(): void
+    {
+        $run = DB::table('infrastructure_runs')->where('id', $this->runId)->first();
+        $profile = json_decode($run->profile_payload, true, flags: JSON_THROW_ON_ERROR);
+        $profile['releases'] = $this->releaseSelection();
+        DB::table('infrastructure_runs')->where('id', $this->runId)->update([
+            'installation_policy' => json_encode($this->installationPolicy(), JSON_THROW_ON_ERROR),
+            'profile_payload' => json_encode($profile, JSON_THROW_ON_ERROR),
+        ]);
+        $url = '/api/v1/infrastructure/provisioning/installation-policy';
+        $this->withToken($this->token())->getJson($url)->assertOk()
+            ->assertJson(['releases' => $this->releaseSelection()]);
+
+        foreach ([
+            null,
+            array_replace($this->releaseSelection(), ['worker_version' => 'v9.0.0']),
+            array_replace($this->releaseSelection(), ['unexpected' => true]),
+        ] as $releases) {
+            $profile['releases'] = $releases;
+            DB::table('infrastructure_runs')->where('id', $this->runId)->update([
+                'profile_payload' => json_encode($profile, JSON_THROW_ON_ERROR),
+            ]);
+            $this->withToken($this->token())->getJson($url)->assertStatus(409);
+        }
+    }
+
+    /**
      * Refuse missing, malformed, mismatched or unsupported policy snapshots.
      *
      * @return void

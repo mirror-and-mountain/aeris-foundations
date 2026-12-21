@@ -174,6 +174,8 @@ class WorkerPoolsTest extends TestCase
         $this->assertSame(['worker_version' => 'v1.0.0-beta.1', 'runtime_version' => 'v1.0.0-beta.1',
             'runtime_reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release@sha256:'.str_repeat('a', 64)],
             json_decode($run->release_snapshot, true, flags: JSON_THROW_ON_ERROR));
+        $snapshot = app(InfrastructureInstallationPolicy::class)->forRun($run);
+        $this->assertEquals($snapshot['releases'], $snapshot['profile']->releases);
     }
 
     /**
