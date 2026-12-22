@@ -77,7 +77,7 @@ class WorkerResourceController extends Controller
             && (int) $site->rootEnvironment->worker_connection_id === (int) $connection->id;
         $hasGroup = $site?->environments->contains('worker_connection_id', $connection->id) ?? false;
         $workerClient = AerisWorker::forConnection($connection);
-        $status = ResourcePlans::status($workerClient);
+        $status = ResourcePlans::status($workerClient, $site?->id);
         $placementSupported = $site === null || $sameWorker;
         if ($site !== null && ! $sameWorker) {
             try {

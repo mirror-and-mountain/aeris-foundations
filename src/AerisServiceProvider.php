@@ -28,6 +28,7 @@ use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\CustomerPortal\Services\CustomerBillingAlerts;
 use MM\Aeris\CustomerPortal\Services\CustomerBillingLifecycle;
 use MM\Aeris\CustomerPortal\Services\CustomerFulfillment;
+use MM\Aeris\CustomerPortal\Services\CustomerPlanChanges;
 use MM\Aeris\CustomerPortal\Services\CustomerPlanEnvironments;
 use MM\Aeris\CustomerPortal\Services\CustomerRequestBilling;
 use MM\Aeris\CustomerPortal\Services\CustomerSiteLifecycle;
@@ -48,6 +49,7 @@ use MM\Aeris\Providers\AppServiceProvider;
 use MM\Aeris\Support\Models;
 use MM\Aeris\Users\Models\User;
 use MM\Aeris\Workers\Controllers\InfrastructureEventController;
+use MM\Aeris\Workers\Jobs\ReplenishWorkerPool;
 use RuntimeException;
 
 class AerisServiceProvider extends ServiceProvider
@@ -256,6 +258,10 @@ class AerisServiceProvider extends ServiceProvider
                 ->name('aeris-customer-site-lifecycle')->everyMinute()->withoutOverlapping(1);
             $schedule->call(fn () => app(CustomerPlanEnvironments::class)->runPending())
                 ->name('aeris-customer-plan-environments')->everyMinute()->withoutOverlapping(1);
+            $schedule->call(fn () => app(CustomerPlanChanges::class)->runPending())
+                ->name('aeris-customer-plan-changes')->everyMinute()->withoutOverlapping(15);
+            $schedule->call(fn () => ReplenishWorkerPool::checkAll())
+                ->name('aeris-worker-pools-replenish')->everyFiveMinutes()->withoutOverlapping(5);
             $schedule->call(fn () => app(DemoCredentials::class)->purgeExpired())
                 ->name('aeris-demo-credentials-purge')->everyMinute()->withoutOverlapping(1);
             $schedule->call(fn () => app(DemoCleanup::class)->dispatchDue())

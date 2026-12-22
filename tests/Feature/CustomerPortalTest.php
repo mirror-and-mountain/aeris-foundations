@@ -2,7 +2,6 @@
 
 namespace Tests\Feature;
 
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request as ClientRequest;
@@ -13,7 +12,6 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Password;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\CustomerPortal\Models\PortalInvitation;
@@ -40,7 +38,9 @@ use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteAddressClaim;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Users\Models\User;
+use MM\Aeris\Workers\Models\Location;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Models\WorkerPool;
 use Mockery;
@@ -95,7 +95,7 @@ class CustomerPortalTest extends TestCase
         $this->get(route('customer-plans.index', 'wordpress-hosting'))->assertOk()
             ->assertSee('<h2>WordPress Hosting Plans</h2>', false)->assertSee('Create WordPress Hosting Plan')
             ->assertSee('Services');
-        $this->get(route('customer-plans.create', 'wordpress-hosting'))->assertOk()->assertSee('<h1>Create WordPress Hosting Plan</h1>', false);
+        $this->get(route('customer-plans.create', 'wordpress-hosting'))->assertOk()->assertSee('<h1>Create WordPress Hosting Plan', false);
         $this->get('/customer-plans/support')->assertNotFound();
         $this->get('/settings/extensions/aeris.customer-services')->assertOk()
             ->assertSee('<h2>Customer Services</h2>', false)
@@ -177,44 +177,6 @@ class CustomerPortalTest extends TestCase
             ->assertSessionHasNoErrors();
         $this->assertArrayNotHasKey('wordpress-hosting', app(Features::class)->serviceTypes());
         $this->assertSame(45, app(CustomerSettings::class)->retentionDays());
-    }
-
-    /**
-     * Existing Customer Portals configuration is renamed and its retention moves to WordPress Hosting.
-     *
-     * @return void
-     */
-    public function test_customer_services_migration_moves_retention_to_wordpress_hosting(): void
-    {
-        FeatureConfiguration::create(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator',
-            'settings' => ['self_registration' => true, 'retention_days' => 45]]);
-
-        (require __DIR__.'/../../database/migrations/2026_12_20_140000_rename_customer_services_feature.php')->up();
-
-        $this->assertSame(['self_registration' => true],
-            FeatureConfiguration::where('feature', 'aeris.customer-services')->firstOrFail()->settings);
-        $this->assertSame(['retention_days' => 45],
-            FeatureConfiguration::where('feature', 'service:wordpress-hosting')->firstOrFail()->settings);
-    }
-
-    /**
-     * Upgrading translates an encrypted plan mode into payment-method settings without losing other settings.
-     *
-     * @return void
-     */
-    public function test_payment_method_migration_translates_encrypted_plan_mode(): void
-    {
-        $migration = require __DIR__.'/../../database/migrations/2026_12_17_100000_add_order_payment_methods.php';
-        // The column has since moved to service_subscriptions; restore it so this historical migration can roll back.
-        Schema::table('portal_site_requests', fn (Blueprint $table) => $table->string('payment_method', 20)->nullable());
-        $migration->down();
-        FeatureConfiguration::create(['feature' => 'aeris.customer-portals', 'scope_key' => 'operator',
-            'settings' => ['plan_mode' => 'purchase', 'retention_days' => 45]]);
-
-        $migration->up();
-
-        $this->assertSame(['retention_days' => 45, 'allow_pay_by_subscription' => true, 'allow_pay_by_invoice' => false],
-            FeatureConfiguration::firstOrFail()->settings);
     }
 
     /**
@@ -717,8 +679,17 @@ class CustomerPortalTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $this->enableStripeIntegration();
         $this->fakeStripeCatalog();
+        $this->get(route('customer-plans.create', 'wordpress-hosting'))->assertOk()
+            ->assertSee('Production is included and provisioned at purchase.')
+            ->assertSee('name="environments[production]"', false)
+            ->assertSee('required', false);
+        $placement = $this->hostingPlacement();
         $this->post(route('customer-plans.store', 'wordpress-hosting'), ['name' => 'Launch', 'enabled' => '1', 'currency' => 'usd',
-            'monthly_price' => 1200, 'yearly_price' => null, 'environments' => ['production' => 'basic']])->assertSessionHasNoErrors();
+            'monthly_price' => 1200, 'yearly_price' => null, 'environments' => ['staging' => 'basic']] + $placement)
+            ->assertSessionHasErrors('environments.production');
+        $this->assertDatabaseCount('portal_plans', 0);
+        $this->post(route('customer-plans.store', 'wordpress-hosting'), ['name' => 'Launch', 'enabled' => '1', 'currency' => 'usd',
+            'monthly_price' => 1200, 'yearly_price' => null, 'environments' => ['production' => 'basic']] + $placement)->assertSessionHasNoErrors();
         $plan = PortalPlan::firstOrFail();
         $this->assertSame('USD', $plan->currency);
         $this->assertSame('WP Hosting: Launch', $plan->name);
@@ -754,13 +725,13 @@ class CustomerPortalTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $input = ['name' => 'Launch', 'enabled' => '1', 'currency' => 'USD',
             'monthly_price' => 1200, 'yearly_price' => 12000, 'environments' => ['production' => 'basic'],
-            'domain_enabled' => ['production' => '1']];
+            'domain_enabled' => ['production' => '1']] + $this->hostingPlacement();
         $this->enableStripeIntegration();
         $this->fakeStripeCatalog();
         $this->post(route('customer-plans.store', 'wordpress-hosting'), $input)->assertSessionHasNoErrors();
         $plan = PortalPlan::firstOrFail();
         $this->get(route('customer-plans.edit', $plan->id))->assertOk()
-            ->assertSee('<h1>Edit WordPress Hosting Plan</h1>', false)->assertSee('value="Launch"', false)
+            ->assertSee('Edit WordPress Hosting Plan')->assertSee('value="Launch"', false)
             ->assertSee('Price the plan accordingly.')
             ->assertDontSee('name="domain_prices[production][yearly]"', false);
         $snapshot = $plan->snapshot();
@@ -775,57 +746,85 @@ class CustomerPortalTest extends TestCase
     }
 
     /**
-     * A provider size needs a matching pool with sufficient environment slots.
+     * A plan needs a machine size and offered locations, and sells only where an enabled pool serves that size.
      *
      * @return void
      */
-    public function test_provider_size_plan_requires_a_matching_pool(): void
+    public function test_plan_sells_only_in_locations_served_by_a_pool_of_its_machine_size(): void
     {
         $this->enable();
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $this->enableStripeIntegration();
         $this->fakeStripeCatalog();
+        $this->get(route('customer-plans.create', 'wordpress-hosting'))->assertOk()
+            ->assertSee(Copy::text('pages.worker-pools.prerequisites'));
         $size = DB::table('provider_sizes')->insertGetId([
             'provider' => 'Katapult', 'name' => 'Rock 8', 'memory_gb' => 8, 'cpu_cores' => 4,
-            'storage_gb' => 125, 'usage' => 'shared', 'max_environments' => 1, 'monthly_cost' => 3750,
+            'storage_gb' => 125, 'usage' => 'shared',
             'created_at' => now(), 'updated_at' => now(),
         ]);
+        $london = Location::create(['name' => 'London']);
         $input = ['name' => 'Launch', 'enabled' => '1', 'currency' => 'USD', 'monthly_price' => 1200,
-            'environments' => ['production' => 'basic'], 'provider_size_id' => $size];
-        $this->get(route('customer-plans.create', 'wordpress-hosting'))->assertOk()
-            ->assertSee('Katapult')->assertSee('Rock 8')->assertSee('Select the same provider size')
-            ->assertSee('How this plan uses infrastructure')->assertSee('Actual worker budgets account for host overhead');
-        $this->post(route('customer-plans.store', 'wordpress-hosting'), $input)->assertSessionHasNoErrors();
+            'environments' => ['production' => 'basic']];
+        $response = $this->get(route('customer-plans.create', 'wordpress-hosting'))->assertOk()
+            ->assertSee('Rock 8')->assertSee('name="location_ids[]" value="'.$london->id.'"', false)
+            ->assertDontSee(Copy::text('pages.worker-pools.prerequisites'))->assertDontSee('name="worker_pool_id"', false)
+            ->assertSee('How this plan uses infrastructure');
+        $document = new \DOMDocument;
+        $document->loadHTML($response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+        $xpath = new \DOMXPath($document);
+        $this->assertCount(1, $xpath->query('//h1//button[@data-aeris-guide and @aria-label="Help with Create WordPress Hosting Plan"]'));
+        $guide = $xpath->query('//h1//template')->item(0);
+        $this->assertNotNull($guide);
+        $form = $xpath->query('//form[@action="'.route('customer-plans.store', 'wordpress-hosting').'"]')->item(0);
+        $this->assertNotNull($form);
+        foreach ([
+            'Choose a required production size and any development or staging sizes to include.',
+            'Production is included and provisioned at purchase.',
+            'Custom domains are included in the hosting price, not billed separately.',
+        ] as $text) {
+            $this->assertStringContainsString($text, $guide->textContent);
+            $this->assertStringNotContainsString($text, $form->textContent);
+        }
+        $this->assertCount(1, $xpath->query('//section[h3[contains(text(), "How this plan uses infrastructure")]]/div[contains(@class, "bg-surface-muted") and contains(@class, "border")]'));
+
+        $this->post(route('customer-plans.store', 'wordpress-hosting'), $input)->assertSessionHasErrors(['provider_size_id', 'location_ids']);
+        $this->post(route('customer-plans.store', 'wordpress-hosting'), $input + ['provider_size_id' => $size, 'location_ids' => [$london->id, $london->id]])
+            ->assertSessionHasErrors('location_ids.1');
+        $this->assertDatabaseCount('portal_plans', 0);
+        $this->post(route('customer-plans.store', 'wordpress-hosting'), $input + ['provider_size_id' => $size, 'location_ids' => [$london->id]])
+            ->assertSessionHasNoErrors();
         $plan = PortalPlan::firstOrFail();
-        $this->assertSame($size, $plan->provider_size_id);
+        $this->assertSame([$size, [$london->id]], [$plan->provider_size_id, $plan->locations->pluck('id')->all()]);
         $this->assertFalse($plan->choice(EnvironmentSizes::current())['available']);
-        $this->get(route('customer-plans.index', 'wordpress-hosting'))->assertSee('Select a worker pool with the same provider size');
+        $this->get(route('customer-plans.index', 'wordpress-hosting'))
+            ->assertSee(Copy::text('pages.provider-sizes.plan-unserved', ['locations' => 'London']));
         $this->put(route('infrastructure.provider-sizes.update'), [
-            'catalog_ready' => 1, 'version' => 0, 'currency' => 'USD',
+            'catalog_ready' => 1, 'version' => 0,
         ])->assertSessionHasErrors('sizes');
         $this->assertDatabaseHas('provider_sizes', ['id' => $size]);
-
         try {
             $plan->snapshot();
-            $this->fail('A plan without a matching pool must not be purchased.');
+            $this->fail('A plan must not be purchased where no pool serves its machine size.');
         } catch (ValidationException $exception) {
-            $this->assertArrayHasKey('plan', $exception->errors());
+            $this->assertArrayHasKey('location', $exception->errors());
         }
 
-        PortalSetting::current()->update(['worker_pools_enabled' => true]);
-        $pool = WorkerPool::create(['name' => 'Rock pool', 'mode' => 'shared', 'provider_size_id' => $size]);
-        $plan->update(['worker_pool_id' => $pool->id]);
+        WorkerPool::create(['name' => 'Rock 8 · London', 'mode' => 'shared', 'provider_size_id' => $size, 'location_id' => $london->id]);
         $plan = $plan->fresh();
         $this->assertTrue($plan->choice(EnvironmentSizes::current())['available']);
-        $this->assertSame($size, $plan->snapshot()['provider_size']['id']);
-        $this->assertSame(1, $plan->snapshot()['provider_size']['max_environments']);
-        $this->get(route('customer-plans.index', 'wordpress-hosting'))->assertDontSee('Select a worker pool with the same provider size');
-        $plan->update(['environments' => ['production' => 'basic', 'staging' => 'basic']]);
+        $snapshot = $plan->snapshot();
+        $this->assertSame([$size, $london->id], [$snapshot['provider_size']['id'], $snapshot['location']['id']]);
+        $this->assertArrayNotHasKey('max_environments', $snapshot['provider_size']);
+        $this->get(route('customer-plans.index', 'wordpress-hosting'))
+            ->assertDontSee(Copy::text('pages.provider-sizes.plan-unserved', ['locations' => 'London']));
+        $plan->update(['environments' => ['production' => 'advanced', 'staging' => 'advanced', 'development' => 'advanced']]);
         $this->assertFalse($plan->fresh()->choice(EnvironmentSizes::current())['available']);
+        $this->get(route('customer-plans.index', 'wordpress-hosting'))->assertSee(Copy::text('pages.provider-sizes.plan-inactive'));
         try {
             $plan->fresh()->snapshot();
-            $this->fail('A plan must fit its provider size environment limit.');
+            $this->fail('A plan must fit the usable capacity of its machine size.');
         } catch (ValidationException $exception) {
             $this->assertArrayHasKey('plan', $exception->errors());
         }
@@ -843,15 +842,16 @@ class CustomerPortalTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $this->enableStripeIntegration();
         $calls = $this->fakeStripeCatalog();
+        $placement = $this->hostingPlacement();
         $plan = PortalPlan::create(['name' => 'Launch', 'service_type' => 'wordpress-hosting',
-            'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']]);
+            'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']] + $placement);
         $this->put(route('settings.currency.update'), ['currency' => 'GBP', 'expected_currency' => 'USD'])
             ->assertSessionHasNoErrors();
         $this->get(route('customer-plans.edit', $plan->id))->assertOk()
             ->assertSee('Enter new prices in the instance currency')
             ->assertSee('name="monthly_price" type="number" min="1" value=""', false);
         $input = ['name' => 'Launch', 'enabled' => '1', 'currency' => 'USD', 'monthly_price' => 1200,
-            'environments' => ['production' => 'basic']];
+            'environments' => ['production' => 'basic']] + $placement;
         $this->put(route('customer-plans.update', $plan->id), $input)->assertSessionHasErrors('currency');
         $this->assertCount(0, $calls);
         $input['currency'] = 'GBP';
@@ -873,7 +873,7 @@ class CustomerPortalTest extends TestCase
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $input = ['name' => 'Launch', 'enabled' => '1', 'currency' => 'USD', 'monthly_price' => '1200', 'yearly_price' => '',
-            'environments' => ['production' => 'basic'], 'domain_enabled' => ['production' => '1']];
+            'environments' => ['production' => 'basic'], 'domain_enabled' => ['production' => '1']] + $this->hostingPlacement();
         $this->get(route('customer-plans.index', 'wordpress-hosting'))->assertOk()->assertSee('Configure and enable Stripe')->assertDontSee('Create WordPress Hosting Plan');
         $this->post(route('customer-plans.store', 'wordpress-hosting'), $input)->assertSessionHasErrors('stripe');
         $this->assertDatabaseCount('portal_plans', 0);
@@ -921,7 +921,7 @@ class CustomerPortalTest extends TestCase
         $this->assertNotContains('POST /v1/prices/price_3', array_column($calls->all(), 0));
 
         $legacy = PortalPlan::create(['name' => 'Legacy', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 900,
-            'environments' => ['production' => 'basic']]);
+            'environments' => ['production' => 'basic']] + $this->hostingPlacement());
         $this->assertNull(app(StripePlanCatalog::class)->lineItem(PortalSiteRequest::create(['organization_id' => $org->id,
             'portal_plan_id' => $legacy->id, 'title' => 'Legacy', 'slug' => 'legacy',
             'plan_snapshot' => $legacy->snapshot() + ['price' => 900, 'period' => 'monthly']])));
@@ -1205,10 +1205,11 @@ class CustomerPortalTest extends TestCase
      */
     public function test_request_billing_reconciles_an_unknown_subscription_creation_without_duplicate(): void
     {
+        $this->enable();
         $owner = $this->customer('owner@example.test');
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $plan = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD',
-            'monthly_price' => 1200, 'yearly_price' => 12000, 'environments' => ['production' => 'basic']]);
+            'monthly_price' => 1200, 'yearly_price' => 12000, 'environments' => ['production' => 'basic']] + $this->hostingPlacement());
         $site = $org->sites()->create(['title' => 'Example', 'slug' => 'example']);
         $record = PortalSiteRequest::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id,
             'portal_plan_id' => $plan->id, 'site_id' => $site->id, 'title' => 'Example', 'slug' => 'example',
@@ -1289,10 +1290,11 @@ class CustomerPortalTest extends TestCase
      */
     public function test_rejected_request_billing_is_reported_to_operators_and_can_be_retried(): void
     {
+        $this->enable();
         $owner = $this->customer('owner@example.test');
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $plan = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD',
-            'monthly_price' => 1200, 'yearly_price' => 12000, 'environments' => ['production' => 'basic']]);
+            'monthly_price' => 1200, 'yearly_price' => 12000, 'environments' => ['production' => 'basic']] + $this->hostingPlacement());
         $site = $org->sites()->create(['title' => 'Example', 'slug' => 'example']);
         $record = PortalSiteRequest::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id,
             'portal_plan_id' => $plan->id, 'site_id' => $site->id, 'title' => 'Example', 'slug' => 'example',
@@ -1371,7 +1373,7 @@ class CustomerPortalTest extends TestCase
         $org->workerAssignments()->create(['worker_connection_id' => $worker->id]);
         $org->workerAssignments()->create(['worker_connection_id' => $other->id]);
         $plan = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200,
-            'environments' => ['development' => 'basic', 'production' => 'advanced']]);
+            'environments' => ['development' => 'basic', 'production' => 'advanced']] + $this->hostingPlacement());
         $snapshot = $plan->snapshot() + ['price' => 1200, 'period' => 'monthly'];
         $resources = array_map(fn ($size) => $size['allocation'], $snapshot['environments']);
         $site = $org->sites()->create(['slug' => 'example', 'title' => 'Example', 'resource_plan' => $resources]);
@@ -1385,84 +1387,6 @@ class CustomerPortalTest extends TestCase
             'password' => 'example-password', 'password_confirmation' => 'example-password', 'resource_disk_mb' => 0])->assertSessionHasErrors('resources');
         $this->assertDatabaseMissing('site_environments', ['site_id' => $site->id, 'name' => 'production']);
         Http::assertNothingSent();
-    }
-
-    /**
-     * Save allowed directions without publishing prices or changing subscriptions.
-     *
-     * @return void
-     */
-    public function test_operator_configures_explicit_plan_change_directions(): void
-    {
-        $this->enable();
-        $this->signInManager();
-        $this->withSession(['auth.password_confirmed_at' => time()]);
-        $first = PortalPlan::create(['name' => 'Basic', 'currency' => 'GBP', 'environments' => []]);
-        $second = PortalPlan::create(['name' => 'Dedicated', 'currency' => 'GBP', 'environments' => []]);
-        $url = route('customer-plans.transitions', 'wordpress-hosting');
-        $this->get(route('customer-plans.index', 'wordpress-hosting'))->assertSee($url);
-        $this->get($url)->assertOk()->assertSee('These settings are not active yet');
-        $this->put(route('customer-plans.transitions.update', 'wordpress-hosting'), ['catalog_ready' => 1, 'transitions' => [
-            ['from' => $first->id, 'to' => $second->id, 'timing' => 'immediate'],
-            ['from' => $second->id, 'to' => $first->id, 'timing' => 'renewal'],
-        ]])->assertRedirect($url)->assertSessionHasNoErrors();
-        $this->assertDatabaseCount('plan_transitions', 2);
-        $this->assertDatabaseHas('plan_transitions', ['from_plan_id' => $first->id, 'to_plan_id' => $second->id, 'timing' => 'immediate']);
-        $this->assertDatabaseHas('plan_transitions', ['from_plan_id' => $second->id, 'to_plan_id' => $first->id, 'timing' => 'renewal']);
-        $this->assertDatabaseCount('service_subscriptions', 0);
-        Http::assertNothingSent();
-
-        $this->put(route('customer-plans.transitions.update', 'wordpress-hosting'), ['catalog_ready' => 1])
-            ->assertRedirect($url)->assertSessionHasNoErrors();
-        $this->assertDatabaseCount('plan_transitions', 0);
-    }
-
-    /**
-     * Reject invalid directions without replacing the previously saved catalog.
-     *
-     * @return void
-     */
-    public function test_plan_change_directions_reject_duplicates_and_invalid_plans(): void
-    {
-        $this->enable();
-        $this->signInManager();
-        $this->withSession(['auth.password_confirmed_at' => time()]);
-        $first = PortalPlan::create(['name' => 'Basic', 'currency' => 'GBP', 'environments' => []]);
-        $second = PortalPlan::create(['name' => 'Dedicated', 'currency' => 'GBP', 'environments' => []]);
-        $other = PortalPlan::create(['name' => 'Other service', 'service_type' => 'other', 'currency' => 'GBP', 'environments' => []]);
-        $url = route('customer-plans.transitions.update', 'wordpress-hosting');
-        $row = ['from' => $first->id, 'to' => $second->id, 'timing' => 'immediate'];
-        $this->put($url, ['catalog_ready' => 1, 'transitions' => [$row]])->assertSessionHasNoErrors();
-        $this->put($url, [])->assertSessionHasErrors('catalog_ready');
-        foreach ([
-            [$row, $row],
-            [['from' => $first->id, 'to' => $first->id, 'timing' => 'immediate']],
-            [['from' => $first->id, 'to' => 99999, 'timing' => 'immediate']],
-            [['from' => $first->id, 'to' => $other->id, 'timing' => 'immediate']],
-            [['from' => $first->id, 'to' => $second->id, 'timing' => 'invalid']],
-        ] as $invalid) {
-            $this->put($url, ['catalog_ready' => 1, 'transitions' => $invalid])->assertSessionHasErrors();
-            $this->assertDatabaseCount('plan_transitions', 1);
-            $this->assertDatabaseHas('plan_transitions', ['from_plan_id' => $first->id, 'to_plan_id' => $second->id, 'timing' => 'immediate']);
-        }
-        Http::assertNothingSent();
-    }
-
-    /**
-     * Return an actionable error if a deployment has not applied the new migration.
-     *
-     * @return void
-     */
-    public function test_plan_changes_require_the_catalog_migration(): void
-    {
-        $this->enable();
-        $this->signInManager();
-        $this->withSession(['auth.password_confirmed_at' => time()]);
-        Schema::drop('plan_transitions');
-        $this->get(route('customer-plans.transitions', 'wordpress-hosting'))->assertServiceUnavailable()
-            ->assertSeeText('Run php artisan migrate');
-        $this->put(route('customer-plans.transitions.update', 'wordpress-hosting'), ['catalog_ready' => 1])
-            ->assertServiceUnavailable();
     }
 
     /**

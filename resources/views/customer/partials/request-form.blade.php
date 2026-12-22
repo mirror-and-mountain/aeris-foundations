@@ -1,8 +1,16 @@
 @php
     $retry = $retry ?? null;
-    $planChoices = $plans->map(function ($plan) use ($environmentSizes, $retry) {
+    $retryLocation = $retry->siteRequest->plan_snapshot['location']['id'] ?? null;
+    $planChoices = $plans->map(function ($plan) use ($environmentSizes, $retry, $retryLocation) {
         $choice = $plan->choice($environmentSizes);
-        return $choice + ['terms_token' => isset($retry) && $choice['available'] ? $plan->checkoutTermsToken($plan->snapshot()) : null];
+        $token = null;
+        if (isset($retry) && $choice['available']) {
+            try {
+                $token = $plan->checkoutTermsToken($plan->snapshot($retryLocation));
+            } catch (\Illuminate\Validation\ValidationException) {
+            }
+        }
+        return $choice + ['terms_token' => $token];
     })->all();
 @endphp
 @php
@@ -10,7 +18,7 @@
     $selectedPaymentMethod = old('payment_method', in_array($retry->siteRequest->subscription->payment_method ?? null, $paymentMethods, true) ? $retry->siteRequest->subscription->payment_method : $paymentMethods[0]);
 @endphp
 <form class="card" method="post" action="{{ route('customer.checkout.store', $organization->id) }}"
-    x-data="customerPlanForm(@js($planChoices), @js(old('plan', $retry->siteRequest->portal_plan_id ?? '')), @js(old('period', $retry->siteRequest->plan_snapshot['period'] ?? '')), @js(old('title', $retry->siteRequest->title ?? '')), @js(old('slug', $retry->siteRequest->slug ?? '')))" x-init="choosePlan()">
+    x-data="customerPlanForm(@js($planChoices), @js(old('plan', $retry->siteRequest->portal_plan_id ?? '')), @js(old('period', $retry->siteRequest->plan_snapshot['period'] ?? '')), @js(old('title', $retry->siteRequest->title ?? '')), @js(old('slug', $retry->siteRequest->slug ?? '')), @js(old('location', $retryLocation ?? '')))" x-init="choosePlan()">
     @csrf
     @isset($retry)
         <input type="hidden" name="retry_of_purchase_id" value="{{ $retry->id }}">
@@ -32,6 +40,7 @@
         <option value="monthly" @selected(old('period') === 'monthly') x-bind:hidden="!plan || plan.monthly === null" x-bind:disabled="!plan || plan.monthly === null">@copy('pages.customer-portals.request-monthly')</option>
         <option value="yearly" @selected(old('period') === 'yearly') x-bind:hidden="!plan || plan.yearly === null" x-bind:disabled="!plan || plan.yearly === null">@copy('pages.customer-portals.request-yearly')</option>
     </select>
+    @include('aeris::customer.partials.location-select')
     <label for="title">@copy('pages.customer-portals.request-site-title')</label>
     <input id="title" name="title" maxlength="160" value="{{ old('title', $retry->siteRequest->title ?? '') }}" x-model="title" x-on:input="formatShortName()" @isset($retry) readonly @endisset required>
     <label for="slug">@copy('pages.customer-portals.request-site-slug')</label>

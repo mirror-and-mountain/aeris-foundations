@@ -5,25 +5,27 @@ namespace MM\Aeris\Workers\Services;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
+use MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerCompatibility;
-use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
+use MM\Aeris\Sites\Services\PlannedReservations;
+use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Models\WorkerPool;
+use Throwable;
 
 class WorkerPools
 {
     /**
-     * Keep policy management opt-in and subordinate to WordPress Hosting.
+     * Manage hosting infrastructure only while WordPress Hosting is offered to customers.
      *
      * @return bool
      */
     public function enabled(): bool
     {
-        return app(Features::class)->enabled('aeris.wordpress-hosting')
-            && PortalSetting::current()->worker_pools_enabled === true;
+        return isset(app(Features::class)->serviceTypes()[WordPressHosting::ID]);
     }
 
     /**
@@ -33,13 +35,14 @@ class WorkerPools
      * @param  string|null  $organizationId  Owning organization; local sites have none.
      * @param  string  $slug  Logical site's root slug, including before site creation.
      * @param  string|null  $holdId  Current order's authoritative resource hold.
+     * @param  array<string, mixed>|null  $terms  Plan terms replacing the recorded ones, during a plan change.
      * @return void
      */
-    public function assertPlacement(WorkerConnection $worker, ?string $organizationId, string $slug, ?string $holdId = null): void
+    public function assertPlacement(WorkerConnection $worker, ?string $organizationId, string $slug, ?string $holdId = null, ?array $terms = null): void
     {
         $site = Site::where('slug', $slug)->first();
         $request = $site === null ? null : PortalSiteRequest::where('site_id', $site->id)->first();
-        $expected = $request?->plan_snapshot['worker_pool']['id'] ?? null;
+        $expected = ($terms ?? $request?->plan_snapshot)['worker_pool']['id'] ?? null;
         if ($expected !== null && $worker->worker_pool_id !== $expected) {
             throw ValidationException::withMessages(['worker_connection_id' => Copy::text('messages.worker-pools.plan-pool')]);
         }
@@ -69,14 +72,9 @@ class WorkerPools
         if ($sites->count() !== count($siteIds)) {
             throw ValidationException::withMessages(['worker_connection_id' => Copy::text('messages.worker-pools.unknown-ownership')]);
         }
-        if ($organizationId === null) {
-            throw ValidationException::withMessages(['worker_connection_id' => Copy::text('messages.worker-pools.organization-required')]);
-        }
-        $conflict = $sites->contains(fn (Site $occupant): bool => $pool->mode === 'dedicated-site'
-            ? $occupant->slug !== $slug : $occupant->organization_id !== $organizationId);
-        $conflict = $conflict || $holds->contains(fn (PortalPurchase $purchase): bool => $purchase->hold_id !== $holdId
-            && ($pool->mode === 'dedicated-site'
-                ? $purchase->siteRequest->slug !== $slug : $purchase->organization_id !== $organizationId));
+        $conflict = $sites->contains(fn (Site $occupant): bool => $occupant->slug !== $slug)
+            || $holds->contains(fn (PortalPurchase $purchase): bool => $purchase->hold_id !== $holdId
+                && $purchase->siteRequest->slug !== $slug);
         if ($conflict) {
             throw ValidationException::withMessages(['worker_connection_id' => Copy::text('messages.worker-pools.exclusive')]);
         }
@@ -119,7 +117,10 @@ class WorkerPools
     }
 
     /**
-     * Confirm a sized pool member reports and enforces the exact configured environment limit.
+     * Confirm a sized pool member enforces the machine size's capacity rules.
+     *
+     * Capacity is limited by CPU and memory, so the worker must report no total
+     * environment cap, no hosting-size policy and the size's environment-type caps.
      *
      * @param  WorkerPool  $pool  Destination policy.
      * @param  mixed  $status  Worker capacity observation.
@@ -134,11 +135,11 @@ class WorkerPools
 
         if (! ($size !== null && $size->usage === $pool->mode && is_array($status)
             && ($status['environment_limit_supported'] ?? null) === true
-            && is_int($status['max_environments'] ?? null) && $status['max_environments'] === $size->max_environments
+            && ($status['max_environments'] ?? null) === 0
             && is_int($status['environment_slots_used'] ?? null) && $status['environment_slots_used'] >= 0
             && is_int($status['environments_registered'] ?? null) && $status['environments_registered'] >= 0
             && $status['environment_slots_used'] >= $status['environments_registered']
-            && $status['environment_slots_used'] <= $size->max_environments)) {
+            && ($status['hosting_size_policy'] ?? []) === [])) {
             return false;
         }
         foreach (['development', 'staging', 'production'] as $environment) {
@@ -158,64 +159,60 @@ class WorkerPools
             }
         }
 
-        try {
-            $expected = $size->hostingSizePolicy();
-        } catch (ValidationException) {
-            return false;
-        }
-        $actual = $status['hosting_size_policy'] ?? [];
-        if ($expected === []) {
-            return $actual === [];
-        }
-        $used = $status['hosting_size_slots_used'] ?? null;
-        if (($status['hosting_size_policy_supported'] ?? false) !== true || ! is_array($actual) || ! is_array($used)
-            || array_diff_key($expected, $actual) || array_diff_key($actual, $expected)
-            || array_diff_key($expected, $used) || array_diff_key($used, $expected)) {
-            return false;
-        }
-        foreach ($expected as $environment => $sizes) {
-            if (! is_array($actual[$environment]) || ! is_array($used[$environment])
-                || array_diff_key($sizes, $actual[$environment]) || array_diff_key($actual[$environment], $sizes)
-                || array_diff_key($sizes, $used[$environment]) || array_diff_key($used[$environment], $sizes)) {
-                return false;
-            }
-            foreach ($sizes as $id => $rule) {
-                $reported = $actual[$environment][$id];
-                $count = $used[$environment][$id];
-                if (! is_array($reported) || ($reported['max_environments'] ?? null) !== $rule['max_environments']
-                    || ($reported['resources'] ?? null) != $rule['resources']
-                    || ! is_int($count) || $count < 0
-                    || ($rule['max_environments'] > 0 && $count > $rule['max_environments'])) {
-                    return false;
-                }
-            }
-        }
-
         return true;
     }
 
     /**
-     * Report spare workers and aggregate observed shared-hosting headroom.
+     * Read each ready pool worker's authoritative capacity, less planned reservations.
+     *
+     * Called before taking provisioning locks so slow worker requests never hold them.
      *
      * @param  WorkerPool  $pool  Operator-defined policy.
+     * @return array<int, array<string, mixed>|null> Capacity by worker ID; null when it could not be verified.
+     */
+    public function liveStatuses(WorkerPool $pool): array
+    {
+        $statuses = [];
+        foreach ($pool->workers()->get() as $worker) {
+            if (! $this->ready($worker)) {
+                continue;
+            }
+            try {
+                $statuses[$worker->id] = ResourcePlans::status(AerisWorker::forConnection($worker));
+            } catch (Throwable $exception) {
+                report($exception);
+                $statuses[$worker->id] = null;
+            }
+        }
+
+        return $statuses;
+    }
+
+    /**
+     * Report spare workers and aggregate shared-hosting headroom after planned reservations.
+     *
+     * @param  WorkerPool  $pool  Operator-defined policy.
+     * @param  array<int, array<string, mixed>|null>|null  $live  Verified capacity from liveStatuses(); null uses the monitor's cached status.
      * @return array{workers: int, ready: int, spare: int, cpu_millis: int, memory_mb: int, disk_mb: int, below_target: bool, at_limit: bool}
      */
-    public function report(WorkerPool $pool): array
+    public function report(WorkerPool $pool, ?array $live = null): array
     {
         $result = ['workers' => 0, 'ready' => 0, 'spare' => 0, 'cpu_millis' => 0, 'memory_mb' => 0, 'disk_mb' => 0];
         foreach ($pool->workers()->get() as $worker) {
             $result['workers']++;
-            if (! $this->ready($worker)) {
+            $status = $live === null && $this->ready($worker)
+                ? ResourcePlans::withReservations($worker->resource_status, app(PlannedReservations::class)->forWorker($worker->id))
+                : ($live[$worker->id] ?? null);
+            if ($status === null) {
                 continue;
             }
             $result['ready']++;
             $idle = ! app(WorkerUsage::class)->hasSites($worker->id) && ! app(WorkerUsage::class)->hasPendingWork($worker);
             $result['spare'] += $idle ? 1 : 0;
             if ($pool->mode === 'shared' || $idle) {
-                $result['cpu_millis'] += $worker->resource_status['remaining']['cpu_millis'];
-                $result['memory_mb'] += $worker->resource_status['remaining']['memory_mb'];
-                $result['disk_mb'] += ($worker->resource_status['disk_quota_supported'] ?? false)
-                    ? $worker->resource_status['disk_remaining_mb'] : 0;
+                $result['cpu_millis'] += $status['remaining']['cpu_millis'];
+                $result['memory_mb'] += $status['remaining']['memory_mb'];
+                $result['disk_mb'] += ($status['disk_quota_supported'] ?? false) ? $status['disk_remaining_mb'] : 0;
             }
         }
         $below = $result['spare'] < $pool->minimum_spare_workers;

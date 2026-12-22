@@ -14,6 +14,7 @@ use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Models\SiteRecovery;
+use MM\Aeris\Sites\Services\ResourceAllocations;
 use MM\Aeris\Sites\Services\SiteRecoveries;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Models\WorkerConnection;
@@ -110,16 +111,52 @@ class CustomerSiteControlsTest extends TestCase
      *
      * @return void
      */
-    public function test_customer_clone_is_limited_to_existing_destinations(): void
+    public function test_customer_can_clone_into_an_entitled_new_environment_on_the_same_worker(): void
     {
         $this->signIn($this->member('owner'));
         $clone = route('customer.sites.clone', [$this->org->id, $this->site->id]);
+        $calls = [];
+        $this->mock(SiteRecoveries::class, function ($mock) use (&$calls): void {
+            $mock->shouldReceive('clone')->once()->andReturnUsing(function (Site $site, string $source, string $destination) use (&$calls): SiteRecovery {
+                $calls[] = [$source, $destination];
+
+                return new SiteRecovery;
+            });
+        });
         $this->post($clone, ['source' => 'production', 'destination' => 'staging', 'confirmation' => 'overwrite',
             'worker_connection_id' => $this->production->worker_connection_id])->assertSessionHasErrors('worker_connection_id');
-        $this->post($clone, ['source' => 'production', 'destination' => 'staging', 'confirmation' => 'overwrite'])->assertNotFound();
+        $this->post($clone, ['source' => 'production', 'destination' => 'staging', 'confirmation' => 'overwrite'])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame([['production', 'staging']], $calls);
         $this->assertFalse(\Route::has('customer.sites.environments.destroy'));
         $this->assertFalse(\Route::has('customer.sites.environments.resources'));
         $this->assertFalse(\Route::has('customer.sites.migrate'));
+    }
+
+    /**
+     * Show the create-environment flow for included, unprovisioned plan environments.
+     *
+     * @return void
+     */
+    public function test_customer_can_open_create_environment_for_a_selected_plan_environment(): void
+    {
+        $production = ResourceAllocations::defaults('production');
+        $staging = ResourceAllocations::defaults('staging');
+        $this->site->update(['resource_plan' => ['production' => $production, 'staging' => $staging]]);
+        $request = $this->planRequest();
+        $request->update(['plan_snapshot' => array_replace($request->plan_snapshot, ['environments' => [
+            'production' => ['id' => 'basic', 'name' => 'Basic', 'allocation' => $production],
+            'staging' => ['id' => 'basic', 'name' => 'Basic', 'allocation' => $staging],
+        ]])]);
+        $this->signIn($this->member('owner'));
+        $create = route('customer.sites.environments.create', [$this->org->id, $this->site->id]);
+
+        $this->get(route('customer.sites.show', [$this->org->id, $this->site->id]))
+            ->assertOk()->assertSee($create, false);
+        $this->get($create)->assertOk()
+            ->assertSee('Create an environment')
+            ->assertSee('value="staging"', false)
+            ->assertDontSee('value="development"', false);
     }
 
     /**

@@ -16,10 +16,10 @@
         <p class="notice">@copy('pages.customer-portals.provision.no-billing-methods')</p>
     @else
     <form class="card" method="post" action="{{ route('customer-services.wordpress-hosting.store') }}"
-        x-data="customerPlanForm(@js($planChoices), @js(old('plan', '')), @js(old('period', '')), @js(old('title', '')), @js(old('slug', '')))" x-init="choosePlan()">
+        x-data="customerPlanForm(@js($planChoices), @js(old('plan', '')), @js(old('period', '')), @js(old('title', '')), @js(old('slug', '')), @js(old('location', '')))" x-init="choosePlan()">
         @csrf
         <div class="grid gap-6 lg:grid-cols-2">
-        <div x-data="{ billing: @js($billing) }">
+        <div>
             <h2>@copy('pages.customer-portals.provision.customer')</h2>
             <label for="organization">@copy('pages.customer-portals.request-organization')</label>
             <select id="organization" name="organization" required>
@@ -44,6 +44,7 @@
                     <option value="monthly" x-bind:hidden="!plan || plan.monthly === null" x-bind:disabled="!plan || plan.monthly === null">@copy('pages.customer-portals.request-monthly')</option>
                     <option value="yearly" x-bind:hidden="!plan || plan.yearly === null" x-bind:disabled="!plan || plan.yearly === null">@copy('pages.customer-portals.request-yearly')</option>
                 </select>
+                @include('aeris::customer.partials.location-select')
             </div>
 
             <div class="form-section">
@@ -59,30 +60,27 @@
                 <legend class="mb-0"><h2 class="m-0">@copy('pages.customer-portals.provision.billing')</h2></legend>
                 @foreach ($billingMethods as $method => $label)
                     <label class="flex items-start gap-2 font-normal">
-                        <input type="radio" name="billing" value="{{ $method }}" x-model="billing" required>
+                        <input type="radio" name="billing" value="{{ $method }}" @checked($billing === $method) required>
                         <span><span class="font-semibold">{{ $label }}</span><br><small>@copy('pages.customer-portals.provision.billing-help.'.$method)</small></span>
                     </label>
                 @endforeach
             </fieldset>
 
-            <div class="form-section" x-show="billing !== 'checkout_link'">
+            <div class="form-section">
                 <h2>@copy('pages.customer-portals.provision.administrator')</h2>
                 <p class="text-fg-muted">@copy('pages.customer-portals.provision.administrator-help')</p>
                 <label for="admin_user">@copy('pages.customer-portals.request-admin-user')</label>
-                <input id="admin_user" name="admin_user" maxlength="60" value="{{ old('admin_user') }}" autocomplete="off" x-bind:required="billing !== 'checkout_link'" x-bind:disabled="billing === 'checkout_link'">
+                <input id="admin_user" name="admin_user" maxlength="60" value="{{ old('admin_user') }}" autocomplete="off" required>
                 <label for="admin_email">@copy('pages.customer-portals.request-admin-email')</label>
-                <input id="admin_email" name="admin_email" type="email" maxlength="254" value="{{ old('admin_email') }}" autocomplete="off" x-bind:required="billing !== 'checkout_link'" x-bind:disabled="billing === 'checkout_link'">
+                <input id="admin_email" name="admin_email" type="email" maxlength="254" value="{{ old('admin_email') }}" autocomplete="off" required>
                 <label for="password">@copy('pages.customer-portals.request-password')</label>
-                <input id="password" name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" x-bind:required="billing !== 'checkout_link'" x-bind:disabled="billing === 'checkout_link'">
+                <input id="password" name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
                 <label for="password_confirmation">@copy('pages.customer-portals.request-password-confirmation')</label>
-                <input id="password_confirmation" name="password_confirmation" type="password" minlength="12" maxlength="256" autocomplete="new-password" x-bind:required="billing !== 'checkout_link'" x-bind:disabled="billing === 'checkout_link'">
+                <input id="password_confirmation" name="password_confirmation" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
             </div>
 
             <div class="form-actions">
-                <button type="submit">
-                    <span x-show="billing !== 'checkout_link'">@copy('pages.customer-portals.provision.submit')</span>
-                    <span x-cloak x-show="billing === 'checkout_link'">@copy('pages.customer-portals.provision.submit-offer')</span>
-                </button>
+                <button type="submit">@copy('pages.customer-portals.provision.submit')</button>
             </div>
         </div>
         @include('aeris::customer.partials.plan-summary')

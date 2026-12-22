@@ -15,6 +15,7 @@ use MM\Aeris\CustomerPortal\Controllers\CustomerMfaController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerMfaPolicyController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerOfferController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerOrganizationController;
+use MM\Aeris\CustomerPortal\Controllers\PlanChangeController;
 use MM\Aeris\CustomerPortal\Middleware\CustomerAuthenticated;
 use MM\Aeris\CustomerPortal\Middleware\CustomerPortalEnabled;
 use MM\Aeris\Sites\Controllers\SiteEnvironmentController;
@@ -77,11 +78,20 @@ foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $n
             Route::post('/organizations/{organization}/billing/portal', [CustomerBillingController::class, 'portal'])->middleware('throttle:10,1')->name('billing.portal');
             Route::post('/organizations/{organization}/billing/{siteRequest}/cancel', [CustomerBillingController::class, 'cancel'])
                 ->middleware('throttle:10,1')->name('billing.cancel');
+            Route::get('/organizations/{organization}/billing/{siteRequest}/plan', [PlanChangeController::class, 'customerShow'])
+                ->whereNumber('siteRequest')->name('billing.plan');
+            Route::post('/organizations/{organization}/billing/{siteRequest}/plan', [PlanChangeController::class, 'customerStore'])
+                ->whereNumber('siteRequest')->middleware('throttle:10,1')->name('billing.plan.store');
             Route::post('/organizations/{organization}/invitations', [CustomerInvitationController::class, 'store'])->middleware('throttle:10,1')->name('invitations.store');
             Route::patch('/organizations/{organization}/members/{membership}', [CustomerOrganizationController::class, 'updateMember'])->name('members.update');
             Route::delete('/organizations/{organization}/members/{membership}', [CustomerOrganizationController::class, 'removeMember'])->name('members.destroy');
             Route::get('/organizations/{organization}/sites/{site}', [CustomerOrganizationController::class, 'site'])->name('sites.show');
             Route::put('/organizations/{organization}/sites/{site}/alerts', [CustomerAlertController::class, 'updateSite'])->name('sites.alerts.update');
+            Route::get('/organizations/{organization}/sites/{site}/environments/create', [SiteEnvironmentController::class, 'create'])->name('sites.environments.create');
+            Route::get('/organizations/{organization}/sites/{site}/environments/create/capacity', [SiteEnvironmentController::class, 'creationCapacity'])
+                ->middleware('throttle:30,1')->name('sites.environments.create.capacity');
+            Route::post('/organizations/{organization}/sites/{site}/environments', [SiteEnvironmentController::class, 'store'])
+                ->middleware('throttle:10,1')->name('sites.environments.store');
             Route::prefix('/organizations/{organization}/sites/{site}/environments/{environment}/domain')->name('environment-domain.')->group(function (): void {
                 Route::get('/', [CustomerEnvironmentDomainController::class, 'show'])->name('show');
                 Route::post('/prepare', [SiteEnvironmentController::class, 'prepareAddress'])->middleware('throttle:10,1')->name('prepare');

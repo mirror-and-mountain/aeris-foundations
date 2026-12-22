@@ -6,6 +6,8 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
@@ -14,10 +16,12 @@ use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerSetup;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
+use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Services\ResourceAllocations;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Users\Models\User;
+use MM\Aeris\Workers\Jobs\ReplenishWorkerPool;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -475,6 +479,41 @@ class UserSiteProvisioningTest extends TestCase
         $this->assertSame($worker->id, $org->sites()->firstOrFail()->developmentEnvironment->worker_connection_id);
         $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()])
             ->get("/organizations/{$org->id}/sites/create")->assertOk();
+    }
+
+    /**
+     * A direct site reservation queues replenishment before the worker's installation result.
+     *
+     * @return void
+     */
+    public function test_direct_site_reservation_triggers_replenishment_even_if_worker_creation_fails(): void
+    {
+        [, $org, , $worker] = $this->fixture();
+        $settings = PortalSetting::current();
+        $settings->forceFill(['id' => 1, 'customer_portals_enabled' => true])->saveOrFail();
+        $pool = $this->placementPool();
+        $size = $pool->provider_size_id;
+        $profile = DB::table('provisioning_profiles')->insertGetId(['name' => 'Automatic', 'provider_size_id' => $size,
+            'api_port' => 8443, 'system_disk_gb' => 40, 'site_cpu_millis' => 3600, 'site_memory_mb' => 7000,
+            'site_disk_mb' => 20000, 'worker_version' => 'v1.0.0', 'runtime_version' => 'v1.0.0',
+            'runtime_reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release@sha256:'.str_repeat('a', 64)]);
+        $pool->update(['automatic_profile_id' => $profile, 'automatic_addresses' => ['10.0.0.10/24']]);
+        $status = $this->poolWorkerCapacity();
+        $worker->forceFill(['worker_pool_id' => $pool->id, 'resource_status' => $status,
+            'connection_status' => 'online', 'checked_at' => now()])->saveOrFail();
+        config(['aeris.worker_bundle_queue_connection' => 'database', 'queue.connections.database.driver' => 'database']);
+        Bus::fake([ReplenishWorkerPool::class]);
+        Http::fake(['worker.example/v1/sites' => function () use ($pool) {
+            Bus::assertDispatched(ReplenishWorkerPool::class, fn (ReplenishWorkerPool $job): bool => $job->poolId === $pool->id);
+
+            return Http::response([], 500);
+        }]);
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->post("/organizations/{$org->id}/sites", $this->input() + ['worker_connection_id' => $worker->id])
+            ->assertSessionHasErrors('worker');
+        $this->assertSame('failed', $org->sites()->firstOrFail()->developmentEnvironment->status);
+        Bus::assertDispatchedTimes(ReplenishWorkerPool::class, 1);
     }
 
     /**

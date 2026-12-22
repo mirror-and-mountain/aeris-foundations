@@ -20,7 +20,7 @@
         @forelse ($subscriptions as $subscription)
             <tr><td>{{ $subscription['title'] }}</td><td>{{ $subscription['plan'] ?? '—' }}</td><td>{{ str_replace('_', ' ', $subscription['status']) }}</td>
                 <td>@if ($subscription['cancellation_requested']) {{ $subscription['cancel_at'] }} @else — @endif</td>
-                <td>@if (! $subscription['cancellation_requested'])<form method="post" action="{{ route('customer.billing.cancel', [$organization->id, $subscription['request_id']]) }}">@csrf<button type="submit">@copy('pages.customer-portals.billing-cancel-at-period-end')</button></form>@else — @endif</td></tr>
+                <td>@if (! $subscription['cancellation_requested'])@if ($subscription['site_id'])<a href="{{ route('customer.billing.plan', [$organization->id, $subscription['request_id']]) }}">@copy('pages.sites.show.plan-details.change')</a> @endif<form method="post" action="{{ route('customer.billing.cancel', [$organization->id, $subscription['request_id']]) }}">@csrf<button type="submit">@copy('pages.customer-portals.billing-cancel-at-period-end')</button></form>@else — @endif</td></tr>
         @empty <tr><td colspan="5">@copy('pages.customer-portals.billing-no-active-subscriptions')</td></tr> @endforelse
     </tbody></table></div>
     <h2>Invoices</h2>

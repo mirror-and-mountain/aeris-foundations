@@ -20,7 +20,7 @@
                     @foreach (\MM\Aeris\Sites\Services\ResourcePlans::ENVIRONMENTS as $planEnvironment)
                         <tr><th colspan="3">{{ \MM\Aeris\Support\Copy::text('forms.sites.organization-creation.environments.'.$planEnvironment) }}</th></tr>
                         @foreach (config('aeris-copy.forms.sites.resource-plan.services') as $service => $serviceLabel)
-                            @if ($planEnvironment === 'development' || ! in_array($service, ['dev_tools', 'editor', 'test_db'], true))
+                            @if ($planEnvironment === 'development' || ! in_array($service, \MM\Aeris\Sites\Services\ResourceAllocations::DEVELOPMENT_SERVICES, true))
                                 <tr><th>{{ $serviceLabel }}</th>
                                     <td><span x-text="resources?.source_plan.{{ $planEnvironment }}.{{ $service }}.cpu_millis"></span>m / <span x-text="resources?.source_plan.{{ $planEnvironment }}.{{ $service }}.memory_mb"></span> MiB</td>
                                     <td><span x-text="resources?.resource_plan.{{ $planEnvironment }}.{{ $service }}.cpu_millis"></span>m / <span x-text="resources?.resource_plan.{{ $planEnvironment }}.{{ $service }}.memory_mb"></span> MiB</td></tr>

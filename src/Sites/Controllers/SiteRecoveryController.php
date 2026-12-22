@@ -95,10 +95,7 @@ class SiteRecoveryController extends Controller
             'size' => $request->routeIs('customer.*') ? ['prohibited'] : ['nullable', 'string', 'alpha_dash:ascii', 'max:64'],
             'worker_connection_id' => $request->routeIs('customer.*') ? ['prohibited'] : ['nullable', 'integer']]);
 
-        return $this->operate($request, function (Site $site) use ($request, $recoveries, $data): void {
-            if ($request->routeIs('customer.*')) {
-                abort_unless($site->environments()->where('name', $data['destination'])->exists(), 404);
-            }
+        return $this->operate($request, function (Site $site) use ($recoveries, $data): void {
             $recoveries->clone($site, $data['source'], $data['destination'],
                 isset($data['worker_connection_id']) ? (int) $data['worker_connection_id'] : null, $data['size'] ?? null);
         });

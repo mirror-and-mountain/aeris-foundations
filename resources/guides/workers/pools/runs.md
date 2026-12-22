@@ -2,9 +2,9 @@ A provisioning run starts the connector workflow for this pool. Choose a preview
 
 ## Before you start
 
-1. The pool has a machine size, and a provisioning profile exists for that size.
+1. A provisioning profile exists for the pool's machine size, using a connector in the pool's location.
 2. The GitHub App is set up and checked in **Settings → Integrations → GitHub**.
-3. The profile's connector (or the default connector) shows **Access confirmed**.
+3. The profile's connector shows **Access confirmed**.
 4. The connector's GitHub environment has its provider Variables and Secrets. For provisioning, it must also have `AERIS_ALLOW_PROVISIONING=true`, a `KATAPULT_API_TOKEN` secret with the `virtual_machines` scope, and the pinned `AERIS_GVISOR_RELEASE`.
 5. The selected profile has worker and runtime releases pinned. The bundle builder queue must be durable, with its retry-after value greater than 900 seconds.
 6. Cloudflare domain management is enabled, and the scheduler, worker monitoring queue and bundle builder queue are running. After the worker passes health, capacity and runtime checks, Aeris uses the bundle queue to create and verify its Cloudflare tunnel automatically.

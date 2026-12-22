@@ -17,6 +17,7 @@ use MM\Aeris\CustomerPortal\Services\StripeCustomerForOrganization;
 use MM\Aeris\CustomerPortal\Services\StripeLog;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Portal\Services\InstanceCurrency;
+use MM\Aeris\Workers\Jobs\ReplenishWorkerPool;
 use Throwable;
 
 class StripeWebhookController extends Controller
@@ -154,6 +155,9 @@ class StripeWebhookController extends Controller
                     $purchase->siteRequest->update(['status' => $purchase->state]);
                     $purchase->siteRequest->subscription?->update(['stripe_subscription_id' => $object['subscription'],
                         'stripe_subscription_status' => 'active', 'billing_status' => 'active', 'stripe_synced_at' => now()]);
+                    if ($purchase->hold_expires_at?->isFuture()) {
+                        ReplenishWorkerPool::afterClaim($terms['worker_pool']['id'] ?? null);
+                    }
                 } elseif ($paid && in_array($purchase->state, ['release_pending', 'released', 'unavailable', 'hold_release_pending', 'cancelled', 'superseded'], true)) {
                     $purchase->state = 'refund_required';
                     $purchase->stripe_subscription_id = $object['subscription'];

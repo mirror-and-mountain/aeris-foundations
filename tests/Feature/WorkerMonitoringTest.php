@@ -25,7 +25,6 @@ use MM\Aeris\Sites\Services\EnvironmentStatusMonitor;
 use MM\Aeris\Workers\Jobs\CheckWorkerStatus;
 use MM\Aeris\Workers\Jobs\PrepareProvisionedWorker;
 use MM\Aeris\Workers\Models\WorkerConnection;
-use MM\Aeris\Workers\Models\WorkerPool;
 use MM\Aeris\Workers\Services\WorkerPools;
 use MM\Aeris\Workers\Services\WorkerStatusMonitor;
 use MM\Aeris\Workers\Services\WorkerUpdates;
@@ -352,7 +351,7 @@ class WorkerMonitoringTest extends TestCase
     public function test_pool_monitoring_records_pinned_runtime_readiness_with_bounded_requests(): void
     {
         $worker = $this->worker();
-        $pool = WorkerPool::create(['name' => 'Shared', 'mode' => 'shared']);
+        $pool = $this->placementPool();
         $worker->forceFill(['worker_pool_id' => $pool->id])->saveOrFail();
         $runtime = $this->workerRuntimeCandidate();
         Http::fake(function ($request, $options) use (&$runtime) {
@@ -365,7 +364,7 @@ class WorkerMonitoringTest extends TestCase
             }
 
             return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'version' => 'v1.0.0',
-                'updates_supported' => true, 'resources' => $this->workerCapacity()]);
+                'updates_supported' => true, 'resources' => $this->poolWorkerCapacity()]);
         });
         $monitor = app(WorkerStatusMonitor::class);
         $monitor->dispatchDue();
@@ -395,7 +394,7 @@ class WorkerMonitoringTest extends TestCase
     public function test_pool_membership_changes_fence_background_runtime_observations(): void
     {
         $worker = $this->worker();
-        $pool = WorkerPool::create(['name' => 'Shared', 'mode' => 'shared']);
+        $pool = $this->placementPool();
         $worker->forceFill(['worker_pool_id' => $pool->id])->saveOrFail();
         $changed = false;
         Http::fake(function ($request) use ($worker, &$changed) {
@@ -554,19 +553,19 @@ class WorkerMonitoringTest extends TestCase
     }
 
     /**
-     * Register a downloaded provisioning bundle with enabled Cloudflare and pool policies.
+     * Register a downloaded provisioning bundle with enabled Cloudflare and WordPress Hosting pools.
      *
      * @return WorkerConnection Worker awaiting its first runtime and health observations.
      */
     private function provisionedWorker(): WorkerConnection
     {
         $settings = PortalSetting::current();
-        $settings->forceFill(['id' => 1, 'worker_pools_enabled' => true])->saveOrFail();
+        $settings->forceFill(['id' => 1, 'customer_portals_enabled' => true])->saveOrFail();
         Integration::create(['provider' => 'cloudflare', 'enabled' => true,
             'credentials' => ['token' => 'read-token', 'write_token' => 'write-token'],
             'settings' => ['connected' => true, 'domains_enabled' => true, 'zone_name' => 'example.test',
                 'account_id' => str_repeat('a', 32), 'zone_id' => str_repeat('b', 32)]]);
-        $pool = WorkerPool::create(['name' => 'Shared', 'mode' => 'shared', 'enabled' => true]);
+        $pool = $this->placementPool();
         $worker = $this->worker();
         $worker->forceFill(['worker_pool_id' => $pool->id])->saveOrFail();
         DB::table('infrastructure_runs')->insert([
@@ -596,7 +595,7 @@ class WorkerMonitoringTest extends TestCase
             }
             if (str_ends_with($request->url(), '/v1/worker')) {
                 return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'version' => 'v1.0.0',
-                    'updates_supported' => false, 'resources' => $this->workerCapacity() + ['resource_holds_supported' => true]]);
+                    'updates_supported' => false, 'resources' => $this->poolWorkerCapacity() + ['resource_holds_supported' => true]]);
             }
             if (str_ends_with($request->url(), '/cloudflare/connector')) {
                 if ($request->method() === 'PUT') {
@@ -646,7 +645,7 @@ class WorkerMonitoringTest extends TestCase
         $job->handle($setup);
         $worker->forceFill(['connection_status' => 'online', 'checked_at' => now(),
             'pool_runtime_ready' => true, 'pool_runtime_checked_at' => now(),
-            'resource_status' => $this->workerCapacity() + ['resource_holds_supported' => true]])->saveOrFail();
+            'resource_status' => $this->poolWorkerCapacity() + ['resource_holds_supported' => true]])->saveOrFail();
         $integration = Integration::firstOrFail();
         $integration->update(['enabled' => false]);
         $job->handle($setup);
@@ -678,7 +677,7 @@ class WorkerMonitoringTest extends TestCase
         $worker = $this->provisionedWorker();
         $worker->forceFill(['connection_status' => 'online', 'checked_at' => now(),
             'pool_runtime_ready' => true, 'pool_runtime_checked_at' => now(),
-            'resource_status' => $this->workerCapacity() + ['resource_holds_supported' => true]])->saveOrFail();
+            'resource_status' => $this->poolWorkerCapacity() + ['resource_holds_supported' => true]])->saveOrFail();
         $setup = Mockery::mock(CloudflareWorkerSetup::class);
         $setup->shouldReceive('prepare')->once()->andThrow(new \RuntimeException('private-token-do-not-expose'));
         $this->app->instance(CloudflareWorkerSetup::class, $setup);

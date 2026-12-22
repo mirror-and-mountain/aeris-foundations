@@ -10,48 +10,20 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
-use MM\Aeris\Features\Features;
 use MM\Aeris\Http\Controllers\Controller;
-use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Workers\Models\Location;
+use MM\Aeris\Workers\Models\ProviderSize;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Models\WorkerPool;
+use MM\Aeris\Workers\Services\InfrastructureProvisioning;
+use MM\Aeris\Workers\Services\ProvisioningRelease;
 use MM\Aeris\Workers\Services\WorkerBundleArchive;
 use MM\Aeris\Workers\Services\WorkerPools;
 use MM\Aeris\Workers\Services\WorkerUsage;
 
 class WorkerPoolController extends Controller
 {
-    /**
-     * Offer the infrastructure-policy opt-in without changing manual provisioning.
-     *
-     * @return View
-     */
-    public function settings(): View
-    {
-        abort_unless(app(Features::class)->enabled('aeris.wordpress-hosting'), 404);
-
-        return view('aeris::workers.pools.settings', ['settings' => PortalSetting::current()]);
-    }
-
-    /**
-     * Enable or disable new pool placements while preserving existing isolation.
-     *
-     * @param  Request  $request  Authorized operator.
-     * @return RedirectResponse
-     */
-    public function updateSettings(Request $request): RedirectResponse
-    {
-        abort_unless(app(Features::class)->enabled('aeris.wordpress-hosting'), 404);
-        $data = $request->validate(['worker_pools_enabled' => ['required', 'boolean']]);
-        $settings = PortalSetting::current();
-        $settings->id = 1;
-        $settings->worker_pools_enabled = $data['worker_pools_enabled'];
-        $settings->saveOrFail();
-
-        return redirect()->route('infrastructure.settings')->with('status', Copy::text('messages.worker-pools.settings-saved'));
-    }
-
     /**
      * List pool policies using only saved observations.
      *
@@ -60,20 +32,26 @@ class WorkerPoolController extends Controller
     public function index(): View
     {
         abort_unless(app(WorkerPools::class)->enabled(), 404);
-        $pools = WorkerPool::withCount('plans')->orderBy('name')->get();
+        $pools = WorkerPool::with(['location', 'providerSize'])->orderBy('name')->get();
 
         return view('aeris::workers.pools.index', ['pools' => $pools,
+            'sizes' => ProviderSize::orderBy('provider')->orderBy('name')->get(),
+            'locations' => Location::orderBy('name')->get(),
+            'plans' => $pools->mapWithKeys(fn (WorkerPool $pool): array => [$pool->id => $pool->plans()->count()]),
             'reports' => $pools->mapWithKeys(fn (WorkerPool $pool): array => [$pool->id => app(WorkerPools::class)->report($pool)])]);
     }
 
     /**
-     * Show a new pool policy and manually registered workers.
+     * Show a new pool policy, optionally prefilled from the pools matrix.
      *
+     * @param  Request  $request  Optional machine size and location query.
      * @return View
      */
-    public function create(): View
+    public function create(Request $request): View
     {
-        return $this->form(new WorkerPool(['mode' => 'shared', 'enabled' => true,
+        return $this->form(new WorkerPool(['enabled' => true,
+            'provider_size_id' => $request->integer('provider_size_id') ?: null,
+            'location_id' => $request->integer('location_id') ?: null,
             'minimum_spare_workers' => 1, 'maximum_workers' => 10,
             'spare_cpu_millis' => 0, 'spare_memory_mb' => 0, 'spare_disk_mb' => 0]));
     }
@@ -99,15 +77,11 @@ class WorkerPoolController extends Controller
     {
         $data = $this->validated($request);
         DB::transaction(function () use ($data): void {
-            if (($data['provider_size_id'] ?? null) !== null) {
-                $catalog = DB::table('provider_size_catalog')->where('id', 1)->lockForUpdate()->first();
-                abort_unless($catalog !== null, 503);
-                $size = DB::table('provider_sizes')->where('id', $data['provider_size_id'])->lockForUpdate()->first();
-                if ($size === null || $size->usage !== $data['mode']) {
-                    throw ValidationException::withMessages(['provider_size_id' => Copy::text('pages.provider-sizes.pool-mode')]);
-                }
-            }
-            $pool = WorkerPool::create(Arr::except($data, 'workers'));
+            $catalog = DB::table('provider_size_catalog')->where('id', 1)->lockForUpdate()->first();
+            abort_unless($catalog !== null, 503);
+            $size = DB::table('provider_sizes')->where('id', $data['provider_size_id'])->lockForUpdate()->first();
+            abort_unless($size !== null, 422);
+            $pool = WorkerPool::create(Arr::except($data, 'workers') + ['mode' => $size->usage]);
             $this->assign($pool, $data['workers'] ?? []);
         });
 
@@ -153,7 +127,7 @@ class WorkerPoolController extends Controller
             if ($current->name !== $data['confirmation']) {
                 throw ValidationException::withMessages(['confirmation' => Copy::text('messages.worker-pools.delete-confirmation')]);
             }
-            if ($current->workers()->exists() || $current->plans()->exists()
+            if ($current->workers()->exists()
                 || DB::table('portal_site_requests')->where('plan_snapshot->worker_pool->id', $current->id)->exists()) {
                 throw ValidationException::withMessages(['pool' => Copy::text('messages.worker-pools.delete-in-use')]);
             }
@@ -190,7 +164,16 @@ class WorkerPoolController extends Controller
         $this->requireProviderSizeSchema();
 
         return view('aeris::workers.pools.form', ['pool' => $pool,
-            'providerSizes' => DB::table('provider_sizes')->orderBy('provider')->orderBy('name')->get(),
+            'providerSizes' => ProviderSize::orderBy('provider')->orderBy('name')->get(),
+            'locations' => Location::orderBy('name')->get(),
+            'taken' => WorkerPool::whereKeyNot($pool->id)->get(['provider_size_id', 'location_id'])
+                ->map(fn (WorkerPool $other): string => $other->provider_size_id.':'.$other->location_id)->values(),
+            'automaticProfiles' => DB::table('provisioning_profiles')
+                ->join('provisioning_connectors', 'provisioning_connectors.id', '=', 'provisioning_profiles.provisioning_connector_id')
+                ->select('provisioning_profiles.*', 'provisioning_connectors.location_id')->orderBy('provisioning_profiles.name')->get()
+                ->filter(fn ($profile): bool => $this->profileHasRelease($profile))
+                ->map(fn ($profile): array => ['id' => $profile->id, 'name' => $profile->name,
+                    'provider_size_id' => (int) $profile->provider_size_id, 'location_id' => (int) $profile->location_id])->values(),
             'workers' => WorkerConnection::whereNull('worker_pool_id')
                 ->when($pool->exists, fn ($query) => $query->orWhere('worker_pool_id', $pool->id))->orderBy('name')->get(),
             'selectedWorkers' => $pool->exists ? $pool->workers()->pluck('id')->all() : []]);
@@ -200,7 +183,7 @@ class WorkerPoolController extends Controller
      * Validate explicit isolation, capacity targets and inventory limits.
      *
      * @param  Request  $request  Operator input.
-     * @param  WorkerPool|null  $pool  Existing pool whose isolation mode is immutable.
+     * @param  WorkerPool|null  $pool  Existing pool whose size, location and isolation mode are immutable.
      * @return array<string, mixed>
      */
     private function validated(Request $request, ?WorkerPool $pool = null): array
@@ -209,8 +192,9 @@ class WorkerPoolController extends Controller
         $this->requireProviderSizeSchema();
         $data = $request->validate([
             'name' => ['required', 'string', 'max:100', Rule::unique('worker_pools')->ignore($pool?->id)],
-            'mode' => $pool === null ? ['required', Rule::in(WorkerPool::MODES)] : ['prohibited'],
-            'provider_size_id' => $pool === null ? ['nullable', 'integer', Rule::exists('provider_sizes', 'id')] : ['prohibited'],
+            'provider_size_id' => $pool === null ? ['required', 'integer', Rule::exists('provider_sizes', 'id')] : ['prohibited'],
+            'location_id' => $pool === null ? ['required', 'integer', Rule::exists('locations', 'id'),
+                Rule::unique('worker_pools')->where('provider_size_id', $request->integer('provider_size_id'))] : ['prohibited'],
             'enabled' => ['required', 'boolean'],
             'minimum_spare_workers' => ['required', 'integer', 'min:0', 'max:1000'],
             'maximum_workers' => ['required', 'integer', 'min:1', 'max:1000', 'gte:minimum_spare_workers'],
@@ -219,8 +203,15 @@ class WorkerPoolController extends Controller
             'spare_disk_mb' => ['required', 'integer', 'min:0', 'max:1000000000'],
             'workers' => ['sometimes', 'array', 'max:1000'],
             'workers.*' => ['required', 'integer', 'distinct', Rule::exists('worker_connections', 'id')],
-        ]);
-        if (($pool?->mode ?? $data['mode']) !== 'shared'
+            'automatic_profile_id' => ['nullable', 'integer'],
+            'automatic_addresses' => ['nullable', 'string', 'max:19000'],
+        ], ['location_id.unique' => Copy::text('messages.worker-pools.location-taken')]);
+        $sizeId = $pool?->provider_size_id ?? (int) $data['provider_size_id'];
+        $data = array_key_exists('automatic_profile_id', $data) || array_key_exists('automatic_addresses', $data)
+            ? $this->automaticSettings($sizeId, $pool?->location_id ?? (int) $data['location_id'], $data)
+            : Arr::except($data, ['automatic_profile_id', 'automatic_addresses']);
+        $mode = $pool?->mode ?? ProviderSize::findOrFail($sizeId)->usage;
+        if ($mode !== 'shared'
             && ($data['spare_cpu_millis'] > 0 || $data['spare_memory_mb'] > 0 || $data['spare_disk_mb'] > 0)) {
             throw ValidationException::withMessages(['spare_cpu_millis' => Copy::text('messages.worker-pools.shared-headroom')]);
         }
@@ -229,6 +220,42 @@ class WorkerPoolController extends Controller
         }
 
         return $data;
+    }
+
+    /**
+     * Verify the selected profile and normalize the operator's address inventory.
+     *
+     * @param  int  $sizeId  Pool machine size.
+     * @param  int  $locationId  Pool location.
+     * @param  array<string, mixed>  $data  Validated operator input.
+     * @return array<string, mixed> Pool settings ready for persistence.
+     */
+    private function automaticSettings(int $sizeId, int $locationId, array $data): array
+    {
+        $profileId = $data['automatic_profile_id'] ?? null;
+        $addresses = InfrastructureProvisioning::expandAddresses($data['automatic_addresses'] ?? '');
+        if ($profileId !== null) {
+            $profile = (new WorkerPool)->profiles($sizeId, $locationId)->where('provisioning_profiles.id', $profileId)->first();
+            if ($profile === null || ! $this->profileHasRelease($profile)) {
+                throw ValidationException::withMessages(['automatic_profile_id' => Copy::text('pages.infrastructure-runs.release-required')]);
+            }
+        }
+        if ($profileId !== null && $addresses === []) {
+            throw ValidationException::withMessages(['automatic_addresses' => Copy::text('messages.worker-pools.automatic-addresses-invalid')]);
+        }
+
+        return array_replace($data, ['automatic_profile_id' => $profileId, 'automatic_addresses' => $addresses]);
+    }
+
+    /**
+     * Check the release fields of a saved provisioning profile.
+     *
+     * @param  \stdClass  $profile  Profile record.
+     * @return bool Whether both releases are pinned.
+     */
+    private function profileHasRelease(\stdClass $profile): bool
+    {
+        return ProvisioningRelease::valid(Arr::only((array) $profile, ['worker_version', 'runtime_version', 'runtime_reference']));
     }
 
     /**

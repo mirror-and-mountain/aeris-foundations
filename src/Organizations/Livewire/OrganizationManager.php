@@ -5,9 +5,12 @@ namespace MM\Aeris\Organizations\Livewire;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use Livewire\Component;
 use Livewire\WithPagination;
+use MM\Aeris\CustomerPortal\Services\CustomerInvitations;
+use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Forms\FormFields;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Organizations\Services\BillingContact;
@@ -26,6 +29,10 @@ class OrganizationManager extends Component
     public string $billingName = '';
 
     public string $billingEmail = '';
+
+    public bool $inviteBillingContact = false;
+
+    public string $billingContactRole = 'reader';
 
     public string $search = '';
 
@@ -69,39 +76,62 @@ class OrganizationManager extends Component
     }
 
     /**
-     * Create an organization without assigning user accounts or sites.
+     * Create an organization, optionally inviting its billing contact.
      *
      * @return void
      */
     public function create(): void
     {
+        $operator = auth('web')->user();
+        abort_unless($operator && $operator->role === PortalRole::SuperAdmin, 403);
         $billingRequired = $this->billingContactRequired();
+        if ($this->inviteBillingContact && ! $billingRequired) {
+            throw ValidationException::withMessages(['inviteBillingContact' => Copy::text('messages.organizations.invite-unavailable')]);
+        }
         $data = $this->validate([
             'name' => ['required', 'string', 'max:255'],
             'slug' => ['required', 'string', 'max:63', 'regex:/\A[a-z0-9]+(?:-[a-z0-9]+)*\z/', Rule::unique('organizations', 'slug')],
             'billingName' => [$billingRequired ? 'required' : 'nullable', 'string', 'max:100'],
             'billingEmail' => [$billingRequired ? 'required' : 'nullable', 'email:rfc', 'max:254'],
+            'billingContactRole' => $this->inviteBillingContact ? ['required', Rule::in(['reader', 'owner'])] : [],
         ]);
         $contact = app(BillingContact::class)->normalize(['billing_name' => $data['billingName'], 'billing_email' => $data['billingEmail']]);
-        unset($data['billingName'], $data['billingEmail']);
+        unset($data['billingName'], $data['billingEmail'], $data['billingContactRole']);
         $extensions = app(FormFields::class)->validate('organization', 'create',
             Request::create('/organizations', 'POST', $this->extensionFields));
-        $organization = DB::transaction(function () use ($data, $extensions, $contact): Organization {
+        $invitations = app(CustomerInvitations::class);
+        $token = $this->inviteBillingContact ? bin2hex(random_bytes(32)) : null;
+        [$organization, $invitation] = DB::transaction(function () use ($data, $extensions, $contact, $operator, $invitations, $token): array {
             $organization = new (Models::organization())($data);
             $organization->forceFill(array_filter($contact) === [] ? [] : $contact + ['billing_contact_updated_at' => now()]);
             app(FormFields::class)->save($organization, $extensions);
 
-            return $organization;
+            $invitation = $token === null ? null : $invitations->recordForOperator(
+                $organization, $contact['billing_email'], $this->billingContactRole, [], $operator->id, $token
+            );
+
+            return [$organization, $invitation];
         });
+        $status = Copy::text('messages.shared.runtime.organization-created');
+        if ($token !== null) {
+            if ($invitation === null) {
+                $status = Copy::text('messages.organizations.invite-existing');
+            } elseif ($invitations->send($invitation, $token)) {
+                $status = Copy::text('messages.organizations.invite-sent');
+            } else {
+                $status = Copy::text('messages.organizations.invite-failed');
+                session()->flash('status_type', 'warning');
+            }
+        }
         if ($this->creationOnly) {
-            session()->flash('status', Copy::text('messages.shared.runtime.organization-created'));
+            session()->flash('status', $status);
             $this->redirectRoute('organizations.show', $organization, navigate: true);
 
             return;
         }
-        $this->reset('name', 'slug', 'billingName', 'billingEmail', 'extensionFields');
+        $this->reset('name', 'slug', 'billingName', 'billingEmail', 'inviteBillingContact', 'billingContactRole', 'extensionFields');
         $this->mount();
-        session()->flash('organization_created', Copy::text('messages.shared.runtime.organization-created'));
+        session()->flash('organization_created', $status);
     }
 
     /**

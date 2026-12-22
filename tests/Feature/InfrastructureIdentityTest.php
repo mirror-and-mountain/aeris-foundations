@@ -53,7 +53,7 @@ class InfrastructureIdentityTest extends TestCase
             'kty' => 'RSA', 'use' => 'sig', 'alg' => 'RS256', 'kid' => 'test-key',
             'n' => $encode($details['rsa']['n']), 'e' => $encode($details['rsa']['e']),
         ]]])]);
-        $pool = DB::table('worker_pools')->insertGetId(['name' => 'Test', 'mode' => 'shared']);
+        $pool = $this->placementPool()->id;
         $this->runId = (string) Str::uuid();
         $this->sha = str_repeat('a', 40);
         DB::table('infrastructure_runs')->insert(['id' => $this->runId, 'worker_pool_id' => $pool,
@@ -313,9 +313,8 @@ class InfrastructureIdentityTest extends TestCase
                 'releases' => $this->releaseSelection()]);
         $received = json_decode($response->getContent(), flags: JSON_THROW_ON_ERROR)->installation_policy;
         $this->assertEquals(json_decode($encoded, flags: JSON_THROW_ON_ERROR), $received);
-        $this->assertIsObject($received->resources->hosting_size_policy->development);
-        $this->assertSame(1, $received->resources->hosting_size_policy->development->{'0'}->max_environments);
-        $this->assertSame(2, $received->resources->hosting_size_policy->development->{'1'}->max_environments);
+        $this->assertIsObject($received->resources->hosting_size_policy);
+        $this->assertSame([], (array) $received->resources->hosting_size_policy);
         $this->assertDatabaseCount('worker_connections', 0);
 
         DB::table('infrastructure_runs')->where('id', $this->runId)->update(['status' => 'success']);
@@ -372,14 +371,14 @@ class InfrastructureIdentityTest extends TestCase
         $wrongResources = $this->installationPolicy();
         $wrongResources['resources']['cpu_millis'] = '3600';
         $invalid[] = $wrongResources;
-        $wrongSizes = $this->installationPolicy();
-        $wrongSizes['resources']['hosting_size_policy'] = ['production' => []];
-        $invalid[] = $wrongSizes;
-        $wrongAllocation = $this->installationPolicy();
-        $wrongAllocation['resources']['hosting_size_policy'] = (object) ['production' => (object) [
-            'basic' => ['max_environments' => 1, 'resources' => ResourceAllocations::defaults('development')],
+        $manualLimit = $this->installationPolicy();
+        $manualLimit['resources']['max_environments'] = 4;
+        $invalid[] = $manualLimit;
+        $sizeLimits = $this->installationPolicy();
+        $sizeLimits['resources']['hosting_size_policy'] = (object) ['production' => (object) [
+            'basic' => ['max_environments' => 1, 'resources' => ResourceAllocations::defaults('production')],
         ]];
-        $invalid[] = $wrongAllocation;
+        $invalid[] = $sizeLimits;
         foreach ($invalid as $value) {
             $encoded = is_array($value) ? json_encode($value, JSON_THROW_ON_ERROR) : $value;
             DB::table('infrastructure_runs')->where('id', $this->runId)->update(['installation_policy' => $encoded]);
@@ -587,7 +586,7 @@ class InfrastructureIdentityTest extends TestCase
             $this->assertSame('amd64', $data['arch']);
             $this->assertSame(3600, $data['resource_defaults']['cpu_millis']);
             $this->assertSame(7373, $data['resource_defaults']['memory_mb']);
-            $this->assertSame(4, $data['resource_defaults']['max_environments']);
+            $this->assertSame(0, $data['resource_defaults']['max_environments']);
 
             return true;
         })->andReturn(['archive' => $archive, 'token' => str_repeat('d', 64),
@@ -611,19 +610,16 @@ class InfrastructureIdentityTest extends TestCase
     }
 
     /**
-     * Build a policy containing distinct numeric hosting-size identifiers.
+     * Build a policy whose capacity is limited only by CPU, memory and optional type caps.
      *
      * @return array<string, mixed>
      */
     private function installationPolicy(): array
     {
         return ['schema_version' => 1, 'site_disk_mb' => 60000, 'resources' => [
-            'cpu_millis' => 3600, 'memory_mb' => 7373, 'max_environments' => 4,
+            'cpu_millis' => 3600, 'memory_mb' => 7373, 'max_environments' => 0,
             'environment_type_limits' => ['development' => 2, 'staging' => 0, 'production' => 1],
-            'hosting_size_policy' => (object) ['development' => (object) [
-                '0' => ['max_environments' => 1, 'resources' => ResourceAllocations::defaults('development')],
-                '1' => ['max_environments' => 2, 'resources' => ResourceAllocations::defaults('development')],
-            ]],
+            'hosting_size_policy' => (object) [],
         ]];
     }
 

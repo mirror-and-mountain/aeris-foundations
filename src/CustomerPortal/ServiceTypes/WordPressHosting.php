@@ -16,8 +16,8 @@ use MM\Aeris\Features\Setting;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Workers\Models\Location;
 use MM\Aeris\Workers\Models\WorkerPool;
-use MM\Aeris\Workers\Services\WorkerPools;
 use Throwable;
 
 class WordPressHosting
@@ -39,8 +39,8 @@ class WordPressHosting
             fn (PortalPlan $plan): array => self::summary($plan),
             fn (): array => ['sizes' => EnvironmentSizes::options(), 'environments' => ResourcePlans::ENVIRONMENTS,
                 'providerSizes' => self::providerSizes(),
-                'workerPoolsEnabled' => app(WorkerPools::class)->enabled(),
-                'workerPools' => app(WorkerPools::class)->enabled() ? WorkerPool::where('enabled', true)->orderBy('name')->get() : collect()],
+                'locations' => Location::orderBy('name')->get(),
+                'workerPools' => WorkerPool::get(['id', 'name', 'enabled', 'provider_size_id', 'location_id'])],
             [
                 new Setting('enabled', Copy::text('pages.services.wordpress-hosting.customer-enabled'), ['boolean'],
                     default: false, type: 'checkbox', help: Copy::text('pages.services.wordpress-hosting.customer-enabled-help')),
@@ -55,16 +55,15 @@ class WordPressHosting
      * Validate each chosen current size and the environments that include a custom domain.
      *
      * @param  Request  $request  Plan form input.
-     * @return array{environments: array<string, string>, included_domains: array<int, string>, worker_pool_id?: int|null, provider_size_id?: int|null}
+     * @return array{environments: array<string, string>, included_domains: array<int, string>, provider_size_id: int, location_ids: array<int, int>}
      */
     public static function validate(Request $request): array
     {
-        if ($request->has('provider_size_id')) {
-            self::requireProviderSizesSchema();
-        }
+        self::requireProviderSizesSchema();
         $data = $request->validate([
-            'provider_size_id' => ['sometimes', 'nullable', 'integer', Rule::exists('provider_sizes', 'id')],
-            'worker_pool_id' => ['sometimes', 'nullable', 'integer', Rule::exists('worker_pools', 'id')],
+            'provider_size_id' => ['required', 'integer', Rule::exists('provider_sizes', 'id')],
+            'location_ids' => ['required', 'array', 'min:1', 'max:100'],
+            'location_ids.*' => ['required', 'integer', 'distinct', Rule::exists('locations', 'id')],
             'environments' => ['required', 'array:development,staging,production'],
             'environments.*' => ['nullable', 'string', 'max:64'],
             'domain_enabled' => ['sometimes', 'array:development,staging,production'],
@@ -74,6 +73,9 @@ class WordPressHosting
         $environments = array_filter($data['environments'], fn ($id) => filled($id));
         if ($environments === []) {
             throw ValidationException::withMessages(['environments' => Copy::text('messages.plans.environment-required')]);
+        }
+        if (! isset($environments['production'])) {
+            throw ValidationException::withMessages(['environments.production' => Copy::text('messages.plans.production-required')]);
         }
         foreach ($environments as $environment => $id) {
             EnvironmentSizes::find($environment, $id);
@@ -89,24 +91,8 @@ class WordPressHosting
             $includedDomains[] = $environment;
         }
 
-        $terms = ['environments' => $environments, 'included_domains' => $includedDomains];
-        if (array_key_exists('provider_size_id', $data)) {
-            $terms['provider_size_id'] = $data['provider_size_id'] === null ? null : (int) $data['provider_size_id'];
-        }
-        if (array_key_exists('worker_pool_id', $data)) {
-            if ($data['worker_pool_id'] !== null) {
-                $pool = WorkerPool::findOrFail($data['worker_pool_id']);
-                $existing = $request->route('plan');
-                $unchanged = is_numeric($existing)
-                    && PortalPlan::whereKey((int) $existing)->where('worker_pool_id', $pool->id)->exists();
-                if ((! $pool->enabled || ! app(WorkerPools::class)->enabled()) && ! $unchanged) {
-                    throw ValidationException::withMessages(['worker_pool_id' => Copy::text('messages.worker-pools.disabled')]);
-                }
-            }
-            $terms['worker_pool_id'] = $data['worker_pool_id'] === null ? null : (int) $data['worker_pool_id'];
-        }
-
-        return $terms;
+        return ['environments' => $environments, 'included_domains' => $includedDomains,
+            'provider_size_id' => (int) $data['provider_size_id'], 'location_ids' => array_map('intval', $data['location_ids'])];
     }
 
     /**
@@ -157,7 +143,7 @@ class WordPressHosting
     }
 
     /**
-     * List each included environment and its size for the plan table.
+     * List the server, locations and each included environment's size for the plan table.
      *
      * @param  PortalPlan  $plan  Plan record.
      * @return array<int, string>
@@ -165,8 +151,11 @@ class WordPressHosting
     public static function summary(PortalPlan $plan): array
     {
         $lines = [];
-        if ($plan->worker_pool_id !== null) {
-            $lines[] = $plan->workerPool->modeLabel().' — '.$plan->workerPool->name;
+        if ($plan->providerSize !== null) {
+            $lines[] = Copy::text('pages.worker-pools.server-types.'.$plan->providerSize->usage).' — '.$plan->providerSize->name;
+        }
+        if ($plan->locations->isNotEmpty()) {
+            $lines[] = $plan->locations->pluck('name')->implode(', ');
         }
         foreach ($plan->environments ?? [] as $environment => $size) {
             $lines[] = ucfirst($environment).': '.$size;

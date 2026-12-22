@@ -12,6 +12,7 @@ use MM\Aeris\Applications\Meros\Services\SiteThemeSeeds;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Backups\Services\RecoveryBackupReleaseGuard;
 use MM\Aeris\Backups\Services\SiteBackups;
+use MM\Aeris\CustomerPortal\Services\CustomerPlanChanges;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareHostname;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareApi;
@@ -215,22 +216,40 @@ class SiteRecoveries
     }
 
     /**
+     * Move the complete site onto a new plan's server with the new plan's exact sizes.
+     *
+     * Confirming the plan change approves the resulting resource and address changes.
+     *
+     * @param  Site  $site  Plan-linked site.
+     * @param  int  $workerId  Assigned destination worker in the new plan's pool.
+     * @param  array<string, mixed>  $terms  New plan terms, including environment sizes.
+     * @param  int  $planChangeId  Tracked plan change.
+     * @return SiteRecovery Durable coordinated migration.
+     */
+    public function migrateForPlanChange(Site $site, int $workerId, array $terms, int $planChangeId): SiteRecovery
+    {
+        return $this->reserve($site, 'migration', workerId: $workerId, planChange: ['id' => $planChangeId, 'terms' => $terms]);
+    }
+
+    /**
      * Preview complete destination funding without changing source container limits.
      *
      * @param  Site  $site  Authorized source collection.
      * @param  int  $workerId  Assigned destination worker.
      * @param  array<string, mixed>|null  $approved  Submitted plan; never silently resize it.
      * @param  bool  $fit  Explicitly permit a reviewed proposal below recommendation floors.
+     * @param  array<string, mixed>|null  $planTerms  New plan terms whose exact sizes replace the current ones.
      * @return array<string, mixed> Resource preview and optimistic approval fingerprints.
      */
-    public function migrationResources(Site $site, int $workerId, ?array $approved = null, bool $fit = false): array
+    public function migrationResources(Site $site, int $workerId, ?array $approved = null, bool $fit = false, ?array $planTerms = null): array
     {
         $site->loadMissing('environments', 'rootEnvironment');
         abort_if($site->rootEnvironment?->worker_connection_id === $workerId, 422);
         abort_unless($site->organization->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
         $source = ResourcePlans::forSite($site);
         $commercial = $site->customerRequest()->exists();
-        if ($commercial && ($fit || ($approved !== null && $approved != $source))) {
+        $target = $planTerms === null ? null : array_map(fn (array $size): array => $size['allocation'], $planTerms['environments']);
+        if ($target === null && $commercial && ($fit || ($approved !== null && $approved != $source))) {
             throw ValidationException::withMessages(['resources' => 'Customer plan resource terms cannot be changed during migration.']);
         }
         $states = [];
@@ -252,7 +271,11 @@ class SiteRecoveries
             $states[$environment->name] = $observed['status'];
         }
         $worker = AerisWorker::forConnection(WorkerConnection::findOrFail($workerId));
-        $status = ResourcePlans::status($worker);
+        $status = ResourcePlans::status($worker, $site->id);
+        if ($commercial) {
+            $status = ResourcePlans::withReservations($status, app(PlannedReservations::class)
+                ->uncreated($site, $planTerms ?? $site->customerRequest()->first()?->plan_snapshot));
+        }
         $holdSupported = $worker->supportsRestoreResourceHolds();
         $capacityStates = $holdSupported ? array_fill_keys(array_keys($states), 'ready') : $states;
         $charged = count(array_filter($capacityStates, fn ($state, $name): bool => $name === 'production' || $state !== 'stopped', ARRAY_FILTER_USE_BOTH));
@@ -264,20 +287,24 @@ class SiteRecoveries
             'hold_supported' => $holdSupported];
         $context['profiles'] = array_map(fn (array $profile): array => array_intersect_key($profile, $source), ResourcePlans::profiles());
         try {
-            $plan = $approved ?? ResourcePlans::suggest($source, $placementStatus, $fit,
+            $plan = $target ?? $approved ?? ResourcePlans::suggest($source, $placementStatus, $fit,
                 states: $capacityStates, restoreStopped: true);
-            if ($commercial && $plan != $source) {
+            if ($target === null && $commercial && $plan != $source) {
                 throw ValidationException::withMessages(['resources' => 'The destination cannot accommodate the recorded plan allocation.']);
             }
-            if (array_diff_key($source, $plan) || array_diff_key($plan, $source)) {
+            if ($target !== null && array_diff_key($states, $target)) {
+                throw ValidationException::withMessages(['resources' => Copy::text('messages.sites.environments.plan.installed-not-included')]);
+            }
+            if ($target === null && (array_diff_key($source, $plan) || array_diff_key($plan, $source))) {
                 throw ValidationException::withMessages(['resources' => Copy::text('messages.sites.environments.plan.migration-entitlements')]);
             }
             ResourcePlans::assertEnvironmentSlots($status, array_keys($states));
             ResourcePlans::assertCapacity($placementStatus, $plan, states: $capacityStates, restoreStopped: true);
             $sizeIds = [];
             foreach ($site->environments as $environment) {
-                $allocation = $this->migrationAllocation($environment->resource_allocation, $plan[$environment->name]);
-                $snapshot = $environment->size_snapshot;
+                $allocation = $target === null
+                    ? $this->migrationAllocation($environment->resource_allocation, $plan[$environment->name]) : $target[$environment->name];
+                $snapshot = $target === null ? $environment->size_snapshot : $planTerms['environments'][$environment->name];
                 $id = is_array($snapshot) && ($snapshot['allocation'] ?? null) == $allocation
                     && is_string($snapshot['id'] ?? null) ? $snapshot['id'] : null;
                 ResourcePlans::assertHostingSizeCapacity($status, $environment->name, $id, $allocation);
@@ -287,7 +314,7 @@ class SiteRecoveries
             throw new ValidationException($exception->validator, response()->json($context + ['errors' => $exception->errors()], 422)
                 ->header('Cache-Control', 'no-store'));
         }
-        foreach (array_keys($source) as $name) {
+        foreach ($target === null ? array_keys($source) : [] as $name) {
             if ($plan[$name]['disk_mb'] !== $source[$name]['disk_mb']) {
                 throw ValidationException::withMessages(['resources' => 'Moving a site preserves its disk quota allowances. Review disk changes separately.']);
             }
@@ -388,10 +415,11 @@ class SiteRecoveries
      * @param  string|null  $resourceFingerprint  Approved resource snapshot.
      * @param  array<string, mixed>|null  $resourcePlan  Complete destination reservation.
      * @param  string|null  $cloneSizeId  Explicit catalog size for a new noncommercial clone.
+     * @param  array{id: int, terms: array<string, mixed>}|null  $planChange  Confirmed plan change moving the site.
      * @return SiteRecovery Durable reservation.
      */
     private function reserve(Site $site, string $kind, ?string $destination = null, ?string $backupId = null, ?string $source = null, ?int $workerId = null, bool $addressChanges = false, ?string $addressPlan = null,
-        bool $resourceChanges = false, ?string $resourceFingerprint = null, ?array $resourcePlan = null, ?string $cloneSizeId = null): SiteRecovery
+        bool $resourceChanges = false, ?string $resourceFingerprint = null, ?array $resourcePlan = null, ?string $cloneSizeId = null, ?array $planChange = null): SiteRecovery
     {
         $queue = config('queue.default');
         if (! in_array(config('queue.connections.'.$queue.'.driver'), ['database', 'redis'], true)
@@ -417,9 +445,9 @@ class SiteRecoveries
             abort_unless($placementWorkerId !== null, 409);
             abort_unless($site->organization->workerAssignments()->where('worker_connection_id', $placementWorkerId)->exists(), 404);
             if ($kind === 'migration') {
-                $resources = $this->migrationResources($site, $placementWorkerId, $resourcePlan);
-                if (($resources['resources_changed'] && (! $resourceChanges || $resourceFingerprint === null))
-                    || ($resourceFingerprint !== null && ! hash_equals($resources['resource_fingerprint'], $resourceFingerprint))) {
+                $resources = $this->migrationResources($site, $placementWorkerId, $resourcePlan, planTerms: $planChange['terms'] ?? null);
+                if ($planChange === null && (($resources['resources_changed'] && (! $resourceChanges || $resourceFingerprint === null))
+                    || ($resourceFingerprint !== null && ! hash_equals($resources['resource_fingerprint'], $resourceFingerprint)))) {
                     throw ValidationException::withMessages(['resource_changes' => 'Review the current destination resource plan and explicitly approve any reductions before moving this site.']);
                 }
             } else {
@@ -453,15 +481,16 @@ class SiteRecoveries
                 if ($localRoot !== null) {
                     app(SiteEnvironmentOperations::class)->assertWorkerGroupRoot($site, $localRoot, $destinationWorker);
                 }
-                $capacity = ResourcePlans::checkEnvironment($destinationWorker, $allocation, $destination, sizeId: $cloneSize['id'] ?? null);
+                $capacity = ResourcePlans::checkEnvironment($destinationWorker, $allocation, $destination,
+                    sizeId: $cloneSize['id'] ?? null, siteId: $site->id);
                 if (($capacity['hosting_size_policy_supported'] ?? false) === true) {
                     $cloneWorkerSizeId = $cloneSize['id'] ?? null;
                 }
             }
         }
         try {
-            return Cache::lock('site-automation:'.$site->id, 240)->block(5, function () use ($site, $kind, $destination, $backupId, $source, $workerId, $addressChanges, $addressPlan, $resources, $localRoot, $cloneSize, $cloneAllocation, $cloneSourceAllocation, $cloneWorkerSizeId, $existingTarget): SiteRecovery {
-                return DB::transaction(function () use ($site, $kind, $destination, $backupId, $source, $workerId, $addressChanges, $addressPlan, $resources, $localRoot, $cloneSize, $cloneAllocation, $cloneSourceAllocation, $cloneWorkerSizeId, $existingTarget): SiteRecovery {
+            return Cache::lock('site-automation:'.$site->id, 240)->block(5, function () use ($site, $kind, $destination, $backupId, $source, $workerId, $addressChanges, $addressPlan, $resources, $localRoot, $cloneSize, $cloneAllocation, $cloneSourceAllocation, $cloneWorkerSizeId, $existingTarget, $planChange): SiteRecovery {
+                return DB::transaction(function () use ($site, $kind, $destination, $backupId, $source, $workerId, $addressChanges, $addressPlan, $resources, $localRoot, $cloneSize, $cloneAllocation, $cloneSourceAllocation, $cloneWorkerSizeId, $existingTarget, $planChange): SiteRecovery {
                     $current = Site::lockForUpdate()->findOrFail($site->id);
                     abort_unless($current->organization_id === $site->organization_id, 409);
                     if ($kind === 'clone' && ! $current->allowsEnvironment($destination)) {
@@ -501,7 +530,7 @@ class SiteRecoveries
                                         && $environments->firstWhere('id', $localRoot->id)->status === 'ready')))), 409);
                     }
                     $placementWorker = WorkerConnection::lockForUpdate()->findOrFail($workerId);
-                    app(WorkerPools::class)->assertPlacement($placementWorker, $current->organization_id, $current->slug);
+                    app(WorkerPools::class)->assertPlacement($placementWorker, $current->organization_id, $current->slug, terms: $planChange['terms'] ?? null);
                     $routes = [];
                     $plan = null;
                     if ($kind === 'migration') {
@@ -525,7 +554,7 @@ class SiteRecoveries
                             throw ValidationException::withMessages(['resources' => 'Source resource settings changed. Review the move preview again.']);
                         }
                         $plan = $this->migrationPlan($current, $workerId, $routes);
-                        if ($plan['changes'] && (! $addressChanges || $addressPlan === null || ! hash_equals($plan['fingerprint'], $addressPlan))) {
+                        if ($planChange === null && $plan['changes'] && (! $addressChanges || $addressPlan === null || ! hash_equals($plan['fingerprint'], $addressPlan))) {
                             throw ValidationException::withMessages(['address_changes' => Copy::text('pages.sites.show.recovery-status.address-change-confirmation-required')]);
                         }
                     } else {
@@ -589,7 +618,9 @@ class SiteRecoveries
                                 if ($target->status === 'stopped') {
                                     $payload['restore_stopped'] = true;
                                 }
-                                $payload['resources'] = $this->migrationAllocation($payload['resources'], $resources['resource_plan'][$target->name]);
+                                $payload['resources'] = $planChange === null
+                                    ? $this->migrationAllocation($payload['resources'], $resources['resource_plan'][$target->name])
+                                    : $resources['resource_plan'][$target->name];
                                 if (isset($resources['hosting_size_ids'][$target->name])) {
                                     $payload['size_id'] = $resources['hosting_size_ids'][$target->name];
                                 }
@@ -630,6 +661,9 @@ class SiteRecoveries
                     $routing = ['routes' => $routes, 'complete' => false, 'manual' => false,
                         'resource_plan' => $resources['resource_plan'] ?? null,
                         'address_mode' => $plan['mode'] ?? null];
+                    if ($planChange !== null) {
+                        $routing['plan_change'] = ['id' => $planChange['id'], 'sizes' => $planChange['terms']['environments']];
+                    }
                     if ($kind === 'migration' && $resources['hold_supported']) {
                         $holdId = bin2hex(random_bytes(16));
                         $holdEnvironments = [];
@@ -1094,6 +1128,10 @@ class SiteRecoveries
                 && $current->routing['address_mode'] !== (app(CloudflareApi::class)->workerDomains($recovery->destination_worker_id) ? 'cloudflare' : 'local')) {
                 throw new RuntimeException(Copy::text('pages.workers.routing.errors.policy-changed'));
             }
+            $planChange = $current->routing['plan_change'] ?? null;
+            if ($planChange !== null) {
+                app(CustomerPlanChanges::class)->applyMovedTerms((int) $planChange['id'], (string) $recovery->id);
+            }
             foreach ($recovery->environments as $entry) {
                 $environment = $site->environments()->lockForUpdate()->findOrFail($entry['environment_id']);
                 abort_unless($environment->worker_action_pending === 'recovery:'.$recovery->id, 409);
@@ -1103,7 +1141,8 @@ class SiteRecoveries
                     'error' => null, 'status_checked_at' => now(), 'status_check_error' => null]);
                 if (isset($entry['create']['resources'])) {
                     $environment->update([
-                        'size_snapshot' => $environment->resource_allocation == $entry['create']['resources'] ? $environment->size_snapshot : null,
+                        'size_snapshot' => $planChange !== null ? $planChange['sizes'][$environment->name]
+                            : ($environment->resource_allocation == $entry['create']['resources'] ? $environment->size_snapshot : null),
                         'resource_allocation' => $entry['create']['resources'],
                     ]);
                 }
@@ -1121,6 +1160,9 @@ class SiteRecoveries
                 ->update(['worker_action_pending' => null, 'status_revision' => DB::raw('status_revision + 1')]);
             $site->saveOrFail();
             $current->update(['state' => 'ready', 'phase' => 'complete', 'finished_at' => now(), 'error' => null]);
+            if ($planChange !== null) {
+                DB::afterCommit(fn () => CustomerPlanChanges::advanceLater((int) $planChange['id']));
+            }
         });
     }
 }

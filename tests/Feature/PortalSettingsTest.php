@@ -12,7 +12,6 @@ use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\ServiceSubscription;
 use MM\Aeris\Enums\PortalRole;
-use MM\Aeris\Features\Models\FeatureConfiguration;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareStatus;
 use MM\Aeris\Integrations\Models\Integration;
@@ -165,27 +164,6 @@ class PortalSettingsTest extends TestCase
             ->assertSee(route('settings.integrations.stripe'))
             ->assertDontSee('Worker connections:')
             ->assertDontSee('organization-owned sites');
-    }
-
-    /**
-     * Existing hosting customers remain enabled when upgrading without losing retention settings.
-     *
-     * @return void
-     */
-    public function test_hosting_feature_upgrade_preserves_existing_customer_service(): void
-    {
-        $configuration = FeatureConfiguration::create([
-            'feature' => 'service:wordpress-hosting', 'scope_key' => 'operator', 'settings' => ['retention_days' => 45],
-        ]);
-        PortalPlan::create([
-            'name' => 'Existing', 'service_type' => 'wordpress-hosting', 'enabled' => true,
-            'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic'],
-        ]);
-        $migration = require __DIR__.'/../../database/migrations/2026_12_21_000000_add_wordpress_hosting_feature.php';
-        $migration->down();
-        $migration->up();
-        $this->assertSame(['retention_days' => 45, 'enabled' => true], $configuration->fresh()->settings);
-        $this->assertTrue(PortalSetting::current()->wordpress_hosting_enabled ?? true);
     }
 
     /**

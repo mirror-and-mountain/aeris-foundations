@@ -39,3 +39,19 @@ test('short name follows the title until edited', () => {
     form.formatShortName();
     assert.equal(form.slug, 'custom-name');
 });
+
+test('keeps an available location and otherwise picks the first available one', () => {
+    const form = customerPlanForm([
+        {id: 1, monthly: 100, yearly: null, locations: [{id: 3, name: 'London', available: false}, {id: 4, name: 'New York', available: true}]},
+        {id: 2, monthly: 100, yearly: null, locations: [{id: 3, name: 'London', available: true}, {id: 4, name: 'New York', available: true}]},
+    ], '1', 'monthly', '', '', '3');
+    form.choosePlan();
+    assert.equal(form.location, '4');
+    assert.equal(form.locationName, 'New York');
+    form.selected = '2';
+    form.choosePlan();
+    assert.equal(form.location, '4');
+    form.selected = '';
+    form.choosePlan();
+    assert.equal(form.location, '');
+});

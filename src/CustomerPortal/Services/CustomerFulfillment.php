@@ -294,7 +294,7 @@ class CustomerFulfillment
         $request = $purchase->siteRequest;
         $terms = $request->plan_snapshot;
         $environments = $terms['environments'];
-        $root = collect(['development', 'production', 'staging'])->first(fn ($name) => isset($environments[$name]));
+        $root = 'production';
         $plan = array_map(fn ($size) => $size['allocation'], $environments);
         if (! ResourcePlans::valid($plan) || ! is_string($purchase->admin_password) || $purchase->admin_password === '') {
             throw new RuntimeException('Invalid paid provisioning terms.');

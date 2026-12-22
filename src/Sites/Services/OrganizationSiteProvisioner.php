@@ -18,6 +18,7 @@ use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
+use MM\Aeris\Workers\Jobs\ReplenishWorkerPool;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\AerisWorker;
 use RuntimeException;
@@ -92,7 +93,7 @@ class OrganizationSiteProvisioner
             throw ValidationException::withMessages(['domain_id' => $exception->getMessage()]);
         }
         try {
-            [$connection, $site] = app(CloudflareSettingsLock::class)->transaction(function () use ($organization, $data, $workerId, $environmentName, $routing, $publicUrl, $plan, $allocation, $size, $extensions, $reserved): array {
+            [$connection, $site] = app(CloudflareSettingsLock::class)->transaction(function () use ($organization, $data, $workerId, $environmentName, $routing, $publicUrl, $plan, $allocation, $size, $extensions, $reserved, $resourceHoldId): array {
                 $backupLocation = app(SiteBackupLocation::class)->forPersistence($data);
                 $connection = WorkerConnection::query()->lockForUpdate()->findOrFail($workerId);
                 if ($routing->siteUrl($data['slug'], $environmentName, $workerId) !== $publicUrl) {
@@ -114,6 +115,9 @@ class OrganizationSiteProvisioner
                 app(SiteEnvironmentOperations::class)->reserveAddress($environment, $publicUrl);
                 if ($reserved !== null) {
                     $reserved($site);
+                }
+                if ($resourceHoldId === null) {
+                    ReplenishWorkerPool::afterClaim($connection->worker_pool_id);
                 }
 
                 return [$connection, $site];

@@ -4,6 +4,11 @@
     <div x-cloak x-show="plan">
         <p class="font-semibold" x-text="plan?.name"></p>
         <p class="text-fg-muted"><span x-text="price"></span> <span x-text="period"></span></p>
+        <dl x-show="plan?.server" class="mt-4 grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
+            <div><dt>@copy('pages.customer-portals.request-server')</dt>
+                <dd><span x-text="plan?.server?.label"></span> · <span x-text="plan?.server?.cpu_cores"></span> vCPU, <span x-text="plan?.server?.memory_gb"></span> GB, <span x-text="plan?.server?.storage_gb"></span> GB</dd></div>
+            <div x-show="locationName"><dt>@copy('pages.customer-portals.request-location')</dt><dd x-text="locationName"></dd></div>
+        </dl>
         <h4 class="mt-4 text-sm font-semibold">@copy('pages.customer-portals.request-environments')</h4>
         <ul class="space-y-4">
             <template x-for="environment in (plan?.environments || [])" x-bind:key="environment.name">

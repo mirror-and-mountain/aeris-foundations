@@ -440,6 +440,7 @@ class CustomerOrganizationTabsTest extends TestCase
         $owner = $this->customer('owner@example.test');
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
         $plan = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']]);
+        $this->offerThroughPool($plan);
         $record = PortalSiteRequest::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'portal_plan_id' => $plan->id,
             'title' => 'Requested site', 'slug' => 'requested-site', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
             'plan_snapshot' => $plan->snapshot() + ['price' => 1200, 'period' => 'monthly']]);
@@ -484,6 +485,7 @@ class CustomerOrganizationTabsTest extends TestCase
         $owner = $this->customer('owner@example.test');
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
         $plan = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']]);
+        $this->offerThroughPool($plan);
         $purchases = [];
         foreach ([
             ['Active project', 'active-short', 'Launch', 'checkout'],

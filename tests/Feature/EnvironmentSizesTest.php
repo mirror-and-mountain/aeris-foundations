@@ -87,7 +87,7 @@ class EnvironmentSizesTest extends TestCase
     public function test_catalog_rejects_sizes_below_service_minimums(): void
     {
         $sizes = EnvironmentSizes::defaults();
-        $sizes['development'][0]['cpu_millis'] = 69;
+        $sizes['development'][0]['cpu_millis'] = 59;
         $this->expectException(ValidationException::class);
         EnvironmentSizes::validate($sizes);
     }
@@ -131,7 +131,8 @@ class EnvironmentSizesTest extends TestCase
         $this->assertSame(1280, $saved['allocation']['ssh']['memory_mb']);
         $this->assertSame($saved['allocation'], EnvironmentSizes::allocation($saved, 'development'));
         $this->assertSame($saved['allocation'], EnvironmentSizes::options()['development'][0]['allocation']);
-        $this->get(route('infrastructure.sizes'))->assertOk()->assertSee('Customize container limits');
+        $this->get(route('infrastructure.sizes'))->assertOk()->assertSee('Configure container limits')
+            ->assertSee('[allocation][\' + service + \'][memory_mb]', false);
 
         $size['memory_mb']++;
         $this->put(route('infrastructure.sizes.update'), ['sizes' => $sizes])

@@ -79,17 +79,17 @@ class ResourcePlansTest extends TestCase
     public function test_profiles_have_fixed_complete_reservations_and_reuse_recommendation_floors(): void
     {
         $profiles = ResourcePlans::profiles();
-        foreach (['lightweight' => [1675, 6144], 'standard' => [6500, 7680], 'expanded' => [13000, 15360]] as $name => [$cpu, $memory]) {
+        foreach (['lightweight' => [1575, 5632], 'standard' => [6000, 7168], 'expanded' => [12000, 14336]] as $name => [$cpu, $memory]) {
             $this->assertTrue(ResourcePlans::valid($profiles[$name]));
             $this->assertSame(['cpu_millis' => $cpu, 'memory_mb' => $memory, 'disk_mb' => 0], ResourcePlans::total($profiles[$name]));
             foreach (ResourcePlans::ENVIRONMENTS as $environment) {
                 $this->assertSame(ResourceAllocations::profiles($environment)[$name], $profiles[$name][$environment]);
             }
         }
-        $this->assertSame($profiles['lightweight'], ResourcePlans::suggest($profiles['standard'], $this->capacity(1675, 6144)));
+        $this->assertSame($profiles['lightweight'], ResourcePlans::suggest($profiles['standard'], $this->capacity(1575, 5632)));
         $source = $profiles['lightweight'];
         $source['development']['wordpress']['memory_mb'] = 128;
-        $this->assertSame($source, ResourcePlans::suggest($source, $this->capacity(1675, 6144)));
+        $this->assertSame($source, ResourcePlans::suggest($source, $this->capacity(1575, 5632)));
     }
 
     /**
@@ -100,12 +100,12 @@ class ResourcePlansTest extends TestCase
     public function test_fit_to_worker_keeps_absolute_minimums_and_independent_hard_blocks(): void
     {
         $plan = $this->standardPlan();
-        $minimum = ResourcePlans::suggest($plan, $this->capacity(150, 240), true);
+        $minimum = ResourcePlans::suggest($plan, $this->capacity(140, 224), true);
         $this->assertTrue(ResourcePlans::valid($minimum));
-        $this->assertSame(['cpu_millis' => 150, 'memory_mb' => 240, 'disk_mb' => 0], ResourcePlans::total($minimum));
+        $this->assertSame(['cpu_millis' => 140, 'memory_mb' => 224, 'disk_mb' => 0], ResourcePlans::total($minimum));
         foreach ([
-            $this->capacity(149, 10000),
-            $this->capacity(10000, 239),
+            $this->capacity(139, 10000),
+            $this->capacity(10000, 223),
             array_replace($this->capacity(10000, 10000), ['configured' => false]),
         ] as $blocked) {
             try {
@@ -158,13 +158,13 @@ class ResourcePlansTest extends TestCase
     public function test_minimum_profile_thresholds_and_full_site_slots_are_not_bypassed(): void
     {
         $worker = $this->worker();
-        $capacity = $this->capacity(725, 3072);
+        $capacity = $this->capacity(625, 2560);
         Http::fake(['*/v1/worker' => function () use (&$capacity) {
             return Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $capacity]);
         }]);
         $plan = $this->getJson(route('workers.capacity', $worker))->assertOk()->json('suggested_plan');
-        $this->assertSame(['cpu_millis' => 725, 'memory_mb' => 3072, 'disk_mb' => 0], ResourcePlans::reservationTotal($plan, ['development' => 'provisioning']));
-        foreach ([$this->capacity(724, 3072), $this->capacity(725, 3071)] as $blocked) {
+        $this->assertSame(['cpu_millis' => 625, 'memory_mb' => 2560, 'disk_mb' => 0], ResourcePlans::reservationTotal($plan, ['development' => 'provisioning']));
+        foreach ([$this->capacity(624, 2560), $this->capacity(625, 2559)] as $blocked) {
             $capacity = $blocked;
             $this->getJson(route('workers.capacity', $worker))->assertUnprocessable()
                 ->assertJsonStructure(['capacity', 'errors'])->assertJsonMissingPath('suggested_plan');
@@ -189,12 +189,12 @@ class ResourcePlansTest extends TestCase
         $plan = $response->json('profiles.lightweight');
         $this->assertTrue(ResourcePlans::valid($plan));
         $total = ResourcePlans::reservationTotal($plan, ['development' => 'provisioning']);
-        $this->assertSame(725, $total['cpu_millis']);
-        $this->assertSame(3072, $total['memory_mb']);
+        $this->assertSame(625, $total['cpu_millis']);
+        $this->assertSame(2560, $total['memory_mb']);
         $this->assertSame(ResourcePlans::profiles()['lightweight'], $plan);
         foreach ([
-            $this->capacity(69, 2048),
-            $this->capacity(2000, 111),
+            $this->capacity(59, 2048),
+            $this->capacity(2000, 95),
             array_replace($this->capacity(2000, 2048), ['site_limit' => 0, 'sites_remaining' => 0]),
             array_replace($this->capacity(2000, 2048), ['configured' => false]),
         ] as $blocked) {
@@ -578,7 +578,7 @@ class ResourcePlansTest extends TestCase
      *
      * @return void
      */
-    public function test_hybrid_cost_releases_only_confirmed_nonproduction_stops(): void
+    public function test_hybrid_cost_retains_stopped_environment_reservations(): void
     {
         $plan = $this->standardPlan();
         foreach ($plan as &$allocation) {
@@ -586,9 +586,9 @@ class ResourcePlansTest extends TestCase
         }
         unset($allocation);
         $states = ['development' => 'stopped', 'staging' => 'stopped', 'production' => 'stopped'];
-        $this->assertSame(['cpu_millis' => 1750, 'memory_mb' => 2048, 'disk_mb' => 300], ResourcePlans::reservationTotal($plan, $states));
-        $this->assertSame(['cpu_millis' => 4750, 'memory_mb' => 5632, 'disk_mb' => 300], ResourcePlans::reservationTotal($plan, $states, true));
-        $this->assertSame(['cpu_millis' => 3000, 'memory_mb' => 3584, 'disk_mb' => 100], ResourcePlans::reservationTotal($plan, ['development' => 'failed']));
+        $this->assertSame(['cpu_millis' => 6000, 'memory_mb' => 7168, 'disk_mb' => 300], ResourcePlans::reservationTotal($plan, $states));
+        $this->assertSame(['cpu_millis' => 8500, 'memory_mb' => 10240, 'disk_mb' => 300], ResourcePlans::reservationTotal($plan, $states, true));
+        $this->assertSame(['cpu_millis' => 2500, 'memory_mb' => 3072, 'disk_mb' => 100], ResourcePlans::reservationTotal($plan, ['development' => 'failed']));
         $this->assertSame(['cpu_millis' => 1750, 'memory_mb' => 2048, 'disk_mb' => 100], ResourcePlans::reservationTotal($plan, ['production' => 'stopped']));
     }
 

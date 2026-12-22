@@ -4,7 +4,6 @@ namespace MM\Aeris\Integrations\GitHub\Services;
 
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use MM\Aeris\Integrations\Models\Integration;
@@ -39,22 +38,6 @@ class GitHubApp
         }
 
         return self::validId($credentials['app_id']) && self::validKey($credentials['private_key']) ? $credentials : null;
-    }
-
-    /**
-     * Return the connector used when a profile or legacy preparation does not select one.
-     *
-     * @return object|null Stored provisioning connector row.
-     */
-    public function defaultConnector(): ?object
-    {
-        if (! Schema::hasTable('integrations') || ! Schema::hasTable('provisioning_connectors')) {
-            return null;
-        }
-        $record = Integration::where('provider', 'github')->first();
-        $id = $record?->enabled ? ($record->settings['default_connector_id'] ?? null) : null;
-
-        return is_int($id) ? DB::table('provisioning_connectors')->where('id', $id)->first() : null;
     }
 
     /**

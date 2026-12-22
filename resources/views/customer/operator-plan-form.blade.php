@@ -5,7 +5,7 @@
 @section('title', $heading)
 @section('content')
     <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('customer-plans.index', $serviceType->id) }}">{{ $serviceType->plansTitle }}</a> / <span aria-current="page">{{ $plan->exists ? $plan->name : $heading }}</span></nav>
-    <h1>{{ $heading }}</h1>
+    <h1>{{ $heading }} @if ($serviceType->id === 'wordpress-hosting') @include('aeris::guides.trigger', ['guide' => 'customer.wordpress-hosting-plan', 'title' => $heading]) @endif</h1>
     @if ($plan->archived_at)<p class="notice">@copy('pages.services.plans.archived-notice')</p>@endif
     @unless ($plan->archived_at)
         <p>@copy('pages.customer-portals.plan-stripe-intro')</p>

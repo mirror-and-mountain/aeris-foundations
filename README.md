@@ -45,24 +45,27 @@ enabled. **General Settings > Security** controls whether operators must use
 two-factor authentication. It is off by default for development instances;
 always enable it in production. This replaces the former
 `AERIS_MANAGEMENT_REQUIRE_MFA` environment variable. **Infrastructure** has
-**General**, **Backups**, **Workers**, **Machine sizes**, **Hosting sizes**,
-**Profiles** and **Pools** tabs; General and Machine sizes need hosting
-management, and Profiles and Pools need infrastructure policies. Each tab shows
+**Workers**, **Backups**, **Hosting sizes**, **Locations**,
+**Machine sizes**, **Profiles** and **Pools** tabs; Machine sizes need hosting
+management, and Locations, Profiles and Pools appear when WordPress Hosting is
+offered to customers. Each tab shows
 a one-line definition, and the **How infrastructure fits together** guide
 explains how they relate and the setup order.
 
-### Infrastructure policies
+### Locations and pools
 
-With WordPress Hosting enabled, super administrators can opt into **Infrastructure
-> General > Infrastructure policies**. This setting is off by default, preserving
-the existing manual-worker setup. Run `php artisan migrate` when updating an
-existing application; no workers or plans are assigned to pools automatically.
+Locations, profiles and pools are available when WordPress Hosting is offered to
+customers in **Settings > Customer Services > WordPress Hosting**. A location is an Aeris label, such as London;
+its data centre, network and provider credentials stay in the GitHub environment of
+the connector assigned to it. Each provisioning profile uses one connector, so it
+belongs to that connector's location.
 
-Enabling the setting adds **Worker pools** and a pool selector to hosting plans.
-Pools support shared hosting, one logical site per worker (including all its
-environments), or multiple sites from one organization per worker. Isolation mode
-is fixed at creation. Plans record the pool in order snapshots; future plan edits
-do not change existing orders. Unpooled plans use only unpooled workers.
+A pool holds workers for one machine size in one location, and each pair has at most
+one pool. The machine size's usage makes the pool shared or dedicated. A hosting plan
+chooses a machine size and the locations customers can pick; at purchase Aeris places
+the site in the matching pool. Orders record the pool and location; later plan edits do
+not change existing orders. Workers outside every pool can host operator sites without
+a plan.
 
 Operators set a minimum unused-ready-worker target and maximum registered-worker
 inventory. Shared pools can also target aggregate spare CPU, memory and disk.
@@ -70,14 +73,12 @@ Reports use recent capacity, pinned-runtime and operational Cloudflare observati
 they are estimates, not guaranteed capacity. Shared reports can lag new resource
 holds and resource capacity may be fragmented across workers. Checkout verifies
 live capacity and the pinned runtime and reserves all plan environments before
-payment. Organization-dedicated placement prefers workers already owned by that
-organization.
+payment. Dedicated workers host a single logical site.
 
 Membership changes require idle workers, including no retained sites, checkout
-claims, recoveries, sync runs, backups or maintenance. Disabling a pool or the
-setting pauses new pooled orders without reassigning sites or removing their
-isolation. Existing owned work can finish. Pool policies have no delete action.
-Workers are still registered manually. No automatic replenishment or destruction.
+claims, recoveries, sync runs, backups or maintenance. Disabling a pool pauses new
+orders in its location without reassigning sites or removing their isolation.
+Existing owned work can finish.
 
 #### Provisioning runs
 
@@ -93,27 +94,21 @@ same page, with an installation ID when the repository belongs to another accoun
 **Check access** confirms the App can read the repository, that the workflow is
 active and that the GitHub Environment exists without required reviewers, without
 dispatching it. Environments are not copied from template repositories, so create
-one in each connector copy. Choose a default connector, or select a connector
-on each provisioning profile. Runs record the repository and installation they
+one in each connector copy. Each connector has a location, and each provisioning
+profile selects a connector. Runs record the repository and installation they
 were sent to.
 
-Existing installs can keep the legacy environment settings below; they apply only
-while no GitHub App is saved in the integration, and the repository settings only
-while no default connector is chosen:
+The App credentials can instead come from the environment; they apply only while
+no GitHub App is saved in the integration:
 
 ```dotenv
 AERIS_GITHUB_APP_ID=123
 AERIS_GITHUB_INSTALLATION_ID=456
 AERIS_GITHUB_KEY_PATH=/run/secrets/infrastructure-app.pem
-AERIS_GITHUB_REPOSITORY=example/private-connector
-AERIS_GITHUB_REF=reviewed-release
-AERIS_GITHUB_ENVIRONMENT=katapult-test
-AERIS_GITHUB_WORKFLOW=provision-worker.yml
 ```
 
-When using the environment fallback, mount the RSA private key read-only outside
-the web root. Use a protected branch or tag; the workflow must also exist on the
-default branch. Configure the connector
+Mount the RSA private key read-only outside the web root. Use a protected branch
+or tag for connectors; the workflow must also exist on the default branch. Configure the connector
 Variables and read-only Katapult Secret in its protected GitHub Environment.
 The configured workflow is trusted code: review it before granting access.
 Run migrations, then open a pool and choose **Provisioning runs**. Enter a reserved
@@ -135,8 +130,9 @@ leave all three blank. Runs snapshot the selection separately from `profile_json
 Preview and preflight continue to use the connector's GitHub Environment release
 settings. Validation checks the release formats only, not whether they exist, are
 compatible or whether the runtime digest corresponds to the specified version.
-Each run also records the machine's total, per-type and per-hosting-size limits,
-including the selected hosting-size allocations, as an installation policy.
+Each run also records the profile's CPU and memory budget and the machine size's
+optional per-type caps as an installation policy. There is no total environment
+count: CPU and memory determine how many environments fit.
 An authenticated live connector can retrieve and validate its own recorded
 policy and profile identity; preview does not install or enforce it. The disk
 allowance still requires separate worker disk-quota configuration. These profiles
@@ -174,10 +170,7 @@ Live dispatch remains gated.
 Sites always belong to an organisation, and organisations are always available.
 Organisations and sites use ULID primary keys, including in browser/API URLs and
 foreign keys. Other resource identifiers (such as environments and workers) remain
-unchanged. The pre-beta ULID upgrade migration requires empty organisation and site
-tables with no retained references; it preserves portal settings, users and
-integrations instead of resetting the database. Back up the database before running
-`php artisan migrate`; conversion to ULIDs cannot be rolled back to numeric IDs.
+unchanged.
 Creating a site, in the portal or through `POST /api/v1/sites` (portal-wide
 tokens must send `organization_id`), requires the Cloudflare Domains & Tunnels
 integration to be connected. When an assigned worker has no enabled routing,
@@ -285,10 +278,12 @@ holds last at most one hour: if setup is delayed beyond the hold, submitting set
 requests explicit operator recovery or a refund without provisioning against
 expired capacity. Owners should not start a second purchase. Already in-flight
 orders with stored credentials retain their existing fulfillment path while
-their hold remains valid. Each purchase currently reserves all
-selected environments together on one worker; it does not combine spare
-capacity across workers. Fulfillment requires a verified paid webhook; worker
-failures retain the site and record a recovery/refund requirement. For recurring
+their hold remains valid. Each purchase reserves every included environment on
+one worker and initially provisions production only; customers create included
+development and staging environments later using capacity held for them.
+A purchase does not combine spare capacity across workers.
+Fulfillment requires a verified paid webhook; worker failures retain the site
+and record a recovery/refund requirement. For recurring
 card subscriptions, configure Stripe's retry policy to mark an exhausted
 subscription `unpaid`.
 
@@ -334,13 +329,12 @@ Hosting plan, period, site title and short name, and billing:
 - **Pay by invoice** (when invoices are enabled) holds capacity and provisions
   immediately with the operator's WordPress administrator details; Stripe
   invoices the organization owner, who must have a verified email address.
-- **Email a checkout link** (when card payments are enabled) records an offer
-  that locks the plan, period, title and short name, and emails the
-  organization owner a link to `/customer/organizations/{id}/offers/{offer}`.
-  The owner reviews the plan's current terms and continues to Stripe Checkout;
-  the order then follows the normal card flow. Capacity is held only when the
-  owner accepts, because worker holds last at most an hour. Open offers are
-  listed on **Orders**, where operators can cancel them.
+- **Email a Stripe payment link** (when card payments are enabled) also
+  provisions immediately with the operator's WordPress administrator details.
+  Once the site is ready, Stripe emails the verified organization owner a
+  hosted invoice link for card payment. Aeris applies its configured
+  non-payment policy to overdue invoices. Self-service Stripe Checkout still
+  requires verified payment before provisioning.
 
 For a complimentary site, use **Create site** on the organization's **Services**
 page instead of provisioning a billed hosting plan.
@@ -392,10 +386,6 @@ domain per environment, without a subscription. Return to the managed address be
 removing a prepared connection. Unconfirmed cutovers retain their reservation
 and offer a status check without repeating content changes. Uncertain provider
 cleanup requires operator inspection rather than silently freeing a hostname.
-Existing priced domain offers are converted to catalogue inclusions by the
-migration; review hosting prices before offering them. Immutable existing
-orders are not upgraded automatically: only legacy zero-price domains retain
-inclusion for their recorded billing period.
 
 Stripe requires a Checkout Session expiration at least 30 minutes after its
 creation. Aeris requests expiration with a one-minute network buffer and asks
@@ -687,8 +677,8 @@ guarantee that a workload will fit its individual limits.
 Resize totals and profile availability include worker-reported additional
 service limits, such as managed DNS. Update workers before using these controls:
 workers without `resource_overhead` metadata cannot be resized through the new
-portal. Stopped production environments retain credit for these services;
-confirmed stopped development and staging environments release CPU and memory.
+portal. All stopped environments retain their CPU, memory and disk reservations
+until purged.
 Newer workers also report `new_environment_overhead` for placement previews.
 Migration previews do not reserve destination capacity. Workers supporting
 renewable restore holds reserve the full allocation and overhead of every
@@ -852,12 +842,8 @@ immutable-runtime guarantee.
 
 ## Email alerts and mail log
 
-Pause alert producers and queue consumers while deploying the recipient-groups
-migration and code, then restart them. Email subscriptions and environment
-monitoring are **off by default**.
+Email subscriptions and environment monitoring are **off by default**.
 
-- The recipient-groups migration discards old personal alert preferences and
-  cancels pending alerts. Configure recipients again after deploying.
 - Super administrators manage portal-wide recipients in the **Email alerts**
   section of **Settings > Mail**, below the sender settings. Operators with organisation access manage separate operator
   recipients on that organisation's **Email alerts** tab.
@@ -1069,7 +1055,7 @@ any managed route, then use `environment-seeds/{id}/release` with
 `{"confirmation":"release","inspected":true}` only after resolving any
 inconsistent state. Unconfirmed source exports, uploads or routing retain their
 reservations. These paths are relative to `/api/v1/sites/{site}/`; mutating them
-requires `sites:write`. Apply migration 031000 before enabling this workflow.
+requires `sites:write`.
 
 Environments on different workers can synchronize when every worker is
 assigned to the organization, the site has no whole-site guarantee, and both
@@ -1146,3 +1132,9 @@ npm run test:js
 vendor/bin/phpunit
 vendor/bin/pint --test
 ```
+
+The package migrations are a consolidated pre-release baseline: one create
+migration per area (core, workers, sites, Cloudflare, settings and demos,
+customer portal, customer services and alerts). Databases created from the
+earlier incremental migrations are not upgraded; recreate them with
+`php artisan migrate:fresh`. Add new incremental migrations after this baseline.

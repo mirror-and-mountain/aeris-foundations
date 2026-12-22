@@ -22,7 +22,6 @@ use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Portal\Services\PortalMail;
-use MM\Aeris\Users\Models\User;
 use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
@@ -219,36 +218,6 @@ class CustomerAlertsTest extends TestCase
     }
 
     /**
-     * Split legacy organization-wide customer alert groups into one group per site.
-     *
-     * @return void
-     */
-    public function test_migration_moves_organization_site_alerts_to_site_groups(): void
-    {
-        $org = Organization::create(['name' => 'Team', 'slug' => 'team']);
-        $first = $org->sites()->create(['title' => 'First', 'slug' => 'first']);
-        $second = $org->sites()->create(['title' => 'Second', 'slug' => 'second']);
-        $customer = $this->customer('admin@example.test');
-        $membership = PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $customer->id, 'role' => 'site_admin']);
-        $shared = AlertRecipientGroup::create(['scope' => "customer:{$org->id}", 'organization_id' => $org->id, 'audience' => 'customer',
-            'events' => ['backup.failed'], 'recipients' => ['team@example.test']]);
-        $shared->sites()->attach([$first->id, $second->id]);
-        $personal = AlertRecipientGroup::create(['scope' => "customer-member:{$membership->id}", 'organization_id' => $org->id,
-            'portal_membership_id' => $membership->id, 'audience' => 'customer', 'events' => ['environment.created'], 'recipients' => ['admin@example.test']]);
-        $personal->sites()->attach($first->id);
-        $migration = require __DIR__.'/../../database/migrations/2026_12_19_100000_add_billing_contacts_and_site_alerts.php';
-        $migration->down();
-        $migration->up();
-        $this->assertEqualsCanonicalizing(["customer-site:{$first->id}", "customer-site:{$second->id}", "customer-site-member:{$membership->id}:{$first->id}"],
-            AlertRecipientGroup::pluck('scope')->all());
-        $group = AlertRecipientGroup::where('scope', "customer-site:{$second->id}")->sole();
-        $this->assertSame(['backup.failed'], $group->events);
-        $this->assertSame(['team@example.test'], $group->recipients);
-        $this->assertSame([$second->id], $group->sites()->pluck('sites.id')->all());
-        $this->assertSame($membership->id, AlertRecipientGroup::where('scope', "customer-site-member:{$membership->id}:{$first->id}")->sole()->portal_membership_id);
-    }
-
-    /**
      * Enforce organization MFA policy on the billing alert and site alert routes.
      *
      * @return void
@@ -382,27 +351,6 @@ class CustomerAlertsTest extends TestCase
         Http::assertSent(fn ($request) => $request['from'] === 'customers@example.test'
             && $request['recipients'] === [$customer->email]);
         $this->assertCount(0, Mail::mailer()->getSymfonyTransport()->messages());
-    }
-
-    /**
-     * Preserve operator deliveries when rolling back customer alert storage.
-     *
-     * @return void
-     */
-    public function test_rollback_removes_customer_deliveries_without_removing_operator_deliveries(): void
-    {
-        $operator = User::create(['name' => 'Operator', 'email' => 'operator@example.test',
-            'password' => 'operator-password', 'role' => 'super_admin']);
-        $customer = $this->customer('owner@example.test');
-        $base = ['event_key' => hash('sha256', 'event'), 'type' => 'environment.created',
-            'recipient' => 'recipient@example.test', 'context' => [], 'next_attempt_at' => now()];
-        AlertDelivery::create($base + ['user_id' => $operator->id]);
-        AlertDelivery::create($base + ['portal_user_id' => $customer->id]);
-        $migration = require __DIR__.'/../../database/migrations/2026_12_14_120000_add_customer_alert_subscriptions.php';
-        $migration->down();
-        $this->assertDatabaseCount('alert_deliveries', 1);
-        $this->assertDatabaseHas('alert_deliveries', ['user_id' => $operator->id]);
-        $migration->up();
     }
 
     /**

@@ -23,7 +23,11 @@
 
         <form method="post" action="{{ route($routePrefix.'.store', $routeParameters) }}"
             x-data="{ environment: @js($selectedEnvironment), worker: @js($selectedWorker), originalWorker: @js((string) $root?->worker_connection_id), resourceReady: false, workerAddresses: @js($workerAddresses) }"
+            @if ($customerView)
+                :action="@js(route($routePrefix.'.store', $routeParameters))"
+            @else
             :action="worker === originalWorker ? @js(route($routePrefix.'.store', $routeParameters)) : @js(route($routePrefix.'.remote-seeds.store', $routeParameters))"
+            @endif
             x-on:resource-allocation-status="resourceReady = $event.detail.ready">
             @csrf
             <fieldset @disabled(! $ready || $addressError)>
@@ -56,7 +60,7 @@
                 @foreach (config('aeris-copy.forms.sites.resource-plan.services') as $service => $label)
                     @foreach (['cpu_millis', 'memory_mb'] as $unit)
                         <input type="hidden" name="resource_{{ $service }}_{{ $unit }}" :value="plan[environmentName()]?.{{ $service }}.{{ $unit }}"
-                            @if (in_array($service, ['dev_tools', 'editor', 'test_db'], true)) :disabled="environmentName() !== 'development'" @endif>
+                            @if (in_array($service, \MM\Aeris\Sites\Services\ResourceAllocations::DEVELOPMENT_SERVICES, true)) :disabled="environmentName() !== 'development'" @endif>
                     @endforeach
                 @endforeach
                 <input type="hidden" name="resource_disk_mb" :value="plan[environmentName()]?.disk_mb">

@@ -11,7 +11,7 @@
                 }
             } else {
                 foreach ($limits as $unit => &$value) {
-                    if ($resourceProfileName === 'development' || ! in_array($service, ['dev_tools', 'editor', 'test_db'], true)) {
+                    if ($resourceProfileName === 'development' || ! in_array($service, \MM\Aeris\Sites\Services\ResourceAllocations::DEVELOPMENT_SERVICES, true)) {
                         $value = old("resource_{$service}_{$unit}", $value);
                         if (is_string($value) && filter_var($value, FILTER_VALIDATE_INT) !== false) {
                             $value = (int) $value;
@@ -60,7 +60,7 @@
             <summary>@copy('forms.sites.resource-plan.advanced')</summary>
             <p class="muted">@copy('forms.sites.resource-plan.minimum-note')</p>
             @foreach (config('aeris-copy.forms.sites.resource-plan.services') as $service => $label)
-                @if ($resourceProfileName === 'development' || ! in_array($service, ['dev_tools', 'editor', 'test_db'], true))
+                @if ($resourceProfileName === 'development' || ! in_array($service, \MM\Aeris\Sites\Services\ResourceAllocations::DEVELOPMENT_SERVICES, true))
                     <fieldset>
                         <legend>{{ $label }}</legend>
                         @foreach (['cpu_millis' => [10, 1000000, 'cpu'], 'memory_mb' => [16, 1048576, 'memory']] as $unit => [$minimum, $maximum, $copyKey])
@@ -75,7 +75,7 @@
         </details>
     @else
     @foreach (config('aeris-copy.forms.sites.resource-plan.services') as $service => $label)
-        @php($developmentOnly = in_array($service, ['dev_tools', 'editor', 'test_db'], true))
+        @php($developmentOnly = in_array($service, \MM\Aeris\Sites\Services\ResourceAllocations::DEVELOPMENT_SERVICES, true))
         @foreach (['cpu_millis', 'memory_mb'] as $unit)
             @php($field = "resource_{$service}_{$unit}")
             <input name="{{ $field }}" type="hidden" value="{{ old($field, $resourceDefaults[$service][$unit]) }}"

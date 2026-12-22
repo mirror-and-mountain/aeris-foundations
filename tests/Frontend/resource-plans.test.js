@@ -3,37 +3,35 @@ import test from 'node:test';
 
 globalThis.window = {location: {href: 'http://localhost/site'}, addEventListener() {}, removeEventListener() {}};
 const {siteResourcePlan, siteMigrationResources, environmentResourceAllocation, portalSizePicker, environmentSizeCatalog} = await import('../../resources/js/resource-plans.js');
-const {providerSizes} = await import('../../resources/js/provider-sizes.js');
+const {providerSizes, usableCapacity, environmentsThatFit} = await import('../../resources/js/provider-sizes.js');
 
 const standardPlan = () => Object.fromEntries(['development', 'staging', 'production'].map(name => [name, {
-    ...Object.fromEntries(['wordpress', 'database', 'setup', 'ssh', 'dev_tools', 'editor', 'test_db'].map(service => {
-        const unused = name !== 'development' && ['dev_tools', 'editor', 'test_db'].includes(service);
+    ...Object.fromEntries(['wordpress', 'database', 'setup', 'ssh', 'editor', 'test_db'].map(service => {
+        const unused = name !== 'development' && ['editor', 'test_db'].includes(service);
         const small = ['ssh', 'test_db'].includes(service);
         return [service, {cpu_millis: unused ? 0 : small ? 250 : 500, memory_mb: unused ? 0 : small ? 256 : 512}];
     })),
     disk_mb: 0,
 }]));
 
-test('provider hosting policy includes all sizes and tracks edited limits', () => {
-    const allocations = standardPlan();
-    const catalog = Object.fromEntries(Object.keys(allocations).map(environment => [environment, [
-        {id: 'basic', name: 'Basic', allocation: allocations[environment]},
-        {id: 'standard', name: 'Standard', allocation: allocations[environment]},
-    ]]));
-    const editor = providerSizes([{id: 1, hosting_size_limits: {development: {basic: 2}}}], catalog);
-    const policy = JSON.parse(editor.policy(editor.sizes[0]));
-    assert.equal(policy.development.basic.max_environments, 2);
-    assert.equal(policy.production.standard.max_environments, 0);
-    assert.deepEqual(policy.development.basic.resources, allocations.development);
-    editor.sizes[0].hosting_size_limits.development.basic = 0;
-    assert.equal(editor.policy(editor.sizes[0]), '{}');
+test('provider capacity reserves host overhead and estimates fitting environments', () => {
+    assert.deepEqual(usableCapacity({cpu_cores: 4, memory_gb: 8}), {cpu_millis: 3600, memory_mb: 7373});
+    assert.deepEqual(usableCapacity({cpu_cores: '1', memory_gb: '1'}), {cpu_millis: 750, memory_mb: 768});
+    assert.equal(usableCapacity({cpu_cores: 0, memory_gb: 8}), null);
+    assert.equal(usableCapacity({cpu_cores: 1.5, memory_gb: 8}), null);
+    assert.equal(environmentsThatFit({cpu_millis: 3600, memory_mb: 7373}, {cpu_millis: 1000, memory_mb: 1024}), 3);
+    assert.equal(environmentsThatFit({cpu_millis: 3600, memory_mb: 7373}, {cpu_millis: 500, memory_mb: 2048}), 3);
+    assert.equal(environmentsThatFit(null, {cpu_millis: 500, memory_mb: 512}), null);
+    const editor = providerSizes([{id: 1, cpu_cores: 4, memory_gb: 8}], {});
+    assert.equal(editor.fits(editor.sizes[0], {cpu_millis: 1200, memory_mb: 512}), 3);
     editor.add();
-    assert.equal(editor.sizes[1].hosting_size_limits.production.basic, 0);
+    assert.equal(editor.usable(editor.sizes[1]), null);
+    assert.equal('max_environments' in editor.sizes[1], false);
 });
 
 const capacity = () => ({
     configured: true, environment_reservations: true, full_site_reservations: false, hybrid_reservations: true, sites_remaining: 1, sites_reserved: 0, site_limit: 1, legacy_sites: 0,
-    budget: {cpu_millis: 3000, memory_mb: 3072}, remaining: {cpu_millis: 3000, memory_mb: 3072},
+    budget: {cpu_millis: 2500, memory_mb: 2560}, remaining: {cpu_millis: 2500, memory_mb: 2560},
     disk_quota_supported: false, disk_remaining_mb: 0,
 });
 const copy = {
@@ -59,7 +57,7 @@ const profiles = () => {
     const expanded = standardPlan();
     const floors = {
         wordpress: [100, 256], database: [100, 256], setup: [100, 512], ssh: [25, 64],
-        dev_tools: [100, 512], editor: [100, 512], test_db: [50, 256],
+        editor: [100, 512], test_db: [50, 256],
     };
     for (const name of Object.keys(standard)) {
         for (const service of Object.keys(floors)) {
@@ -99,22 +97,30 @@ test('size estimates use total worker allowance and enforced disk quotas, not re
     assert.equal(sizes.development.length, 2);
 });
 
-test('custom container limits update hosting size totals', () => {
+test('configured container limits replace read-only totals only when applied', () => {
     const allocation = standardPlan().development;
-    const sizes = {development: [{id: 'basic', name: 'Basic', cpu_millis: 3000, memory_mb: 3072,
-        disk_mb: 0, custom_allocation: false, allocation}]};
-    const catalog = environmentSizeCatalog(sizes, {}, {}, {development: allocation});
+    const sizes = {development: [{id: 'basic', name: 'Basic', cpu_millis: 1, memory_mb: 1, disk_mb: 0, allocation}]};
+    const catalog = environmentSizeCatalog(sizes, {}, {}, {development: standardPlan().development});
     catalog.init();
-    assert.equal(sizes.development[0].customAllocation, false);
-    sizes.development[0].allocation.ssh.memory_mb = 1024;
-    catalog.updateTotals(sizes.development[0], 'development');
-    assert.equal(sizes.development[0].memory_mb, 3840);
-    assert.equal(sizes.development[0].cpu_millis, 3000);
-    sizes.development[0].customAllocation = true;
-    sizes.development[0].memory_mb++;
-    catalog.toggleCustom(sizes.development[0], 'development');
-    assert.equal(sizes.development[0].customAllocation, false);
-    assert.equal(sizes.development[0].customError, true);
+    const size = sizes.development[0];
+    assert.deepEqual([size.cpu_millis, size.memory_mb], [2500, 2560]);
+    catalog.configure(size, 'development');
+    catalog.configuring.allocation.ssh.memory_mb = 1024;
+    assert.equal(catalog.configuringTotals.memory_mb, 3328);
+    assert.equal(size.allocation.ssh.memory_mb, 256);
+    catalog.configuring = null;
+    assert.equal(size.memory_mb, 2560);
+    catalog.configure(size, 'development');
+    catalog.configuring.allocation.ssh.memory_mb = 15;
+    assert.equal(catalog.saveConfiguration(), false);
+    catalog.configuring.allocation.ssh.memory_mb = '';
+    assert.equal(catalog.configuringValid, false);
+    catalog.configuring.allocation.ssh.memory_mb = 1024;
+    assert.equal(catalog.saveConfiguration(), true);
+    assert.equal(catalog.configuring, null);
+    assert.deepEqual([size.cpu_millis, size.memory_mb, size.allocation.ssh.memory_mb], [2500, 3328, 1024]);
+    catalog.add('development');
+    assert.deepEqual([sizes.development[1].cpu_millis, sizes.development[1].memory_mb], [2500, 2560]);
 });
 
 test('new sizes can initialize from reactive allocation defaults without sharing limits', () => {
@@ -326,7 +332,7 @@ test('only fitting profiles are offered and zero or one choices require no selec
     assert.deepEqual(form.availableProfileIndexes(), [0, 1]);
     form.capacity.remaining = {cpu_millis: 13000, memory_mb: 13312};
     assert.deepEqual(form.availableProfileIndexes(), [0, 1, 2]);
-    form.capacity.remaining = {cpu_millis: 575, memory_mb: 2368};
+    form.capacity.remaining = {cpu_millis: 475, memory_mb: 1856};
     assert.deepEqual(form.availableProfileIndexes(), [0]);
     form.capacity.remaining.memory_mb--;
     assert.deepEqual(form.availableProfileIndexes(), []);
@@ -334,7 +340,7 @@ test('only fitting profiles are offered and zero or one choices require no selec
     const environment = environmentResourceAllocation(named, named.lightweight, 'development', '/resize', copy);
     environment.capacity = capacity();
     environment.serviceOverhead = {cpu_millis: 0, memory_mb: 0};
-    environment.capacity.remaining = {cpu_millis: 575, memory_mb: 2368};
+    environment.capacity.remaining = {cpu_millis: 475, memory_mb: 1856};
     assert.deepEqual(environment.availableProfileIndexes(), [0]);
     const move = siteMigrationResources('/preview', {}, copy, standardPlan(), profiles());
     move.destinationStatus = capacity();
@@ -348,23 +354,23 @@ test('resize totals and profile availability include DNS overhead and custom SSH
     const named = Object.fromEntries(Object.entries(profiles()).map(([name, plan]) => [name, plan.development]));
     named.standard.wordpress.memory_mb = 768;
     const form = environmentResourceAllocation(named, named.standard, 'development', '/resize', copy);
-    const available = {...capacity(), remaining: {cpu_millis: 3000, memory_mb: 6144}};
+    const available = {...capacity(), remaining: {cpu_millis: 2500, memory_mb: 6144}};
     t.mock.method(globalThis, 'fetch', async () => response({
         capacity: available, profiles: named, overhead: {cpu_millis: 100, memory_mb: 64},
     }));
     await form.loadCapacity();
     assert.equal(form.environmentProfileAvailable(1, 'development'), false);
     assert.equal(form.allowanceProblem, copy['resize-capacity']);
-    assert.deepEqual(form.total(form.plan), {cpu_millis: 3100, memory_mb: 3392, disk_mb: 0});
-    form.capacity.remaining.cpu_millis = 3100;
+    assert.deepEqual(form.total(form.plan), {cpu_millis: 2600, memory_mb: 2880, disk_mb: 0});
+    form.capacity.remaining.cpu_millis = 2600;
     assert.equal(form.environmentProfileAvailable(1, 'development'), true);
     form.plan.development.ssh.memory_mb = 1024;
     assert.equal(form.allowanceProblem, '');
     assert.equal(form.environmentProfileIndex('development'), -1);
-    assert.deepEqual(form.total(form.plan), {cpu_millis: 3100, memory_mb: 4160, disk_mb: 0});
-    form.capacity.remaining.memory_mb = 4159;
+    assert.deepEqual(form.total(form.plan), {cpu_millis: 2600, memory_mb: 3648, disk_mb: 0});
+    form.capacity.remaining.memory_mb = 3647;
     assert.equal(form.allowanceProblem, copy['resize-capacity']);
-    form.capacity.remaining.memory_mb = 4160;
+    form.capacity.remaining.memory_mb = 3648;
     assert.equal(form.allowanceProblem, '');
     form.plan.development.ssh.memory_mb = '';
     assert.equal(form.allowanceProblem, copy['invalid-plan']);
@@ -565,13 +571,13 @@ test('hard worker restrictions cannot be bypassed by applying a suggestion or re
     assert.equal(form.capacitySummary, 'no budget');
     assert.equal(form.canApplySuggestion, false);
     form.capacity.configured = true;
-    for (const remaining of [{cpu_millis: 69, memory_mb: 10000}, {cpu_millis: 10000, memory_mb: 111}]) {
+    for (const remaining of [{cpu_millis: 59, memory_mb: 10000}, {cpu_millis: 10000, memory_mb: 95}]) {
         form.capacity.remaining = remaining;
         assert.equal(form.capacitySummary, 'below allowed minimum');
         assert.equal(form.canApplySuggestion, false);
         assert.equal(form.canSubmit, false);
     }
-    form.capacity.remaining = {cpu_millis: 70, memory_mb: 112};
+    form.capacity.remaining = {cpu_millis: 60, memory_mb: 96};
     for (const allocation of Object.values(form.plan)) {
         for (const [service, limits] of Object.entries(allocation)) {
             if (service !== 'disk_mb' && limits.cpu_millis > 0) {
@@ -747,6 +753,15 @@ test('destination profile buttons preserve disk and require a new review and app
     assert.equal(form.resourcesApproved, false);
     assert.equal(form.resourcesReady, false);
     await secondReview;
+});
+
+test('stopped environments remain included in destination reservation estimates', () => {
+    const form = siteMigrationResources('/preview', {}, copy, standardPlan(), profiles());
+    form.destinationStatus = {...capacity(), remaining: {cpu_millis: 5000, memory_mb: 10000},
+        disk_quota_supported: true, disk_remaining_mb: 0};
+    form.reservationStates = {development: 'stopped', production: 'ready'};
+
+    assert.equal(form.profileAvailable(1), false);
 });
 
 test('production-only migrations keep profiles and submitted plans within the entitlement', async t => {

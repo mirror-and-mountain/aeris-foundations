@@ -6,14 +6,13 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
-use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Integrations\GitHub\Services\GitHubApp;
-use MM\Aeris\Integrations\GitHub\Services\InfrastructureActions;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Workers\Models\Location;
 use MM\Aeris\Workers\Services\WorkerPools;
 
 class GitHubIntegrationController extends Controller
@@ -28,19 +27,18 @@ class GitHubIntegrationController extends Controller
     {
         $connectors = $this->connectorsAvailable();
         $integration = Integration::where('provider', 'github')->first();
-        $environment = (array) config('aeris.github_infrastructure');
 
         return view('aeris::integrations.github.show', [
             'integration' => $integration,
             'credentials' => $app->credentials(),
             'connectorsAvailable' => $connectors,
             'connectors' => $connectors ? DB::table('provisioning_connectors')->orderBy('name')->get() : collect(),
+            'locations' => $connectors ? Location::orderBy('name')->get() : collect(),
             'usage' => $connectors && Schema::hasColumn('provisioning_profiles', 'provisioning_connector_id')
                 ? DB::table('provisioning_profiles')->whereNotNull('provisioning_connector_id')
                     ->selectRaw('provisioning_connector_id, count(*) as total')->groupBy('provisioning_connector_id')
                     ->pluck('total', 'provisioning_connector_id')
                 : collect(),
-            'environmentTarget' => InfrastructureActions::valid($environment) ? $environment : null,
         ]);
     }
 
@@ -54,14 +52,10 @@ class GitHubIntegrationController extends Controller
     {
         $key = $request->input('private_key');
         unset($request['private_key']);
-        $connectors = $this->connectorsAvailable();
         $data = validator($request->all() + ['private_key' => $key], [
             'app_id' => ['required', 'string', 'regex:/\A[1-9][0-9]{0,19}\z/'],
             'installation_id' => ['required', 'string', 'regex:/\A[1-9][0-9]{0,19}\z/'],
             'private_key' => ['nullable', 'string', 'max:16384'],
-            'default_connector_id' => $connectors
-                ? ['nullable', 'integer', Rule::exists('provisioning_connectors', 'id')]
-                : ['prohibited'],
         ])->validate();
 
         DB::transaction(function () use ($data): void {
@@ -84,7 +78,6 @@ class GitHubIntegrationController extends Controller
                 'settings' => [
                     'app_id' => $data['app_id'],
                     'installation_id' => $data['installation_id'],
-                    'default_connector_id' => isset($data['default_connector_id']) ? (int) $data['default_connector_id'] : null,
                 ],
             ])->saveOrFail();
         });

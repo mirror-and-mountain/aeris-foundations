@@ -171,11 +171,10 @@ class ResourcePlans
             }
             $cost = self::total([$plan[$name]]);
             $total['disk_mb'] += $cost['disk_mb'];
-            $released = $name !== 'production' && in_array($state, ['stopped', 'removed'], true);
+            $stopped = in_array($state, ['stopped', 'removed'], true);
             foreach (['cpu_millis', 'memory_mb'] as $unit) {
-                if (! $released) {
-                    $total[$unit] += $cost[$unit];
-                } elseif ($restoreStopped) {
+                $total[$unit] += $cost[$unit];
+                if ($stopped && $restoreStopped) {
                     $temporary[$unit] = max($temporary[$unit], $cost[$unit]);
                 }
             }
@@ -211,11 +210,12 @@ class ResourcePlans
      * @param  string  $environment  Destination environment name.
      * @param  bool  $requireSize  Require a portal size for a new environment.
      * @param  string|null  $sizeId  Explicitly selected hosting-size identity.
+     * @param  string|null  $siteId  Site gaining the environment, whose own planned space it may use.
      * @return array<string, mixed> Verified worker capacity.
      */
-    public static function checkEnvironment(AerisWorker $worker, array $allocation, string $environment, bool $requireSize = false, ?string $sizeId = null): array
+    public static function checkEnvironment(AerisWorker $worker, array $allocation, string $environment, bool $requireSize = false, ?string $sizeId = null, ?string $siteId = null): array
     {
-        $status = self::status($worker);
+        $status = self::status($worker, $siteId);
         if ($requireSize) {
             EnvironmentSizes::assertAvailable($allocation, $environment);
         }
@@ -299,12 +299,13 @@ class ResourcePlans
     }
 
     /**
-     * Read authoritative capacity while respecting certificate maintenance.
+     * Read authoritative capacity, less space kept for plan environments not created yet.
      *
      * @param  AerisWorker  $worker  Authorized worker client.
+     * @param  string|null  $exceptSiteId  Site whose own planned environments are being consumed or replaced.
      * @return array<string, mixed> Verified capacity.
      */
-    public static function status(AerisWorker $worker): array
+    public static function status(AerisWorker $worker, ?string $exceptSiteId = null): array
     {
         if ($worker->mutationsPaused()) {
             throw ValidationException::withMessages(['worker' => Copy::text('pages.workers.show.identity.paused')]);
@@ -315,6 +316,45 @@ class ResourcePlans
             throw ValidationException::withMessages(['worker' => 'The worker resource capacity could not be verified.']);
         }
         self::assertSupported($status);
+        if ($worker->connectionId() === null) {
+            return $status;
+        }
+
+        return self::withReservations($status, app(PlannedReservations::class)->forWorker($worker->connectionId(), $exceptSiteId));
+    }
+
+    /**
+     * Deduct planned environments from capacity as though they were already placed.
+     *
+     * @param  array<string, mixed>  $status  Worker capacity.
+     * @param  array<int, array{name: string, allocation: array<string, mixed>, size_id: string|null}>  $reservations  Planned environments.
+     * @return array<string, mixed> Capacity left for new placements.
+     */
+    public static function withReservations(array $status, array $reservations): array
+    {
+        foreach ($reservations as $reservation) {
+            $name = $reservation['name'];
+            $cost = self::total([$reservation['allocation']]);
+            foreach (['cpu_millis', 'memory_mb'] as $unit) {
+                if (is_int($status['remaining'][$unit] ?? null)) {
+                    $status['remaining'][$unit] -= $cost[$unit] + ($status['new_environment_overhead'][$unit] ?? 0);
+                }
+            }
+            if (is_int($status['disk_remaining_mb'] ?? null)) {
+                $status['disk_remaining_mb'] -= $cost['disk_mb'];
+            }
+            if (is_int($status['environment_slots_used'] ?? null)) {
+                $status['environment_slots_used']++;
+            }
+            if (($status['environment_type_limits_supported'] ?? false) === true) {
+                $status['environment_type_slots_used'][$name] = ($status['environment_type_slots_used'][$name] ?? 0) + 1;
+            }
+            $id = $reservation['size_id'];
+            if ($id !== null && isset($status['hosting_size_policy'][$name][$id])) {
+                $status['hosting_size_slots_used'][$name][$id] = ($status['hosting_size_slots_used'][$name][$id] ?? 0) + 1;
+            }
+        }
+        $status['planned_environments'] = ($status['planned_environments'] ?? 0) + count($reservations);
 
         return $status;
     }
@@ -395,8 +435,7 @@ class ResourcePlans
             $space = $status['remaining'][$unit] - $base[$unit];
             $excess = $wanted[$unit] - $base[$unit];
             foreach ($plan as $name => &$allocation) {
-                if ($states !== null && (! array_key_exists($name, $states)
-                    || (! $restoreStopped && $name !== 'production' && in_array($states[$name], ['stopped', 'removed'], true)))) {
+                if ($states !== null && ! array_key_exists($name, $states)) {
                     continue;
                 }
                 foreach ($allocation as $service => $limits) {
@@ -471,8 +510,7 @@ class ResourcePlans
                 $space = $status['remaining'][$unit] - $base[$unit];
                 $excess = $wanted[$unit] - $base[$unit];
                 foreach ($candidate as $environment => &$allocation) {
-                    if (! isset($states[$environment])
-                        || (! $restoreStopped && $environment !== 'production' && in_array($states[$environment], ['stopped', 'removed'], true))) {
+                    if (! isset($states[$environment])) {
                         continue;
                     }
                     foreach ($allocation as $service => &$limits) {

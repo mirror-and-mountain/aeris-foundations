@@ -94,6 +94,15 @@
         @apply my-2;
     }
 
+    /* Editable rows: centre cells on their form controls */
+    tr:has(> td > :is(input:not([type='hidden'], [type='radio'], [type='checkbox']), select)) > :is(td, th) {
+        @apply align-middle;
+    }
+
+    td > :is(input:not([type='hidden'], [type='radio'], [type='checkbox']), select) {
+        @apply mt-0;
+    }
+
     td > :is(button, .button, .button-secondary, .button-danger, .icon-action) {
         @apply mt-0 align-top;
     }

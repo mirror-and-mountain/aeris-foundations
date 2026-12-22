@@ -4,6 +4,7 @@ namespace MM\Aeris\CustomerPortal\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Features\Features;
@@ -11,21 +12,97 @@ use MM\Aeris\Features\ServiceType;
 use MM\Aeris\Portal\Services\InstanceCurrency;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Workers\Models\Location;
+use MM\Aeris\Workers\Models\ProviderSize;
 use MM\Aeris\Workers\Models\WorkerPool;
 use MM\Aeris\Workers\Services\WorkerPools;
 
 class PortalPlan extends Model
 {
-    protected $fillable = ['service_type', 'name', 'enabled', 'archived_at', 'currency', 'monthly_price', 'yearly_price', 'environments', 'included_domains', 'worker_pool_id', 'provider_size_id'];
+    protected $fillable = ['service_type', 'name', 'enabled', 'archived_at', 'currency', 'monthly_price', 'yearly_price', 'environments', 'included_domains', 'provider_size_id', 'location_ids'];
 
     /**
-     * Get the optional worker placement and isolation policy.
+     * Location IDs to sync after the next save.
+     *
+     * @var array<int, int>|null
+     */
+    private ?array $pendingLocationIds = null;
+
+    /**
+     * Sync offered locations once the plan row exists.
+     *
+     * @return void
+     */
+    protected static function booted(): void
+    {
+        static::saved(function (self $plan): void {
+            if ($plan->pendingLocationIds !== null) {
+                $plan->locations()->sync($plan->pendingLocationIds);
+                $plan->pendingLocationIds = null;
+                $plan->unsetRelation('locations');
+            }
+        });
+    }
+
+    /**
+     * Queue the offered locations for syncing when the plan is saved.
+     *
+     * @param  array<int, int|string>  $ids  Location IDs.
+     * @return void
+     */
+    public function setLocationIdsAttribute(array $ids): void
+    {
+        $this->pendingLocationIds = array_values(array_unique(array_map('intval', $ids)));
+    }
+
+    /**
+     * Get the machine size every site on this plan is placed on.
      *
      * @return BelongsTo
      */
-    public function workerPool(): BelongsTo
+    public function providerSize(): BelongsTo
     {
-        return $this->belongsTo(WorkerPool::class);
+        return $this->belongsTo(ProviderSize::class);
+    }
+
+    /**
+     * Get the locations customers can choose for this plan.
+     *
+     * @return BelongsToMany
+     */
+    public function locations(): BelongsToMany
+    {
+        return $this->belongsToMany(Location::class, 'portal_plan_locations')->orderBy('name');
+    }
+
+    /**
+     * Find the pool that places this plan's sites in a location.
+     *
+     * @param  int|null  $locationId  Chosen location.
+     * @return WorkerPool|null Null when the plan is not offered there or no pool serves it.
+     */
+    public function poolFor(?int $locationId): ?WorkerPool
+    {
+        if ($locationId === null || ! $this->locations->contains('id', $locationId)) {
+            return null;
+        }
+
+        return WorkerPool::serving($this->provider_size_id, $locationId);
+    }
+
+    /**
+     * Resolve a submitted location, defaulting to the only one when a plan is offered in a single location.
+     *
+     * @param  int|string|null  $locationId  Submitted location, if any.
+     * @return int|null
+     */
+    public function resolveLocation(int|string|null $locationId): ?int
+    {
+        if (filled($locationId)) {
+            return (int) $locationId;
+        }
+
+        return $this->locations->count() === 1 ? $this->locations->first()->id : null;
     }
 
     /**
@@ -65,7 +142,7 @@ class PortalPlan extends Model
      */
     protected function casts(): array
     {
-        return ['worker_pool_id' => 'integer', 'provider_size_id' => 'integer', 'enabled' => 'boolean', 'archived_at' => 'datetime', 'monthly_price' => 'integer',
+        return ['provider_size_id' => 'integer', 'enabled' => 'boolean', 'archived_at' => 'datetime', 'monthly_price' => 'integer',
             'yearly_price' => 'integer', 'environments' => 'array', 'included_domains' => 'array',
             'stripe_livemode' => 'boolean', 'stripe_synced_at' => 'datetime'];
     }
@@ -82,18 +159,23 @@ class PortalPlan extends Model
     }
 
     /**
-     * Capture prices, selected sizes and allocations independently of later edits.
+     * Capture prices, selected sizes, location and pool independently of later edits.
      *
+     * @param  int|string|null  $locationId  Location the customer chose; optional when the plan has one location.
      * @return array<string, mixed>
      */
-    public function snapshot(): array
+    public function snapshot(int|string|null $locationId = null): array
     {
         if ($this->currency !== app(InstanceCurrency::class)->current()->currency) {
             throw ValidationException::withMessages(['plan' => Copy::text('pages.instance-currency.plan-unavailable')]);
         }
-        $pool = $this->worker_pool_id === null ? null : $this->workerPool()->firstOrFail();
-        if ($pool !== null && (! app(WorkerPools::class)->enabled() || ! $pool->enabled)) {
-            throw ValidationException::withMessages(['plan' => Copy::text('messages.worker-pools.disabled')]);
+        $locationId = $this->resolveLocation($locationId);
+        if ($locationId === null) {
+            throw ValidationException::withMessages(['location' => Copy::text('messages.plans.location-required')]);
+        }
+        $pool = $this->poolFor($locationId);
+        if ($pool === null || ! app(WorkerPools::class)->enabled() || ! $pool->enabled) {
+            throw ValidationException::withMessages(['location' => Copy::text('messages.worker-pools.disabled')]);
         }
         if (! $this->providerPlacementMatches($pool)) {
             throw ValidationException::withMessages(['plan' => Copy::text('pages.provider-sizes.plan-inactive')]);
@@ -104,32 +186,68 @@ class PortalPlan extends Model
             $environments[$environment] = ['id' => $size['id'], 'name' => $size['name'],
                 'allocation' => EnvironmentSizes::allocation($size, $environment)];
         }
+        $provider = $pool->providerSize;
+        $location = $pool->location;
 
-        $provider = $pool?->providerSize;
-
-        return ($pool === null ? [] : ['worker_pool' => ['id' => $pool->id, 'name' => $pool->name, 'mode' => $pool->mode]])
-            + ($provider === null ? [] : ['provider_size' => ['id' => $provider->id, 'provider' => $provider->provider,
-                'name' => $provider->name, 'usage' => $provider->usage, 'max_environments' => $provider->max_environments]])
-            + ['name' => $this->name, 'currency' => $this->currency, 'monthly_price' => $this->monthly_price,
-                'yearly_price' => $this->yearly_price, 'environments' => $environments,
-                'included_domains' => array_values(array_intersect($this->included_domains ?? [], array_keys($environments)))];
+        return ['worker_pool' => ['id' => $pool->id, 'name' => $pool->name, 'mode' => $pool->mode],
+            'provider_size' => ['id' => $provider->id, 'provider' => $provider->provider,
+                'name' => $provider->name, 'usage' => $provider->usage],
+            'location' => ['id' => $location->id, 'name' => $location->name],
+            'name' => $this->name, 'currency' => $this->currency, 'monthly_price' => $this->monthly_price,
+            'yearly_price' => $this->yearly_price, 'environments' => $environments,
+            'included_domains' => array_values(array_intersect($this->included_domains ?? [], array_keys($environments)))];
     }
 
     /**
-     * Verify the plan and pool reference the same provider size and fit its environment limit.
+     * Verify the pool serves the plan's machine size and the plan fits its usable capacity.
      *
      * @param  WorkerPool|null  $pool  Selected pool, if any.
      * @return bool
      */
     public function providerPlacementMatches(?WorkerPool $pool): bool
     {
-        if ($this->provider_size_id === null) {
-            return $pool?->provider_size_id === null;
-        }
         $size = $pool?->providerSize;
 
         return $pool !== null && $size !== null && $pool->provider_size_id === $this->provider_size_id
-            && $size->usage === $pool->mode && count($this->environments ?? []) <= $size->max_environments;
+            && $size->usage === $pool->mode && $this->fitsMachine();
+    }
+
+    /**
+     * Check that every included environment fits together on one server of the plan's machine size.
+     *
+     * @return bool
+     */
+    public function fitsMachine(): bool
+    {
+        $environments = $this->environments;
+        $size = $this->providerSize;
+        if (! is_array($environments) || ! isset($environments['production']) || $size === null) {
+            return false;
+        }
+        $usable = $size->usableCapacity();
+        $cpu = $memory = 0;
+        try {
+            foreach ($environments as $environment => $id) {
+                $selected = EnvironmentSizes::find($environment, $id);
+                $cpu += (int) $selected['cpu_millis'];
+                $memory += (int) $selected['memory_mb'];
+            }
+        } catch (ValidationException) {
+            return false;
+        }
+
+        return $cpu <= $usable['cpu_millis'] && $memory <= $usable['memory_mb'];
+    }
+
+    /**
+     * List offered locations that have no enabled pool for the plan's machine size.
+     *
+     * @return array<int, string> Location names.
+     */
+    public function unservedLocations(): array
+    {
+        return $this->locations->reject(fn (Location $location): bool => (bool) $this->poolFor($location->id)?->enabled)
+            ->pluck('name')->values()->all();
     }
 
     /**
@@ -144,10 +262,10 @@ class PortalPlan extends Model
     }
 
     /**
-     * Describe the plan for order forms, resolving each environment's current size.
+     * Describe the plan for order forms, resolving each environment's current size and offered locations.
      *
      * @param  array<string, array<int, array<string, mixed>>>  $environmentSizes  Current sizes keyed by environment.
-     * @return array<string, mixed> Plan identity, prices, environment sizes and whether every size still exists.
+     * @return array<string, mixed> Plan identity, prices, server, environment sizes, locations and whether any location can be ordered.
      */
     public function choice(array $environmentSizes): array
     {
@@ -161,11 +279,23 @@ class PortalPlan extends Model
                 'domain_included' => in_array($environment, $this->included_domains ?? [], true),
             ];
         }
+        $orderable = $this->currency === app(InstanceCurrency::class)->current()->currency
+            && ! collect($environments)->contains(fn (array $environment): bool => $environment['size'] === null)
+            && app(WorkerPools::class)->enabled();
+        $locations = $this->locations->map(function (Location $location) use ($orderable): array {
+            $pool = $this->poolFor($location->id);
+
+            return ['id' => $location->id, 'name' => $location->name,
+                'available' => $orderable && $pool !== null && $pool->enabled && $this->providerPlacementMatches($pool)];
+        })->values()->all();
+        $server = $this->providerSize;
 
         return ['id' => $this->id, 'name' => $this->name, 'currency' => $this->currency,
             'monthly' => $this->monthly_price, 'yearly' => $this->yearly_price, 'environments' => $environments,
-            'available' => $this->providerPlacementMatches($this->workerPool) && $this->currency === app(InstanceCurrency::class)->current()->currency
-                && ! collect($environments)->contains(fn (array $environment): bool => $environment['size'] === null)
-                && ($this->worker_pool_id === null || (app(WorkerPools::class)->enabled() && $this->workerPool?->enabled === true))];
+            'server' => $server === null ? null : ['dedicated' => $server->usage === 'dedicated',
+                'label' => Copy::text('pages.worker-pools.server-types.'.$server->usage),
+                'cpu_cores' => $server->cpu_cores, 'memory_gb' => $server->memory_gb, 'storage_gb' => $server->storage_gb],
+            'locations' => $locations,
+            'available' => collect($locations)->contains('available', true)];
     }
 }

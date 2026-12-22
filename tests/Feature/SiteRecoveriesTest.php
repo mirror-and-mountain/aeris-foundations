@@ -18,6 +18,9 @@ use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Backups\Jobs\RunSiteBackup;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Backups\Services\SiteBackups;
+use MM\Aeris\CustomerPortal\Models\PortalPlan;
+use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
+use MM\Aeris\CustomerPortal\Models\ServicePlanChange;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
@@ -71,25 +74,6 @@ class SiteRecoveriesTest extends TestCase
         Http::preventStrayRequests();
         Queue::fake();
         Storage::fake('local');
-    }
-
-    /**
-     * Do not truncate an active operation when rolling back the reservation column.
-     *
-     * @return void
-     */
-    public function test_reservation_column_rollback_refuses_active_long_values(): void
-    {
-        [$site] = $this->site();
-        $site->rootEnvironment->update(['worker_action_pending' => 'recovery:12345678-1234-4234-8234-123456789abc']);
-        $migration = require __DIR__.'/../../database/migrations/2026_12_05_031000_expand_environment_action_reservations.php';
-        try {
-            $migration->down();
-            $this->fail('A long active reservation must not be truncated.');
-        } catch (RuntimeException $exception) {
-            $this->assertStringContainsString('Resolve environment action reservations', $exception->getMessage());
-        }
-        $this->assertSame('recovery:12345678-1234-4234-8234-123456789abc', $site->rootEnvironment->fresh()->worker_action_pending);
     }
 
     /**
@@ -2951,6 +2935,44 @@ class SiteRecoveriesTest extends TestCase
     }
 
     /**
+     * A plan-change move restores the site with the new plan's sizes and then applies its terms.
+     *
+     * @return void
+     */
+    public function test_plan_change_migration_applies_the_new_plan_sizes_when_the_move_finishes(): void
+    {
+        [$site] = $this->site();
+        $destination = $this->destination();
+        $old = PortalPlan::create(['name' => 'Old', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1000, 'environments' => []]);
+        $new = PortalPlan::create(['name' => 'New', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 2000, 'environments' => []]);
+        $size = collect(EnvironmentSizes::options()['development'])->firstWhere('id', 'standard');
+        $terms = ['environments' => ['development' => $size], 'period' => 'monthly', 'price' => 2000];
+        $order = PortalSiteRequest::create(['organization_id' => $site->organization_id, 'portal_plan_id' => $old->id, 'site_id' => $site->id,
+            'slug' => 'example', 'title' => 'Example', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
+            'plan_snapshot' => ['environments' => [], 'period' => 'monthly', 'price' => 1000], 'status' => 'ready']);
+        $order->subscription->update(['payment_method' => 'complimentary']);
+        $change = ServicePlanChange::create(['service_subscription_id' => $order->subscription->id, 'portal_site_request_id' => $order->id,
+            'site_id' => $site->id, 'from_plan_id' => $old->id, 'to_plan_id' => $new->id, 'previous_terms' => $order->plan_snapshot,
+            'terms' => $terms, 'method' => 'migration', 'state' => 'moving', 'requested_by' => 'operator']);
+        $this->fakeWorkers($site);
+
+        $preview = app(SiteRecoveries::class)->migrationResources($site, $destination->id, planTerms: $terms);
+        $this->assertSame($size['allocation'], $preview['resource_plan']['development']);
+        $recovery = app(SiteRecoveries::class)->migrateForPlanChange($site, $destination->id, $terms, $change->id);
+        $change->update(['site_recovery_id' => $recovery->id, 'destination_worker_id' => $destination->id]);
+        $this->assertSame($change->id, $recovery->routing['plan_change']['id']);
+        $this->fakeWorkers($site->fresh());
+        $this->complete($recovery);
+
+        $this->assertSame('ready', $recovery->fresh()->state);
+        $environment = $site->developmentEnvironment()->firstOrFail();
+        $this->assertSame([$destination->id, 'standard'], [$environment->worker_connection_id, $environment->size_snapshot['id']]);
+        $this->assertSame($size['allocation'], $environment->resource_allocation);
+        $this->assertSame('complete', $change->fresh()->state);
+        $this->assertSame([$new->id, 2000], [$order->fresh()->portal_plan_id, $order->fresh()->plan_snapshot['price']]);
+    }
+
+    /**
      * Carry a selected size through destination admission and restoration.
      *
      * @return void
@@ -3371,8 +3393,8 @@ class SiteRecoveriesTest extends TestCase
         $site = $site->fresh();
         $destination = $this->destination();
         $capacity = array_replace($this->workerCapacity(), [
-            'budget' => ['cpu_millis' => 2500, 'memory_mb' => 5120],
-            'remaining' => ['cpu_millis' => 2500, 'memory_mb' => 5120],
+            'budget' => ['cpu_millis' => 2000, 'memory_mb' => 5120],
+            'remaining' => ['cpu_millis' => 2000, 'memory_mb' => 5120],
         ]);
         $this->fakeWorkers($site, destinationCapacity: $capacity);
         $preview = $this->getJson(route('organizations.sites.migration-resources', [$site->organization_id, $site]).'?worker_connection_id='.$destination->id)

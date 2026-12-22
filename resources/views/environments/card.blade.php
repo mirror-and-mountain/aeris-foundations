@@ -304,7 +304,10 @@
         <details x-data="{ resourceEnvironment: @js($environment->name) }">
             <summary>Environment size: {{ $totalCpu }} millicores, {{ $totalMemory }} MiB</summary>
             <p>Disk: {{ ($limits['disk_mb'] ?? 0) > 0 ? $limits['disk_mb'].' MiB' : 'unlimited' }}.</p>
-            @if ($operatorControls && $idle && ! $syncActive && ! $recoveryActive && $environment->status === 'stopped')
+            @php($planManaged = $site->customerRequest()->exists())
+            @if ($planManaged)
+                <p class="text-fg-muted">@copy('forms.sites.environment-resources.plan-managed')</p>
+            @elseif ($operatorControls && $idle && ! $syncActive && ! $recoveryActive && $environment->status === 'stopped')
                 <form method="post" action="{{ route($routePrefix.'.resources', $parameters) }}"
                     x-data="{ resourceReady: false }" x-on:resource-allocation-status="resourceReady = $event.detail.ready">
                     @csrf @method('PUT')

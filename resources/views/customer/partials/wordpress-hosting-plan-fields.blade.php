@@ -1,46 +1,48 @@
 @php
-    $sizingPools = $workerPools->map(fn ($pool) => $pool->only(['id', 'name', 'mode', 'provider_size_id']));
-    if ($plan->worker_pool_id !== null && ! $workerPools->contains('id', $plan->worker_pool_id) && $plan->workerPool !== null) {
-        $sizingPools->push($plan->workerPool->only(['id', 'name', 'mode', 'provider_size_id']));
-    }
-    $sizingServiceLabels = collect(['wordpress', 'database', 'setup', 'ssh', 'dev_tools', 'editor', 'test_db'])
+    $sizingPools = $workerPools->map(fn ($pool) => $pool->only(['id', 'name', 'enabled', 'provider_size_id', 'location_id']))->values();
+    $selectedLocations = array_map('strval', old('location_ids', $plan->exists ? $plan->locations->pluck('id')->all() : ($locations->count() === 1 ? [$locations->first()->id] : [])));
+    $sizingServiceLabels = collect(['wordpress', 'database', 'setup', 'ssh', 'editor', 'test_db'])
         ->mapWithKeys(fn ($service) => [$service => \MM\Aeris\Support\Copy::text('forms.sites.resource-plan.services.'.$service)]);
 @endphp
-<div x-data="hostingPlanSizing(@js($sizes), @js($providerSizes), @js($sizingPools), @js(old('environments', $plan->environments ?? [])), @js(old('provider_size_id', $plan->provider_size_id)), @js(old('worker_pool_id', $plan->worker_pool_id)))">
-<p>@copy('pages.services.wordpress-hosting-plan.intro')</p>
+<div x-data="hostingPlanSizing(@js($sizes), @js($providerSizes), @js($sizingPools), @js(old('environments', $plan->environments ?? [])), @js(old('provider_size_id', $plan->provider_size_id)))">
+@if ($providerSizes->isEmpty() || $locations->isEmpty())
+    <p class="notice">@copy('pages.worker-pools.prerequisites')
+        <a href="{{ route('infrastructure.locations.index') }}" wire:navigate>@copy('pages.locations.title')</a> ·
+        <a href="{{ route('infrastructure.provider-sizes') }}" wire:navigate>@copy('pages.provider-sizes.title')</a></p>
+@endif
 <label for="provider-size">@copy('pages.provider-sizes.plan-label')</label>
-<select id="provider-size" name="provider_size_id" aria-describedby="provider-size-help" x-model="providerId" x-on:change="changeProvider($event.target.value, @js($workerPoolsEnabled))">
-    <option value="">@copy('pages.provider-sizes.plan-none')</option>
+<select id="provider-size" name="provider_size_id" x-model="providerId" required>
+    <option value="" disabled @selected(blank(old('provider_size_id', $plan->provider_size_id)))>@copy('pages.provider-sizes.plan-none')</option>
     @foreach ($providerSizes as $providerSize)
-        <option value="{{ $providerSize->id }}" @selected((string) old('provider_size_id', $plan->provider_size_id) === (string) $providerSize->id)>{{ $providerSize->provider }} — {{ $providerSize->name }}</option>
+        <option value="{{ $providerSize->id }}" @selected((string) old('provider_size_id', $plan->provider_size_id) === (string) $providerSize->id)>{{ $providerSize->name }} — @copy('pages.worker-pools.server-types.'.$providerSize->usage) ({{ $providerSize->cpu_cores }} vCPU, {{ $providerSize->memory_gb }} GB, {{ $providerSize->storage_gb }} GB)</option>
     @endforeach
 </select>
-<p id="provider-size-help" class="field-help">@copy('pages.provider-sizes.plan-help')</p>
-@if ($workerPoolsEnabled)
-    <label for="plan-worker-pool">@copy('pages.worker-pools.plan-label')</label>
-    <select id="plan-worker-pool" name="worker_pool_id" x-model="poolId">
-        <option value="">@copy('pages.worker-pools.unpooled')</option>
-        @foreach ($workerPools as $workerPool)
-            <option value="{{ $workerPool->id }}" @selected((string) old('worker_pool_id', $plan->worker_pool_id) === (string) $workerPool->id)
-                :hidden="!poolMatches(@js($workerPool->id)) && poolId !== @js((string) $workerPool->id)"
-                :disabled="!poolMatches(@js($workerPool->id)) && poolId !== @js((string) $workerPool->id)">{{ $workerPool->name }} — {{ $workerPool->modeLabel() }}</option>
-        @endforeach
-        @if ($plan->worker_pool_id !== null && !$workerPools->contains('id', $plan->worker_pool_id))
-            <option value="{{ $plan->worker_pool_id }}" @selected((string) old('worker_pool_id', $plan->worker_pool_id) === (string) $plan->worker_pool_id)
-                :hidden="poolId !== @js((string) $plan->worker_pool_id)" :disabled="poolId !== @js((string) $plan->worker_pool_id)">{{ $plan->workerPool->name }} — @copy('pages.settings.edit.label-disabled')</option>
-        @endif
-    </select>
-    <p class="field-help">@copy('pages.worker-pools.plan-help')</p>
-@elseif ($plan->worker_pool_id !== null)
-    <p class="notice">@copy('pages.worker-pools.plan-paused')</p>
-@endif
+<fieldset>
+    <legend>@copy('pages.services.wordpress-hosting-plan.locations')</legend>
+    @foreach ($locations as $location)
+        <div class="flex flex-wrap items-center gap-2">
+            <label class="checkbox-label"><input type="checkbox" name="location_ids[]" value="{{ $location->id }}" @checked(in_array((string) $location->id, $selectedLocations, true))> {{ $location->name }}</label>
+            <template x-if="providerId && poolIn(@js($location->id))">
+                <a class="tag" :href="@js(url('/infrastructure/pools')) + '/' + poolIn(@js($location->id)).id + '/edit'" x-text="poolIn(@js($location->id)).name + (poolIn(@js($location->id)).enabled ? '' : ' — ' + @js(\MM\Aeris\Support\Copy::text('pages.settings.edit.label-disabled')))"></a>
+            </template>
+            <template x-if="providerId && !poolIn(@js($location->id))">
+                <a class="tag" :href="@js(route('infrastructure.pools.create')) + '?provider_size_id=' + providerId + '&location_id=' + @js($location->id)">@copy('pages.services.wordpress-hosting-plan.no-pool')</a>
+            </template>
+        </div>
+    @endforeach
+</fieldset>
 @foreach ($environments as $environment)
+    @php($selectedSize = old('environments.'.$environment, $plan->environments[$environment] ?? ''))
     <div x-data="{ domainEnabled: @js((string) old('domain_enabled.'.$environment, in_array($environment, $plan->included_domains ?? [], true) ? '1' : '0')) }">
     <label for="size-{{ $environment }}">@copy('pages.services.wordpress-hosting-plan.size', ['environment' => ucfirst($environment)])</label>
-    <select id="size-{{ $environment }}" name="environments[{{ $environment }}]" x-model="selections.{{ $environment }}" x-on:change="if (!selections.{{ $environment }}) domainEnabled = '0'">
+    <select id="size-{{ $environment }}" name="environments[{{ $environment }}]" x-model="selections.{{ $environment }}" x-on:change="if (!selections.{{ $environment }}) domainEnabled = '0'" @if ($environment === 'production') required @endif>
+        @if ($environment === 'production')
+            <option value="" disabled @selected(blank($selectedSize))>@copy('pages.services.wordpress-hosting-plan.choose-size')</option>
+        @else
         <option value="">@copy('pages.services.wordpress-hosting-plan.not-included')</option>
+        @endif
         @foreach ($sizes[$environment] as $size)
-            <option value="{{ $size['id'] }}" @selected(old('environments.'.$environment, $plan->environments[$environment] ?? '') === $size['id'])>@copy('pages.services.wordpress-hosting-plan.size-option', ['name' => $size['name'], 'cpu' => $size['cpu_millis'], 'memory' => $size['memory_mb'], 'disk' => $size['disk_mb']])</option>
+            <option value="{{ $size['id'] }}" @selected($selectedSize === $size['id'])>@copy('pages.services.wordpress-hosting-plan.size-option', ['name' => $size['name'], 'cpu' => $size['cpu_millis'], 'memory' => $size['memory_mb'], 'disk' => $size['disk_mb']])</option>
         @endforeach
     </select>
     <div x-cloak x-show="selections.{{ $environment }}">
@@ -52,17 +54,22 @@
     </div>
     </div>
 @endforeach
-<p class="field-help">@copy('pages.customer-portals.plan-domain-pricing-help')</p>
 <section class="form-section" aria-live="polite">
     <h3>@copy('pages.provider-sizes.mapping-title')</h3>
+    <div class="rounded-card border border-line bg-surface-muted p-5">
     <p>@copy('pages.provider-sizes.mapping-intro')</p>
     <template x-if="provider">
         <p><strong>@copy('pages.provider-sizes.mapping-machine'):</strong>
             <span x-text="provider.provider + ' — ' + provider.name"></span> ·
             <span x-text="provider.cpu_cores"></span> @copy('pages.provider-sizes.mapping-cores') ·
             <span x-text="provider.memory_gb"></span> GB @copy('pages.provider-sizes.mapping-memory') ·
-            <span x-text="provider.storage_gb"></span> GB @copy('pages.provider-sizes.mapping-storage') ·
-            <span x-text="provider.max_environments"></span> @copy('pages.provider-sizes.mapping-slots')
+            <span x-text="provider.storage_gb"></span> GB @copy('pages.provider-sizes.mapping-storage')
+        </p>
+    </template>
+    <template x-if="usable">
+        <p><strong>@copy('pages.provider-sizes.mapping-usable'):</strong>
+            <span x-text="usable.cpu_millis"></span> mCPU ·
+            <span x-text="usable.memory_mb"></span> MiB @copy('pages.provider-sizes.mapping-memory')
         </p>
     </template>
     <template x-if="provider && (provider.max_development_environments || provider.max_staging_environments || provider.max_production_environments)">
@@ -74,8 +81,6 @@
         </p>
     </template>
     <p x-show="!provider">@copy('pages.provider-sizes.mapping-no-machine')</p>
-    <p x-show="(provider && !matchingPool) || (poolId && !poolMatches(poolId))">@copy('pages.provider-sizes.plan-inactive')</p>
-    <p x-show="provider && matchingPool"><strong>@copy('pages.provider-sizes.mapping-pool'):</strong> <span x-text="pool?.name"></span></p>
     <template x-if="totals">
         <p><strong>@copy('pages.provider-sizes.mapping-plan'):</strong>
             <span x-text="totals.environments"></span> @copy('pages.provider-sizes.mapping-environments') ·
@@ -85,7 +90,7 @@
         </p>
     </template>
     <p x-show="!totals">@copy('pages.provider-sizes.mapping-unknown')</p>
-    <p x-show="provider && totals && totals.environments > provider.max_environments">@copy('pages.provider-sizes.mapping-too-many')</p>
+    <p x-show="exceedsMachine">@copy('pages.provider-sizes.mapping-too-large')</p>
     <p class="field-help">@copy('pages.provider-sizes.mapping-caveat')</p>
     <details>
         <summary>@copy('pages.provider-sizes.mapping-services')</summary>
@@ -105,5 +110,6 @@
         </template>
         <p class="field-help">@copy('pages.provider-sizes.mapping-development-help')</p>
     </details>
+    </div>
 </section>
 </div>

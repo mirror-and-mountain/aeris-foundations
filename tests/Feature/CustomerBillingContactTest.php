@@ -10,11 +10,13 @@ use Livewire\Livewire;
 use MM\Aeris\Alerts\Models\AlertDelivery;
 use MM\Aeris\Alerts\Models\AlertRecipientGroup;
 use MM\Aeris\CustomerPortal\Models\PortalBillingAccount;
+use MM\Aeris\CustomerPortal\Models\PortalInvitation;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\CustomerPortal\Services\CustomerBillingAlerts;
+use MM\Aeris\CustomerPortal\Services\CustomerMail;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Livewire\OrganizationManager;
 use MM\Aeris\Organizations\Models\Organization;
@@ -260,9 +262,116 @@ class CustomerBillingContactTest extends TestCase
             ->set('billingName', 'Accounts')->set('billingEmail', 'Accounts@Example.test')->call('create')->assertHasNoErrors();
         $organization = Organization::where('slug', 'example')->sole();
         $this->assertSame(['Accounts', 'accounts@example.test'], [$organization->billing_name, $organization->billing_email]);
+        $this->assertDatabaseMissing('portal_invitations', ['organization_id' => $organization->id]);
         PortalSetting::current()->forceFill(['customer_portals_enabled' => false])->save();
-        Livewire::test(OrganizationManager::class, ['creationOnly' => true])->set('name', 'Other')->set('slug', 'other')
+        Livewire::test(OrganizationManager::class, ['creationOnly' => true])
+            ->assertDontSee('organization-billing-name')->assertDontSee('organization-billing-email')
+            ->assertDontSee('Add the billing contact as an organization user')
+            ->set('name', 'Other')->set('slug', 'other')
             ->call('create')->assertHasNoErrors();
         $this->assertNull(Organization::where('slug', 'other')->sole()->billing_name);
+    }
+
+    /**
+     * A new billing contact receives an operator invitation with the selected role.
+     *
+     * @return void
+     */
+    public function test_operator_can_invite_billing_contact_during_organization_creation(): void
+    {
+        $operator = User::create(['name' => 'Admin', 'email' => 'admin@example.test', 'password' => 'example-password', 'role' => 'super_admin']);
+        $this->actingAs($operator, 'web')->withSession(['auth.password_confirmed_at' => time()]);
+        $token = null;
+        $this->mock(CustomerMail::class)->shouldReceive('raw')->once()->andReturnUsing(function (string $body) use (&$token): void {
+            $this->assertSame(1, preg_match('~/c/invitations/([a-f0-9]{64})~', $body, $matches));
+            $token = $matches[1];
+        });
+        Livewire::test(OrganizationManager::class, ['creationOnly' => true])
+            ->assertSee('organization-billing-name')->assertSee('organization-billing-email')
+            ->assertSee('Add the billing contact as an organization user')
+            ->set('name', 'Example')->set('slug', 'example')->set('billingName', 'Accounts')
+            ->set('billingEmail', 'Accounts@Example.test')->set('inviteBillingContact', true)->set('billingContactRole', 'owner')
+            ->call('create')->assertHasNoErrors();
+        $organization = Organization::where('slug', 'example')->sole();
+        $invitation = PortalInvitation::where('organization_id', $organization->id)->sole();
+        $this->assertSame(['accounts@example.test', 'owner', 'operator', $operator->id, []],
+            [$invitation->email, $invitation->role, $invitation->issuer_type, $invitation->operator_invited_by, $invitation->site_ids]);
+        $this->assertSame(hash('sha256', $token), $invitation->token_hash);
+        $this->post("/c/invitations/$token", ['name' => 'Accounts', 'password' => 'customer-password',
+            'password_confirmation' => 'customer-password'])->assertRedirect("/c/organizations/{$organization->id}");
+        $this->assertDatabaseHas('portal_memberships', ['organization_id' => $organization->id, 'role' => 'owner']);
+    }
+
+    /**
+     * An existing billing contact is added directly with the default reader role.
+     *
+     * @return void
+     */
+    public function test_operator_can_add_existing_billing_contact_during_organization_creation(): void
+    {
+        $operator = User::create(['name' => 'Admin', 'email' => 'admin@example.test', 'password' => 'example-password', 'role' => 'super_admin']);
+        $this->actingAs($operator, 'web')->withSession(['auth.password_confirmed_at' => time()]);
+        $this->mock(CustomerMail::class)->shouldNotReceive('raw');
+        Livewire::test(OrganizationManager::class, ['creationOnly' => true])
+            ->set('name', 'Example')->set('slug', 'example')->set('billingName', 'Owner')
+            ->set('billingEmail', 'OWNER@example.test')->set('inviteBillingContact', true)->call('create')->assertHasNoErrors();
+        $organization = Organization::where('slug', 'example')->sole();
+        $this->assertDatabaseHas('portal_memberships', ['organization_id' => $organization->id, 'portal_user_id' => $this->owner->id, 'role' => 'reader']);
+        $this->assertDatabaseMissing('portal_invitations', ['organization_id' => $organization->id]);
+    }
+
+    /**
+     * Delivery failure preserves the organization and allows the invitation to be resent.
+     *
+     * @return void
+     */
+    public function test_failed_billing_contact_invitation_reports_a_recoverable_warning(): void
+    {
+        $operator = User::create(['name' => 'Admin', 'email' => 'admin@example.test', 'password' => 'example-password', 'role' => 'super_admin']);
+        $this->actingAs($operator, 'web')->withSession(['auth.password_confirmed_at' => time()]);
+        $this->mock(CustomerMail::class)->shouldReceive('raw')->once()->andThrow(new \RuntimeException('mail unavailable'));
+        Livewire::test(OrganizationManager::class, ['creationOnly' => true])
+            ->set('name', 'Example')->set('slug', 'example')->set('billingName', 'Accounts')
+            ->set('billingEmail', 'accounts@example.test')->set('inviteBillingContact', true)->call('create')->assertHasNoErrors()
+            ->assertSessionHas('status_type', 'warning')
+            ->assertSessionHas('status', 'Organization created, but the invitation email could not be sent. Resend it from the organization users page.');
+        $organization = Organization::where('slug', 'example')->sole();
+        $this->assertDatabaseHas('portal_invitations', ['organization_id' => $organization->id, 'email' => 'accounts@example.test', 'role' => 'reader']);
+    }
+
+    /**
+     * Reject invalid roles and invitations when Customer Services are disabled.
+     *
+     * @return void
+     */
+    public function test_billing_contact_invitation_checks_role_and_customer_services(): void
+    {
+        $operator = User::create(['name' => 'Admin', 'email' => 'admin@example.test', 'password' => 'example-password', 'role' => 'super_admin']);
+        $this->actingAs($operator, 'web')->withSession(['auth.password_confirmed_at' => time()]);
+        $form = Livewire::test(OrganizationManager::class, ['creationOnly' => true])
+            ->set('name', 'Example')->set('slug', 'example')->set('billingName', 'Accounts')->set('inviteBillingContact', true)
+            ->call('create')->assertHasErrors('billingEmail')
+            ->set('billingEmail', 'accounts@example.test')->set('billingContactRole', 'site_admin')
+            ->call('create')->assertHasErrors('billingContactRole');
+        PortalSetting::current()->forceFill(['customer_portals_enabled' => false])->save();
+        $form->set('billingContactRole', 'reader')->call('create')->assertHasErrors('inviteBillingContact');
+        $this->assertDatabaseMissing('organizations', ['slug' => 'example']);
+    }
+
+    /**
+     * Organization creation cannot be submitted after an operator loses super administrator access.
+     *
+     * @return void
+     */
+    public function test_organization_creation_rechecks_operator_access(): void
+    {
+        $operator = User::create(['name' => 'Admin', 'email' => 'admin@example.test', 'password' => 'example-password', 'role' => 'super_admin']);
+        $this->actingAs($operator, 'web')->withSession(['auth.password_confirmed_at' => time()]);
+        $form = Livewire::test(OrganizationManager::class, ['creationOnly' => true])
+            ->set('name', 'Example')->set('slug', 'example')->set('billingName', 'Accounts')
+            ->set('billingEmail', 'accounts@example.test')->set('inviteBillingContact', true);
+        $operator->update(['role' => 'organization_manager']);
+        $form->call('create')->assertForbidden();
+        $this->assertDatabaseMissing('organizations', ['slug' => 'example']);
     }
 }

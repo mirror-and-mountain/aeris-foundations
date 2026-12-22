@@ -10,7 +10,6 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Integrations\GitHub\Services\InfrastructureActions;
-use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Services\WorkerPools;
 
@@ -51,7 +50,7 @@ class GitHubConnectorController extends Controller
     }
 
     /**
-     * Remove a connector that is neither the default nor used by a profile.
+     * Remove a connector that no profile uses.
      *
      * @param  int  $connector  Connector ID.
      * @return RedirectResponse
@@ -61,8 +60,7 @@ class GitHubConnectorController extends Controller
         $this->requireSchema();
         DB::transaction(function () use ($connector): void {
             abort_unless(DB::table('provisioning_connectors')->where('id', $connector)->lockForUpdate()->exists(), 404);
-            $default = Integration::where('provider', 'github')->lockForUpdate()->first()?->settings['default_connector_id'] ?? null;
-            if ((int) $default === $connector || DB::table('provisioning_profiles')->where('provisioning_connector_id', $connector)->exists()) {
+            if (DB::table('provisioning_profiles')->where('provisioning_connector_id', $connector)->exists()) {
                 throw ValidationException::withMessages(['connector' => Copy::text('pages.integrations.github.connectors.in-use')]);
             }
             DB::table('provisioning_connectors')->where('id', $connector)->delete();
@@ -99,7 +97,7 @@ class GitHubConnectorController extends Controller
      *
      * @param  Request  $request  Operator input.
      * @param  int|null  $ignore  Connector ID being edited.
-     * @return array<string, string|null>
+     * @return array<string, string|int|null>
      */
     private function validated(Request $request, ?int $ignore = null): array
     {
@@ -110,6 +108,7 @@ class GitHubConnectorController extends Controller
             'ref' => ['required', 'string', 'max:255'],
             'environment' => ['required', 'string', 'max:255'],
             'installation_id' => ['nullable', 'string', 'regex:/^[1-9][0-9]{0,19}$/D'],
+            'location_id' => ['required', 'integer', Rule::exists('locations', 'id')],
         ]);
         if (! InfrastructureActions::valid($data)) {
             throw ValidationException::withMessages(['repository' => Copy::text('pages.integrations.github.connectors.invalid')]);
@@ -117,7 +116,7 @@ class GitHubConnectorController extends Controller
 
         return [
             'name' => $data['name'], 'repository' => $data['repository'], 'workflow' => $data['workflow'],
-            'ref' => $data['ref'], 'environment' => $data['environment'],
+            'ref' => $data['ref'], 'environment' => $data['environment'], 'location_id' => (int) $data['location_id'],
             'installation_id' => ($data['installation_id'] ?? '') === '' ? null : $data['installation_id'],
         ];
     }

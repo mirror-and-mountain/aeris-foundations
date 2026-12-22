@@ -7,9 +7,16 @@ use Illuminate\Support\Facades\Http;
 use Laravel\Fortify\FortifyServiceProvider;
 use Livewire\LivewireServiceProvider;
 use MM\Aeris\AerisServiceProvider;
+use MM\Aeris\CustomerPortal\Models\PortalPlan;
+use MM\Aeris\Features\Models\FeatureConfiguration;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerCompatibility;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Portal\Models\PortalSetting;
+use MM\Aeris\Workers\Models\Location;
+use MM\Aeris\Workers\Models\ProviderSize;
+use MM\Aeris\Workers\Models\WorkerConnection;
+use MM\Aeris\Workers\Models\WorkerPool;
 use Mockery;
 use Mockery\MockInterface;
 use Orchestra\Testbench\TestCase as BaseTestCase;
@@ -62,6 +69,76 @@ abstract class TestCase extends BaseTestCase
             'environment_reservations' => true,
             'disk_quota_supported' => false, 'disk_budget_mb' => 0, 'disk_reserved_mb' => 0, 'disk_remaining_mb' => 0,
         ];
+    }
+
+    /**
+     * Report worker capacity with the environment-limit fields that sized pool placement requires.
+     *
+     * @return array<string, mixed> Worker resource status.
+     */
+    protected function poolWorkerCapacity(): array
+    {
+        return $this->workerCapacity() + ['environment_limit_supported' => true, 'max_environments' => 0,
+            'environment_slots_used' => 0, 'environments_registered' => 0];
+    }
+
+    /**
+     * Enable WordPress Hosting with a London pool for a machine size, returning the plan form placement fields.
+     *
+     * @param  string  $usage  Machine size usage, either shared or dedicated.
+     * @return array{provider_size_id: int, location_ids: array<int, int>} Plan placement input.
+     */
+    protected function hostingPlacement(string $usage = 'shared'): array
+    {
+        FeatureConfiguration::updateOrCreate(['feature' => 'service:wordpress-hosting', 'scope_key' => 'operator'],
+            ['settings' => ['enabled' => true]]);
+        $location = Location::firstOrCreate(['name' => 'London']);
+        $size = ProviderSize::where('name', 'Rock '.$usage)->first() ?? ProviderSize::forceCreate(['provider' => 'Katapult',
+            'name' => 'Rock '.$usage, 'memory_gb' => 64, 'cpu_cores' => 32, 'storage_gb' => 500, 'usage' => $usage]);
+        WorkerPool::serving($size->id, $location->id)
+            ?? WorkerPool::create(['name' => $size->name.' · London', 'mode' => $usage, 'provider_size_id' => $size->id, 'location_id' => $location->id]);
+
+        return ['provider_size_id' => $size->id, 'location_ids' => [$location->id]];
+    }
+
+    /**
+     * Get the enabled London pool for a machine size, creating its size and location when needed.
+     *
+     * @param  string  $usage  Machine size usage, either shared or dedicated.
+     * @return WorkerPool Sized, located pool.
+     */
+    protected function placementPool(string $usage = 'shared'): WorkerPool
+    {
+        $placement = $this->hostingPlacement($usage);
+
+        return WorkerPool::serving($placement['provider_size_id'], $placement['location_ids'][0]);
+    }
+
+    /**
+     * Offer a plan in one location through an enabled pool, moving workers into it as ready.
+     *
+     * @param  PortalPlan  $plan  Plan to place; its sizes must fit the machine size.
+     * @param  string  $usage  Machine size usage, either shared or dedicated.
+     * @param  array<int, WorkerConnection>|null  $workers  Workers to move into the pool; null moves every registered worker.
+     * @return WorkerPool Pool serving the plan.
+     */
+    protected function offerThroughPool(PortalPlan $plan, string $usage = 'shared', ?array $workers = null): WorkerPool
+    {
+        $pool = $this->placementPool($usage);
+        $plan->update(['provider_size_id' => $pool->provider_size_id, 'location_ids' => [$pool->location_id]]);
+        $compatibility = Mockery::mock(CloudflareWorkerCompatibility::class)->shouldIgnoreMissing();
+        $compatibility->shouldReceive('status')->andReturn(['operational' => true]);
+        $this->app->instance(CloudflareWorkerCompatibility::class, $compatibility);
+        // Registered first so its answer is used ahead of each test's own worker fake.
+        Http::fake(['*/v1/worker/runtime-default' => Http::response(['release' => $this->workerRuntimeCandidate()])]);
+        foreach ($workers ?? WorkerConnection::all() as $worker) {
+            $worker->forceFill(['worker_pool_id' => $pool->id])->saveOrFail();
+            $worker->forceFill(['connection_status' => 'online', 'checked_at' => now(),
+                'pool_runtime_ready' => true, 'pool_runtime_checked_at' => now(),
+                'resource_status' => $this->poolWorkerCapacity() + ['resource_holds_supported' => true]])->saveOrFail();
+        }
+
+        return $pool;
     }
 
     /**

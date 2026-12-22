@@ -1,11 +1,11 @@
-A provisioning profile holds the non-secret settings used to prepare a server of one machine size. Pools use the profile that matches their machine size.
+A provisioning profile holds the non-secret settings used to prepare a server of one machine size with one connector. The connector sets the profile's location. Pools use a profile with their machine size in their location.
 
 ## Create a profile
 
 1. Add a machine size with a provider package ID under **Machine sizes**.
 2. Choose **Add profile** and enter a name.
 3. Select the machine size. Aeris fills in the system disk and site allowances, leaving the recommended host headroom.
-4. Choose a connector, or leave the default connector from the GitHub integration.
+4. Choose the location and connector.
 5. Check the system disk size and enter the worker API port.
 6. Check the CPU, memory and disk allowance for sites.
 7. Save.

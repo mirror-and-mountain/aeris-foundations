@@ -6,7 +6,6 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use MM\Aeris\Enums\PortalRole;
-use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Users\Models\User;
 use MM\Aeris\Workers\Models\ProviderSize;
 use Tests\Concerns\UsesPortalAuthentication;
@@ -26,7 +25,6 @@ class ProviderSizesTest extends TestCase
     {
         parent::setUp();
         config(['services.aeris_worker.local_portal_enabled' => true]);
-        DB::table('instance_currency')->where('id', 1)->update(['currency' => 'GBP']);
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
     }
@@ -38,111 +36,94 @@ class ProviderSizesTest extends TestCase
      */
     public function test_operator_can_manage_provider_size_drafts(): void
     {
-        $this->get(route('infrastructure.provider-sizes'))->assertOk()
-            ->assertSee('Pool members must enforce')->assertSee('Provider machine sizes');
+        $page = $this->get(route('infrastructure.provider-sizes'))->assertOk()
+            ->assertSee('Provider machine sizes')->assertSee('Available for environments')
+            ->assertSee('Cap environments by type (optional)')->assertDontSee('hosting_size_limits')
+            ->assertDontSee('Costs and suggested prices')->assertDontSee('Instance currency')
+            ->assertDontSee('Provider cost / month')->assertDontSee('Suggested operator price')
+            ->assertDontSee('name="repriced"', false);
+        $page->assertSeeInOrder(['x-model="size.provider"', 'x-model="size.name"', 'x-model="size.usage"', 'x-model="size.package_id"'], false)
+            ->assertDontSee("size.usage === 'shared'", false)
+            ->assertSee('servers host environments for many sites and customers');
+        foreach (['monthly_cost', 'monthly_price', 'yearly_price'] as $column) {
+            $this->assertFalse(Schema::hasColumn('provider_sizes', $column));
+        }
+        $this->assertFalse(Schema::hasColumn('provider_size_catalog', 'currency'));
         $size = ['provider' => 'Katapult', 'name' => 'Rock 8', 'package_id' => 'rock-8',
-            'memory_gb' => 8, 'cpu_cores' => 4, 'storage_gb' => 125, 'usage' => 'dedicated-site',
-            'max_environments' => 3, 'max_development_environments' => 1,
-            'max_staging_environments' => 2, 'max_production_environments' => 0,
-            'monthly_cost' => 3750, 'monthly_price' => 4000, 'yearly_price' => 45000];
+            'memory_gb' => 8, 'cpu_cores' => 4, 'storage_gb' => 125, 'usage' => 'dedicated',
+            'max_development_environments' => 1,
+            'max_staging_environments' => 2, 'max_production_environments' => 0];
         $this->put(route('infrastructure.provider-sizes.update'), [
-            'catalog_ready' => 1, 'version' => 0, 'currency' => 'gbp', 'sizes' => [$size],
+            'catalog_ready' => 1, 'version' => 0, 'sizes' => [$size],
         ])->assertRedirect()->assertSessionHasNoErrors();
-        $this->assertDatabaseHas('provider_size_catalog', ['currency' => 'GBP', 'version' => 1]);
+        $this->assertDatabaseHas('provider_size_catalog', ['version' => 1]);
         $this->assertDatabaseHas('provider_sizes', $size);
         $id = DB::table('provider_sizes')->value('id');
         $size['name'] = 'Rock 8 updated';
         $this->put(route('infrastructure.provider-sizes.update'), [
-            'catalog_ready' => 1, 'version' => 1, 'currency' => 'GBP', 'sizes' => [['id' => $id] + $size],
+            'catalog_ready' => 1, 'version' => 1, 'sizes' => [['id' => $id] + $size],
         ])->assertSessionHasNoErrors();
         $this->assertDatabaseHas('provider_sizes', ['id' => $id, 'name' => 'Rock 8 updated']);
         $this->put(route('infrastructure.provider-sizes.update'), [
-            'catalog_ready' => 1, 'version' => 2, 'currency' => 'GBP',
+            'catalog_ready' => 1, 'version' => 2,
         ])->assertSessionHasNoErrors();
         $this->assertDatabaseCount('provider_sizes', 0);
     }
 
     /**
-     * Persist only valid size caps and retain referenced size identities.
+     * Derive usable capacity from CPU and memory and reject the removed manual limits.
      *
      * @return void
      */
-    public function test_hosting_size_limits_are_validated_and_protect_referenced_sizes(): void
+    public function test_capacity_is_derived_from_machine_resources(): void
     {
+        $this->assertSame(['cpu_millis' => 3600, 'memory_mb' => 7373], ProviderSize::usableFor(4, 8));
+        $this->assertSame(['cpu_millis' => 750, 'memory_mb' => 768], ProviderSize::usableFor(1, 1));
         $size = ['provider' => 'Katapult', 'name' => 'Rock 8', 'memory_gb' => 8, 'cpu_cores' => 4,
-            'storage_gb' => 125, 'usage' => 'shared', 'max_environments' => 3, 'monthly_cost' => 3750,
-            'hosting_size_limits' => ['development' => ['basic' => 2, 'standard' => 0]]];
+            'storage_gb' => 125, 'usage' => 'shared'];
         $url = route('infrastructure.provider-sizes.update');
-        $this->put($url, ['catalog_ready' => 1, 'version' => 0, 'currency' => 'GBP', 'sizes' => [$size]])
+        foreach ([['max_environments' => 3], ['hosting_size_limits' => ['development' => ['basic' => 1]]],
+            ['usage' => 'dedicated-organization'], ['usage' => 'dedicated-site'],
+            ['monthly_cost' => 3750], ['monthly_price' => 4000], ['yearly_price' => 45000]] as $removed) {
+            $this->put($url, ['catalog_ready' => 1, 'version' => 0, 'sizes' => [array_replace($size, $removed)]])
+                ->assertSessionHasErrors();
+        }
+        $this->put($url, ['catalog_ready' => 1, 'version' => 0, 'sizes' => [$size]])
             ->assertSessionHasNoErrors();
-        $saved = ProviderSize::firstOrFail();
-        $this->assertSame(['development' => ['basic' => 2]], $saved->hosting_size_limits);
-        $policy = $saved->hostingSizePolicy();
-        $this->assertSame(2, $policy['development']['basic']['max_environments']);
-        $this->assertSame(0, $policy['development']['standard']['max_environments']);
-        $this->assertSame(EnvironmentSizes::options()['development'][0]['allocation'], $policy['development']['basic']['resources']);
-        $this->get(route('infrastructure.provider-sizes'))->assertOk()->assertSee('Optional limits by hosting size');
-        $size['id'] = $saved->id;
-        $size['hosting_size_limits'] = ['development' => ['unknown' => 1]];
-        $this->put($url, ['catalog_ready' => 1, 'version' => 1, 'currency' => 'GBP', 'sizes' => [$size]])
-            ->assertSessionHasErrors('sizes');
-        $catalog = EnvironmentSizes::defaults();
-        $catalog['development'] = array_values(array_filter($catalog['development'], fn ($entry): bool => $entry['id'] !== 'basic'));
-        $this->put(route('infrastructure.sizes.update'), ['sizes' => $catalog])->assertSessionHasErrors('sizes');
+        $this->assertSame(['cpu_millis' => 3600, 'memory_mb' => 7373], ProviderSize::firstOrFail()->usableCapacity());
     }
 
     /**
-     * Fail closed when the provider catalog needed to synchronize size edits is missing.
-     *
-     * @return void
-     */
-    public function test_environment_size_update_requires_the_provider_catalog_lock(): void
-    {
-        DB::table('provider_size_catalog')->where('id', 1)->delete();
-        $catalog = EnvironmentSizes::defaults();
-        $catalog['development'][0]['name'] = 'Changed';
-
-        $this->put(route('infrastructure.sizes.update'), ['sizes' => $catalog])->assertServiceUnavailable();
-        $this->assertSame('Basic', EnvironmentSizes::current()['development'][0]['name']);
-    }
-
-    /**
-     * Reject stale writes, invalid limits and unconfirmed currency changes.
+     * Reject stale writes and invalid limits without coupling machine sizes to currency.
      *
      * @return void
      */
     public function test_catalog_rejects_unsafe_or_stale_updates(): void
     {
         $size = ['provider' => 'Katapult', 'name' => 'Rock 8', 'memory_gb' => 8, 'cpu_cores' => 4,
-            'storage_gb' => 125, 'usage' => 'shared', 'max_environments' => 3, 'monthly_cost' => 3750];
+            'storage_gb' => 125, 'usage' => 'shared'];
         $url = route('infrastructure.provider-sizes.update');
-        $this->put($url, ['catalog_ready' => 1, 'version' => 0, 'currency' => 'GBP', 'sizes' => [$size]])
+        $this->put($url, ['catalog_ready' => 1, 'version' => 0, 'sizes' => [$size]])
             ->assertSessionHasNoErrors();
         $size['id'] = DB::table('provider_sizes')->value('id');
-        $this->put($url, ['catalog_ready' => 1, 'version' => 0, 'currency' => 'GBP', 'sizes' => [$size]])
+        $this->put($url, ['catalog_ready' => 1, 'version' => 0, 'sizes' => [$size]])
             ->assertSessionHasErrors('sizes');
-        $this->put(route('settings.currency.update'), ['currency' => 'USD', 'expected_currency' => 'GBP'])
+        $this->put(route('settings.currency.update'), ['currency' => 'GBP', 'expected_currency' => 'USD'])
             ->assertSessionHasNoErrors();
-        $this->put($url, ['catalog_ready' => 1, 'version' => 1, 'currency' => 'USD', 'sizes' => [$size]])
-            ->assertSessionHasErrors('currency');
-        $invalid = $size;
-        $invalid['max_environments'] = 0;
-        $this->put($url, ['catalog_ready' => 1, 'version' => 1, 'currency' => 'GBP', 'sizes' => [$invalid]])
-            ->assertSessionHasErrors('sizes.0.max_environments');
         $invalid = $size;
         $invalid['max_development_environments'] = -1;
-        $this->put($url, ['catalog_ready' => 1, 'version' => 1, 'currency' => 'GBP', 'sizes' => [$invalid]])
+        $this->put($url, ['catalog_ready' => 1, 'version' => 1, 'sizes' => [$invalid]])
             ->assertSessionHasErrors('sizes.0.max_development_environments');
-        $this->put($url, ['version' => 1, 'currency' => 'GBP'])->assertSessionHasErrors('catalog_ready');
-        $this->assertDatabaseHas('provider_size_catalog', ['currency' => 'GBP', 'version' => 1]);
-        $this->assertDatabaseHas('provider_sizes', ['id' => $size['id'], 'max_environments' => 3]);
-        $this->put($url, ['catalog_ready' => 1, 'version' => 1, 'currency' => 'USD', 'repriced' => 1, 'sizes' => [$size]])
+        $this->put($url, ['version' => 1])->assertSessionHasErrors('catalog_ready');
+        $this->assertDatabaseHas('provider_size_catalog', ['version' => 1]);
+        $this->assertDatabaseHas('provider_sizes', ['id' => $size['id'], 'name' => 'Rock 8']);
+        $this->put($url, ['catalog_ready' => 1, 'version' => 1, 'sizes' => [$size]])
             ->assertSessionHasNoErrors();
-        $this->assertDatabaseHas('provider_size_catalog', ['currency' => 'USD', 'version' => 2]);
+        $this->assertDatabaseHas('provider_size_catalog', ['version' => 2]);
     }
 
     /**
-     * Keep infrastructure pricing available only to management super administrators.
+     * Keep machine-size configuration available only to management super administrators.
      *
      * @return void
      */

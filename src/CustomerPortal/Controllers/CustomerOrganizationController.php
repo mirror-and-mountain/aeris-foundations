@@ -12,12 +12,12 @@ use MM\Aeris\Alerts\Models\AlertRecipientGroup;
 use MM\Aeris\Alerts\Services\AlertRecipientGroups;
 use MM\Aeris\CustomerPortal\Models\PortalBillingAccount;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
-use MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting;
 use MM\Aeris\CustomerPortal\Services\CustomerAccess;
 use MM\Aeris\CustomerPortal\Services\CustomerMfaPolicy;
 use MM\Aeris\CustomerPortal\Services\CustomerSettings;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
 use MM\Aeris\CustomerPortal\Services\StripeCustomerForOrganization;
+use MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Organizations\Services\BillingContact;
@@ -87,6 +87,7 @@ class CustomerOrganizationController extends Controller
         DB::transaction(function () use ($request, $organization, $access, $contact, $data): void {
             $access->lockOwner($request, $organization)->forceFill($contact->normalize($data) + ['billing_contact_updated_at' => now()])->save();
         });
+
         return back()->with('status', app(StripeCustomerForOrganization::class)->syncContactMessage($organization));
     }
 
@@ -116,6 +117,7 @@ class CustomerOrganizationController extends Controller
         $sites = $access->sites($membership)->with('environments')->orderBy('title')->get();
         $billingAlerts = $request->routeIs('customer.organizations.settings', 'customer.legacy.organizations.settings')
             ? AlertRecipientGroup::where('scope', AlertRecipientGroups::customerBillingScope($organization))->first() : null;
+
         return view('aeris::customer.organization', [
             'organization' => $org, 'membership' => $membership, 'sites' => $sites,
             'wordpressHostingAvailable' => $request->routeIs('customer.organizations.show', 'customer.legacy.organizations.show')

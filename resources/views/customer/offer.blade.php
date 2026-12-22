@@ -18,7 +18,7 @@
         <p class="notice warning">@copy('pages.customer-portals.offer-unpayable')</p>
     @endif
     @php($choice = $plan->choice($environmentSizes))
-    <div class="card" x-data="customerPlanForm(@js([$choice]), @js($plan->id), @js($offer->period), '', '')">
+    <div class="card" x-data="customerPlanForm(@js([$choice]), @js($plan->id), @js($offer->period), '', '', @js($offer->details['location'] ?? ''))" x-init="choosePlan()">
         <div class="grid gap-6 lg:grid-cols-2">
             <div>
                 <dl>
@@ -32,6 +32,9 @@
                     <p>@copy('pages.customer-portals.offer.accept-help')</p>
                     <form method="post" action="{{ route('customer.offers.accept', [$organization->id, $offer->id]) }}">
                         @csrf
+                        @if (! isset($offer->details['location']))
+                            @include('aeris::customer.partials.location-select')
+                        @endif
                         <button type="submit">@copy('pages.customer-portals.continue-checkout')</button>
                     </form>
                 @elseif ($offer->state === 'accepted')

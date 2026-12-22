@@ -656,7 +656,7 @@ class SiteEnvironmentController extends Controller
                 throw ValidationException::withMessages(['public_url' => Copy::text('messages.users.site-creation.cloudflare-required')]);
             }
             $capacity = ResourcePlans::checkEnvironment($worker, $allocation, $data['name'],
-                requireSize: $commercial === null, sizeId: $size['id'] ?? null);
+                requireSize: $commercial === null, sizeId: $size['id'] ?? null, siteId: $site->id);
             $routing->ensureWorkerTunnel($root->worker_connection_id);
         } catch (RuntimeException $exception) {
             report($exception);
@@ -1080,6 +1080,7 @@ class SiteEnvironmentController extends Controller
     public function resourceCapacity(Request $request, SiteEnvironmentOperations $operations): JsonResponse
     {
         $environment = $this->environment($request);
+        abort_if($environment->site->customerRequest()->exists(), 409, 'Customer plan resource terms cannot be changed here.');
         $operations->assertSyncIdle($environment->site);
         $operations->assertIdle($environment);
         abort_unless($environment->status === 'stopped' && ResourceAllocations::valid($environment->resource_allocation, $environment->name), 409);
@@ -1141,7 +1142,7 @@ class SiteEnvironmentController extends Controller
         } else {
             $worker = $operations->workerFor($root);
         }
-        $status = ResourcePlans::status($worker);
+        $status = ResourcePlans::status($worker, $site->id);
         if ($request->attributes->get(ApiToken::class) instanceof ApiToken) {
             return response()->json([
                 'capacity' => ResourcePlans::publicStatus($status),

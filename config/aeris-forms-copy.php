@@ -44,6 +44,7 @@ return [
             'disk' => 'Disk limit (MiB; 0 means explicitly unlimited)',
             'update' => 'Update resource limits',
             'stop' => 'Stop this environment before changing limits.',
+            'plan-managed' => 'This size comes from the site\'s plan. Change the plan to resize its environments.',
         ],
         'resource-plan' => [
             'title' => 'Choose an environment size',
@@ -125,7 +126,6 @@ return [
                 'database' => 'Database',
                 'setup' => 'Setup',
                 'ssh' => 'SSH',
-                'dev_tools' => 'Development tools',
                 'editor' => 'Editor',
                 'test_db' => 'Test database',
             ],
@@ -243,6 +243,10 @@ return [
             'billing-name' => 'Billing contact name',
             'billing-email' => 'Billing contact email',
             'billing-help' => 'Required while Customer Services are enabled. Stripe sends invoices and receipts to this contact.',
+            'invite-billing-contact' => 'Add the billing contact as an organization user',
+            'invite-help' => 'A new user will receive an invitation by email. An existing customer user will be added immediately.',
+            'invite-role' => 'User role',
+            'invite-role-help' => 'Readers can view the organization. Owners can manage its users, billing and sites.',
         ],
     ],
 ];

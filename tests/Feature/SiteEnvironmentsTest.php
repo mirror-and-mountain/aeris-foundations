@@ -329,7 +329,7 @@ class SiteEnvironmentsTest extends TestCase
         $allocation = ResourceAllocations::defaults('development');
         $environment->update(['status' => 'stopped', 'resource_allocation' => $allocation]);
         $overhead = ['cpu_millis' => 100, 'memory_mb' => 64];
-        $remaining = ['cpu_millis' => 3000, 'memory_mb' => 6144];
+        $remaining = ['cpu_millis' => 2500, 'memory_mb' => 6144];
         $name = 'development';
         $credit = ['cpu_millis' => 0, 'memory_mb' => 0, 'disk_mb' => 0];
         Http::fake(function ($request) use (&$allocation, &$remaining, &$name, &$credit, $overhead) {
@@ -351,15 +351,15 @@ class SiteEnvironmentsTest extends TestCase
         });
         $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/resources";
         $this->getJson($path.'/capacity')->assertOk()->assertJsonPath('overhead', $overhead)
-            ->assertJsonPath('capacity.remaining.cpu_millis', 3000);
+            ->assertJsonPath('capacity.remaining.cpu_millis', 2500);
         $input = ['resource_disk_mb' => 0, 'resource_ssh_memory_mb' => 1024];
         $this->put($path, $input)->assertSessionHasErrors('resources');
         Http::assertNotSent(fn ($request) => $request->method() === 'PUT');
-        $remaining['cpu_millis'] = 3100;
-        $remaining['memory_mb'] = 4159;
+        $remaining['cpu_millis'] = 2600;
+        $remaining['memory_mb'] = 3647;
         $this->put($path, $input)->assertSessionHasErrors('resources');
         Http::assertNotSent(fn ($request) => $request->method() === 'PUT');
-        $remaining['memory_mb'] = 4160;
+        $remaining['memory_mb'] = 3648;
         $this->put($path, $input)->assertSessionHasNoErrors();
         $this->assertSame(1024, $environment->fresh()->resource_allocation['ssh']['memory_mb']);
         $this->assertSame(500, $environment->fresh()->resource_allocation['wordpress']['cpu_millis']);
@@ -448,7 +448,7 @@ class SiteEnvironmentsTest extends TestCase
         $allocation = ResourceAllocations::profiles('staging')['lightweight'];
         $input = ['resource_disk_mb' => 0];
         foreach ($allocation as $service => $values) {
-            if ($service !== 'disk_mb' && ! in_array($service, ['dev_tools', 'editor', 'test_db'], true)) {
+            if ($service !== 'disk_mb' && ! in_array($service, ['editor', 'test_db'], true)) {
                 foreach ($values as $unit => $value) {
                     $input["resource_{$service}_{$unit}"] = $value;
                 }

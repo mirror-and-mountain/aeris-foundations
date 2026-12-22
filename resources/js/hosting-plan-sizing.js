@@ -1,24 +1,15 @@
-export function hostingPlanSizing(sizes, providers, pools, selections, providerId, poolId) {
+import {usableCapacity} from './provider-sizes.js';
+
+export function hostingPlanSizing(sizes, providers, pools, selections, providerId) {
     return {
         sizes, providers, pools, selections: {...selections},
         providerId: String(providerId ?? ''),
-        poolId: String(poolId ?? ''),
         get provider() {
             return this.providers.find(size => String(size.id) === this.providerId) ?? null;
         },
-        get pool() {
-            return this.pools.find(pool => String(pool.id) === this.poolId) ?? null;
-        },
-        poolMatches(id) {
-            const pool = this.pools.find(candidate => String(candidate.id) === String(id));
-            if (!pool) return false;
-            if (!this.providerId) return pool.provider_size_id == null;
-            return this.provider && String(pool.provider_size_id ?? '') === this.providerId
-                && pool.mode === this.provider.usage;
-        },
-        changeProvider(providerId, poolSelectionEnabled = true) {
-            this.providerId = String(providerId);
-            if (poolSelectionEnabled && this.poolId && !this.poolMatches(this.poolId)) this.poolId = '';
+        poolIn(locationId) {
+            return this.pools.find(pool => String(pool.provider_size_id) === this.providerId
+                && String(pool.location_id) === String(locationId)) ?? null;
         },
         get selectedSizes() {
             const selected = [];
@@ -40,8 +31,12 @@ export function hostingPlanSizing(sizes, providers, pools, selections, providerI
             }
             return result;
         },
-        get matchingPool() {
-            return this.provider && this.pool && this.poolMatches(this.poolId);
+        get usable() {
+            return usableCapacity(this.provider);
+        },
+        get exceedsMachine() {
+            return Boolean(this.usable && this.totals
+                && (this.totals.cpu_millis > this.usable.cpu_millis || this.totals.memory_mb > this.usable.memory_mb));
         },
         serviceRows(size) {
             return Object.entries(size.allocation ?? {})

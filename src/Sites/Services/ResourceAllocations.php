@@ -12,20 +12,31 @@ class ResourceAllocations
 {
     public const MINIMUM_LIMITS = ['cpu_millis' => 10, 'memory_mb' => 16];
 
+    /** Services that only run in development environments. */
+    public const DEVELOPMENT_SERVICES = ['editor', 'test_db'];
+
     private const RECOMMENDED_MINIMUMS = [
         'wordpress' => ['cpu_millis' => 250, 'memory_mb' => 512],
         'database' => ['cpu_millis' => 100, 'memory_mb' => 256],
         'setup' => ['cpu_millis' => 100, 'memory_mb' => 512],
         'ssh' => ['cpu_millis' => 25, 'memory_mb' => 256],
-        'dev_tools' => ['cpu_millis' => 100, 'memory_mb' => 512],
         'editor' => ['cpu_millis' => 100, 'memory_mb' => 512],
         'test_db' => ['cpu_millis' => 50, 'memory_mb' => 256],
     ];
 
-    /** Validate a complete worker allocation for its environment type. */
+    /**
+     * Validate a complete worker allocation for its environment type.
+     *
+     * @param  mixed  $allocation  Candidate service limits and disk quota.
+     * @param  string  $environment  Environment type that decides its services.
+     * @return bool Whether the allocation contains exactly the supported services.
+     */
     public static function valid(mixed $allocation, string $environment): bool
     {
         if (! is_array($allocation) || ! is_int($allocation['disk_mb'] ?? null) || $allocation['disk_mb'] < 0 || $allocation['disk_mb'] > 1048576) {
+            return false;
+        }
+        if (array_diff(array_keys($allocation), array_keys(self::defaults($environment))) !== []) {
             return false;
         }
         foreach (array_keys(self::defaults($environment)) as $service) {
@@ -36,7 +47,7 @@ class ResourceAllocations
             if (! is_array($limit) || ! is_int($limit['cpu_millis'] ?? null) || ! is_int($limit['memory_mb'] ?? null)) {
                 return false;
             }
-            $unused = $environment !== 'development' && in_array($service, ['dev_tools', 'editor', 'test_db'], true);
+            $unused = $environment !== 'development' && in_array($service, self::DEVELOPMENT_SERVICES, true);
             if ($unused ? ($limit['cpu_millis'] !== 0 || $limit['memory_mb'] !== 0)
                 : ($limit['cpu_millis'] < self::MINIMUM_LIMITS['cpu_millis'] || $limit['cpu_millis'] > 1000000
                     || $limit['memory_mb'] < self::MINIMUM_LIMITS['memory_mb'] || $limit['memory_mb'] > 1048576)) {
@@ -61,7 +72,6 @@ class ResourceAllocations
             'database' => ['cpu_millis' => 500, 'memory_mb' => 512],
             'setup' => ['cpu_millis' => 500, 'memory_mb' => 512],
             'ssh' => ['cpu_millis' => 250, 'memory_mb' => $development ? 512 : 256],
-            'dev_tools' => ['cpu_millis' => $development ? 500 : 0, 'memory_mb' => $development ? 512 : 0],
             'editor' => ['cpu_millis' => $development ? 500 : 0, 'memory_mb' => $development ? 512 : 0],
             'test_db' => ['cpu_millis' => $development ? 250 : 0, 'memory_mb' => $development ? 256 : 0],
             'disk_mb' => 0,
@@ -100,7 +110,7 @@ class ResourceAllocations
     public static function recommendedMinimum(array $allocation): array
     {
         $minimums = self::RECOMMENDED_MINIMUMS;
-        if ($allocation['dev_tools']['memory_mb'] > 0) {
+        if ($allocation['editor']['memory_mb'] > 0) {
             $minimums['ssh']['memory_mb'] = 512;
         }
         foreach ($minimums as $service => $limits) {
@@ -123,7 +133,7 @@ class ResourceAllocations
         $allocation = self::defaults($environment);
         $rules = [];
         foreach ($allocation as $service => $limits) {
-            if ($service === 'disk_mb' || ($environment !== 'development' && in_array($service, ['dev_tools', 'editor', 'test_db'], true))) {
+            if ($service === 'disk_mb' || ($environment !== 'development' && in_array($service, self::DEVELOPMENT_SERVICES, true))) {
                 continue;
             }
             foreach ($limits as $unit => $default) {
@@ -173,7 +183,7 @@ class ResourceAllocations
             $allocation[$service] = $source[$service];
         }
         if ($sourceEnvironment === 'development' && $destination === 'development') {
-            foreach (['dev_tools', 'editor', 'test_db'] as $service) {
+            foreach (self::DEVELOPMENT_SERVICES as $service) {
                 $allocation[$service] = $source[$service];
             }
         }
@@ -226,11 +236,12 @@ class ResourceAllocations
      * @param  AerisWorker  $worker  Authorized worker client.
      * @param  array<string, mixed>  $old  Previously verified allocation.
      * @param  string  $slug  Worker environment identifier.
+     * @param  string|null  $siteId  Site being resized, whose own planned space is not deducted.
      * @return array{capacity: array<string, mixed>, credit: array<string, int>, overhead: array<string, int>, size_id: string|null} Authoritative edit capacity, credit and service overhead.
      */
-    public static function editCapacity(AerisWorker $worker, array $old, string $slug): array
+    public static function editCapacity(AerisWorker $worker, array $old, string $slug, ?string $siteId = null): array
     {
-        $status = ResourcePlans::status($worker);
+        $status = ResourcePlans::status($worker, $siteId);
         $observed = $worker->getSite($slug);
         if ($observed['status'] !== 'stopped' || ($observed['resources'] ?? null) != $old) {
             throw ValidationException::withMessages(['resources' => 'The worker must confirm that this environment is stopped and its limits are unchanged. Refresh the environment before resizing.']);

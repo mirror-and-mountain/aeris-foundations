@@ -11,9 +11,9 @@ use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Http\Controllers\Controller;
-use MM\Aeris\Portal\Services\InstanceCurrency;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Workers\Models\WorkerPool;
 
 class ProviderSizeController extends Controller
 {
@@ -31,15 +31,8 @@ class ProviderSizeController extends Controller
 
         return view('aeris::workers.provider-sizes', [
             'catalog' => $catalog,
-            'instanceCurrency' => app(InstanceCurrency::class)->current()->currency,
             'hostingSizes' => EnvironmentSizes::options(),
-            'sizes' => DB::table('provider_sizes')->orderBy('id')->get()->map(function ($size): array {
-                $size = (array) $size;
-                $size['hosting_size_limits'] = $size['hosting_size_limits'] === null
-                    ? [] : json_decode($size['hosting_size_limits'], true, flags: JSON_THROW_ON_ERROR);
-
-                return $size;
-            })->all(),
+            'sizes' => DB::table('provider_sizes')->orderBy('id')->get()->map(fn ($size): array => (array) $size)->all(),
         ]);
     }
 
@@ -56,10 +49,8 @@ class ProviderSizeController extends Controller
         $data = $request->validate([
             'catalog_ready' => ['accepted'],
             'version' => ['required', 'integer', 'min:0'],
-            'currency' => ['required', 'string', 'regex:/\A[A-Za-z]{3}\z/'],
-            'repriced' => ['sometimes', 'boolean'],
             'sizes' => ['sometimes', 'array', 'max:100'],
-            'sizes.*' => ['required', 'array:id,provider,name,package_id,memory_gb,cpu_cores,storage_gb,usage,max_environments,max_development_environments,max_staging_environments,max_production_environments,hosting_size_limits,monthly_cost,monthly_price,yearly_price'],
+            'sizes.*' => ['required', 'array:id,provider,name,package_id,memory_gb,cpu_cores,storage_gb,usage,max_development_environments,max_staging_environments,max_production_environments'],
             'sizes.*.id' => ['nullable', 'integer', 'distinct', Rule::exists('provider_sizes', 'id')],
             'sizes.*.provider' => ['required', 'string', 'max:100'],
             'sizes.*.name' => ['required', 'string', 'max:100'],
@@ -67,31 +58,16 @@ class ProviderSizeController extends Controller
             'sizes.*.memory_gb' => ['required', 'integer', 'min:1', 'max:1000000'],
             'sizes.*.cpu_cores' => ['required', 'integer', 'min:1', 'max:1000000'],
             'sizes.*.storage_gb' => ['required', 'integer', 'min:1', 'max:1000000'],
-            'sizes.*.usage' => ['required', Rule::in(['shared', 'dedicated-site', 'dedicated-organization'])],
-            'sizes.*.max_environments' => ['required', 'integer', 'min:1', 'max:1000000'],
+            'sizes.*.usage' => ['required', Rule::in(WorkerPool::MODES)],
             'sizes.*.max_development_environments' => ['sometimes', 'nullable', 'integer', 'min:0', 'max:1000000'],
             'sizes.*.max_staging_environments' => ['sometimes', 'nullable', 'integer', 'min:0', 'max:1000000'],
             'sizes.*.max_production_environments' => ['sometimes', 'nullable', 'integer', 'min:0', 'max:1000000'],
-            'sizes.*.hosting_size_limits' => ['sometimes', 'array:development,staging,production'],
-            'sizes.*.hosting_size_limits.*' => ['array', 'max:50'],
-            'sizes.*.hosting_size_limits.*.*' => ['nullable', 'integer', 'min:0', 'max:1000000'],
-            'sizes.*.monthly_cost' => ['required', 'integer', 'min:0', 'max:1000000000'],
-            'sizes.*.monthly_price' => ['nullable', 'integer', 'min:1', 'max:1000000000'],
-            'sizes.*.yearly_price' => ['nullable', 'integer', 'min:1', 'max:1000000000'],
         ]);
         DB::transaction(function () use ($data): void {
-            $currency = app(InstanceCurrency::class)->current(true)->currency;
-            if (strtoupper($data['currency']) !== $currency) {
-                throw ValidationException::withMessages(['currency' => Copy::text('pages.instance-currency.changed')]);
-            }
             $catalog = DB::table('provider_size_catalog')->where('id', 1)->lockForUpdate()->first();
             abort_unless($catalog !== null, 503);
             if ((int) $catalog->version !== (int) $data['version']) {
                 throw ValidationException::withMessages(['sizes' => Copy::text('pages.provider-sizes.changed')]);
-            }
-            if ($catalog->currency !== null && $catalog->currency !== $currency
-                && DB::table('provider_sizes')->exists() && ! ($data['repriced'] ?? false)) {
-                throw ValidationException::withMessages(['currency' => Copy::text('pages.provider-sizes.reprice-required')]);
             }
             $rows = $data['sizes'] ?? [];
             $typeFields = ['max_development_environments', 'max_staging_environments', 'max_production_environments'];
@@ -100,22 +76,6 @@ class ProviderSizeController extends Controller
                     if (array_key_exists($field, $row)) {
                         $row[$field] = (int) ($row[$field] ?? 0);
                     }
-                }
-                if (array_key_exists('hosting_size_limits', $row)) {
-                    $hostingCatalog = EnvironmentSizes::current();
-                    $limits = [];
-                    foreach ($row['hosting_size_limits'] as $environment => $entries) {
-                        $known = array_column($hostingCatalog[$environment] ?? [], 'id');
-                        foreach ($entries as $id => $limit) {
-                            if (! in_array((string) $id, $known, true)) {
-                                throw ValidationException::withMessages(['sizes' => Copy::text('pages.provider-sizes.hosting-size-missing')]);
-                            }
-                            if ((int) $limit > 0) {
-                                $limits[$environment][$id] = (int) $limit;
-                            }
-                        }
-                    }
-                    $row['hosting_size_limits'] = $limits === [] ? null : json_encode($limits, JSON_THROW_ON_ERROR);
                 }
             }
             unset($row);
@@ -157,7 +117,7 @@ class ProviderSizeController extends Controller
                     DB::table('provider_sizes')->where('id', $id)->update($row);
                 }
             }
-            DB::table('provider_size_catalog')->where('id', 1)->update(['currency' => $currency, 'version' => $catalog->version + 1]);
+            DB::table('provider_size_catalog')->where('id', 1)->update(['version' => $catalog->version + 1]);
         });
 
         return redirect()->route('infrastructure.provider-sizes')->with('status', Copy::text('pages.provider-sizes.saved'));
@@ -176,7 +136,7 @@ class ProviderSizeController extends Controller
             || ! Schema::hasColumn('provider_sizes', 'max_development_environments')
             || ! Schema::hasColumn('provider_sizes', 'max_staging_environments')
             || ! Schema::hasColumn('provider_sizes', 'max_production_environments')
-            || ! Schema::hasColumn('provider_sizes', 'hosting_size_limits')) {
+            || Schema::hasColumn('provider_sizes', 'max_environments')) {
             abort(response(Copy::text('pages.provider-sizes.migration-required'), 503)
                 ->header('Content-Type', 'text/plain; charset=UTF-8'));
         }

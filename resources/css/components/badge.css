@@ -48,4 +48,13 @@
     article[id^='domain-'] .status {
         @apply whitespace-normal;
     }
+
+    /* Relationship labels, such as a connector's location: <span class="tag">London</span>. */
+    .tag {
+        @apply inline-flex items-center rounded-md border border-line bg-surface-muted px-2 py-0.5 text-xs/5 font-medium whitespace-nowrap text-fg-muted align-middle;
+    }
+
+    a.tag:hover {
+        @apply text-fg;
+    }
 }

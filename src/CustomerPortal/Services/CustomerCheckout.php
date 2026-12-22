@@ -6,7 +6,6 @@ use Closure;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
@@ -20,10 +19,10 @@ use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
+use MM\Aeris\Workers\Jobs\ReplenishWorkerPool;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\AerisWorker;
 use MM\Aeris\Workers\Services\WorkerPools;
-use MM\Aeris\Workers\Services\WorkerUsage;
 use RuntimeException;
 use Throwable;
 
@@ -79,8 +78,12 @@ class CustomerCheckout
                 if (! isset(app(Features::class)->serviceTypes()[$plan->service_type])) {
                     throw ValidationException::withMessages(['plan' => 'This service is not currently offered.']);
                 }
+                $location = $plan->resolveLocation($data['location'] ?? null);
+                if ($location === null) {
+                    throw ValidationException::withMessages(['location' => Copy::text('messages.plans.location-required')]);
+                }
                 try {
-                    $terms = $plan->snapshot();
+                    $terms = $plan->snapshot($location);
                 } catch (ValidationException) {
                     throw ValidationException::withMessages(['plan' => 'This plan is not available at the moment.']);
                 }
@@ -105,13 +108,8 @@ class CustomerCheckout
                     'admin_user' => null, 'admin_email' => null, 'plan_snapshot' => $terms,
                     'status' => 'checkout']);
                 $requestRecord->subscription->update(['payment_method' => $data['payment_method'] ?? 'subscription']);
-                $root = collect(['development', 'production', 'staging'])->first(fn ($name) => isset($terms['environments'][$name]));
-                $environments = [];
-                foreach ($terms['environments'] as $name => $size) {
-                    $environments[$name] = ['slug' => $name === $root ? $data['slug'] : substr($data['slug'], 0, 25).'-'.match ($name) {
-                        'development' => 'dev', 'staging' => 'stage', 'production' => 'prod'
-                    }.'-'.Str::lower(Str::random(6)), 'resources' => $size['allocation']];
-                }
+                $production = $terms['environments']['production'];
+                $environments = ['production' => ['slug' => $data['slug'], 'resources' => $production['allocation']]];
 
                 $purchase = PortalPurchase::create(['reference' => bin2hex(random_bytes(16)), 'hold_id' => bin2hex(random_bytes(16)),
                     'organization_id' => $organization, 'portal_site_request_id' => $requestRecord->id,
@@ -131,13 +129,11 @@ class CustomerCheckout
             }
             throw $exception;
         }
-        $plan = array_map(fn ($value) => $value['resources'], $purchase->hold_environments);
+        $terms = $purchase->siteRequest->plan_snapshot;
+        $plan = array_map(fn (array $size): array => $size['allocation'], $terms['environments']);
         $held = false;
         $poolId = $purchase->siteRequest->plan_snapshot['worker_pool']['id'] ?? null;
         $connections = WorkerConnection::where('worker_pool_id', $poolId)->orderBy('id')->get();
-        if (($purchase->siteRequest->plan_snapshot['worker_pool']['mode'] ?? null) === 'dedicated-organization') {
-            $connections = $connections->sortBy(fn (WorkerConnection $worker): int => app(WorkerUsage::class)->hasSites($worker->id, $organization) ? 0 : 1);
-        }
         foreach ($connections as $connection) {
             $worker = AerisWorker::forConnection($connection);
             $attempted = false;
@@ -169,8 +165,7 @@ class CustomerCheckout
                 ResourcePlans::assertEnvironmentSlots($status, array_keys($plan));
                 ResourcePlans::assertCapacity(ResourcePlans::placementCapacity($status, count($plan)), $plan);
                 foreach ($plan as $name => $allocation) {
-                    ResourcePlans::assertHostingSizeCapacity($status, $name,
-                        $purchase->siteRequest->plan_snapshot['environments'][$name]['id'] ?? null, $allocation);
+                    ResourcePlans::assertHostingSizeCapacity($status, $name, $terms['environments'][$name]['id'] ?? null, $allocation);
                 }
                 if ($poolId !== null && $worker->runtimeDefault() === null) {
                     throw new RuntimeException(Copy::text('messages.worker-pools.not-ready'));
@@ -179,18 +174,10 @@ class CustomerCheckout
                 if ($poolId !== null && ! app(WorkerPools::class)->ready($connection->fresh())) {
                     throw new RuntimeException(Copy::text('messages.worker-pools.not-ready'));
                 }
-                $environments = $purchase->hold_environments;
-                foreach ($environments as $name => &$environment) {
-                    unset($environment['size_id']);
-                    $id = $purchase->siteRequest->plan_snapshot['environments'][$name]['id'] ?? null;
-                    if (($status['hosting_size_policy_supported'] ?? false) === true && is_string($id)) {
-                        $environment['size_id'] = $id;
-                    }
-                }
-                unset($environment);
-                $purchase->update(['hold_environments' => $environments]);
+                $environments = $this->heldEnvironments($purchase, $terms, $status);
+                $purchase->update(['hold_environments' => array_intersect_key($environments, $purchase->hold_environments)]);
                 $attempted = true;
-                $hold = $worker->createResourceHold($purchase->hold_id, $data['slug'], $purchase->hold_environments);
+                $hold = $worker->createResourceHold($purchase->hold_id, $data['slug'], $environments);
                 $purchase->update(['hold_expires_at' => $hold['expires_at']]);
                 $held = true;
                 break;
@@ -222,7 +209,10 @@ class CustomerCheckout
             $organization->workerAssignments()->firstOrCreate(['worker_connection_id' => $purchase->worker_connection_id]);
         });
         if ($invoice) {
-            $purchase->siteRequest->update(['status' => 'awaiting_setup']);
+            DB::transaction(function () use ($purchase, $poolId): void {
+                $purchase->siteRequest->update(['status' => 'awaiting_setup']);
+                ReplenishWorkerPool::afterClaim($poolId);
+            });
 
             return $purchase->fresh();
         }
@@ -242,6 +232,33 @@ class CustomerCheckout
         }
 
         return $purchase->fresh();
+    }
+
+    /**
+     * Build the worker hold for every included environment so the whole purchase can be delivered.
+     *
+     * Production is fulfilled from the hold; later environments keep their space through the hold
+     * until fulfillment, and afterwards through the site's planned reservations.
+     *
+     * @param  PortalPurchase  $purchase  Purchase being held.
+     * @param  array<string, mixed>  $terms  Purchased plan terms.
+     * @param  array<string, mixed>  $status  Worker capacity.
+     * @return array<string, array{slug: string, resources: array<string, mixed>, size_id?: string}> Held environments.
+     */
+    private function heldEnvironments(PortalPurchase $purchase, array $terms, array $status): array
+    {
+        $environments = [];
+        foreach ($terms['environments'] as $name => $size) {
+            $environment = $purchase->hold_environments[$name] ?? ['resources' => $size['allocation'],
+                'slug' => substr($purchase->reserved_slug, 0, 25).'-'.substr($name, 0, 5).'-'.substr($purchase->hold_id, 0, 6)];
+            unset($environment['size_id']);
+            if (($status['hosting_size_policy_supported'] ?? false) === true && is_string($size['id'] ?? null)) {
+                $environment['size_id'] = $size['id'];
+            }
+            $environments[$name] = $environment;
+        }
+
+        return $environments;
     }
 
     /**

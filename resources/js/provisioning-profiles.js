@@ -1,7 +1,9 @@
+import {usableCapacity} from './provider-sizes.js';
+
 /**
  * Suggest site allowances for a machine size after the recommended host headroom.
  *
- * CPU and memory reserve at least 10% of the machine (rounded up), and at least
+ * CPU and memory reserve at least 10% of the machine, and at least
  * 250 millicores and 256 MiB. The site disk reserves 25% of the system disk,
  * with at least 20 GB, for the OS, images, logs and backup work.
  *
@@ -10,8 +12,7 @@
  */
 export function suggestedAllowances(size) {
     if (!size) return null;
-    const cpu = Number(size.cpu_cores) * 1000;
-    const memory = Number(size.memory_gb) * 1024;
+    const usable = usableCapacity(size);
     const disk = Number(size.storage_gb);
     const positive = value => Number.isInteger(value) && value > 0 ? value : '';
     const systemDisk = Number.isInteger(disk) && disk >= 10 && disk <= 1000000 ? disk : '';
@@ -19,8 +20,8 @@ export function suggestedAllowances(size) {
 
     return {
         system_disk_gb: systemDisk,
-        site_cpu_millis: positive(cpu - Math.max(250, Math.ceil(cpu / 10))),
-        site_memory_mb: positive(memory - Math.max(256, Math.ceil(memory / 10))),
+        site_cpu_millis: positive(usable?.cpu_millis),
+        site_memory_mb: positive(usable?.memory_mb),
         site_disk_mb: positive(diskMb - Math.max(20000, Math.ceil(diskMb / 4))),
     };
 }

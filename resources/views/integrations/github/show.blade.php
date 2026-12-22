@@ -26,20 +26,7 @@
                 <label for="github-installation-id">@copy('pages.integrations.github.fields.installation_id')
                     <input id="github-installation-id" name="installation_id" value="{{ old('installation_id', $settings['installation_id'] ?? '') }}" inputmode="numeric" maxlength="20" autocomplete="off" required>
                 </label>
-                @if ($connectorsAvailable)
-                    <label for="github-default-connector">@copy('pages.integrations.github.fields.default_connector_id')
-                        <select id="github-default-connector" name="default_connector_id">
-                            <option value="">@copy('pages.integrations.github.default-connector-none')</option>
-                            @foreach ($connectors as $connector)
-                                <option value="{{ $connector->id }}" @selected((string) old('default_connector_id', $settings['default_connector_id'] ?? '') === (string) $connector->id)>{{ $connector->name }}</option>
-                            @endforeach
-                        </select>
-                    </label>
-                @endif
             </div>
-            @if ($connectorsAvailable)
-                <p class="field-help">@copy('pages.integrations.github.connectors.default-help')</p>
-            @endif
             <label for="github-private-key">@copy('pages.integrations.github.fields.private_key')</label>
             <textarea id="github-private-key" name="private_key" rows="6" maxlength="16384" autocomplete="off" spellcheck="false" placeholder="-----BEGIN RSA PRIVATE KEY-----" @if (! $hasKey) required @endif></textarea>
             <p class="field-help">@if ($hasKey)@copy('pages.integrations.github.key-saved') @endif@copy('pages.integrations.github.private-key-help')</p>
@@ -70,19 +57,13 @@
         <p>@copy('pages.integrations.github.connectors-unavailable')</p>
     @else
         <p>@copy('pages.integrations.github.connectors.intro')</p>
-        @if (! isset($settings['default_connector_id']))
-            <p class="field-help">
-                @if ($environmentTarget)
-                    @copy('pages.integrations.github.connectors.default-environment', ['target' => $environmentTarget['repository'].' / '.$environmentTarget['workflow'].' @ '.$environmentTarget['ref'].' ('.$environmentTarget['environment'].')'])
-                @else
-                    @copy('pages.integrations.github.connectors.default-missing')
-                @endif
-            </p>
+        @if ($locations->isEmpty())
+            <p class="notice">@copy('pages.integrations.github.connectors.no-locations') <a href="{{ route('infrastructure.locations.index') }}" wire:navigate>@copy('pages.locations.title')</a></p>
         @endif
         @foreach ($connectors as $connector)
             <section class="card">
                 <div class="flex flex-wrap items-center justify-between gap-3">
-                    <h3>{{ $connector->name }}</h3>
+                    <h3>{{ $connector->name }} <span class="tag">{{ $locations->firstWhere('id', $connector->location_id)?->name }}</span></h3>
                     <span>
                         @if ($connector->check_status)
                             @copy('pages.integrations.github.connectors.statuses.'.$connector->check_status)
@@ -109,7 +90,7 @@
                         @csrf
                         <button type="submit" class="button-secondary">@copy('pages.integrations.github.connectors.check')</button>
                     </form>
-                    @if ((int) ($usage[$connector->id] ?? 0) === 0 && (int) ($settings['default_connector_id'] ?? 0) !== (int) $connector->id)
+                    @if ((int) ($usage[$connector->id] ?? 0) === 0)
                         <form method="post" action="{{ route('settings.integrations.github.connectors.destroy', $connector->id) }}">
                             @csrf
                             @method('DELETE')
@@ -126,7 +107,7 @@
                 <input type="hidden" name="_connector_form" value="new">
                 @include('aeris::integrations.github.connector-fields', ['values' => (object) (old('_connector_form') === 'new' ? old() : []), 'prefix' => 'connector-new'])
                 <div class="form-actions">
-                    <button type="submit">@copy('pages.integrations.github.connectors.add')</button>
+                    <button type="submit" @disabled($locations->isEmpty())>@copy('pages.integrations.github.connectors.add')</button>
                 </div>
             </form>
         </section>

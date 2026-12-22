@@ -1,27 +1,30 @@
-A machine size describes one whole server from your provider. Hosting sizes describe what each site environment on that server receives.
+A machine size describes one server from your provider. Hosting sizes describe what each site environment on that server receives. Aeris works out how many environments fit on a server from its CPU and memory, so there is no environment count to maintain.
 
 ## Add a machine size
 
-1. Choose **Add provider size**.
+1. Choose **Add machine size**.
 2. Enter the provider, a size name and the provider package ID (for example `rock-8`). The package ID is required before the size can be used in a provisioning profile.
-3. Enter the memory, CPU cores and storage from the provider's specification.
-4. Choose the **usage**: shared, dedicated to a site, or dedicated to an organization. Pools and profiles must use a size with matching usage.
-5. Set **Max environments** for one server.
-6. Enter the provider cost and, optionally, the suggested prices in the instance currency's smallest unit (for example `3750` for 37.50).
-7. Save.
+3. Enter the CPU cores, memory and storage from the provider's specification.
+4. Choose the **usage**:
+   - **Shared:** servers host environments for many sites and customers.
+   - **Dedicated:** each server hosts the environments of a single site only.
 
-A size used by a plan, pool or profile cannot change its hardware, provider, name or usage. Create a new size instead.
+   Pools and provisioning profiles must use a size with matching usage.
+5. Check the **Capacity** estimate. It shows how many environments of each hosting size fit on one server.
+6. Save.
 
-## Optional limits
+A size used by a plan, pool or profile cannot change its provider, name, package, hardware or usage. Create a new size instead.
 
-- **By environment type:** cap development, staging and production environments separately. Enter `0` for no additional limit.
-- **By hosting size:** cap each hosting size within its environment type.
+## How capacity is calculated
 
-## Apply limits to workers
+Aeris keeps at least 10% of the server's CPU and memory, and at least 250 mCPU and 256 MiB, for the operating system, Docker and the worker. The rest is shared by the server's environments. An environment is only placed on a server when its hosting size fits in the CPU, memory and disk that are still free.
 
-Workers only accept pool placements once they enforce the same limits as their machine size.
+The estimate assumes every environment uses the same hosting size. In practice servers hold a mix, and the worker checks the real remaining capacity on every placement. Provisioning profiles start from the same reserve and can hold back more.
 
-1. Stop the worker.
-2. Set the environment-type limits with `aeris configure --max-development-environments`, `--max-staging-environments` and `--max-production-environments`.
-3. If you set hosting-size limits, run `aeris configure --hosting-size-policy '<policy>'` using the JSON shown under the size.
-4. Start the worker and check it from its details page.
+## Cap environments by type (optional)
+
+CPU and memory already limit how many environments fit. Use the caps under **Cap environments by type** only when you want to hold back room on a server, for example to allow at most two development environments. Enter `0` for no cap.
+
+## When changes apply
+
+Capacity settings are applied to a server when it is provisioned. Changing them affects new servers only; reprovision existing servers to apply them. A pool only places environments on servers that match their machine size's current settings.

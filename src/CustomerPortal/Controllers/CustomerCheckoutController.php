@@ -15,6 +15,7 @@ use MM\Aeris\CustomerPortal\Services\CustomerCheckout;
 use MM\Aeris\CustomerPortal\Services\CustomerFulfillment;
 use MM\Aeris\CustomerPortal\Services\CustomerSettings;
 use MM\Aeris\CustomerPortal\Services\Stripe;
+use MM\Aeris\Features\Features;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Support\Copy;
@@ -38,7 +39,7 @@ class CustomerCheckoutController extends Controller
 
         return view('aeris::customer.purchase', [
             'organization' => $membership->organization, 'membership' => $membership, 'paymentMethods' => $methods,
-            'plans' => PortalPlan::whereIn('service_type', array_keys(app(\MM\Aeris\Features\Features::class)->serviceTypes()))->where('enabled', true)->whereNull('archived_at')->orderBy('name')->get(),
+            'plans' => PortalPlan::whereIn('service_type', array_keys(app(Features::class)->serviceTypes()))->where('enabled', true)->whereNull('archived_at')->orderBy('name')->get(),
             'environmentSizes' => EnvironmentSizes::current(),
         ]);
     }
@@ -66,6 +67,7 @@ class CustomerCheckoutController extends Controller
         unset($request['password'], $request['password_confirmation']);
         $data = validator($input, [
             'plan' => ['required', 'integer', 'min:1'], 'period' => ['required', 'in:monthly,yearly'],
+            'location' => ['nullable', 'integer', 'min:1'],
             'slug' => ['required', 'string', 'regex:/\A[a-z0-9][a-z0-9_-]{0,40}\z/'],
             'title' => ['required', 'string', 'max:160', 'not_regex:/[\r\n]/'],
             'retry_of_purchase_id' => ['nullable', 'integer', 'min:1'],
@@ -175,7 +177,7 @@ class CustomerCheckoutController extends Controller
 
         return view('aeris::customer.retry-checkout', [
             'organization' => $membership->organization, 'retry' => $retry,
-            'plans' => PortalPlan::whereIn('service_type', array_keys(app(\MM\Aeris\Features\Features::class)->serviceTypes()))->where('enabled', true)->whereNull('archived_at')->orderBy('name')->get(),
+            'plans' => PortalPlan::whereIn('service_type', array_keys(app(Features::class)->serviceTypes()))->where('enabled', true)->whereNull('archived_at')->orderBy('name')->get(),
             'environmentSizes' => EnvironmentSizes::current(), 'paymentMethods' => $methods,
         ]);
     }

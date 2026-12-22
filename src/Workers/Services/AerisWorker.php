@@ -48,6 +48,16 @@ class AerisWorker
     }
 
     /**
+     * Identify the registered worker this client was built for.
+     *
+     * @return int|null Worker connection ID; null for an unregistered client.
+     */
+    public function connectionId(): ?int
+    {
+        return $this->connectionId;
+    }
+
+    /**
      * Check whether a worker URL has an allowed transport and no embedded credentials.
      *
      * @param  string  $url

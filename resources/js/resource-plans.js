@@ -8,13 +8,13 @@ const validResourceCapacity = capacity => !!capacity && capacity.environment_res
         ['cpu_millis', 'memory_mb'].every(unit => Number.isInteger(capacity[field]?.[unit])));
 
 const validResourceAllocation = (allocation, name) => {
-    const services = ['wordpress', 'database', 'setup', 'ssh', 'dev_tools', 'editor', 'test_db'];
+    const services = ['wordpress', 'database', 'setup', 'ssh', 'editor', 'test_db'];
     return ['development', 'staging', 'production'].includes(name)
-        && !!allocation && typeof allocation === 'object' && Object.keys(allocation).length === 8
+        && !!allocation && typeof allocation === 'object' && Object.keys(allocation).length === services.length + 1
             && Number.isInteger(allocation.disk_mb) && allocation.disk_mb >= 0 && allocation.disk_mb <= 1048576
             && services.every(service => {
                 const limits = allocation[service];
-                const unused = name !== 'development' && ['dev_tools', 'editor', 'test_db'].includes(service);
+                const unused = name !== 'development' && ['editor', 'test_db'].includes(service);
                 return !!limits && Object.keys(limits).length === 2
                     && ['cpu_millis', 'memory_mb'].every(unit => Number.isInteger(limits[unit]) && (unused ? limits[unit] === 0
                         : limits[unit] >= minimumServiceLimits[unit]
@@ -55,8 +55,10 @@ const reservationTotals = (plan, states, restoreStopped) => {
         const cost = resourceTotals({[name]: plan[name]});
         total.disk_mb += cost.disk_mb;
         for (const unit of ['cpu_millis', 'memory_mb']) {
-            if (name === 'production' || !['stopped', 'removed'].includes(state)) total[unit] += cost[unit];
-            else if (restoreStopped) temporary[unit] = Math.max(temporary[unit], cost[unit]);
+            total[unit] += cost[unit];
+            if (restoreStopped && ['stopped', 'removed'].includes(state)) {
+                temporary[unit] = Math.max(temporary[unit], cost[unit]);
+            }
         }
     }
     for (const unit of Object.keys(temporary)) total[unit] += temporary[unit];
@@ -70,39 +72,53 @@ export const environmentSizeCatalog = (sizes, workers, copy, allocationDefaults 
     allocationDefaults,
     referenceWorker: '',
     nextId: 0,
+    configuring: null,
     init() {
         for (const [environment, rows] of Object.entries(this.sizes)) {
             for (const size of rows) this.prepare(size, environment);
         }
     },
     prepare(size, environment) {
-        const hasAllocation = !!size.allocation;
-        size.customAllocation = size.custom_allocation ?? hasAllocation;
         size.allocation = {...JSON.parse(JSON.stringify(this.allocationDefaults[environment] ?? {})), ...size.allocation};
+        delete size.custom_allocation;
+        this.updateTotals(size, environment);
     },
     add(environment) {
-        const size = {id: 'new-' + Date.now() + '-' + this.nextId++, name: '', cpu_millis: '', memory_mb: '', disk_mb: 0};
+        const size = {id: 'new-' + Date.now() + '-' + this.nextId++, name: '', cpu_millis: 0, memory_mb: 0, disk_mb: 0};
         this.prepare(size, environment);
         this.sizes[environment].push(size);
     },
     services(environment) {
         return environment === 'development'
-            ? ['wordpress', 'database', 'setup', 'ssh', 'dev_tools', 'editor', 'test_db']
+            ? ['wordpress', 'database', 'setup', 'ssh', 'editor', 'test_db']
             : ['wordpress', 'database', 'setup', 'ssh'];
     },
-    toggleCustom(size, environment) {
-        size.customError = false;
-        if (!size.customAllocation) return;
-        const total = field => this.services(environment).reduce((sum, service) => sum + Number(size.allocation[service]?.[field] || 0), 0);
-        if (total('cpu_millis') !== Number(size.cpu_millis) || total('memory_mb') !== Number(size.memory_mb)) {
-            size.customAllocation = false;
-            size.customError = true;
-        }
-    },
     updateTotals(size, environment) {
-        for (const field of ['cpu_millis', 'memory_mb']) {
-            size[field] = this.services(environment).reduce((total, service) => total + Number(size.allocation[service]?.[field] || 0), 0);
-        }
+        Object.assign(size, this.allocationTotals(size.allocation, environment));
+    },
+    allocationTotals(allocation, environment) {
+        const total = field => this.services(environment).reduce((sum, service) => sum + Number(allocation[service]?.[field] || 0), 0);
+        return {cpu_millis: total('cpu_millis'), memory_mb: total('memory_mb')};
+    },
+    configure(size, environment) {
+        this.configuring = {size, environment, allocation: Object.fromEntries(this.services(environment)
+            .map(service => [service, {...size.allocation[service]}]))};
+    },
+    get configuringTotals() {
+        return this.configuring ? this.allocationTotals(this.configuring.allocation, this.configuring.environment) : {cpu_millis: 0, memory_mb: 0};
+    },
+    get configuringValid() {
+        return !!this.configuring && Object.values(this.configuring.allocation).every(limits =>
+            [['cpu_millis', 10, 1000000], ['memory_mb', 16, 1048576]].every(([unit, minimum, maximum]) =>
+                Number.isInteger(limits[unit]) && limits[unit] >= minimum && limits[unit] <= maximum));
+    },
+    saveConfiguration() {
+        if (!this.configuringValid) return false;
+        const {size, environment, allocation} = this.configuring;
+        for (const [service, limits] of Object.entries(allocation)) size.allocation[service] = {...limits};
+        this.updateTotals(size, environment);
+        this.configuring = null;
+        return true;
     },
     estimate(size, environment) {
         const capacity = this.workers[this.referenceWorker];

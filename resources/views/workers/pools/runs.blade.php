@@ -8,19 +8,14 @@
     @if ($profiles->isEmpty())
         <p>@copy('pages.infrastructure-runs.no-profiles')</p>
         <p><a href="{{ route('infrastructure.pools.edit', $pool) }}" wire:navigate>@copy('pages.infrastructure-runs.edit-pool')</a> · <a href="{{ route('infrastructure.profiles') }}" wire:navigate>@copy('pages.provisioning-profiles.title')</a></p>
-    @elseif (! $defaultTarget && $profiles->whereNotNull('provisioning_connector_id')->isEmpty())
-        <p>@copy('pages.infrastructure-runs.setup') <a href="{{ route('settings.integrations.github') }}">@copy('pages.integrations.github.title')</a></p>
     @elseif ($pool->enabled)
         <form method="POST" action="{{ route('infrastructure.runs.store', $pool) }}">
             @csrf
-            @if ($defaultTarget)
-                <p>@copy('pages.provisioning-profiles.connector-default'): {{ $defaultTarget['repository'] }} / {{ $defaultTarget['workflow'] }} @ {{ $defaultTarget['ref'] }} ({{ $defaultTarget['environment'] }})</p>
-            @endif
             <label for="profile-id">@copy('pages.provisioning-profiles.prepare-label')</label>
             <select id="profile-id" name="profile_id" required>
                 @foreach ($profiles as $entry)
-                    @php($entryConnector = $connectors[$entry->provisioning_connector_id ?? 0] ?? null)
-                    <option value="{{ $entry->id }}" @selected((string) old('profile_id') === (string) $entry->id)>{{ $entry->name }} — {{ $entryConnector ? $entryConnector->name.' ('.$entryConnector->repository.')' : \MM\Aeris\Support\Copy::text('pages.provisioning-profiles.connector-default') }}</option>
+                    @php($entryConnector = $connectors[$entry->provisioning_connector_id] ?? null)
+                    <option value="{{ $entry->id }}" @selected((string) old('profile_id') === (string) $entry->id)>{{ $entry->name }} — {{ $entryConnector?->name }} ({{ $entryConnector?->repository }}, {{ $entryConnector?->environment }})</option>
                 @endforeach
             </select>
             <p class="field-help">@copy('pages.provisioning-profiles.prepare-help')</p>

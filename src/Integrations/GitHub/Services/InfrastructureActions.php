@@ -26,34 +26,20 @@ class InfrastructureActions
     ];
 
     /**
-     * Resolve an operator-managed connector, or the default connector, never a submitted URL.
+     * Resolve an operator-managed connector, never a submitted URL.
      *
-     * @param  object|null  $connector  Stored provisioning connector row; null uses the GitHub integration's
-     *                                  default connector, then the environment default.
+     * @param  object  $connector  Stored provisioning connector or recorded run row.
      * @return array{repository: string, workflow: string, ref: string, environment: string, installation_id: string}
      */
-    public function target(?object $connector = null): array
+    public function target(object $connector): array
     {
-        $connector ??= $this->app->defaultConnector();
-        $source = $connector === null ? (array) config('aeris.github_infrastructure') : (array) $connector;
+        $source = (array) $connector;
         $installation = (string) (($source['installation_id'] ?? null) ?: ($this->app->credentials()['installation_id'] ?? ''));
         if (! self::valid($source) || ! GitHubApp::validId($installation)) {
             throw $this->error('configuration');
         }
 
         return array_intersect_key($source, self::RULES) + ['installation_id' => $installation];
-    }
-
-    /**
-     * Describe the target used by runs without a selected connector; credentials are checked on dispatch.
-     *
-     * @return array{repository: string, workflow: string, ref: string, environment: string}|null
-     */
-    public function defaultTarget(): ?array
-    {
-        $source = (array) ($this->app->defaultConnector() ?? config('aeris.github_infrastructure'));
-
-        return self::valid($source) ? array_intersect_key($source, self::RULES) : null;
     }
 
     /**
@@ -121,12 +107,11 @@ class InfrastructureActions
      * Dispatch once and require GitHub's correlated run identifier.
      *
      * @param  array<string, string>  $inputs  Non-secret workflow inputs.
-     * @param  array<string, string>|null  $target  Resolved target; null uses the environment default.
+     * @param  array<string, string>  $target  Resolved connector target.
      * @return int
      */
-    public function dispatch(array $inputs, ?array $target = null): int
+    public function dispatch(array $inputs, array $target): int
     {
-        $target ??= $this->target();
         $client = $this->client($target);
         try {
             $response = $client->post("/repos/{$target['repository']}/actions/workflows/{$target['workflow']}/dispatches",
@@ -146,12 +131,11 @@ class InfrastructureActions
      * Read a recorded run's status and the exact commit GitHub resolved its branch or tag to.
      *
      * @param  int  $id  GitHub workflow run ID.
-     * @param  array<string, string>|null  $target  Recorded run target; null uses the environment default.
+     * @param  array<string, string>  $target  Recorded run target.
      * @return array{status: string, commit: string|null} Commit is null when GitHub has not reported a full SHA.
      */
-    public function run(int $id, ?array $target = null): array
+    public function run(int $id, array $target): array
     {
-        $target ??= $this->target();
         try {
             $response = $this->client($target, 'read')->get("/repos/{$target['repository']}/actions/runs/{$id}");
         } catch (ConnectionException) {

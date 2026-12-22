@@ -7,11 +7,17 @@ export function formatPlanPrice(amount, currency) {
     }).format(amount / (digits === 0 ? 1 : 100));
 }
 
-export function customerPlanForm(plans, selected, period, title, slug) {
+export function customerPlanForm(plans, selected, period, title, slug, location = '') {
     return {
-        plans, selected: String(selected), period, title, slug, slugEdited: Boolean(slug),
+        plans, selected: String(selected), period, title, slug, slugEdited: Boolean(slug), location: String(location ?? ''),
         get plan() {
             return this.plans.find(plan => String(plan.id) === this.selected) ?? null;
+        },
+        get locations() {
+            return this.plan?.locations ?? [];
+        },
+        get locationName() {
+            return this.locations.find(location => String(location.id) === this.location)?.name ?? '';
         },
         get price() {
             return this.plan && this.plan[this.period] != null
@@ -22,6 +28,9 @@ export function customerPlanForm(plans, selected, period, title, slug) {
                 this.period = '';
             } else if (this.plan[this.period] == null) {
                 this.period = this.plan.monthly != null ? 'monthly' : 'yearly';
+            }
+            if (!this.locations.some(location => location.available && String(location.id) === this.location)) {
+                this.location = String(this.locations.find(location => location.available)?.id ?? '');
             }
         },
         formatShortName() {

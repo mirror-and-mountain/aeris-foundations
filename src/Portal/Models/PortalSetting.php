@@ -6,7 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 
 class PortalSetting extends Model
 {
-    protected $fillable = ['portal_name', 'logo_path', 'support_email', 'support_url', 'base_domain', 'log_retention_days', 'environment_sizes', 'wordpress_hosting_enabled', 'worker_pools_enabled', 'demo_site_enabled', 'demo_source_site_id', 'demo_lifetime_seconds', 'demo_reset_tables',
+    protected $fillable = ['portal_name', 'logo_path', 'support_email', 'support_url', 'base_domain', 'log_retention_days', 'environment_sizes', 'wordpress_hosting_enabled', 'demo_site_enabled', 'demo_source_site_id', 'demo_lifetime_seconds', 'demo_reset_tables',
         'operator_mailer', 'operator_mail_from', 'operator_mail_from_name', 'customer_mailer', 'customer_mail_from', 'customer_mail_from_name', 'default_backup_location'];
 
     /**
@@ -16,7 +16,7 @@ class PortalSetting extends Model
      */
     protected function casts(): array
     {
-        return ['management_require_mfa' => 'boolean', 'customer_portals_enabled' => 'boolean', 'wordpress_hosting_enabled' => 'boolean', 'worker_pools_enabled' => 'boolean', 'setup_completed_at' => 'datetime', 'backup_policies' => 'array', 'log_retention_days' => 'integer', 'environment_sizes' => 'array',
+        return ['management_require_mfa' => 'boolean', 'customer_portals_enabled' => 'boolean', 'wordpress_hosting_enabled' => 'boolean', 'setup_completed_at' => 'datetime', 'backup_policies' => 'array', 'log_retention_days' => 'integer', 'environment_sizes' => 'array',
             'demo_site_enabled' => 'boolean', 'demo_source_site_id' => 'string', 'demo_lifetime_seconds' => 'integer', 'demo_reset_tables' => 'array'];
     }
 

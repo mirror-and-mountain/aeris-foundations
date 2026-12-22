@@ -120,7 +120,7 @@ class CustomerBillingController extends Controller
                 $query->whereHas('subscription', fn ($subscription) => $subscription->whereNotNull('stripe_subscription_id'))
                     ->orWhereHas('purchase', fn ($purchase) => $purchase->whereNotNull('stripe_subscription_id'));
             })->with('purchase', 'subscription.plan')->orderBy('id')->get()->map(fn (PortalSiteRequest $record): array => [
-                'request_id' => $record->id, 'title' => $record->title,
+                'request_id' => $record->id, 'site_id' => $record->site_id, 'title' => $record->title,
                 'plan' => $record->subscription?->plan?->name ?? $record->plan_snapshot['name'] ?? null,
                 'subscription_id' => $record->subscription?->stripe_subscription_id ?? $record->purchase?->stripe_subscription_id,
                 'status' => $record->subscription?->billing_status,

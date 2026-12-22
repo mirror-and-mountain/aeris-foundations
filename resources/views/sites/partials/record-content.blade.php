@@ -85,7 +85,7 @@
 @include('aeris::sites.partials.recovery-status')
 <div class="environments-heading">
     <h2>@copy('pages.sites.show.content.environments') @include('aeris::guides.trigger', ['guide' => 'sites.partials.record-content.environments', 'title' => \MM\Aeris\Support\Copy::text('pages.guide-titles.site-environments.overview.environments.heading')])</h2>
-    @if ($canManageSites && ! $customerView && ! $syncActive && ! $recoveryActive && collect($site->entitledEnvironments())->diff($site->environments->pluck('name'))->isNotEmpty())
+    @if ($canManageSites && ! $syncActive && ! $recoveryActive && collect($site->entitledEnvironments())->diff($site->environments->pluck('name'))->isNotEmpty())
         <a class="button" href="{{ route($routePrefix.'.create', $routeParameters) }}">@copy('pages.sites.show.content.create-an-environment')</a>
     @endif
 </div>

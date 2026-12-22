@@ -67,7 +67,7 @@ class CustomerOfferController extends Controller
                 $access = app(CustomerAccess::class);
                 $access->lockOwner($request, $organization);
                 ServiceOffer::whereKey($record->id)->where('state', 'open')->lockForUpdate()->firstOrFail();
-            }, ['plan' => $record->portal_plan_id, 'period' => $record->period, 'slug' => $slug,
+            }, ['plan' => $record->portal_plan_id, 'period' => $record->period, 'location' => $record->details['location'] ?? $request->input('location'), 'slug' => $slug,
                 'title' => (string) ($record->details['title'] ?? ''), 'payment_method' => 'subscription']);
         } catch (ModelNotFoundException $exception) {
             throw $exception;

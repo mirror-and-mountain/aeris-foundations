@@ -10,6 +10,9 @@
     @if ($sizes->isEmpty())
         <p class="notice">@copy('pages.provisioning-profiles.no-sizes') <a href="{{ route('infrastructure.provider-sizes') }}" wire:navigate>@copy('pages.provider-sizes.title')</a></p>
     @endif
+    @if ($connectors->isEmpty())
+        <p class="notice">@copy('pages.provisioning-profiles.no-connectors') <a href="{{ route('settings.integrations.github') }}">@copy('pages.provisioning-profiles.connector-manage')</a></p>
+    @endif
     <form class="card" method="post" action="{{ route('infrastructure.profiles.update') }}"
         x-data="provisioningProfiles(@js($inputProfiles), @js($sizes->map(fn ($size) => ['id' => $size->id, 'cpu_cores' => (int) $size->cpu_cores, 'memory_gb' => (int) $size->memory_gb, 'storage_gb' => (int) $size->storage_gb])->values()))">
         @csrf
@@ -36,10 +39,10 @@
                         <span class="field-help">@copy('pages.provisioning-profiles.provider-help')</span>
                     </label>
                     <label class="form-grid-full">@copy('pages.provisioning-profiles.connector')
-                        <select :name="'profiles[' + index + '][provisioning_connector_id]'" x-model="profile.provisioning_connector_id">
-                            <option value="">@copy('pages.provisioning-profiles.connector-default')</option>
+                        <select :name="'profiles[' + index + '][provisioning_connector_id]'" x-model="profile.provisioning_connector_id" required>
+                            <option value="">@copy('pages.provisioning-profiles.choose')</option>
                             @foreach ($connectors as $connector)
-                                <option value="{{ $connector->id }}">{{ $connector->name }} ({{ $connector->repository }})</option>
+                                <option value="{{ $connector->id }}">{{ $connector->location_name }} — {{ $connector->name }} ({{ $connector->environment }})</option>
                             @endforeach
                         </select>
                         <span class="field-help">@copy('pages.provisioning-profiles.connector-help') <a href="{{ route('settings.integrations.github') }}">@copy('pages.provisioning-profiles.connector-manage')</a></span>
@@ -58,7 +61,7 @@
             </section>
         </template>
         <div class="form-actions">
-            <button type="button" class="button button-secondary" x-on:click="add()" @disabled($sizes->isEmpty())>@copy('pages.provisioning-profiles.add')</button>
+            <button type="button" class="button button-secondary" x-on:click="add()" @disabled($sizes->isEmpty() || $connectors->isEmpty())>@copy('pages.provisioning-profiles.add')</button>
             <button type="submit">@copy('pages.provisioning-profiles.save')</button>
         </div>
     </form>

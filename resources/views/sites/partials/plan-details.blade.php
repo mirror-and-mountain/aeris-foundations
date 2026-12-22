@@ -10,11 +10,22 @@
     $planCancellable = ($customerView ?? false) && ($customerOwner ?? false) && $planSubscription
         && $planSubscription->cancellation_requested_at === null && $planSubscription->stripe_subscription_id !== null
         && in_array($planStatus, ['active', 'payment_issue'], true);
+    $planChangeUrl = ! $planRequest || ! $planSubscription || $planSubscription->cancellation_requested_at !== null ? null
+        : (($customerView ?? false)
+            ? (($customerOwner ?? false) ? route('customer.billing.plan', [$organization->id, $planRequest->id]) : null)
+            : route('customer-subscriptions.plan', $planSubscription->id));
+    $planChange = $planRequest ? \MM\Aeris\CustomerPortal\Models\ServicePlanChange::where('portal_site_request_id', $planRequest->id)
+        ->whereIn('state', \MM\Aeris\CustomerPortal\Models\ServicePlanChange::ACTIVE_STATES)->exists() : false;
 @endphp
 @if ($planRequest && $planTerms !== [])
     <section class="card" id="plan-details">
         <div class="card-header">
             <h2 id="plan-details-heading">@copy('pages.sites.show.plan-details.heading')</h2>
+            @if ($planChangeUrl || $planCancellable)
+            <div class="form-actions">
+            @if ($planChangeUrl)
+                <a class="button button-secondary" href="{{ $planChangeUrl }}">@copy($planChange ? 'pages.sites.show.plan-details.change-in-progress' : 'pages.sites.show.plan-details.change')</a>
+            @endif
             @if ($planCancellable)
                 @include('aeris::customer.partials.cancel-action', [
                     'label' => \MM\Aeris\Support\Copy::text('pages.sites.show.plan-details.cancel'),
@@ -22,6 +33,8 @@
                     'action' => route('customer.billing.cancel', [$organization->id, $planRequest->id]),
                     'dialogId' => 'plan-cancel-heading',
                 ])
+            @endif
+            </div>
             @endif
         </div>
         <div class="table-scroll">

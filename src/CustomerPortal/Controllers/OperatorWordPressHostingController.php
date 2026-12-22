@@ -5,30 +5,24 @@ namespace MM\Aeris\CustomerPortal\Controllers;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
-use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\CustomerPortal\Models\ServiceOffer;
 use MM\Aeris\CustomerPortal\Services\CustomerCheckout;
-use MM\Aeris\CustomerPortal\Services\CustomerFailureLog;
 use MM\Aeris\CustomerPortal\Services\CustomerFulfillment;
-use MM\Aeris\CustomerPortal\Services\CustomerMail;
 use MM\Aeris\CustomerPortal\Services\CustomerSettings;
 use MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Portal\Services\InstanceCurrency;
-use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 use RuntimeException;
-use Throwable;
 
 class OperatorWordPressHostingController extends Controller
 {
@@ -52,11 +46,10 @@ class OperatorWordPressHostingController extends Controller
     }
 
     /**
-     * Provision WordPress Hosting for a customer, or email its owner a checkout link.
+     * Provision WordPress Hosting for a customer and bill via a Stripe-hosted invoice.
      *
-     * Invoice orders hold capacity and provision immediately with the operator's
-     * administrator credentials. Checkout-link orders become an offer the owner reviews and pays for
-     * in the customer portal, because worker capacity can only be held for an hour.
+     * Operator orders start provisioning with the supplied administrator credentials.
+     * Stripe emails a payment link when the invoice is issued after setup.
      *
      * @param  Request  $request  Operator input; credentials are never flashed to the session.
      * @param  CustomerCheckout  $checkout  Capacity hold and order placement.
@@ -72,12 +65,13 @@ class OperatorWordPressHostingController extends Controller
             'organization' => ['required', 'ulid'],
             'plan' => ['required', 'integer', 'min:1'],
             'period' => ['required', 'in:monthly,yearly'],
+            'location' => ['nullable', 'integer', 'min:1'],
             'title' => ['required', 'string', 'max:160', 'not_regex:/[\r\n]/'],
             'slug' => ['required', 'string', 'regex:/\A[a-z0-9][a-z0-9_-]{0,40}\z/'],
             'billing' => ['required', 'string', Rule::in(array_keys($this->billingMethods()))],
-            'admin_user' => ['exclude_if:billing,checkout_link', 'required', 'string', 'max:60', 'not_regex:/[\r\n]/'],
-            'admin_email' => ['exclude_if:billing,checkout_link', 'required', 'email:rfc', 'max:254'],
-            'password' => ['exclude_if:billing,checkout_link', 'required', 'string', 'min:12', 'max:256', 'confirmed', 'not_regex:/[\r\n]/'],
+            'admin_user' => ['required', 'string', 'max:60', 'not_regex:/[\r\n]/'],
+            'admin_email' => ['required', 'email:rfc', 'max:254'],
+            'password' => ['required', 'string', 'min:12', 'max:256', 'confirmed', 'not_regex:/[\r\n]/'],
         ])->validate();
         foreach (['title' => 160, 'admin_user' => 60, 'admin_email' => 254, 'password' => 256] as $field => $limit) {
             if (isset($data[$field]) && strlen($data[$field]) > $limit) {
@@ -90,17 +84,14 @@ class OperatorWordPressHostingController extends Controller
         if ($owner === null) {
             throw ValidationException::withMessages(['organization' => Copy::text('pages.customer-portals.provision-owner-required')]);
         }
-        if ($data['billing'] === 'invoice' && $owner->email_verified_at === null) {
+        if ($owner->email_verified_at === null) {
             throw ValidationException::withMessages(['organization' => Copy::text('pages.customer-portals.provision-owner-unverified')]);
-        }
-        if ($data['billing'] === 'checkout_link') {
-            return $this->offer($request, $organization->id, $plan, $owner, $data);
         }
         try {
             $purchase = $checkout->place($organization->id, $owner,
                 fn () => Models::organization()::query()->lockForUpdate()->findOrFail($organization->id),
-                ['plan' => $plan->id, 'period' => $data['period'], 'slug' => $data['slug'], 'title' => $data['title'],
-                    'payment_method' => $data['billing']]);
+                ['plan' => $plan->id, 'period' => $data['period'], 'location' => $data['location'] ?? null, 'slug' => $data['slug'], 'title' => $data['title'],
+                    'payment_method' => 'invoice']);
         } catch (RuntimeException) {
             throw ValidationException::withMessages(['checkout' => Copy::text('pages.customer-portals.order-unavailable')]);
         }
@@ -123,59 +114,6 @@ class OperatorWordPressHostingController extends Controller
         $cancelled = ServiceOffer::whereKey($record->id)->where('state', 'open')->update(['state' => 'cancelled']);
 
         return back()->with('status', Copy::text($cancelled ? 'pages.customer-portals.offer-cancelled' : 'pages.customer-portals.offer-not-open'));
-    }
-
-    /**
-     * Record a checkout-link offer and email the organization owner a link to review and pay for it.
-     *
-     * @param  Request  $request  Operator request.
-     * @param  string  $organization  Organization identifier.
-     * @param  PortalPlan  $plan  Offered plan.
-     * @param  PortalUser  $owner  Organization owner who pays.
-     * @param  array<string, mixed>  $data  Validated order input.
-     * @return RedirectResponse Orders list with delivery status.
-     */
-    private function offer(Request $request, string $organization, PortalPlan $plan, PortalUser $owner, array $data): RedirectResponse
-    {
-        $price = $plan->{$data['period'].'_price'};
-        if (! is_int($price) || $price < 1) {
-            throw ValidationException::withMessages(['period' => 'That billing period is not available for this plan.']);
-        }
-        $offer = DB::transaction(function () use ($request, $organization, $plan, $owner, $data): ServiceOffer {
-            Models::organization()::query()->lockForUpdate()->findOrFail($organization);
-            $currency = app(InstanceCurrency::class)->current(true)->currency;
-            $plan = PortalPlan::whereKey($plan->id)->lockForUpdate()->firstOrFail();
-            if (! $plan->enabled || $plan->archived_at !== null || $plan->currency !== $currency) {
-                throw ValidationException::withMessages(['plan' => Copy::text('pages.customer-portals.provision-plan-unavailable')]);
-            }
-            try {
-                $plan->snapshot();
-            } catch (ValidationException) {
-                throw ValidationException::withMessages(['plan' => Copy::text('pages.customer-portals.provision-plan-unavailable')]);
-            }
-            if (Site::where('slug', $data['slug'])->exists() || PortalPurchase::where('reserved_slug', $data['slug'])->exists()
-                || ServiceOffer::where('state', 'open')->where('service_type', WordPressHosting::ID)->get()
-                    ->contains(fn (ServiceOffer $offer): bool => ($offer->details['slug'] ?? null) === $data['slug'])) {
-                throw ValidationException::withMessages(['slug' => 'This site slug is already in use.']);
-            }
-
-            return ServiceOffer::create(['service_type' => WordPressHosting::ID, 'organization_id' => $organization,
-                'portal_plan_id' => $plan->id, 'portal_user_id' => $owner->id, 'created_by' => $request->user('web')->id,
-                'period' => $data['period'], 'details' => ['title' => $data['title'], 'slug' => $data['slug']]]);
-        });
-        $url = route('customer.offers.show', [$organization, $offer->id]);
-        try {
-            app(CustomerMail::class)->raw(Copy::text('pages.customer-portals.offer-email', ['plan' => $plan->name, 'site' => $data['title']])."\n\n".$url,
-                fn ($message) => $message->to($owner->email)->subject(Copy::text('pages.customer-portals.offer-email-subject')));
-        } catch (Throwable $exception) {
-            CustomerFailureLog::record('offer.email', $exception);
-
-            return redirect()->route('customer-orders.index')
-                ->withErrors(['offer' => Copy::text('pages.customer-portals.offer-email-failed', ['url' => $url])]);
-        }
-
-        return redirect()->route('customer-orders.index')
-            ->with('status', Copy::text('pages.customer-portals.offer-sent', ['email' => $owner->email]));
     }
 
     /**

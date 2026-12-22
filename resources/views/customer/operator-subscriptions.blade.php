@@ -88,6 +88,9 @@
                                     <button type="submit" class="button" :disabled="busy" aria-label="@copy('pages.customer-portals.subscriptions-sync-label', ['title' => $subscription->title])">@copy('pages.customer-portals.subscriptions-sync')</button>
                                 </form>
                             @endif
+                            @if ($order?->site_id && ! $subscription->cancellation_requested_at)
+                                <a href="{{ route('customer-subscriptions.plan', $subscription->id) }}">@copy('pages.sites.show.plan-details.change')</a>
+                            @endif
                             @if ($order && ($purchase = $order->purchase))
                                 <a href="{{ route('customer-orders.show', $purchase->id) }}">@copy('pages.customer-portals.order-review')</a>
                             @endif
