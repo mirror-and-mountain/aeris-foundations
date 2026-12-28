@@ -74,14 +74,28 @@
     @php
         $customerSettings = \MM\Aeris\Portal\Models\PortalSetting::current()->customer_portals_enabled;
         $hasProvisionedSite = $sites->contains(fn ($site) => $site->hasProvisionedEnvironment());
-        $settingsSection = $customerSettings ? request()->query('section', 'general') : 'general';
-        if (! in_array($settingsSection, ['general', 'billing', 'site-management'], true)
+        $operatorNotificationTypes = \MM\Aeris\Alerts\AlertType::environments();
+        $settingsSections = $customerSettings ? ['general', 'billing', 'notifications', 'site-management']
+            : ($operatorNotificationTypes !== [] ? ['general', 'notifications'] : ['general']);
+        $settingsSection = request()->query('section', 'general');
+        if (! in_array($settingsSection, $settingsSections, true)
             || ($settingsSection === 'site-management' && ! $hasProvisionedSite)) {
             $settingsSection = 'general';
         }
     @endphp
-    @if ($customerSettings)
+    @if (count($settingsSections) > 1)
         @include('aeris::customer.organization.settings-navigation', ['operatorSettings' => true])
+    @endif
+    @if ($settingsSection === 'notifications' && $operatorNotificationTypes !== [])
+    @include('aeris::alerts.preferences', [
+        'alertId' => 'operator-notifications',
+        'alertAction' => route('organizations.operator-alerts.update', $organization->id),
+        'alertTitle' => \MM\Aeris\Support\Copy::text('pages.alerts.operator-organization-title'),
+        'alertDescription' => \MM\Aeris\Support\Copy::text('pages.alerts.operator-organization-description'),
+        'alertRecipients' => $operatorNotificationRecipients,
+        'alertSelection' => $operatorNotificationEvents,
+        'alertOptional' => $operatorNotificationTypes,
+    ])
     @endif
     @if ($settingsSection === 'general')
     <form class="card" method="post" action="{{ route('organizations.details.update', $organization) }}">

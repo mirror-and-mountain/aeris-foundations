@@ -21,7 +21,7 @@ use MM\Aeris\Workers\Services\WorkerPools;
 
 class PortalPlan extends Model
 {
-    protected $fillable = ['service_type', 'name', 'enabled', 'archived_at', 'currency', 'monthly_price', 'yearly_price', 'environments', 'included_domains', 'applications', 'provider_size_id', 'location_ids'];
+    protected $fillable = ['service_type', 'name', 'enabled', 'archived_at', 'currency', 'monthly_price', 'yearly_price', 'environments', 'included_domains', 'applications', 'includes_analytics', 'provider_size_id', 'location_ids'];
 
     /**
      * Location IDs to sync after the next save.
@@ -187,7 +187,7 @@ class PortalPlan extends Model
     {
         return ['provider_size_id' => 'integer', 'enabled' => 'boolean', 'archived_at' => 'datetime', 'monthly_price' => 'integer',
             'yearly_price' => 'integer', 'environments' => 'array', 'included_domains' => 'array', 'applications' => 'array',
-            'stripe_livemode' => 'boolean', 'stripe_synced_at' => 'datetime'];
+            'includes_analytics' => 'boolean', 'stripe_livemode' => 'boolean', 'stripe_synced_at' => 'datetime'];
     }
 
     /**
@@ -239,7 +239,7 @@ class PortalPlan extends Model
             'name' => $this->name, 'currency' => $this->currency, 'monthly_price' => $this->monthly_price,
             'yearly_price' => $this->yearly_price, 'environments' => $environments,
             'included_domains' => array_values(array_intersect($this->included_domains ?? [], array_keys($environments))),
-            'applications' => $this->allowedApplications()];
+            'applications' => $this->allowedApplications(), 'includes_analytics' => (bool) $this->includes_analytics];
     }
 
     /**

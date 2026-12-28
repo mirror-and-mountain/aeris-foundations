@@ -19,6 +19,7 @@
         && in_array($environment->status, ['ready', 'failed', 'stopped', 'removed', 'purge_failed'], true)
         && (! $isRootEnvironment || $site->environments->count() === 1);
     $deleteLabel = $isRootEnvironment ? \MM\Aeris\Support\Copy::text('pages.sites.show.environment-card.delete-site') : \MM\Aeris\Support\Copy::text('pages.sites.show.environment-card.delete-environment');
+    $analyticsOffered = $environment->name === 'production' && app(\MM\Aeris\Analytics\Services\AnalyticsAccess::class)->offeredTo($site, $environment, $customerView);
     $configuredAddresses = $managedAddresses->get($environment->id, []);
     $usableAddresses = $readyAddresses->get($environment->id, []);
     $addressLocked = ! $idle || $syncActive || $recoveryActive || $environment->status !== 'ready';
@@ -46,7 +47,12 @@
             <div class="action-bar environment-actions" x-data="environmentActions()" x-on:keydown.escape.stop.prevent="close(true)" x-on:click.outside="close()" x-on:click="if ($refs.menu.contains($event.target) && $event.target.closest('a, button')) close()">
                 @if ($environment->browserUrl())
                     <a class="icon-action" href="{{ $environment->browserUrl() }}" target="_blank" rel="noopener noreferrer" title="@copy('pages.sites.show.environment-card.open-site')" aria-label="@copy('pages.sites.show.environment-card.open-site-value', ['value' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-open-site"></use></svg></a>
-                    <a class="icon-action" href="{{ $environment->browserUrl() }}/wp-admin/" target="_blank" rel="noopener noreferrer" title="@copy('pages.sites.show.environment-card.wordpress-admin')" aria-label="@copy('pages.sites.show.environment-card.wordpress-admin-value', ['value' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-portal-users"></use></svg></a>
+                    @if ($supportsAdministrators)<a class="icon-action" href="{{ $environment->browserUrl() }}/wp-admin/" target="_blank" rel="noopener noreferrer" title="@copy('pages.sites.show.environment-card.wordpress-admin')" aria-label="@copy('pages.sites.show.environment-card.wordpress-admin-value', ['value' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-portal-users"></use></svg></a>@endif
+                @endif
+                @if ($analyticsOffered)
+                    <form method="post" action="{{ route($routePrefix.'.analytics', $parameters) }}" target="_blank">
+                        @csrf<button class="icon-action" type="submit" title="@copy('pages.sites.show.environment-card.analytics')" aria-label="@copy('pages.sites.show.environment-card.analytics-value', ['value' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-analytics"></use></svg></button>
+                    </form>
                 @endif
                 @if ($canManageSites && $idle && ! $syncActive)
                     @if (in_array($environment->status, ['stopped', 'removed', 'ready', 'failed'], true))

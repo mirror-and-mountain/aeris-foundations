@@ -10,7 +10,7 @@ use MM\Aeris\Support\Models;
 
 class PortalMembership extends Model
 {
-    protected $fillable = ['organization_id', 'portal_user_id', 'role'];
+    protected $fillable = ['organization_id', 'portal_user_id', 'role', 'analytics_access'];
 
     /**
      * Get the membership's organization.

@@ -5,8 +5,10 @@ use Laravel\Fortify\Http\Controllers\AuthenticatedSessionController;
 use Laravel\Fortify\Http\Controllers\ConfirmablePasswordController;
 use Laravel\Fortify\Http\Controllers\TwoFactorAuthenticatedSessionController;
 use MM\Aeris\Alerts\Controllers\AlertPreferencesController;
+use MM\Aeris\Analytics\Controllers\AnalyticsController;
 use MM\Aeris\Api\Controllers\ApiTokenController;
 use MM\Aeris\Auth\Controllers\ManagementSecurityController;
+use MM\Aeris\Auth\Controllers\ManagementTwoFactorRecoveryController;
 use MM\Aeris\Auth\Middleware\RequireManagementMfa;
 use MM\Aeris\Auth\Middleware\RequireOperatorChallenge;
 use MM\Aeris\Backups\Controllers\BackupController;
@@ -30,6 +32,7 @@ use MM\Aeris\Integrations\Cloudflare\Controllers\CloudflareTunnelController;
 use MM\Aeris\Integrations\Controllers\IntegrationController;
 use MM\Aeris\Integrations\GitHub\Controllers\GitHubConnectorController;
 use MM\Aeris\Integrations\GitHub\Controllers\GitHubIntegrationController;
+use MM\Aeris\Integrations\Umami\Controllers\UmamiIntegrationController;
 use MM\Aeris\Organizations\Controllers\OrganizationDirectoryController;
 use MM\Aeris\Organizations\Controllers\OrganizationDomainController;
 use MM\Aeris\Organizations\Controllers\OrganizationManagementController;
@@ -70,6 +73,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
         Route::post('/login', [AuthenticatedSessionController::class, 'store'])->name('management.login');
         Route::middleware(RequireOperatorChallenge::class)->group(function (): void {
             Route::get('/two-factor-challenge', [TwoFactorAuthenticatedSessionController::class, 'create'])->name('two-factor.login');
+            Route::get('/two-factor-challenge/recovery', ManagementTwoFactorRecoveryController::class)->name('two-factor.recovery');
             Route::post('/two-factor-challenge', [TwoFactorAuthenticatedSessionController::class, 'store'])
                 ->middleware('throttle:6,1')->name('management.two-factor.login');
         });
@@ -106,6 +110,10 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::put('/settings/integrations/github/connectors/{connector}', [GitHubConnectorController::class, 'update'])->whereNumber('connector')->name('settings.integrations.github.connectors.update');
                 Route::delete('/settings/integrations/github/connectors/{connector}', [GitHubConnectorController::class, 'destroy'])->whereNumber('connector')->name('settings.integrations.github.connectors.destroy');
                 Route::post('/settings/integrations/github/connectors/{connector}/check', [GitHubConnectorController::class, 'check'])->whereNumber('connector')->middleware('throttle:12,1')->name('settings.integrations.github.connectors.check');
+                Route::get('/settings/integrations/umami', [UmamiIntegrationController::class, 'show'])->name('settings.integrations.umami');
+                Route::put('/settings/integrations/umami', [UmamiIntegrationController::class, 'update'])->name('settings.integrations.umami.update');
+                Route::delete('/settings/integrations/umami', [UmamiIntegrationController::class, 'destroy'])->name('settings.integrations.umami.destroy');
+                Route::post('/settings/integrations/umami/check', [UmamiIntegrationController::class, 'check'])->middleware('throttle:12,1')->name('settings.integrations.umami.check');
                 Route::middleware(CustomerPortalEnabled::class)->group(function (): void {
                     Route::get('/customers', [OperatorCustomerAccountController::class, 'index'])->name('management.customers.index');
                     Route::get('/customers/{customer}/edit', [OperatorCustomerAccountController::class, 'edit'])
@@ -223,6 +231,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::post('/organizations/{organization}/sites/{site}/emergency-stop/release', [SiteEmergencyStopController::class, 'release'])->name('organizations.sites.emergency-stop.release');
                 Route::prefix('/organizations/{organization}/sites/{site}/environments')->name('organizations.sites.environments.')->group(function (): void {
                     Route::get('/{environment}/domain', [SiteEnvironmentController::class, 'domain'])->name('domain');
+                    Route::post('/{environment}/analytics', [AnalyticsController::class, 'operator'])->whereNumber('environment')->middleware('throttle:10,1')->name('analytics');
                     Route::get('/{environment}/runtime', [RuntimeUpgradeController::class, 'show'])->name('runtime.show');
                     Route::post('/{environment}/runtime/resolve', [RuntimeUpgradeController::class, 'resolve'])->name('runtime.resolve');
                     Route::post('/{environment}/runtime', [RuntimeUpgradeController::class, 'start'])->name('runtime.start');
@@ -275,7 +284,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::get('/organizations/{organization}/users', [OrganizationManagementController::class, 'show'])->name('organizations.users');
                     Route::patch('/organizations/{organization}/customer-mfa', [OrganizationManagementController::class, 'updateCustomerMfa'])->middleware('throttle:10,1')->name('organizations.customer-mfa.update');
                     Route::put('/organizations/{organization}/customer-billing-contact', [OrganizationManagementController::class, 'updateCustomerBillingContact'])->middleware('throttle:10,1')->name('organizations.customer-billing-contact.update');
-                    Route::put('/organizations/{organization}/customer-billing-alerts', [OrganizationManagementController::class, 'updateCustomerBillingAlerts'])->middleware('throttle:10,1')->name('organizations.customer-billing-alerts.update');
+                    Route::put('/organizations/{organization}/customer-alerts', [OrganizationManagementController::class, 'updateCustomerAlerts'])->middleware('throttle:10,1')->name('organizations.customer-alerts.update');
                     Route::get('/organizations/{organization}/users/{customer}', [OrganizationManagementController::class, 'showCustomer'])
                         ->whereNumber('customer')->name('organizations.users.customer');
                     Route::post('/organizations/{organization}/users', [OperatorCustomerController::class, 'store'])
@@ -286,8 +295,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                         ->name('organizations.users.invitations.cancel');
                 });
                 Route::get('/organizations/{organization}/settings', [OrganizationManagementController::class, 'show'])->name('organizations.settings');
-                Route::get('/organizations/{organization}/alerts', [AlertPreferencesController::class, 'organization'])->name('organizations.alerts');
-                Route::put('/organizations/{organization}/alerts', [AlertPreferencesController::class, 'updateOrganization'])->name('organizations.alerts.update');
+                Route::put('/organizations/{organization}/operator-alerts', [OrganizationManagementController::class, 'updateOperatorAlerts'])->middleware('throttle:10,1')->name('organizations.operator-alerts.update');
                 Route::get('/organizations/{organization}/workers', [OrganizationManagementController::class, 'show'])->name('organizations.workers');
                 Route::get('/organizations/{organization}/domains', [OrganizationDomainController::class, 'index'])->name('organizations.domains');
                 Route::post('/organizations/{organization}/domains', [OrganizationDomainController::class, 'store'])->name('organizations.domains.store');

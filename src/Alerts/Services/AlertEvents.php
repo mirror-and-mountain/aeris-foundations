@@ -12,7 +12,13 @@ use MM\Aeris\Alerts\Models\AlertRecipientGroup;
 use MM\Aeris\Alerts\Models\AlertSubscription;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\CustomerPortal\Models\CustomerAlertSubscription;
+use MM\Aeris\CustomerPortal\Models\PortalMembership;
+use MM\Aeris\CustomerPortal\Models\PortalUser;
+use MM\Aeris\CustomerPortal\Models\ServiceSubscription;
 use MM\Aeris\CustomerPortal\Services\CustomerAlertSubscriptions;
+use MM\Aeris\CustomerPortal\Services\CustomerBillingAlerts;
+use MM\Aeris\CustomerPortal\Services\CustomerFailureLog;
+use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Portal\Services\MailLog;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteEnvironment;
@@ -20,6 +26,7 @@ use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Sites\Models\SiteSyncRun;
 use MM\Aeris\Support\Models;
 use MM\Aeris\Users\Models\User;
+use Throwable;
 
 class AlertEvents
 {
@@ -31,6 +38,19 @@ class AlertEvents
     public static function observe(): void
     {
         Models::user()::created(fn (User $user) => app(self::class)->account($user, AlertType::UserCreated, 'user:'.$user->id));
+        PortalUser::created(function (PortalUser $user): void {
+            if (PortalSetting::current()->customer_portals_enabled) {
+                app(self::class)->record(AlertType::CustomerRegistered, 'customer:'.$user->id, null,
+                    ['account' => $user->name, 'account_email' => $user->email]);
+            }
+        });
+        PortalMembership::created(function (PortalMembership $membership): void {
+            $user = $membership->user;
+            if ($user !== null) {
+                app(self::class)->record(AlertType::OrganizationUserCreated, 'membership:'.$membership->id, $membership->organization_id,
+                    ['account' => $user->name, 'account_email' => $user->email, 'organization' => $membership->organization?->name]);
+            }
+        });
         SiteEnvironment::created(fn (SiteEnvironment $environment) => app(self::class)->environment($environment, AlertType::EnvironmentCreated, 'created'));
         SiteEnvironment::deleted(fn (SiteEnvironment $environment) => app(self::class)->environment($environment, AlertType::EnvironmentDeleted, 'deleted'));
         SiteEnvironment::updated(function (SiteEnvironment $environment): void {
@@ -43,6 +63,17 @@ class AlertEvents
                 };
                 if ($type !== null) {
                     app(self::class)->environment($environment, $type, $type->value.':'.$environment->status_revision);
+                }
+            }
+        });
+        ServiceSubscription::saved(function (ServiceSubscription $subscription): void {
+            $scheduled = $subscription->wasRecentlyCreated ? $subscription->cancellation_requested_at !== null
+                : $subscription->wasChanged('cancellation_requested_at') && $subscription->getOriginal('cancellation_requested_at') === null;
+            if ($scheduled) {
+                try {
+                    app(CustomerBillingAlerts::class)->cancellationScheduled($subscription);
+                } catch (Throwable $exception) {
+                    CustomerFailureLog::record('billing.alerts', $exception);
                 }
             }
         });
@@ -107,7 +138,7 @@ class AlertEvents
     }
 
     /**
-     * Record a customer billing event for an organisation's billing alert recipients.
+     * Record a subscription billing event for the required operator and billing-contact recipients.
      *
      * @param  string  $organizationId  Billed organisation.
      * @param  AlertType  $type  Billing event.
@@ -120,7 +151,8 @@ class AlertEvents
         if (! $type->billing()) {
             return;
         }
-        $this->record($type, 'billing:'.$organizationId.':'.$key, $organizationId, $details);
+        $this->record($type, 'billing:'.$organizationId.':'.$key, $organizationId,
+            ['organization' => Models::organization()::whereKey($organizationId)->value('name')] + $details);
     }
 
     /**
@@ -164,7 +196,7 @@ class AlertEvents
     }
 
     /**
-     * Atomically fan out to existing subscribers, deduplicating overlapping scopes.
+     * Atomically fan out to recipient groups, required recipients and legacy subscribers, sending each address once.
      *
      * @param  AlertType  $type  Event to deliver.
      * @param  string  $key  Stable transition identity.
@@ -177,22 +209,32 @@ class AlertEvents
         DB::transaction(function () use ($type, $key, $organizationId, $context): void {
             $eventKey = hash('sha256', $type->value.':'.$key);
             $siteId = isset($context['site_id']) ? $context['site_id'] : null;
+            $groups = app(AlertRecipientGroups::class);
+            $targets = [];
             foreach (AlertRecipientGroup::whereJsonContains('events', $type->value)->get() as $group) {
-                if (! app(AlertRecipientGroups::class)->allows($group, $type, $organizationId, $siteId)) {
-                    continue;
-                }
-                foreach ($group->recipients as $recipient) {
-                    $delivery = AlertDelivery::firstOrCreate([
-                        'delivery_key' => hash('sha256', $eventKey.':'.$group->audience.':'.$recipient),
-                    ], [
-                        'event_key' => $eventKey, 'audience' => $group->audience, 'organization_id' => $organizationId,
-                        'type' => $type->value, 'recipient' => $recipient,
-                        'context' => $context + ['occurred_at' => now()->toIso8601String()], 'next_attempt_at' => now(),
-                    ]);
-                    if ($delivery->wasRecentlyCreated) {
-                        DB::afterCommit(fn () => MailLog::record('queued', [$delivery->recipient], $delivery->id,
-                            (new AlertMessage($delivery))->envelope()->subject));
+                if ($groups->allows($group, $type, $organizationId, $siteId)) {
+                    foreach ($group->recipients as $recipient) {
+                        $targets[$group->audience.':'.$recipient] = [$group->audience, $recipient];
                     }
+                }
+            }
+            foreach ($type->operatorRequired() ? $groups->operatorRequiredRecipients() : [] as $recipient) {
+                $targets['operator:'.$recipient] = ['operator', $recipient];
+            }
+            foreach ($type->customerRequired() ? $groups->customerRequiredRecipients($organizationId) : [] as $recipient) {
+                $targets['customer:'.$recipient] = ['customer', $recipient];
+            }
+            foreach ($targets as [$audience, $recipient]) {
+                $delivery = AlertDelivery::firstOrCreate([
+                    'delivery_key' => hash('sha256', $eventKey.':'.$audience.':'.$recipient),
+                ], [
+                    'event_key' => $eventKey, 'audience' => $audience, 'organization_id' => $organizationId,
+                    'type' => $type->value, 'recipient' => $recipient,
+                    'context' => $context + ['occurred_at' => now()->toIso8601String()], 'next_attempt_at' => now(),
+                ]);
+                if ($delivery->wasRecentlyCreated) {
+                    DB::afterCommit(fn () => MailLog::record('queued', [$delivery->recipient], $delivery->id,
+                        (new AlertMessage($delivery))->envelope()->subject));
                 }
             }
             $subscriptions = AlertSubscription::with('user')->whereJsonContains('events', $type->value)
@@ -200,7 +242,8 @@ class AlertEvents
                     fn ($query) => $query->orWhere('organization_id', $organizationId)))->get()->unique('user_id');
             foreach ($subscriptions as $subscription) {
                 $user = $subscription->user;
-                if ($user === null || ! app(AlertSubscriptions::class)->wants($user, $type, $organizationId)) {
+                if ($user === null || isset($targets['operator:'.mb_strtolower($user->email)])
+                    || ! app(AlertSubscriptions::class)->wants($user, $type, $organizationId)) {
                     continue;
                 }
                 $delivery = AlertDelivery::firstOrCreate(['user_id' => $user->id, 'event_key' => hash('sha256', $type->value.':'.$key)],
@@ -221,7 +264,8 @@ class AlertEvents
                 ->whereHas('sites', fn ($query) => $query->where('sites.id', $siteId))->get();
             foreach ($customerSubscriptions as $subscription) {
                 $customer = $subscription->membership?->user;
-                if ($customer === null || ! app(CustomerAlertSubscriptions::class)->wants($customer, $type, $organizationId, $siteId)) {
+                if ($customer === null || isset($targets['customer:'.mb_strtolower($customer->email)])
+                    || ! app(CustomerAlertSubscriptions::class)->wants($customer, $type, $organizationId, $siteId)) {
                     continue;
                 }
                 $delivery = AlertDelivery::firstOrCreate(['portal_user_id' => $customer->id, 'event_key' => hash('sha256', $type->value.':'.$key)],

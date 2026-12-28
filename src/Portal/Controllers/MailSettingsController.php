@@ -7,6 +7,8 @@ use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use MM\Aeris\Alerts\Models\AlertRecipientGroup;
+use MM\Aeris\Alerts\Services\AlertRecipientGroups;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Portal\Models\PortalSetting;
@@ -37,7 +39,8 @@ class MailSettingsController extends Controller
         }
 
         return view('aeris::settings.mail', ['audiences' => $audiences,
-            'defaultFrom' => config('mail.from.address'), 'portalName' => $settings->portal_name]);
+            'defaultFrom' => config('mail.from.address'), 'portalName' => $settings->portal_name,
+            'alertGroup' => AlertRecipientGroup::where('scope', AlertRecipientGroups::operatorPortalScope())->first()]);
     }
 
     /**

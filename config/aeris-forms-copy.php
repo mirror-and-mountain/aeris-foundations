@@ -16,11 +16,9 @@
 return [
     'alerts' => [
         'recipients' => 'Email recipients',
-        'recipients-help' => 'Enter up to 20 email addresses, one per line. At least one address is required when alerts are selected.',
-        'billing' => 'Billing events',
-        'administration' => 'Aeris administration',
-        'environments' => 'Environment events',
-        'save' => 'Save email preferences',
+        'recipients-help' => 'Enter up to 20 email addresses, one per line. At least one address is required when notifications are selected.',
+        'always-sent' => 'Always sent',
+        'save' => 'Save notification preferences',
         'enable-uptime' => 'Enable down detection for this environment',
         'save-uptime' => 'Save down detection',
     ],

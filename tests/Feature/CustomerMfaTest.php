@@ -84,8 +84,13 @@ class CustomerMfaTest extends TestCase
         $this->assertAuthenticatedAs($operator, 'web');
         $this->post('/c/login', ['email' => $user->email, 'password' => 'customer-password'])->assertRedirect('/c/two-factor-challenge');
         $this->assertGuest('customer');
-        $this->get('/c/two-factor-challenge')->assertOk();
-        $this->post('/c/two-factor-challenge', ['recovery_code' => 'invalid'])->assertSessionHasErrors();
+        $this->get('/c/two-factor-challenge')->assertOk()
+            ->assertDontSee('name="recovery_code"', false)
+            ->assertSee('href="'.route('customer.mfa.recovery-challenge').'"', false);
+        $this->get('/c/two-factor-challenge/recovery')->assertOk()
+            ->assertSee('name="recovery_code"', false)->assertDontSee('name="code"', false);
+        $this->from('/c/two-factor-challenge/recovery')->post('/c/two-factor-challenge', ['recovery_code' => 'invalid'])
+            ->assertRedirect('/c/two-factor-challenge/recovery')->assertSessionHasErrors('recovery_code');
         $this->post('/c/two-factor-challenge', ['recovery_code' => $recovery])->assertRedirect('/c');
         $this->assertAuthenticatedAs($user, 'customer');
         $this->assertAuthenticatedAs($operator, 'web');
@@ -93,6 +98,8 @@ class CustomerMfaTest extends TestCase
         $this->post('/c/logout');
         $this->post('/c/login', ['email' => $user->email, 'password' => 'customer-password']);
         $this->post('/c/two-factor-challenge', ['recovery_code' => $recovery])->assertSessionHasErrors();
+        $this->post('/c/logout');
+        $this->get('/c/two-factor-challenge/recovery')->assertRedirect('/c/login');
     }
 
     /**
@@ -174,7 +181,7 @@ class CustomerMfaTest extends TestCase
         $this->assertEmpty(array_intersect($before, $after));
         $this->post('/c/logout');
         $this->post('/c/login', ['email' => $user->email, 'password' => 'customer-password']);
-        $this->post('/c/two-factor-challenge', ['recovery_code' => $before[0]])->assertSessionHasErrors('code');
+        $this->post('/c/two-factor-challenge', ['recovery_code' => $before[0]])->assertSessionHasErrors('recovery_code');
         $pending = session('customer_mfa_pending');
         $pending['expires'] = time() - 1;
         $this->withSession(['customer_mfa_pending' => $pending])

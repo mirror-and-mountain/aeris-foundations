@@ -90,7 +90,7 @@ class CustomerOrganizationTabsTest extends TestCase
             ->assertSee('name="require_customer_mfa"', false)->assertSee('name="current_password"', false);
         $this->get(route('customer.organizations.settings', ['organization' => $org->id, 'section' => 'billing']))->assertOk()
             ->assertSee('id="billing-contact"', false)->assertSee(route('customer.billing.contact.update', $org->id))
-            ->assertSeeInOrder(['<h2>Billing contact</h2>', '<h2>Billing alerts</h2>'], false)
+            ->assertDontSee('id="notifications"', false)
             ->assertDontSee('Two-factor authentication policy');
         $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
         $this->get(route('customer.organizations.users', $other->id))->assertNotFound();
@@ -163,9 +163,9 @@ class CustomerOrganizationTabsTest extends TestCase
         ]);
         $this->get($url)->assertOk()->assertDontSee('Site Management');
         $environment->update(['status' => 'ready', 'worker_claim_confirmed' => true]);
-        $this->get($url)->assertOk()->assertSeeInOrder(['>General</a>', '>Billing</a>', '>Site Management</a>'], false)
+        $this->get($url)->assertOk()->assertSeeInOrder(['>General</a>', '>Billing</a>', '>Notifications</a>', '>Site Management</a>'], false)
             ->assertSee('Two-factor authentication policy')->assertDontSee('WordPress SSH Access')->assertDontSee('Billing contact');
-        $this->get($billing)->assertOk()->assertSee('Billing contact')->assertSee('Billing alerts')
+        $this->get($billing)->assertOk()->assertSee('Billing contact')->assertDontSee('id="notifications"', false)
             ->assertSee('href="'.$billing.'" aria-current="page">Billing</a>', false)
             ->assertDontSee('WordPress SSH Access')->assertDontSee('Two-factor authentication policy');
         $this->get($siteManagement)->assertOk()->assertSee('WordPress SSH Access')->assertSee('VS Code Access')
@@ -222,7 +222,7 @@ class CustomerOrganizationTabsTest extends TestCase
         ]);
         $this->get($url)->assertOk()->assertDontSee('Customer SSH access')->assertDontSee('Customer VS Code access');
         $environment->update(['status' => 'ready', 'worker_claim_confirmed' => true]);
-        $this->get($url)->assertOk()->assertSeeInOrder(['>General</a>', '>Billing</a>', '>Site Management</a>'], false)
+        $this->get($url)->assertOk()->assertSeeInOrder(['>General</a>', '>Billing</a>', '>Notifications</a>', '>Site Management</a>'], false)
             ->assertDontSee('Customer SSH access');
         $this->get($siteManagement)->assertOk()->assertSee('Customer SSH access')->assertSee('Customer VS Code access')
             ->assertSee('href="'.$siteManagement.'" aria-current="page">Site Management</a>', false)
@@ -258,18 +258,21 @@ class CustomerOrganizationTabsTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $settings = route('organizations.settings', $org);
         $billing = route('organizations.settings', ['organization' => $org, 'section' => 'billing']);
+        $notifications = route('organizations.settings', ['organization' => $org, 'section' => 'notifications']);
         $siteManagement = route('organizations.settings', ['organization' => $org, 'section' => 'site-management']);
         $mfa = route('organizations.customer-mfa.update', $org);
         $contact = route('organizations.customer-billing-contact.update', $org);
-        $alerts = route('organizations.customer-billing-alerts.update', $org);
+        $alerts = route('organizations.customer-alerts.update', $org);
         $ssh = route('organizations.customer-ssh.update', $org);
         $vscode = route('organizations.customer-vscode.update', $org);
 
         foreach ([PortalRole::SuperAdmin, PortalRole::OrganizationManager] as $role) {
             $operator->update(['role' => $role]);
             $this->get($settings)->assertOk()->assertSee($mfa)->assertDontSee($contact)->assertDontSee($ssh);
-            $this->get($billing)->assertOk()->assertSee($contact)->assertSee($alerts)->assertSee('initial@example.test')
+            $this->get($billing)->assertOk()->assertSee($contact)->assertDontSee($alerts)->assertSee('initial@example.test')
                 ->assertDontSee($mfa)->assertDontSee($ssh);
+            $this->get($notifications)->assertOk()->assertSee($alerts)->assertSee('New organisation user')
+                ->assertDontSee($contact)->assertDontSee($mfa);
             $this->get($siteManagement)->assertOk()->assertSee($ssh)->assertSee($vscode)->assertDontSee($contact);
             $this->put($ssh, ['allow_customer_ssh' => '1'])->assertRedirect()->assertSessionHasNoErrors();
             $this->put($vscode, ['allow_customer_vscode' => '1'])->assertRedirect()->assertSessionHasNoErrors();
@@ -278,25 +281,26 @@ class CustomerOrganizationTabsTest extends TestCase
         }
         $this->put($contact, ['billing_name' => 'Finance', 'billing_email' => 'Finance@Example.test', 'billing_country' => 'gb'])
             ->assertRedirect()->assertSessionHas('status', Copy::text('messages.organizations.billing-contact-saved'));
-        $this->put($alerts, ['events' => ['billing.payment_failed'], 'recipients' => 'alerts@example.test'])->assertRedirect()->assertSessionHasNoErrors();
-        $group = AlertRecipientGroup::where('scope', 'customer-billing:'.$org->id)->firstOrFail();
-        $this->assertSame(['billing.payment_failed'], $group->events);
+        $this->put($alerts, ['events' => ['organization.user_created'], 'recipients' => 'alerts@example.test'])->assertRedirect()->assertSessionHasNoErrors();
+        $group = AlertRecipientGroup::where('scope', 'customer-organization:'.$org->id)->firstOrFail();
+        $this->assertSame(['organization.user_created'], $group->events);
         $this->assertSame(['alerts@example.test'], $group->recipients);
-        $this->get($billing)->assertOk()->assertSee('Finance')->assertSee('finance@example.test')->assertSee('alerts@example.test');
+        $this->get($billing)->assertOk()->assertSee('Finance')->assertSee('finance@example.test');
+        $this->get($notifications)->assertOk()->assertSee('alerts@example.test');
         $this->signIn($owner);
-        $this->get(route('customer.organizations.settings', ['organization' => $org, 'section' => 'billing']))->assertOk()
-            ->assertSee('finance@example.test')->assertSee('alerts@example.test')->assertSee('value="billing.payment_failed" checked', false);
-        $this->put(route('customer.alerts.update', $org), ['events' => ['billing.invoice_issued'], 'recipients' => 'owner-alerts@example.test'])
+        $this->get(route('customer.organizations.settings', ['organization' => $org, 'section' => 'notifications']))->assertOk()
+            ->assertSee('alerts@example.test')->assertSee('value="organization.user_created" checked', false);
+        $this->put(route('customer.alerts.update', $org), ['events' => ['environment.created'], 'recipients' => 'owner-alerts@example.test'])
             ->assertSessionHasNoErrors();
-        $this->get($billing)->assertOk()->assertSee('owner-alerts@example.test')->assertSee('value="billing.invoice_issued" checked', false);
+        $this->get($notifications)->assertOk()->assertSee('owner-alerts@example.test')->assertSee('value="environment.created" checked', false);
 
         $this->patch($mfa, ['require_customer_mfa' => '1', 'current_password' => 'wrong'])->assertSessionHasErrors('current_password');
         $this->assertFalse((bool) $org->fresh()->require_customer_mfa);
         $this->patch($mfa, ['require_customer_mfa' => '1', 'current_password' => 'example-password'])->assertRedirect()->assertSessionHasNoErrors();
         $this->assertTrue((bool) $org->fresh()->require_customer_mfa);
         $this->get(route('customer.organizations.settings', $org))->assertRedirect(route('customer.mfa.show'));
-        $this->putJson($alerts, ['events' => ['environment.created'], 'recipients' => 'alerts@example.test'])->assertUnprocessable();
-        $this->assertSame(['billing.invoice_issued'], $group->fresh()->events);
+        $this->putJson($alerts, ['events' => ['billing.subscription_ending'], 'recipients' => 'alerts@example.test'])->assertUnprocessable();
+        $this->assertSame(['environment.created'], $group->fresh()->events);
         $this->put($alerts, [])->assertSessionHasNoErrors();
         $this->assertSame([], $group->fresh()->events);
         $this->assertSame([], $group->fresh()->recipients);
@@ -318,7 +322,7 @@ class CustomerOrganizationTabsTest extends TestCase
         $requests = [
             ['patch', 'organizations.customer-mfa.update', ['require_customer_mfa' => '1', 'current_password' => 'example-password']],
             ['put', 'organizations.customer-billing-contact.update', ['billing_name' => 'Finance', 'billing_email' => 'finance@example.test']],
-            ['put', 'organizations.customer-billing-alerts.update', ['events' => ['billing.payment_failed'], 'recipients' => 'alerts@example.test']],
+            ['put', 'organizations.customer-alerts.update', ['events' => ['organization.user_created'], 'recipients' => 'alerts@example.test']],
             ['put', 'organizations.customer-ssh.update', ['allow_customer_ssh' => '1']],
             ['put', 'organizations.customer-vscode.update', ['allow_customer_vscode' => '1']],
         ];
@@ -339,7 +343,7 @@ class CustomerOrganizationTabsTest extends TestCase
         $this->get(route('organizations.settings', $org))->assertOk()
             ->assertDontSee(route('organizations.customer-mfa.update', $org))
             ->assertDontSee(route('organizations.customer-billing-contact.update', $org))
-            ->assertDontSee(route('organizations.customer-billing-alerts.update', $org));
+            ->assertDontSee(route('organizations.customer-alerts.update', $org));
         foreach (array_slice($requests, 0, 3) as [$method, $route, $data]) {
             $this->$method(route($route, $org), $data)->assertNotFound();
         }
@@ -393,7 +397,7 @@ class CustomerOrganizationTabsTest extends TestCase
             $this->get(route($prefix.'organizations.orders', ['organization' => $org->id, 'q' => 'example']))
                 ->assertRedirect(route('customer.billing.show', ['organization' => $org->id, 'q' => 'example']).'#orders');
             $this->get(route($prefix.'alerts.show', $org->id))
-                ->assertRedirect(route('customer.organizations.settings', ['organization' => $org->id, 'section' => 'billing']).'#billing-alerts');
+                ->assertRedirect(route('customer.organizations.settings', ['organization' => $org->id, 'section' => 'notifications']).'#notifications');
         }
         $member->update(['role' => 'reader']);
         $this->get(route('customer.organizations.show', $org->id))->assertOk()

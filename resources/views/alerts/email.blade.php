@@ -6,6 +6,11 @@
 
 
 @endif
+@if (! empty($context['organization']))
+@copy('messages.alerts.organization', ['organization' => $context['organization']])
+
+
+@endif
 @if (! empty($context['site']))
 @copy('messages.alerts.site', ['site' => $context['site']])
 
@@ -16,13 +21,11 @@
 
 
 @endif
-@foreach (['invoice', 'amount', 'due_at', 'ends_at', 'card'] as $field)
-@if (! empty($context[$field]))
-@copy('messages.alerts.billing.'.$field, ['value' => $context[$field]])
+@if (! empty($context['ends_at']))
+@copy('messages.alerts.billing.ends_at', ['value' => $context['ends_at']])
 
 
 @endif
-@endforeach
 
 @copy('messages.alerts.occurred', ['time' => $context['occurred_at']])
 
@@ -38,5 +41,9 @@
 @copy('messages.alerts.open-portal')
 </x-mail::button>
 
+@if ($required)
+@copy('messages.alerts.required') [@copy('messages.alerts.manage-required')]({{ $preferencesUrl }})
+@else
 @copy('messages.alerts.preferences') [@copy('messages.alerts.manage-preferences')]({{ $preferencesUrl }})
+@endif
 </x-mail::message>

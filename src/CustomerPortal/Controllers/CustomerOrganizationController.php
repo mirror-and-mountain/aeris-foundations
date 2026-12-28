@@ -6,10 +6,12 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\Alerts\Models\AlertRecipientGroup;
 use MM\Aeris\Alerts\Services\AlertRecipientGroups;
+use MM\Aeris\Analytics\Services\AnalyticsAccess;
 use MM\Aeris\CustomerPortal\Models\PortalBillingAccount;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Services\CustomerAccess;
@@ -115,8 +117,8 @@ class CustomerOrganizationController extends Controller
         }
         $org = $membership->organization;
         $sites = $access->sites($membership)->with('environments')->orderBy('title')->get();
-        $billingAlerts = $request->routeIs('customer.organizations.settings', 'customer.legacy.organizations.settings')
-            ? AlertRecipientGroup::where('scope', AlertRecipientGroups::customerBillingScope($organization))->first() : null;
+        $notifications = $request->routeIs('customer.organizations.settings', 'customer.legacy.organizations.settings')
+            ? AlertRecipientGroup::where('scope', AlertRecipientGroups::customerOrganizationScope($organization))->first() : null;
 
         return view('aeris::customer.organization', [
             'organization' => $org, 'membership' => $membership, 'sites' => $sites,
@@ -127,8 +129,8 @@ class CustomerOrganizationController extends Controller
             'billingContactPending' => $request->routeIs('customer.organizations.settings', 'customer.legacy.organizations.settings')
                 && PortalBillingAccount::where('organization_id', $organization)->exists()
                 && app(StripeCustomerForOrganization::class)->pending($organization),
-            'billingAlertEvents' => $billingAlerts?->events ?? [],
-            'billingAlertRecipients' => $billingAlerts?->recipients ?? ($org->billing_email ? [$org->billing_email] : []),
+            'notificationEvents' => $notifications?->events ?? [],
+            'notificationRecipients' => $notifications?->recipients ?? [mb_strtolower($request->user('customer')->email)],
             'ownerCount' => $membership->role === 'owner' ? PortalMembership::where('organization_id', $organization)->where('role', 'owner')->count() : 0,
         ]);
     }
@@ -216,7 +218,7 @@ class CustomerOrganizationController extends Controller
     public function updateMember(Request $request, string $organization, int $membership, CustomerAccess $access): RedirectResponse
     {
         $data = $request->validate(['role' => ['required', 'in:owner,reader,site_admin'], 'site_ids' => ['sometimes', 'array'],
-            'site_ids.*' => ['required', 'ulid', 'distinct']]);
+            'site_ids.*' => ['required', 'ulid', 'distinct'], 'analytics_access' => ['sometimes', 'nullable', Rule::in(AnalyticsAccess::LEVELS)]]);
         $ssh = app(CustomerSsh::class);
         $ids = DB::transaction(function () use ($request, $organization, $membership, $access, $data, $ssh): array {
             $org = $access->lockOwner($request, $organization);
@@ -228,7 +230,7 @@ class CustomerOrganizationController extends Controller
             $access->assertOwnerRemains($member, $data['role']);
             $environments = $ssh->markOrganization($organization);
             $ssh->pruneMember($member, $data['role'], $ids);
-            $member->update(['role' => $data['role']]);
+            $member->update(['role' => $data['role']] + (array_key_exists('analytics_access', $data) ? ['analytics_access' => $data['analytics_access']] : []));
             $member->sites()->sync($ids);
 
             return $environments;

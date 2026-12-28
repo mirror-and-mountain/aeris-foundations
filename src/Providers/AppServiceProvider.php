@@ -8,12 +8,14 @@ use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\View;
 use Illuminate\Support\ServiceProvider;
+use Laravel\Fortify\Contracts\FailedTwoFactorLoginResponse;
 use Laravel\Fortify\Contracts\LoginResponse;
 use Laravel\Fortify\Contracts\TwoFactorLoginResponse;
 use Laravel\Fortify\Events\TwoFactorAuthenticationChallenged;
 use Laravel\Fortify\Fortify;
 use Livewire\Livewire;
 use MM\Aeris\Auth\Middleware\RequireManagementMfa;
+use MM\Aeris\Auth\Responses\ManagementFailedTwoFactorLoginResponse;
 use MM\Aeris\Auth\Responses\ManagementLoginResponse;
 use MM\Aeris\Auth\Responses\ManagementTwoFactorLoginResponse;
 use MM\Aeris\Portal\Middleware\AuthorizePortalUser;
@@ -34,6 +36,7 @@ class AppServiceProvider extends ServiceProvider
     {
         Fortify::ignoreRoutes();
         $this->app->bind(TwoFactorLoginResponse::class, ManagementTwoFactorLoginResponse::class);
+        $this->app->bind(FailedTwoFactorLoginResponse::class, ManagementFailedTwoFactorLoginResponse::class);
         $this->app->bind(LoginResponse::class, ManagementLoginResponse::class);
     }
 

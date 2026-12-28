@@ -57,9 +57,9 @@ class OrganizationManagementTest extends TestCase
         $settings->forceFill(['customer_portals_enabled' => true])->save();
         $this->withSession(['auth.password_confirmed_at' => time()]);
         foreach ([
-            [PortalRole::SuperAdmin, true, ['Services', 'Users', 'Mail', 'Domains', 'API', 'Workers', 'Settings']],
-            [PortalRole::SuperAdmin, false, ['Services', 'Mail', 'Domains', 'API', 'Workers', 'Settings']],
-            [PortalRole::ViewOnly, false, ['Services', 'Mail']],
+            [PortalRole::SuperAdmin, true, ['Services', 'Users', 'Domains', 'API', 'Workers', 'Settings']],
+            [PortalRole::SuperAdmin, false, ['Services', 'Domains', 'API', 'Workers', 'Settings']],
+            [PortalRole::ViewOnly, false, ['Services']],
         ] as [$role, $enabled, $expected]) {
             auth('web')->user()->update(['role' => $role]);
             $settings->forceFill(['customer_portals_enabled' => $enabled])->save();

@@ -23,10 +23,12 @@ use MM\Aeris\Alerts\Models\AlertDelivery;
 use MM\Aeris\Alerts\Models\AlertRecipientGroup;
 use MM\Aeris\Alerts\Models\AlertSubscription;
 use MM\Aeris\Alerts\Services\AlertDeliveries;
+use MM\Aeris\Alerts\Services\AlertEvents;
 use MM\Aeris\Alerts\Services\AlertSubscriptions;
 use MM\Aeris\Backups\Jobs\RunSiteBackup;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\CustomerPortal\Models\PortalInvitation;
+use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\Features\Models\FeatureConfiguration;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
@@ -103,16 +105,13 @@ class EmailAlertsTest extends TestCase
             'password' => 'operator-password', 'role' => 'organization_manager']);
         $manager->organizationAssignments()->create(['organization_id' => $organization->id]);
         $this->actingAs($manager);
-        $this->get('/security')->assertOk()->assertDontSee('Email alerts');
-        $this->get("/organizations/{$organization->id}/alerts")->assertOk()->assertSee('Email alerts');
-        $this->get("/organizations/{$other->id}/alerts")->assertNotFound();
+        $this->get('/security')->assertOk()->assertDontSee('Email notifications');
+        $this->get("/organizations/{$organization->id}")->assertOk()->assertDontSee('>Mail</a>', false);
+        $this->get("/organizations/{$organization->id}/alerts")->assertNotFound();
+        $this->get("/organizations/{$other->id}")->assertNotFound();
         $this->putJson('/settings/alerts', ['events' => ['user.created']])->assertForbidden();
-        $this->putJson("/organizations/{$organization->id}/alerts", ['events' => ['backup.failed']])->assertUnprocessable();
-        $this->putJson("/organizations/{$organization->id}/alerts", ['events' => ['backup.failed'], 'recipients' => 'invalid'])->assertUnprocessable();
-        $this->put("/organizations/{$organization->id}/alerts", ['events' => ['backup.succeeded'], 'recipients' => 'ops@example.test'])->assertRedirect()->assertSessionHasNoErrors();
-        $this->put("/organizations/{$other->id}/alerts", ['events' => ['backup.failed'], 'recipients' => 'ops@example.test'])->assertNotFound();
-        $this->assertSame(['backup.succeeded'], AlertRecipientGroup::sole()->events);
-        $this->assertSame(['ops@example.test'], AlertRecipientGroup::sole()->recipients);
+        $this->putJson('/settings/alerts', ['events' => ['environment.created'], 'recipients' => 'ops@example.test'])->assertForbidden();
+        $this->assertSame(0, AlertRecipientGroup::count());
     }
 
     /**
@@ -125,14 +124,13 @@ class EmailAlertsTest extends TestCase
         $organization = Organization::create(['name' => 'Visible', 'slug' => 'visible']);
         $user = User::create(['name' => 'Viewer', 'email' => 'viewer@example.test', 'password' => 'viewer-password', 'role' => 'view_only']);
         $this->actingAs($user);
-        $this->get("/organizations/{$organization->id}")->assertSee('>Mail</a>', false);
-        $this->put("/organizations/{$organization->id}/alerts", ['events' => ['environment.down'], 'recipients' => 'viewer@example.test'])->assertForbidden();
+        $this->get("/organizations/{$organization->id}")->assertOk()->assertDontSee('>Mail</a>', false);
+        $this->put('/settings/alerts', ['events' => ['environment.down'], 'recipients' => 'viewer@example.test'])->assertForbidden();
         $this->put("/organizations/{$organization->id}/details", ['name' => 'Changed', 'slug' => 'changed'])->assertForbidden();
-        $this->putJson("/organizations/{$organization->id}/alerts", ['events' => ['user.created']])->assertForbidden();
     }
 
     /**
-     * Deliver explicit operator addresses once across portal and organization scopes.
+     * Deliver explicit portal-wide operator addresses once and recheck them before sending.
      *
      * @return void
      */
@@ -144,7 +142,6 @@ class EmailAlertsTest extends TestCase
         $this->get('/settings/mail')->assertOk()->assertSee('id="email-alerts"', false)->assertSee('Email recipients');
         $this->putJson('/settings/alerts', ['events' => ['environment.created']])->assertUnprocessable();
         $this->put('/settings/alerts', ['events' => ['environment.created'], 'recipients' => "ops@example.test\nshared@example.test"])->assertSessionHasNoErrors();
-        $this->put("/organizations/{$organization->id}/alerts", ['events' => ['environment.created'], 'recipients' => 'shared@example.test'])->assertSessionHasNoErrors();
         $site->environments()->create(['name' => 'production', 'status' => 'ready']);
         $this->assertEqualsCanonicalizing(['ops@example.test', 'shared@example.test'], AlertDelivery::pluck('recipient')->all());
         $sent = AlertDelivery::where('recipient', 'ops@example.test')->sole();
@@ -152,9 +149,91 @@ class EmailAlertsTest extends TestCase
         $this->assertSame('sent', $sent->fresh()->state);
         $pending = AlertDelivery::where('recipient', 'shared@example.test')->sole();
         $this->put('/settings/alerts', [])->assertSessionHasNoErrors();
-        $this->put("/organizations/{$organization->id}/alerts", [])->assertSessionHasNoErrors();
         app(AlertDeliveries::class)->send($pending->id, $this->lease($pending));
         $this->assertSame('cancelled', $pending->fresh()->state);
+    }
+
+    /**
+     * Send required operator notifications to the portal recipients, falling back to every super administrator.
+     *
+     * @return void
+     */
+    public function test_required_operator_notifications_use_portal_recipients_or_super_admins(): void
+    {
+        $organization = Organization::create(['name' => 'Team', 'slug' => 'team']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'Site', 'slug' => 'site']);
+        $environment = $site->environments()->create(['name' => 'production', 'status' => 'ready']);
+        User::create(['name' => 'Second admin', 'email' => 'second@example.test', 'password' => 'second-password-123', 'role' => 'super_admin']);
+        User::create(['name' => 'Manager', 'email' => 'org-manager@example.test', 'password' => 'manager-password-123', 'role' => 'organization_manager']);
+        AlertDelivery::query()->delete();
+        PortalSetting::current()->forceFill(['customer_portals_enabled' => true])->save();
+        $this->get('/settings/mail')->assertOk()->assertSee('Always sent')->assertSee('Provisioning failed')
+            ->assertDontSee('value="provisioning.failed"', false)->assertSee('value="customer.registered"', false);
+        $this->putJson('/settings/alerts', ['events' => ['backup.failed'], 'recipients' => 'ops@example.test'])->assertUnprocessable();
+        app(AlertEvents::class)->environment($environment, AlertType::EnvironmentDown, 'down:1');
+        $this->assertEqualsCanonicalizing(['manager@example.test', 'second@example.test'], AlertDelivery::pluck('recipient')->all());
+        $this->put('/settings/alerts', ['events' => ['customer.registered'], 'recipients' => 'ops@example.test'])->assertSessionHasNoErrors();
+        app(AlertEvents::class)->environment($environment, AlertType::EnvironmentDown, 'down:2');
+        $this->assertSame(3, AlertDelivery::count());
+        $this->assertSame(1, AlertDelivery::where('recipient', 'ops@example.test')->count());
+        PortalUser::create(['name' => 'Customer', 'email' => 'customer@example.test', 'password' => 'customer-password']);
+        $this->assertSame(['ops@example.test'], AlertDelivery::where('type', 'customer.registered')->pluck('recipient')->all());
+    }
+
+    /**
+     * Let operators opt in to one organisation's site notifications without customer portals or customer owners.
+     *
+     * @return void
+     */
+    public function test_operators_subscribe_to_organization_site_notifications_in_settings(): void
+    {
+        $organization = Organization::create(['name' => 'Team', 'slug' => 'team']);
+        $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
+        $environment = $organization->sites()->create(['application' => 'meros', 'title' => 'Site', 'slug' => 'site'])
+            ->environments()->create(['name' => 'production', 'status' => 'ready']);
+        $otherEnvironment = $other->sites()->create(['application' => 'meros', 'title' => 'Other site', 'slug' => 'other-site'])
+            ->environments()->create(['name' => 'production', 'status' => 'ready']);
+        AlertDelivery::query()->delete();
+
+        $this->get("/organizations/{$organization->id}/settings?section=notifications")->assertOk()
+            ->assertSee('Operator notifications')->assertSee('value="start.succeeded"', false)
+            ->assertDontSee('Customer notifications')->assertDontSee('value="user.created"', false);
+        $this->putJson("/organizations/{$organization->id}/operator-alerts", ['events' => ['user.created'], 'recipients' => 'ops@example.test'])
+            ->assertUnprocessable();
+        $this->put("/organizations/{$organization->id}/operator-alerts", ['events' => ['start.succeeded'], 'recipients' => 'ops@example.test'])
+            ->assertSessionHasNoErrors();
+
+        app(AlertEvents::class)->environment($environment, AlertType::StartSucceeded, 'start:1');
+        app(AlertEvents::class)->environment($otherEnvironment, AlertType::StartSucceeded, 'start:2');
+        $delivery = AlertDelivery::sole();
+        $this->assertSame(['ops@example.test', 'operator', $organization->id], [$delivery->recipient, $delivery->audience, $delivery->organization_id]);
+        $this->assertStringEndsWith("/organizations/{$organization->id}/settings?section=notifications#operator-notifications",
+            (new AlertMessage($delivery))->content()->with['preferencesUrl']);
+
+        $manager = User::create(['name' => 'Operator', 'email' => 'operator@example.test', 'password' => 'operator-password', 'role' => 'organization_manager']);
+        $manager->organizationAssignments()->create(['organization_id' => $organization->id]);
+        $this->actingAs($manager);
+        $this->put("/organizations/{$organization->id}/operator-alerts", ['events' => ['start.succeeded'], 'recipients' => 'operator@example.test'])
+            ->assertSessionHasNoErrors();
+        $this->put("/organizations/{$other->id}/operator-alerts", ['events' => ['start.succeeded'], 'recipients' => 'operator@example.test'])
+            ->assertNotFound();
+    }
+
+    /**
+     * Hide site notification categories without Web Hosting while keeping existing site selections.
+     *
+     * @return void
+     */
+    public function test_site_notification_categories_require_web_hosting(): void
+    {
+        $this->get('/settings/mail')->assertOk()->assertSeeInOrder(['Users', 'Site Environments', 'Site Operations', 'Site Availability', 'Billing']);
+        $this->put('/settings/alerts', ['events' => ['user.created', 'environment.created'], 'recipients' => 'ops@example.test'])->assertSessionHasNoErrors();
+        PortalSetting::current()->forceFill(['web_hosting_enabled' => false])->save();
+        $this->get('/settings/mail')->assertOk()->assertSee('New user created')->assertSee('Subscription set to end')
+            ->assertDontSee('Site Environments')->assertDontSee('Site Operations')->assertDontSee('Site Availability');
+        $this->putJson('/settings/alerts', ['events' => ['environment.created'], 'recipients' => 'ops@example.test'])->assertUnprocessable();
+        $this->put('/settings/alerts', ['events' => [], 'recipients' => 'ops@example.test'])->assertSessionHasNoErrors();
+        $this->assertSame(['environment.created'], AlertRecipientGroup::where('scope', 'operator:portal')->sole()->events);
     }
 
     /**
@@ -253,9 +332,8 @@ class EmailAlertsTest extends TestCase
     public function test_start_stop_alerts_follow_operations_not_polling(): void
     {
         $types = ['start.succeeded', 'start.failed', 'stop.succeeded', 'stop.failed'];
-        $this->put('/settings/alerts', ['events' => $types, 'recipients' => auth('web')->user()->email])->assertSessionHasNoErrors();
         $organization = Organization::create(['name' => 'Team', 'slug' => 'team']);
-        $this->put("/organizations/{$organization->id}/alerts", ['events' => $types, 'recipients' => auth('web')->user()->email])->assertSessionHasNoErrors();
+        $this->subscribe(auth('web')->user(), $types, $organization);
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example.test', 'token' => str_repeat('w', 40)]);
         $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
         $site = $organization->sites()->create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
@@ -380,7 +458,7 @@ class EmailAlertsTest extends TestCase
             ->assertSee('Email queued')->assertSee('Email triggered')->assertSee('Processed by mailer');
         (new SendAlert($delivery->id, $lease))->handle();
         $this->assertCount(1, Mail::mailer()->getSymfonyTransport()->messages());
-        $this->assertStringContainsString('Manage email alerts', (new AlertMessage($delivery))->render());
+        $this->assertStringContainsString('Manage email notifications', (new AlertMessage($delivery))->render());
     }
 
     /**

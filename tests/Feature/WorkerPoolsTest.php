@@ -780,9 +780,11 @@ class WorkerPoolsTest extends TestCase
     {
         $this->enableHosting();
         $file = $this->githubAppKey(['installation_id' => '111']);
-        $this->get(route('settings.integrations'))->assertOk()->assertSee('GitHub App for provisioning connector workflows')
+        $this->get(route('settings.integrations'))->assertOk()->assertSee('GitHub (Infrastructure Provisioning)')
+            ->assertSee('GitHub App for provisioning connector workflows')
             ->assertSee(route('settings.integrations.github'));
         $this->get(route('settings.integrations.github'))->assertOk()
+            ->assertSee('GitHub (Infrastructure Provisioning)')
             ->assertSee('Using the legacy AERIS_GITHUB_* environment settings');
 
         openssl_pkey_export(openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]), $pem);

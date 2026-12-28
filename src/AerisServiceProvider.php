@@ -21,12 +21,14 @@ use Illuminate\Support\Facades\View;
 use Illuminate\Support\ServiceProvider;
 use Livewire\Livewire;
 use MM\Aeris\Alerts\Services\AlertEvents;
+use MM\Aeris\Analytics\Controllers\AnalyticsController;
+use MM\Aeris\Analytics\Jobs\ReconcileAnalytics;
+use MM\Aeris\Analytics\Services\AnalyticsEvents;
 use MM\Aeris\Api\Middleware\AuthenticatePortalApi;
 use MM\Aeris\Applications\ApplicationRegistry;
 use MM\Aeris\Auth\OperatorSessionGuard;
 use MM\Aeris\CustomerPortal\Controllers\StripeWebhookController;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
-use MM\Aeris\CustomerPortal\Services\CustomerBillingAlerts;
 use MM\Aeris\CustomerPortal\Services\CustomerBillingLifecycle;
 use MM\Aeris\CustomerPortal\Services\CustomerFulfillment;
 use MM\Aeris\CustomerPortal\Services\CustomerPlanChanges;
@@ -144,6 +146,7 @@ class AerisServiceProvider extends ServiceProvider
         OperationTelemetry::observe();
         AlertEvents::observe();
         MailLog::observe();
+        AnalyticsEvents::observe();
         $this->app->singleton(QueueWorkerHealth::class);
         Event::listen(Looping::class, fn (Looping $event) => app(QueueWorkerHealth::class)->looping($event));
         Event::listen(JobProcessing::class, fn (JobProcessing $event) => app(QueueWorkerHealth::class)->processing($event->connectionName, $event->job));
@@ -218,6 +221,8 @@ class AerisServiceProvider extends ServiceProvider
                 ->post('/api/v1/infrastructure/provisioning/bootstrap-token', [InfrastructureEventController::class, 'bootstrapToken']);
             Route::middleware([TrustPortalProxies::class, PortalAccess::class, 'throttle:60,1,provisioning-bundle:'])
                 ->get('/api/v1/infrastructure/provisioning/worker-bundle', [InfrastructureEventController::class, 'workerBundle']);
+            Route::middleware([TrustPortalProxies::class, PortalAccess::class, 'throttle:60,1,analytics-redeem:'])
+                ->post('/analytics/redeem', [AnalyticsController::class, 'redeem'])->name('analytics.redeem');
             Route::middleware([TrustPortalProxies::class, 'throttle:120,1', AuthenticatePortalApi::class, PortalAccess::class])
                 ->group(__DIR__.'/../routes/api.php');
         }
@@ -254,8 +259,6 @@ class AerisServiceProvider extends ServiceProvider
                 ->name('aeris-customer-request-billing')->everyMinute()->withoutOverlapping(1);
             $schedule->call(fn () => app(CustomerBillingLifecycle::class)->run())
                 ->name('aeris-customer-billing-reconcile')->everyMinute()->withoutOverlapping(1);
-            $schedule->call(fn () => app(CustomerBillingAlerts::class)->checkExpiringCards())
-                ->name('aeris-customer-card-expiry')->dailyAt('09:00')->withoutOverlapping(30);
             $schedule->call(fn () => app(CustomerSiteLifecycle::class)->run())
                 ->name('aeris-customer-site-lifecycle')->everyMinute()->withoutOverlapping(1);
             $schedule->call(fn () => app(CustomerPlanEnvironments::class)->runPending())
@@ -268,6 +271,7 @@ class AerisServiceProvider extends ServiceProvider
                 ->name('aeris-demo-credentials-purge')->everyMinute()->withoutOverlapping(1);
             $schedule->call(fn () => app(DemoCleanup::class)->dispatchDue())
                 ->name('aeris-demo-cleanup')->everyMinute()->withoutOverlapping(1);
+            $schedule->job(new ReconcileAnalytics)->name('aeris-analytics-reconcile')->everyFiveMinutes();
         });
     }
 }

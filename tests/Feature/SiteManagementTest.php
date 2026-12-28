@@ -152,6 +152,12 @@ class SiteManagementTest extends TestCase
         $this->get("https://portal.example.test/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()
             ->assertSee('href="https://site.example.test"', false)
             ->assertSee('href="https://site.example.test/wp-admin/"', false)->assertSee('>running</span>', false);
+        $app = $this->registeredSite(array_replace($this->workerSite(), [
+            'application' => 'laravel', 'slug' => 'app', 'port' => 8083, 'url' => 'https://app.example.test',
+        ]));
+        $this->get("https://portal.example.test/organizations/{$app->organization_id}/sites/{$app->id}")->assertOk()
+            ->assertSee('href="https://app.example.test"', false)
+            ->assertDontSee('/wp-admin/', false);
     }
 
     /**
@@ -264,7 +270,7 @@ class SiteManagementTest extends TestCase
      */
     private function registeredSite(array $data): Site
     {
-        $site = $this->organization()->sites()->create(['application' => 'meros', 'slug' => $data['slug'], 'title' => $data['title']]);
+        $site = $this->organization()->sites()->create(['application' => $data['application'] ?? 'meros', 'slug' => $data['slug'], 'title' => $data['title']]);
         $site->environments()->create([
             'name' => 'development', 'worker_site_slug' => $data['slug'],
             'worker_connection_id' => WorkerConnection::where('name', 'Local')->value('id'),

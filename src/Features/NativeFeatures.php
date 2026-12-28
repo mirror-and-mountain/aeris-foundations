@@ -76,9 +76,15 @@ class NativeFeatures
                     && filled($record->credentials['webhook_secret'] ?? null)),
         ]));
         $features->register(new Feature('aeris.github', 'GitHub', integrations: [
-            new Integration('github', 'GitHub', 'aeris::integrations.github.card',
+            new Integration('github', Copy::text('pages.integrations.github.title'), 'aeris::integrations.github.card',
                 fn (IntegrationRecord $record): bool => $record->enabled && filled($record->settings['app_id'] ?? null)
                     && filled($record->settings['installation_id'] ?? null) && filled($record->credentials['private_key'] ?? null)),
+        ]));
+        $features->register(new Feature('aeris.analytics', Copy::text('pages.integrations.umami.title'), integrations: [
+            new Integration('umami', 'Umami', 'aeris::integrations.umami.card',
+                fn (IntegrationRecord $record): bool => $record->enabled && filled($record->settings['url'] ?? null)
+                    && filled($record->settings['public_url'] ?? null) && filled($record->settings['username'] ?? null)
+                    && filled($record->credentials['password'] ?? null)),
         ]));
         $features->register(new Feature('aeris.web-hosting', Copy::text('pages.services.web-hosting.title'),
             enabled: fn (): bool => PortalSetting::current()->web_hosting_enabled ?? true));

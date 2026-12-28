@@ -6,7 +6,6 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use MM\Aeris\Alerts\AlertType;
-use MM\Aeris\Alerts\Models\AlertRecipientGroup;
 use MM\Aeris\Alerts\Services\AlertRecipientGroups;
 use MM\Aeris\CustomerPortal\Services\CustomerAccess;
 use MM\Aeris\Http\Controllers\Controller;
@@ -16,7 +15,7 @@ use MM\Aeris\Support\Models;
 class CustomerAlertController extends Controller
 {
     /**
-     * Redirect the former billing alert page to organization settings.
+     * Redirect the former alert page to the organization's notification settings.
      *
      * @param  Request  $request  Authenticated customer request.
      * @param  string  $organization  Organization identifier.
@@ -27,11 +26,11 @@ class CustomerAlertController extends Controller
     {
         $access->membership($request, $organization, true);
 
-        return redirect(route('customer.organizations.settings', ['organization' => $organization, 'section' => 'billing']).'#billing-alerts');
+        return redirect(route('customer.organizations.settings', ['organization' => $organization, 'section' => 'notifications']).'#notifications');
     }
 
     /**
-     * Save the owners' billing alert recipients and events.
+     * Save the owners' shared notifications covering the whole organization.
      *
      * @param  Request  $request  Preference form.
      * @param  string  $organization  Organization identifier.
@@ -40,11 +39,13 @@ class CustomerAlertController extends Controller
      */
     public function update(Request $request, string $organization, CustomerAccess $access): RedirectResponse
     {
-        $data = app(AlertRecipientGroups::class)->validate($request, AlertType::billingEvents());
-        DB::transaction(function () use ($request, $organization, $access, $data): void {
+        $groups = app(AlertRecipientGroups::class);
+        $data = $groups->validate($request, AlertType::customerOrganization());
+        DB::transaction(function () use ($request, $organization, $access, $groups, $data): void {
             Models::organization()::whereKey($organization)->lockForUpdate()->firstOrFail();
             $access->membership($request, $organization, true);
-            app(AlertRecipientGroups::class)->saveCustomerBilling($organization, $data);
+            $groups->save(AlertRecipientGroups::customerOrganizationScope($organization), $data,
+                ['organization_id' => $organization, 'portal_membership_id' => null, 'audience' => 'customer']);
         });
 
         return back()->with('status', Copy::text('messages.alerts.preferences-saved'));
@@ -61,17 +62,16 @@ class CustomerAlertController extends Controller
      */
     public function updateSite(Request $request, string $organization, string $site, CustomerAccess $access): RedirectResponse
     {
-        $data = app(AlertRecipientGroups::class)->validate($request, AlertType::environments());
+        $data = app(AlertRecipientGroups::class)->validate($request, AlertType::organizationEnvironments());
         DB::transaction(function () use ($request, $organization, $site, $access, $data): void {
             Models::organization()::whereKey($organization)->lockForUpdate()->firstOrFail();
             $membership = $access->membership($request, $organization);
             abort_unless(in_array($membership->role, ['owner', 'site_admin'], true), 403);
             $record = $access->sites($membership)->findOrFail($site);
-            $group = AlertRecipientGroup::updateOrCreate(['scope' => AlertRecipientGroups::customerSiteScope($membership, $record->id)], [
+            app(AlertRecipientGroups::class)->save(AlertRecipientGroups::customerSiteScope($membership, $record->id), $data, [
                 'organization_id' => $organization, 'portal_membership_id' => $membership->role === 'site_admin' ? $membership->id : null,
-                'audience' => 'customer', 'events' => $data['events'], 'recipients' => $data['recipients'],
-            ]);
-            $group->sites()->sync([$record->id]);
+                'audience' => 'customer',
+            ], $record->id);
         });
 
         return redirect(route('customer.sites.show', [$organization, $site]).'#site-alerts')

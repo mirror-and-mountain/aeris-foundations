@@ -31,6 +31,12 @@
     @endforeach
 </fieldset>
 <fieldset>
+    <legend>@copy('pages.services.web-hosting-plan.analytics')</legend>
+    <input type="hidden" name="includes_analytics" value="0">
+    <label class="checkbox-label"><input type="checkbox" name="includes_analytics" value="1" @checked((bool) old('includes_analytics', $plan->includes_analytics))> @copy('pages.services.web-hosting-plan.analytics-label')</label>
+    <p class="field-help">@copy('pages.services.web-hosting-plan.analytics-help')</p>
+</fieldset>
+<fieldset>
     <legend>@copy('pages.services.web-hosting-plan.locations')</legend>
     @foreach ($locations as $location)
         <div class="flex flex-wrap items-center gap-2">

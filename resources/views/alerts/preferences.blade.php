@@ -1,33 +1,61 @@
+{{--
+    Categorised notification preferences shared by operator and customer settings.
+
+    Expects: $alertId, $alertAction, $alertTitle, $alertDescription, $alertRecipients (array), $alertSelection (array),
+    $alertOptional (array<AlertType>). Optional: $alertRequired (array<AlertType>), $alertRequiredNote, $alertNotes
+    (category value => note), $alertReadonly.
+--}}
 @php
-    $alertOrganizationId = $alertOrganizationId ?? null;
-    $scope = $alertOrganizationId === null ? 'operator:portal' : 'operator:'.$alertOrganizationId;
-    $group = \MM\Aeris\Alerts\Models\AlertRecipientGroup::where('scope', $scope)->first();
-    $selection = old('events', $group?->events ?? []);
-    $types = $alertOrganizationId === null ? \MM\Aeris\Alerts\AlertType::operator() : \MM\Aeris\Alerts\AlertType::environments();
+    $alertRequired = $alertRequired ?? [];
+    $alertNotes = $alertNotes ?? [];
+    $alertReadonly = $alertReadonly ?? false;
+    $selection = old('events', $alertSelection);
+    $selection = is_array($selection) ? $selection : [];
+    $grouped = \MM\Aeris\Alerts\AlertType::byCategory(array_merge($alertOptional, $alertRequired));
+    $categories = [];
+    foreach (\MM\Aeris\Alerts\AlertCategory::cases() as $category) {
+        if (isset($grouped[$category->value]) || isset($alertNotes[$category->value])) {
+            $categories[$category->value] = $grouped[$category->value] ?? ['category' => $category, 'types' => []];
+        }
+    }
 @endphp
-<form class="card" method="post" action="{{ $alertAction }}">
+<form class="card notification-preferences" id="{{ $alertId }}" method="post" action="{{ $alertAction }}">
     @csrf @method('PUT')
-    <h2>@copy('pages.alerts.title')</h2>
-    <p>@copy('pages.alerts.explicit-recipient-description')</p>
-    <p class="muted">{{ \MM\Aeris\Support\Copy::text($alertOrganizationId === null ? 'pages.alerts.global-description' : 'pages.alerts.organization-description') }}</p>
-    <label for="alert-recipients">@copy('forms.alerts.recipients')</label>
-    <textarea id="alert-recipients" name="recipients" rows="3">{{ old('recipients', implode("\n", $group?->recipients ?? [])) }}</textarea>
+    <h2>{{ $alertTitle }}</h2>
+    <p>{{ $alertDescription }}</p>
+    @if (! empty($alertRequiredNote))
+        <p class="muted">{{ $alertRequiredNote }}</p>
+    @endif
+    <label for="{{ $alertId }}-recipients">@copy('forms.alerts.recipients')</label>
+    <textarea id="{{ $alertId }}-recipients" name="recipients" rows="3" @disabled($alertReadonly)>{{ old('recipients', implode("\n", $alertRecipients)) }}</textarea>
     <p class="muted">@copy('forms.alerts.recipients-help')</p>
-    @foreach ([true, false] as $administration)
-        @php($groupTypes = array_filter($types, fn ($type) => $type->administration() === $administration))
-        @if (count($groupTypes))
-            <fieldset>
-                <legend>{{ \MM\Aeris\Support\Copy::text($administration ? 'forms.alerts.administration' : 'forms.alerts.environments') }}</legend>
+    @error('recipients')<p class="error" role="alert">{{ $message }}</p>@enderror
+    @error('recipients.*')<p class="error" role="alert">{{ $message }}</p>@enderror
+    @error('events')<p class="error" role="alert">{{ $message }}</p>@enderror
+    @foreach ($categories as $key => $group)
+        <fieldset class="notification-category">
+            <legend>{{ $group['category']->label() }}</legend>
+            <p>{{ $alertNotes[$key] ?? $group['category']->description() }}</p>
+            @if ($group['types'] !== [])
                 <div class="form-grid items-start">
-                    @foreach ($groupTypes as $type)
-                        <label class="checkbox-label">
-                            <input type="checkbox" name="events[]" value="{{ $type->value }}" @checked(is_array($selection) && in_array($type->value, $selection, true))>
-                            {{ $type->label() }}
-                        </label>
+                    @foreach ($group['types'] as $type)
+                        @if (in_array($type, $alertRequired, true))
+                            <label class="checkbox-label">
+                                <input type="checkbox" checked disabled>
+                                {{ $type->label() }} <span class="tag">@copy('forms.alerts.always-sent')</span>
+                            </label>
+                        @else
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="events[]" value="{{ $type->value }}" @checked(in_array($type->value, $selection, true)) @disabled($alertReadonly)>
+                                {{ $type->label() }}
+                            </label>
+                        @endif
                     @endforeach
                 </div>
-            </fieldset>
-        @endif
+            @endif
+        </fieldset>
     @endforeach
-    <button type="submit">@copy('forms.alerts.save')</button>
+    @unless ($alertReadonly)
+        <button type="submit">@copy('forms.alerts.save')</button>
+    @endunless
 </form>

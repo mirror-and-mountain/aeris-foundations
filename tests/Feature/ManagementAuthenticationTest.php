@@ -6,6 +6,8 @@ use Illuminate\Auth\SessionGuard;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\MessageBag;
+use Illuminate\Support\ViewErrorBag;
 use Laravel\Fortify\Actions\EnableTwoFactorAuthentication;
 use Laravel\Fortify\Fortify;
 use MM\Aeris\Enums\PortalRole;
@@ -42,6 +44,9 @@ class ManagementAuthenticationTest extends TestCase
             ->assertSee('<form class="card"', false)->assertSee('name="email"', false)->assertSee('name="password"', false)->assertSee('Sign in')
             ->assertSee('<h1>Sign In</h1>', false)
             ->assertDontSee('User sign in')->assertDontSee('Sign in to Aeris.');
+        $this->withSession(['errors' => (new ViewErrorBag)->put('default', new MessageBag(['email' => 'These credentials do not match our records.']))])
+            ->get('/login')->assertOk()->assertSee('These credentials do not match our records.')
+            ->assertDontSee('data-notice-dialog', false)->assertDontSee('data-notice-open', false);
         $this->withServerVariables(['REMOTE_ADDR' => '192.0.2.1'])
             ->get('/login')->assertForbidden();
         Http::assertNothingSent();
@@ -249,8 +254,15 @@ class ManagementAuthenticationTest extends TestCase
         $this->post('/login', ['email' => $manager->email, 'password' => 'example-password'])
             ->assertRedirect('/two-factor-challenge');
         $this->assertGuest('web');
-        $this->get('/two-factor-challenge')->assertOk();
-        $this->post('/two-factor-challenge', ['recovery_code' => 'invalid'])->assertSessionHasErrors();
+        $this->get('/two-factor-challenge')->assertOk()
+            ->assertDontSee('name="recovery_code"', false)
+            ->assertSee('href="'.route('two-factor.recovery').'"', false);
+        $this->get('/two-factor-challenge/recovery')->assertOk()->assertHeader('Cache-Control', 'no-store, private')
+            ->assertSee('name="recovery_code"', false)->assertDontSee('name="code"', false);
+        $this->from('/two-factor-challenge/recovery')->post('/two-factor-challenge', ['recovery_code' => 'invalid'])
+            ->assertRedirect('/two-factor-challenge/recovery')->assertSessionHasErrors('recovery_code');
+        $this->post('/two-factor-challenge', ['code' => '000000'])
+            ->assertRedirect('/two-factor-challenge')->assertSessionHasErrors('code');
         $this->assertGuest('web');
         $this->post('/two-factor-challenge', ['recovery_code' => $code])->assertRedirect('/');
         $this->assertAuthenticatedAs($manager, 'web');
@@ -262,6 +274,16 @@ class ManagementAuthenticationTest extends TestCase
         $this->post('/login', ['email' => $manager->email, 'password' => 'example-password']);
         $this->post('/two-factor-challenge', ['recovery_code' => $code])->assertSessionHasErrors();
         $this->assertGuest('web');
+    }
+
+    /**
+     * Send visitors without a pending challenge away from the recovery page.
+     *
+     * @return void
+     */
+    public function test_recovery_page_requires_pending_challenge(): void
+    {
+        $this->get('/two-factor-challenge/recovery')->assertRedirect('/login');
     }
 
     public function test_authenticator_code_completes_challenge(): void

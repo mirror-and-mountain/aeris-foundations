@@ -32,6 +32,21 @@ class CustomerMfaChallengeController extends Controller
     }
 
     /**
+     * Display the recovery code form for a pending customer MFA challenge.
+     *
+     * @param  Request  $request  Browser session.
+     * @return Response|RedirectResponse
+     */
+    public function recovery(Request $request): Response|RedirectResponse
+    {
+        if (! $this->pending($request)) {
+            return redirect()->route('customer.login');
+        }
+
+        return response()->view('aeris::customer.mfa-recovery')->header('Cache-Control', 'no-store');
+    }
+
+    /**
      * Verify the challenge and authenticate only the customer guard.
      *
      * @param  Request  $request  Challenge input and browser session.
@@ -68,7 +83,9 @@ class CustomerMfaChallengeController extends Controller
                 $valid = $provider->verify(Fortify::currentEncrypter()->decrypt($user->two_factor_secret), $data['code']);
             }
             if (! $valid) {
-                throw ValidationException::withMessages(['code' => 'The authentication or recovery code was invalid.']);
+                throw ValidationException::withMessages(empty($data['recovery_code'])
+                    ? ['code' => 'The authentication code was invalid.']
+                    : ['recovery_code' => 'The recovery code was invalid.']);
             }
 
             return $user;

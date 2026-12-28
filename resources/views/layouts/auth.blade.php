@@ -20,7 +20,8 @@
         @if ($pageNotices !== '')
             {!! $pageNotices !!}
         @else
-            @include('aeris::components.page-notices')
+            {{-- Sign-in forms show errors inline; a details dialog only gets in the way. --}}
+            @include('aeris::components.page-notices', ['noticeDetails' => false])
         @endif
     </main>
     @include('aeris::guides.drawer')

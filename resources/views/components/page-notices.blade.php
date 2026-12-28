@@ -18,6 +18,7 @@
     $pageMessages = $pageMessages->filter()->map(fn ($message) => \MM\Aeris\Support\LegacyMessage::text($message))->unique()->values()->all();
     $pageStatus = session('status') ?: ($notice ?? null);
     if (in_array($pageStatus, $pageMessages, true)) $pageStatus = null;
+    $noticeDetails = $noticeDetails ?? true;
 @endphp
 <section class="page-notices" data-page-notices aria-label="@copy('pages.shared.notices.region')">
     <script type="application/json" data-notice-request>{!! json_encode($requestMessages, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_THROW_ON_ERROR) !!}</script>
@@ -25,7 +26,7 @@
     <div class="notice error page-notice" data-notice-error @if (! $pageMessages) hidden @endif>
         <div role="alert"><strong>@copy('pages.shared.notices.error-heading')</strong><p data-notice-summary>{{ $pageMessages[0] ?? '' }}</p></div>
         <div class="page-notice-actions">
-            <button type="button" class="button-secondary" data-notice-open>@copy('pages.shared.notices.details')</button>
+            @if ($noticeDetails)<button type="button" class="button-secondary" data-notice-open>@copy('pages.shared.notices.details')</button>@endif
             <button type="button" class="dialog-close" data-notice-dismiss="error" aria-label="@copy('pages.shared.notices.dismiss')">&times;</button>
         </div>
     </div>
@@ -36,6 +37,7 @@
             <button type="button" class="dialog-close" data-notice-dismiss="status" aria-label="@copy('pages.shared.notices.dismiss')">&times;</button>
         </div>
     </div>
+    @if ($noticeDetails)
     <x-aeris::modal data-notice-dialog aria-labelledby="page-error-heading">
         <div class="dialog-header">
             <h2 id="page-error-heading">@copy('pages.shared.notices.error-heading')</h2>
@@ -48,5 +50,6 @@
         @include('aeris::components.support-contact')
         <div class="dialog-actions"><button type="button" data-notice-close autofocus>@copy('pages.shared.notices.close')</button></div>
     </x-aeris::modal>
+    @endif
     <noscript>@if ($pageMessages)<ul>@foreach ($pageMessages as $message)<li>{{ $message }}</li>@endforeach</ul>@endif</noscript>
 </section>

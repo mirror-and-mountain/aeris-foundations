@@ -93,7 +93,7 @@ class WebHosting
      * Validate each chosen current size and the environments that include a custom domain.
      *
      * @param  Request  $request  Plan form input.
-     * @return array{environments: array<string, string>, included_domains: array<int, string>, applications: array<int, string>, provider_size_id: int, location_ids: array<int, int>}
+     * @return array{environments: array<string, string>, included_domains: array<int, string>, applications: array<int, string>, includes_analytics: bool, provider_size_id: int, location_ids: array<int, int>}
      */
     public static function validate(Request $request): array
     {
@@ -109,6 +109,7 @@ class WebHosting
             'domain_enabled' => ['sometimes', 'array:development,staging,production'],
             'domain_enabled.*' => ['required', 'boolean'],
             'domain_prices' => ['prohibited'],
+            'includes_analytics' => ['sometimes', 'boolean'],
         ], [
             'applications.required' => Copy::text('messages.plans.application-required'),
             'applications.min' => Copy::text('messages.plans.application-required'),
@@ -136,6 +137,7 @@ class WebHosting
 
         return ['environments' => $environments, 'included_domains' => $includedDomains,
             'applications' => array_values(array_intersect(app(ApplicationRegistry::class)->ids(), $data['applications'])),
+            'includes_analytics' => (bool) ($data['includes_analytics'] ?? false),
             'provider_size_id' => (int) $data['provider_size_id'], 'location_ids' => array_map('intval', $data['location_ids'])];
     }
 
@@ -185,6 +187,9 @@ class WebHosting
             $parts[] = ucfirst($environment).': '.$name
                 .(in_array($environment, $terms['included_domains'] ?? [], true) ? ' with custom domain' : '');
         }
+        if (($terms['includes_analytics'] ?? false) === true) {
+            $parts[] = 'Analytics';
+        }
 
         return mb_substr(implode(', ', $parts), 0, 500);
     }
@@ -210,6 +215,9 @@ class WebHosting
         }
         foreach ($plan->environments ?? [] as $environment => $size) {
             $lines[] = ucfirst($environment).': '.$size;
+        }
+        if ($plan->includes_analytics) {
+            $lines[] = Copy::text('pages.services.web-hosting.analytics-included');
         }
 
         return $lines;

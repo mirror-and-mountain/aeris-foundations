@@ -16,14 +16,14 @@ function render() {
     const summary = region.querySelector('[data-notice-summary]');
     if (summary.textContent !== (errors[0] || '')) summary.textContent = errors[0] || '';
     const list = region.querySelector('[data-notice-details]');
-    if (JSON.stringify([...list.children].map(item => item.textContent)) !== JSON.stringify(errors)) {
+    if (list && JSON.stringify([...list.children].map(item => item.textContent)) !== JSON.stringify(errors)) {
         list.replaceChildren(...errors.map(message => {
             const item = document.createElement('li');
             item.textContent = message;
             return item;
         }));
     }
-    if (!errors.length) region.querySelector('[data-notice-dialog]').close();
+    if (!errors.length) region.querySelector('[data-notice-dialog]')?.close();
 }
 
 function openDetails() {
@@ -93,7 +93,7 @@ document.addEventListener('click', event => {
     const button = event.target.closest('[data-notice-open], [data-notice-close], [data-notice-dismiss]');
     if (!button) return;
     if (button.hasAttribute('data-notice-open')) openDetails();
-    else if (button.hasAttribute('data-notice-close')) root().querySelector('[data-notice-dialog]').close();
+    else if (button.hasAttribute('data-notice-close')) root().querySelector('[data-notice-dialog]')?.close();
     else if (button.dataset.noticeDismiss === 'error') {
         uniqueMessages().forEach(message => dismissed.add(message));
         render();

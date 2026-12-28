@@ -10,11 +10,11 @@
         @csrf
         <h2>@copy('pages.customer-portals.mfa-verify-identity')</h2>
         <label for="code">@copy('pages.customer-portals.mfa-authenticator-code')</label>
-        <input id="code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code">
-        <p>@copy('pages.customer-portals.mfa-or-recovery')</p>
-        <label for="recovery_code">@copy('pages.customer-portals.mfa-recovery-code')</label>
-        <input id="recovery_code" name="recovery_code" autocomplete="off" maxlength="100">
+        <input id="code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required autofocus>
         <button class="button" type="submit">@copy('pages.customer-portals.mfa-continue')</button>
     </form>
-    <a href="{{ route('customer.login') }}">@copy('pages.customer-portals.mfa-back-to-login')</a>
+    <div class="form-actions">
+        <a href="{{ route('customer.mfa.recovery-challenge') }}">@copy('pages.customer-portals.mfa-use-recovery')</a>
+        <a href="{{ route('customer.login') }}">@copy('pages.customer-portals.mfa-back-to-login')</a>
+    </div>
 @endsection

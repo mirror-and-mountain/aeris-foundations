@@ -25,6 +25,7 @@ return new class extends Migration
             $table->string('backup_location')->nullable();
             $table->timestamp('emergency_stop_requested_at')->nullable();
             $table->json('emergency_stop_results')->nullable();
+            $table->uuid('analytics_team_id')->nullable()->unique();
             $table->timestamps();
         });
         Schema::create('site_environments', function (Blueprint $table): void {
@@ -69,6 +70,8 @@ return new class extends Migration
             $table->text('ssh_reconcile_error')->nullable();
             $table->unsignedInteger('ssh_reconcile_attempts')->default(0);
             $table->timestamp('ssh_reconcile_retry_at')->nullable();
+            $table->uuid('analytics_website_id')->nullable()->unique();
+            $table->char('analytics_applied', 64)->nullable();
             $table->timestamps();
             $table->unique(['site_id', 'name']);
         });

@@ -103,7 +103,7 @@ class AuthorizePortalUser
             if (! Str::isUlid($organizationId)) {
                 abort(403);
             }
-            if ($user->role === PortalRole::ViewOnly && $request->routeIs('organizations.show', 'organizations.sites.show', 'organizations.alerts', 'organizations.alerts.update')) {
+            if ($user->role === PortalRole::ViewOnly && $request->routeIs('organizations.show', 'organizations.sites.show', 'organizations.sites.environments.analytics')) {
                 return $next($request);
             }
             abort_unless($user->role === PortalRole::OrganizationManager, 403);
@@ -111,11 +111,10 @@ class AuthorizePortalUser
             abort_unless($request->routeIs(
                 'organizations.show', 'organizations.settings', 'organizations.sites.show', 'organizations.details.update', 'organizations.destroy',
                 'organizations.customer-ssh.update', 'organizations.customer-vscode.update', 'organizations.customer-mfa.update',
-                'organizations.customer-billing-contact.update', 'organizations.customer-billing-alerts.update',
+                'organizations.customer-billing-contact.update', 'organizations.customer-alerts.update', 'organizations.operator-alerts.update',
                 'organizations.users', 'organizations.users.customer', 'organizations.users.store', 'organizations.users.invitations.resend', 'organizations.users.invitations.cancel',
                 'organizations.domains.destroy',
                 'organizations.api', 'organizations.api.*',
-                'organizations.alerts', 'organizations.alerts.update',
                 'organizations.extensions.settings', 'organizations.extensions.update', 'organizations.extensions.show',
                 'organizations.domains', 'organizations.domains.store', 'organizations.domains.verify',
                 'organizations.domains.prepare', 'organizations.domains.validation',

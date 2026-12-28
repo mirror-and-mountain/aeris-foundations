@@ -35,6 +35,7 @@ return new class extends Migration
             $table->foreignUlid('organization_id')->constrained()->cascadeOnDelete();
             $table->foreignId('portal_user_id')->constrained('portal_users')->cascadeOnDelete();
             $table->string('role', 32);
+            $table->string('analytics_access', 8)->nullable();
             $table->timestamps();
             $table->unique(['organization_id', 'portal_user_id']);
         });

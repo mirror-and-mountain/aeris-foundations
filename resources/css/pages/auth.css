@@ -6,7 +6,7 @@
     }
 
     .auth-brand {
-        @apply flex items-center justify-center gap-3 text-lg font-semibold text-fg no-underline hover:no-underline;
+        @apply flex flex-col items-center justify-center gap-3 text-lg font-semibold text-fg no-underline hover:no-underline;
     }
 
     .auth-brand img {

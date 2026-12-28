@@ -49,7 +49,17 @@
             </section>
         @endforeach
     </div>
-    <div id="email-alerts" class="mt-5">
-        @include('aeris::alerts.preferences', ['alertAction' => route('settings.alerts.update')])
+    <div class="mt-5">
+        @include('aeris::alerts.preferences', [
+            'alertId' => 'email-alerts',
+            'alertAction' => route('settings.alerts.update'),
+            'alertTitle' => \MM\Aeris\Support\Copy::text('pages.alerts.title'),
+            'alertDescription' => \MM\Aeris\Support\Copy::text('pages.alerts.global-description'),
+            'alertRequiredNote' => \MM\Aeris\Support\Copy::text('pages.alerts.global-required-note'),
+            'alertRecipients' => $alertGroup?->recipients ?? [],
+            'alertSelection' => $alertGroup?->events ?? [],
+            'alertOptional' => \MM\Aeris\Alerts\AlertType::portalOptional(),
+            'alertRequired' => \MM\Aeris\Alerts\AlertType::portalRequired(),
+        ])
     </div>
 @endsection

@@ -26,6 +26,7 @@ return new class extends Migration
             $table->json('domain_prices')->nullable();
             $table->json('included_domains')->nullable();
             $table->json('applications')->nullable();
+            $table->boolean('includes_analytics')->default(false);
             $table->foreignId('provider_size_id')->nullable()->constrained('provider_sizes')->restrictOnDelete();
             $table->string('stripe_product_id')->nullable();
             $table->string('stripe_monthly_price_id')->nullable();

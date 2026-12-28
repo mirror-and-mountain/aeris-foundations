@@ -214,9 +214,9 @@ Owners can require two-factor authentication for their organization's members.
 Members use an authenticator or recovery code; organizations requiring it are
 unavailable until enrollment is complete. Super administrators and assigned
 organization managers can also manage the customer MFA policy, billing contact,
-billing alerts, and WordPress SSH and VS Code policies from organization settings.
+notifications, and WordPress SSH and VS Code policies from organization settings.
 Changing the customer MFA policy requires the operator's password. Owners and assigned site
-administrators can configure alert recipients for the sites they can access.
+administrators can configure notification recipients for the sites they can access.
 When no Web Hosting application is offered to customers, existing accessible
 sites remain visible, but customers cannot start a new site from Services.
 Customer Services can only be enabled once the Stripe integration is configured
@@ -843,34 +843,48 @@ metadata cannot be used for demo cloning. A source without a pinned release
 still uses the worker's shared legacy templates and cannot provide the same
 immutable-runtime guarantee.
 
-## Email alerts and mail log
+## Email notifications and mail log
 
-Email subscriptions and environment monitoring are **off by default**.
+Notifications are grouped by category (users, customers, organisation, site
+environments, site operations, site availability and billing). Each settings
+screen shows the categories that apply to it. The three site categories are
+shown in **Settings > Mail** only while the Web Hosting feature is enabled,
+and on organisation and site screens only while the Web Hosting customer service
+is enabled. Saving a form keeps any existing selections it does not show. Opt-in notifications are **off by default**;
+notifications marked **Always sent** cannot be turned off.
 
-- Super administrators manage portal-wide recipients in the **Email alerts**
-  section of **Settings > Mail**, below the sender settings. Operators with organisation access manage separate operator
-  recipients on that organisation's **Email alerts** tab.
-- Customer site alerts are configured on each site page. Owners share one
-  group per site; site administrators keep personal settings for each assigned
-  site. Upgrading moves existing organisation-wide customer selections into
-  per-site groups.
-- Customer owners and authorized operators manage the shared customer **Billing alerts** for invoice issued, payment
-  succeeded, payment failed, invoice overdue, subscription cancelled or ending,
-  and card expiring (checked daily at 09:00 for subscription cards expiring this
-  month or next). Recipients default to the billing contact email. These
-  supplement Stripe's own invoice and receipt emails.
+- **Settings > Mail** (super administrators): recipients and opt-in
+  notifications for all of Aeris. Opt-in: new users, password changes, new
+  customer registrations (when customer portals are enabled) and new
+  environments. Always sent: every operation failure, down and recovery, and
+  new, ending and ended subscriptions. When no recipients are listed, always-sent
+  notifications go to every super administrator.
+- **Organisation settings > Notifications**, operator side: **Operator
+  notifications** for that organisation's sites (environment, operation and
+  availability events). It is available whenever the Web Hosting feature is
+  enabled, including for operator-run organisations without customer portals.
+  Super administrators and assigned organisation managers can edit it, and
+  recipients default to the signed-in operator. Emails link back to the
+  operator portal.
+- **Organisation settings > Notifications**, customer side (customer owners,
+  and authorised operators under **Customer notifications**): shared recipients
+  for new organisation users and environment, operation and availability
+  notifications across every site. Recipients default to the signed-in owner.
+- **Site notifications** on each customer site page: owners share one group per
+  site; site administrators keep personal settings for each assigned site.
+- Customer billing emails come from Stripe and go to the billing contact; see
+  the Stripe guide for the Dashboard settings to enable. Aeris also always
+  emails the billing contact (or verified owners when none is set) when a
+  subscription is set to end.
 - Enter explicit email addresses, including your own if desired. Clearing all
-  event selections disables that group.
-- Super administrators can select new account and explicit account
-  password changes. Environment events cover creation/deletion, start, stop,
-  provisioning, clone, sync, backup and restore success or failure, and
-  down/recovery. Start/stop alerts describe requested operations, not ordinary
-  status polling; an unconfirmed worker outcome is an attention/failure alert.
-- Overlapping groups within the same operator or customer audience produce one
-  message per address and event. Delivery rechecks current selections and site
-  administrator access; revoking a site assignment stops its pending alerts.
-  Shared customer alerts require at least one verified owner who satisfies the
-  organisation's MFA policy.
+  selections disables that group's opt-in notifications.
+- Start/stop notifications describe requested operations, not ordinary status
+  polling; an unconfirmed worker outcome is a failure notification.
+- Each address receives one message per event, however many groups or
+  always-sent rules include it. Delivery rechecks current selections and site
+  administrator access; revoking a site assignment stops its pending
+  notifications. Shared customer notifications require at least one verified
+  owner who satisfies the organisation's MFA policy.
 
 All portal email goes through one of two senders chosen on **Settings > Mail**:
 operator mail (alerts and order notices for operators) and customer mail
@@ -938,8 +952,9 @@ limits apply. Cloudflare cannot be disconnected while either audience uses it.
 
 ## Environment down detection
 
-Enable **Down detection** on an individual environment, then opt into down and
-recovery emails on the account or organisation. A compatible worker advertises
+Enable **Down detection** on an individual environment. Down and recovery
+emails always go to the **Settings > Mail** recipients; organisation and site
+recipients can opt in to them in their notification settings. A compatible worker advertises
 `uptime_supported`; older workers must be updated before monitoring can be
 applied. The portal reconciles the preference at its next scheduled environment
 status check. `AERIS_WORKER_STATUS_ENABLED` must remain enabled.
@@ -1124,6 +1139,29 @@ accepted runtime changes still require normal settlement or recovery.
 Apply migrations
 023000, 024000 and 025000 before deploying these controls or their associated
 job changes.
+
+## Site analytics
+
+Aeris tracks production sites with a self-hosted [Umami](https://umami.is)
+instance. Connect it under **Integrations > Umami**, or set
+`AERIS_ANALYTICS_URL` (internal), `AERIS_ANALYTICS_PUBLIC_URL` (public HTTPS
+origin), `AERIS_ANALYTICS_USERNAME` and `AERIS_ANALYTICS_PASSWORD`. Hosting
+plans opt in with **Include website analytics**; operator-created sites are
+always tracked.
+
+Aeris owns every Umami team, website and user. A reconciler runs every five
+minutes, and model events queue one sooner. It creates one team per site and
+one website per production environment, and pushes the tracker URL and website
+ID to the worker when the environment is idle. The worker exposes them to the
+app as `AERIS_ANALYTICS_SCRIPT_URL` and `AERIS_ANALYTICS_WEBSITE_ID`. Dashboard
+accounts are created the first time someone opens analytics; the **Open
+analytics** button signs them in with a single-use, 60-second code. Site owners
+and site administrators can edit by default, and readers can view; an
+organization can override a member's level. View-only operators can read every
+site, and organization managers can edit their assigned organizations.
+
+The dashboard must sit behind a proxy that blocks Umami's own sign-in and
+account management, such as `analytics-proxy` in the Aeris Docker kit.
 
 ## Development and testing
 

@@ -27,6 +27,7 @@ use MM\Aeris\CustomerPortal\Services\CustomerMail;
 use MM\Aeris\CustomerPortal\Services\CustomerRequestBilling;
 use MM\Aeris\CustomerPortal\Services\CustomerSettings;
 use MM\Aeris\CustomerPortal\Services\StripePlanCatalog;
+use MM\Aeris\CustomerPortal\ServiceTypes\WebHosting;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Features\FeatureSettings;
@@ -772,6 +773,35 @@ class CustomerPortalTest extends TestCase
         $input['domain_enabled'] = ['staging' => '1'];
         $this->post(route('customer-plans.store', 'web-hosting'), $input)->assertSessionHasErrors('domain_enabled.staging');
         $this->assertDatabaseCount('portal_plans', 1);
+    }
+
+    /**
+     * Analytics inclusion is a validated plan term that purchased terms keep.
+     *
+     * @return void
+     */
+    public function test_plan_analytics_inclusion_is_validated_and_snapshotted(): void
+    {
+        $this->enable();
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->enableStripeIntegration();
+        $this->fakeStripeCatalog();
+        $input = ['name' => 'Launch', 'enabled' => '1', 'currency' => 'USD', 'monthly_price' => 1200,
+            'environments' => ['production' => 'basic']] + $this->hostingPlacement();
+        $this->get(route('customer-plans.create', 'web-hosting'))->assertOk()
+            ->assertSee('name="includes_analytics" value="1"', false);
+        $this->post(route('customer-plans.store', 'web-hosting'), ['includes_analytics' => 'maybe'] + $input)
+            ->assertSessionHasErrors('includes_analytics');
+        $this->post(route('customer-plans.store', 'web-hosting'), ['includes_analytics' => '1'] + $input)->assertSessionHasNoErrors();
+        $plan = PortalPlan::sole();
+        $this->assertTrue($plan->includes_analytics);
+        $snapshot = $plan->snapshot();
+        $this->assertTrue($snapshot['includes_analytics']);
+        $this->assertStringContainsString('Analytics', WebHosting::describe($plan->only(['applications', 'environments', 'included_domains', 'includes_analytics'])));
+        $plan->update(['includes_analytics' => false]);
+        $this->assertFalse($plan->snapshot()['includes_analytics']);
+        $this->assertNotSame($plan->checkoutTermsToken($snapshot), $plan->checkoutTermsToken($plan->snapshot()));
     }
 
     /**

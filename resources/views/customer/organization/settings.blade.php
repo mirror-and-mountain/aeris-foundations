@@ -2,7 +2,7 @@
     $operatorSettings = $operatorSettings ?? false;
     $hasProvisionedSite = $sites->contains(fn ($site) => $site->hasProvisionedEnvironment());
     $settingsSection = request()->query('section', 'general');
-    if (! in_array($settingsSection, ['general', 'billing', 'site-management'], true)
+    if (! in_array($settingsSection, ['general', 'billing', 'notifications', 'site-management'], true)
         || ($settingsSection === 'site-management' && ! $hasProvisionedSite)) {
         $settingsSection = 'general';
     }
@@ -76,27 +76,16 @@
     </div>
     <button type="submit">@copy('pages.customer-portals.billing-contact-save')</button>
 </form>
-@php($selectedBillingEvents = old('events', $billingAlertEvents))
-<form id="billing-alerts" class="card" method="post" action="{{ route(($operatorSettings ?? false) ? 'organizations.customer-billing-alerts.update' : 'customer.alerts.update', $organization->id) }}">
-    @csrf @method('PUT')
-    <h2>@copy('pages.alerts.billing-title')</h2>
-    <p>@copy('pages.alerts.explicit-recipient-description')</p>
-    <p class="muted">@copy('pages.alerts.billing-description')</p>
-    <label for="alert-recipients">@copy('forms.alerts.recipients')</label>
-    <textarea id="alert-recipients" name="recipients" rows="3">{{ old('recipients', implode("\n", $billingAlertRecipients)) }}</textarea>
-    <p class="muted">@copy('forms.alerts.recipients-help')</p>
-    <fieldset>
-        <legend>@copy('forms.alerts.billing')</legend>
-        <div class="form-grid items-start">
-            @foreach (\MM\Aeris\Alerts\AlertType::billingEvents() as $type)
-                <label class="checkbox-label">
-                    <input type="checkbox" name="events[]" value="{{ $type->value }}" @checked(is_array($selectedBillingEvents) && in_array($type->value, $selectedBillingEvents, true))>
-                    {{ $type->label() }}
-                </label>
-            @endforeach
-        </div>
-    </fieldset>
-    <p class="muted">@copy('pages.alerts.billing-site-alerts-note')</p>
-    <button type="submit">@copy('forms.alerts.save')</button>
-</form>
+@endif
+@if ($settingsSection === 'notifications')
+@include('aeris::alerts.preferences', [
+    'alertId' => 'notifications',
+    'alertAction' => route($operatorSettings ? 'organizations.customer-alerts.update' : 'customer.alerts.update', $organization->id),
+    'alertTitle' => \MM\Aeris\Support\Copy::text($operatorSettings ? 'pages.alerts.customer-operator-title' : 'pages.alerts.customer-title'),
+    'alertDescription' => \MM\Aeris\Support\Copy::text('pages.alerts.customer-organization-description'),
+    'alertRecipients' => $notificationRecipients,
+    'alertSelection' => $notificationEvents,
+    'alertOptional' => \MM\Aeris\Alerts\AlertType::customerOrganization(),
+    'alertNotes' => ['billing' => \MM\Aeris\Support\Copy::text('pages.alerts.customer-billing-note')],
+])
 @endif

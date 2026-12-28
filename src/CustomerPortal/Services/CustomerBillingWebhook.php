@@ -77,7 +77,6 @@ class CustomerBillingWebhook
             }
             PortalStripeEvent::create(['event_id' => $event['id'], 'event_type' => $type, 'processed_at' => now()]);
             $record->stripe_subscription_id = $subscriptionId;
-            $wasCancelling = $record->cancellation_requested_at !== null;
 
             if (str_starts_with($type, 'customer.subscription.')) {
                 app(ServiceSubscriptionSync::class)->apply($record, $object, $request);
@@ -87,7 +86,7 @@ class CustomerBillingWebhook
             $record->saveOrFail();
             $request?->saveOrFail();
             try {
-                DB::transaction(fn () => app(CustomerBillingAlerts::class)->fromWebhook($record, $type, $object, $wasCancelling));
+                DB::transaction(fn () => app(CustomerBillingAlerts::class)->fromWebhook($record, $type, $object));
             } catch (Throwable $exception) {
                 CustomerFailureLog::record('billing.alerts', $exception);
             }

@@ -1,0 +1,30 @@
+/*
+| Notification preferences: categorised opt-in events with always-sent rows.
+| <form class="card notification-preferences"><fieldset class="notification-category">…</fieldset></form>
+*/
+
+@layer components {
+    .notification-category {
+        @apply border-t border-line pt-4;
+    }
+
+    .notification-category > legend {
+        @apply float-left mb-0 w-full;
+    }
+
+    .notification-category > legend + p {
+        @apply clear-left mt-1 mb-0 text-sm text-fg-muted;
+    }
+
+    .notification-category .checkbox-label .tag {
+        @apply ml-1;
+    }
+
+    .notification-category .checkbox-label:has(input:disabled) {
+        @apply cursor-default text-fg-muted;
+    }
+
+    .notification-category .checkbox-label input:disabled {
+        @apply cursor-default;
+    }
+}

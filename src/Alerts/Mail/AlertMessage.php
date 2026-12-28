@@ -40,7 +40,7 @@ class AlertMessage extends Mailable
     public function content(): Content
     {
         $context = $this->delivery->context;
-        foreach (['account', 'account_email', 'site', 'environment', 'occurred_at', 'invoice', 'amount', 'due_at', 'ends_at', 'card'] as $field) {
+        foreach (['account', 'account_email', 'organization', 'site', 'environment', 'occurred_at', 'ends_at'] as $field) {
             if (isset($context[$field])) {
                 $context[$field] = addcslashes(str_replace(["\r", "\n"], ' ', $context[$field]), '\\`*_{}[]()#+-.!|~');
             }
@@ -51,19 +51,29 @@ class AlertMessage extends Mailable
         $organizationId = $this->delivery->organization_id;
         $siteId = isset($this->delivery->context['site_id']) ? $this->delivery->context['site_id'] : null;
 
+        $required = $customer ? $type->customerRequired() : $type->operatorRequired();
+
         return new Content(markdown: 'aeris::alerts.email', with: [
             'heading' => $type->label(),
             'context' => $context,
             'billing' => $type->billing(),
+            'required' => $required,
             'portalUrl' => match (true) {
+                ! $customer && $organizationId !== null && $type->billing() => route('organizations.settings', ['organization' => $organizationId, 'section' => 'billing']),
+                ! $customer && $organizationId !== null && $siteId === null => route('organizations.show', $organizationId),
                 ! $customer => route('sites.index'),
                 $type->billing() => route('customer.billing.show', $organizationId),
                 $siteId !== null => route('customer.sites.show', [$organizationId, $siteId]),
                 default => route('customer.organizations.show', $organizationId),
             },
             'preferencesUrl' => match (true) {
-                ! $customer => $organizationId === null ? route('settings.mail').'#email-alerts' : route('organizations.alerts', $organizationId),
-                $type->billing() || $siteId === null => route('customer.organizations.settings', ['organization' => $organizationId, 'section' => 'billing']).'#billing-alerts',
+                ! $customer && ! $required && $organizationId !== null && $type->category()->site()
+                    && ! in_array($type, AlertType::portalOptional(), true) => route('organizations.settings', [
+                        'organization' => $organizationId, 'section' => 'notifications',
+                    ]).'#operator-notifications',
+                ! $customer => route('settings.mail').'#email-alerts',
+                $required => route('customer.organizations.settings', ['organization' => $organizationId, 'section' => 'billing']).'#billing-contact',
+                $siteId === null => route('customer.organizations.settings', ['organization' => $organizationId, 'section' => 'notifications']).'#notifications',
                 default => route('customer.sites.show', [$organizationId, $siteId]).'#site-alerts',
             },
         ]);

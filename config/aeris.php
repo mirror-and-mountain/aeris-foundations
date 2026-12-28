@@ -27,6 +27,25 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Analytics
+    |--------------------------------------------------------------------------
+    |
+    | Fallback connection to the self-hosted Umami instance used for site
+    | analytics. url is the internal address the portal calls; public_url is
+    | the HTTPS origin browsers load the tracker and dashboard from. Settings
+    | saved on the Umami integration page take precedence.
+    |
+    */
+
+    'analytics' => [
+        'url' => env('AERIS_ANALYTICS_URL'),
+        'public_url' => env('AERIS_ANALYTICS_PUBLIC_URL'),
+        'username' => env('AERIS_ANALYTICS_USERNAME', 'admin'),
+        'password' => env('AERIS_ANALYTICS_PASSWORD'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Stylesheet
     |--------------------------------------------------------------------------
     |

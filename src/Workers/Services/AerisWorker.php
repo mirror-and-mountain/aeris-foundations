@@ -1022,6 +1022,29 @@ class AerisWorker
     }
 
     /**
+     * Set or clear the analytics tracker a production environment loads.
+     *
+     * @param  string  $slug  Worker environment identifier.
+     * @param  string|null  $scriptUrl  Public tracker script URL, or null to disable.
+     * @param  string|null  $websiteId  Analytics website identifier, or null to disable.
+     * @return array<string, mixed> Verified worker environment.
+     */
+    public function updateAnalytics(string $slug, ?string $scriptUrl, ?string $websiteId): array
+    {
+        if (! preg_match('/\A[a-z0-9][a-z0-9_-]{0,40}\z/', $slug)) {
+            throw new RuntimeException('Invalid site identifier.');
+        }
+        $requested = ['script_url' => (string) $scriptUrl, 'website_id' => (string) $websiteId];
+        $site = $this->site($this->request('PUT', '/v1/sites/'.$slug.'/analytics', $requested, 150)->json());
+        $confirmed = is_array($site['analytics'] ?? null) ? $site['analytics'] : ['script_url' => '', 'website_id' => ''];
+        if ($site['slug'] !== $slug || ($confirmed['script_url'] ?? null) !== $requested['script_url'] || ($confirmed['website_id'] ?? null) !== $requested['website_id']) {
+            throw new RuntimeException('The worker did not confirm the requested analytics configuration.');
+        }
+
+        return $site;
+    }
+
+    /**
      * Start, stop, or remove a site's containers without deleting its data.
      *
      * @param  string  $slug
@@ -2229,6 +2252,12 @@ class AerisWorker
             }
         }
 
+        if (array_key_exists('analytics', $value) && (! is_array($value['analytics'])
+            || ! is_string($value['analytics']['script_url'] ?? null) || strlen($value['analytics']['script_url']) > 512
+            || ! is_string($value['analytics']['website_id'] ?? null) || strlen($value['analytics']['website_id']) > 64)) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-site-data'));
+        }
+
         return [
             'slug' => $value['slug'],
             'title' => $value['title'],
@@ -2238,6 +2267,6 @@ class AerisWorker
             'error' => $value['error'] ?? null,
         ] + array_intersect_key($value, array_flip(['application', 'theme_slug', 'source_site_slug', 'environment', 'size_id', 'resources',
             'reserved_resources', 'resource_overhead', 'uptime', 'is_demo', 'demo_provision_by', 'demo_expires_at',
-            'runtime_reference', 'runtime_version', 'mariadb_series']));
+            'runtime_reference', 'runtime_version', 'mariadb_series', 'analytics']));
     }
 }

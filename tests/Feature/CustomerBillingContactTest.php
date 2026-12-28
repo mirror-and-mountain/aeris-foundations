@@ -15,7 +15,6 @@ use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
-use MM\Aeris\CustomerPortal\Services\CustomerBillingAlerts;
 use MM\Aeris\CustomerPortal\Services\CustomerMail;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Livewire\OrganizationManager;
@@ -187,15 +186,16 @@ class CustomerBillingContactTest extends TestCase
     }
 
     /**
-     * Verified invoice and subscription events raise billing alerts only for opted-in events, once each.
+     * Subscription webhooks always notify operators once; invoice webhooks are left to Stripe's own emails.
      *
      * @return void
      */
-    public function test_billing_webhooks_raise_opted_in_alerts_once(): void
+    public function test_subscription_webhooks_always_notify_operators_once(): void
     {
-        AlertRecipientGroup::create(['scope' => "customer-billing:{$this->organization->id}", 'organization_id' => $this->organization->id,
-            'audience' => 'customer', 'recipients' => ['owner@example.test'],
-            'events' => ['billing.payment_failed', 'billing.invoice_issued', 'billing.subscription_cancelled']]);
+        User::create(['name' => 'Operator', 'email' => 'ops@example.test', 'password' => 'operator-password', 'role' => 'super_admin']);
+        AlertRecipientGroup::create(['scope' => "customer-organization:{$this->organization->id}", 'organization_id' => $this->organization->id,
+            'audience' => 'customer', 'recipients' => ['team@example.test'], 'events' => ['environment.created']]);
+        AlertDelivery::query()->delete();
         PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $this->organization->id, 'slug' => 'shop', 'title' => 'Shop',
             'portal_plan_id' => PortalPlan::create(['applications' => ['meros'], 'name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']])->id,
             'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'plan_snapshot' => []])
@@ -204,48 +204,40 @@ class CustomerBillingContactTest extends TestCase
             'status' => 'open', 'collection_method' => 'charge_automatically', 'amount_due' => 1250, 'amount_paid' => 0,
             'currency' => 'gbp', 'attempt_count' => 1];
         $this->webhook(['id' => 'evt_1', 'type' => 'invoice.payment_failed', 'created' => now()->timestamp, 'data' => ['object' => $invoice]])->assertOk();
-        $this->webhook(['id' => 'evt_2', 'type' => 'invoice.payment_failed', 'created' => now()->timestamp, 'data' => ['object' => $invoice]])->assertOk();
-        $this->webhook(['id' => 'evt_3', 'type' => 'invoice.finalized', 'created' => now()->timestamp,
-            'data' => ['object' => ['id' => 'in_2', 'amount_due' => 0] + $invoice]])->assertOk();
-        $this->webhook(['id' => 'evt_4', 'type' => 'invoice.paid', 'created' => now()->timestamp,
+        $this->webhook(['id' => 'evt_2', 'type' => 'invoice.paid', 'created' => now()->timestamp,
             'data' => ['object' => ['status' => 'paid', 'amount_paid' => 1250] + $invoice]])->assertOk();
-        $delivery = AlertDelivery::sole();
-        $this->assertSame('billing.payment_failed', $delivery->type);
-        $this->assertSame('owner@example.test', $delivery->recipient);
-        $this->assertSame(['INV-0001', 'GBP 12.50', 'Shop'], [$delivery->context['invoice'], $delivery->context['amount'], $delivery->context['site']]);
+        $this->assertSame(0, AlertDelivery::count());
+        $subscription = ['id' => 'sub_1', 'object' => 'subscription', 'customer' => 'cus_1', 'status' => 'active'];
+        foreach (['evt_3', 'evt_4'] as $id) {
+            $this->webhook(['id' => $id, 'type' => 'customer.subscription.created', 'created' => now()->timestamp, 'data' => ['object' => $subscription]])->assertOk();
+        }
         $this->webhook(['id' => 'evt_5', 'type' => 'customer.subscription.deleted', 'created' => now()->timestamp,
-            'data' => ['object' => ['id' => 'sub_1', 'object' => 'subscription', 'customer' => 'cus_1', 'status' => 'canceled']]])->assertOk();
-        $this->assertSame(['billing.payment_failed', 'billing.subscription_cancelled'], AlertDelivery::orderBy('created_at')->orderBy('id')->pluck('type')->sort()->values()->all());
+            'data' => ['object' => ['status' => 'canceled'] + $subscription]])->assertOk();
+        $deliveries = AlertDelivery::orderBy('type')->get();
+        $this->assertSame(['billing.subscription_cancelled', 'billing.subscription_created'], $deliveries->pluck('type')->all());
+        $this->assertSame(['operator'], $deliveries->pluck('audience')->unique()->values()->all());
+        $this->assertSame(['ops@example.test'], $deliveries->pluck('recipient')->unique()->values()->all());
+        $this->assertSame(['Alpha', 'Shop'], [$deliveries->first()->context['organization'], $deliveries->first()->context['site']]);
     }
 
     /**
-     * Daily card checks alert once for cards expiring this month or next.
+     * Scheduling a cancellation emails the billing contact and operators once, before Stripe ends the subscription.
      *
      * @return void
      */
-    public function test_card_expiry_check_alerts_once_for_cards_expiring_soon(): void
+    public function test_scheduled_cancellation_sends_required_ending_notice_once(): void
     {
-        $this->travelTo(now()->setDate(2027, 1, 15));
-        AlertRecipientGroup::create(['scope' => "customer-billing:{$this->organization->id}", 'organization_id' => $this->organization->id,
-            'audience' => 'customer', 'recipients' => ['owner@example.test'], 'events' => ['billing.card_expiring']]);
-        $plan = PortalPlan::create(['applications' => ['meros'], 'name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']])->id;
-        foreach (['sub_soon' => 'Soon', 'sub_later' => 'Later'] as $subscription => $title) {
-            PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $this->organization->id, 'slug' => strtolower($title), 'title' => $title,
-                'portal_plan_id' => $plan, 'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'plan_snapshot' => []])
-                ->subscription->update(['stripe_subscription_id' => $subscription]);
-        }
-        Http::fake(function (ClientRequest $request) {
-            $soon = str_contains($request->url(), 'sub_soon');
-
-            return Http::response(['id' => $soon ? 'sub_soon' : 'sub_later', 'default_payment_method' => ['id' => $soon ? 'pm_soon' : 'pm_later',
-                'card' => ['brand' => 'visa', 'last4' => '4242', 'exp_month' => $soon ? 2 : 6, 'exp_year' => 2027]]]);
-        });
-        app(CustomerBillingAlerts::class)->checkExpiringCards();
-        app(CustomerBillingAlerts::class)->checkExpiringCards();
-        Http::assertSent(fn (ClientRequest $request) => str_contains(urldecode($request->url()), 'expand[0]=default_payment_method'));
-        $delivery = AlertDelivery::sole();
-        $this->assertSame('billing.card_expiring', $delivery->type);
-        $this->assertSame('Visa •••• 4242 (02/2027)', $delivery->context['card']);
+        User::create(['name' => 'Operator', 'email' => 'ops@example.test', 'password' => 'operator-password', 'role' => 'super_admin']);
+        $subscription = PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $this->organization->id, 'slug' => 'shop', 'title' => 'Shop',
+            'portal_plan_id' => PortalPlan::create(['applications' => ['meros'], 'name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']])->id,
+            'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'plan_snapshot' => []])->subscription;
+        AlertDelivery::query()->delete();
+        $subscription->update(['cancellation_requested_at' => now(), 'cancellation_effective_at' => now()->addMonth()]);
+        $subscription->update(['cancellation_effective_at' => now()->addMonths(2)]);
+        $deliveries = AlertDelivery::where('type', 'billing.subscription_ending')->get();
+        $this->assertEqualsCanonicalizing(['customer:old@example.test', 'operator:ops@example.test'],
+            $deliveries->map(fn (AlertDelivery $delivery) => $delivery->audience.':'.$delivery->recipient)->all());
+        $this->assertSame(now()->addMonth()->toFormattedDateString(), $deliveries->first()->context['ends_at']);
     }
 
     /**

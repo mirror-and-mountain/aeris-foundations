@@ -73,22 +73,21 @@ return [
         'unknown-ownership' => 'This dedicated worker has retained work whose site ownership cannot be verified. Resolve that work before placing another site.',
     ],
     'alerts' => [
-        'preferences-saved' => 'Email preferences saved.',
+        'preferences-saved' => 'Notification preferences saved.',
         'subject' => '[:portal] :event',
         'account' => 'Account: :name (:email)',
+        'organization' => 'Organization: :organization',
         'site' => 'Site: :site',
         'environment' => 'Environment: :environment',
         'occurred' => 'Occurred at: :time',
         'inspect' => 'Open Aeris to check the current status and any recovery steps. This email does not include credentials or diagnostic details.',
         'open-portal' => 'Open Aeris',
         'preferences' => 'You received this message because of your email preferences.',
-        'manage-preferences' => 'Manage email alerts',
+        'manage-preferences' => 'Manage email notifications',
+        'required' => 'This notification is always sent to the configured recipients.',
+        'manage-required' => 'Review notification recipients',
         'billing' => [
-            'invoice' => 'Invoice: :value',
-            'amount' => 'Amount: :value',
-            'due_at' => 'Due: :value',
             'ends_at' => 'Ends: :value',
-            'card' => 'Card: :value',
             'inspect' => 'Open Aeris to review billing for this organization. Invoices and payment methods are managed securely through Stripe.',
         ],
         'uptime-saved' => 'Down detection preference saved. The worker will apply it at the next scheduled status check.',
@@ -814,6 +813,9 @@ return [
     ],
     'customer-portals' => [
         'stripe-required' => 'Configure the Stripe integration under Settings → Integrations before enabling Customer Services.',
+    ],
+    'analytics' => [
+        'unavailable' => 'Analytics are unavailable right now. Try again in a few minutes.',
     ],
     'plans' => [
         'location-required' => 'Choose a location for this plan.',

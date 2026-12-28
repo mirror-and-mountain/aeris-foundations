@@ -1,6 +1,7 @@
 <?php
 
 use Illuminate\Support\Facades\Route;
+use MM\Aeris\Analytics\Controllers\AnalyticsController;
 use MM\Aeris\Backups\Controllers\BackupController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerAccountController;
 use MM\Aeris\CustomerPortal\Controllers\CustomerAlertController;
@@ -38,6 +39,7 @@ foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $n
         Route::get('/invitations/{token}', [CustomerInvitationController::class, 'show'])->middleware('throttle:20,1')->name('invitations.show');
         Route::post('/invitations/{token}', [CustomerInvitationController::class, 'accept'])->middleware('throttle:6,1')->name('invitations.accept');
         Route::get('/two-factor-challenge', [CustomerMfaChallengeController::class, 'show'])->name('mfa.challenge');
+        Route::get('/two-factor-challenge/recovery', [CustomerMfaChallengeController::class, 'recovery'])->name('mfa.recovery-challenge');
         Route::post('/two-factor-challenge', [CustomerMfaChallengeController::class, 'verify'])->middleware('throttle:6,1')->name('mfa.verify');
 
         Route::middleware(CustomerAuthenticated::class)->group(function (): void {
@@ -105,6 +107,7 @@ foreach (['customer' => 'customer.legacy.', 'c' => 'customer.'] as $prefix => $n
             Route::post('/organizations/{organization}/sites/{site}/backups/{backup}/restore', [SiteRecoveryController::class, 'restore'])->middleware('throttle:10,1')->name('sites.backups.restore');
             Route::post('/organizations/{organization}/sites/{site}/clone', [SiteRecoveryController::class, 'clone'])->middleware('throttle:10,1')->name('sites.clone');
             Route::prefix('/organizations/{organization}/sites/{site}/environments')->name('sites.environments.')->group(function (): void {
+                Route::post('/{environment}/analytics', [AnalyticsController::class, 'customer'])->whereNumber('environment')->middleware('throttle:10,1')->name('analytics');
                 Route::post('/{environment}/lifecycle', [SiteEnvironmentController::class, 'lifecycle'])->middleware('throttle:30,1')->name('lifecycle');
                 Route::post('/{environment}/refresh', [SiteEnvironmentController::class, 'refresh'])->middleware('throttle:30,1')->name('refresh');
                 Route::post('/{environment}/information', [SiteEnvironmentController::class, 'information'])->middleware('throttle:10,1')->name('information');

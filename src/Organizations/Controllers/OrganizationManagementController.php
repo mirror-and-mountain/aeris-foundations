@@ -42,8 +42,10 @@ class OrganizationManagementController extends Controller
     public function show(Request $request, Organization $organization, WorkerUsage $workerUsage): View
     {
         $customerSettings = $request->routeIs('organizations.settings') && PortalSetting::current()->customer_portals_enabled;
-        $billingAlerts = $customerSettings
-            ? AlertRecipientGroup::where('scope', AlertRecipientGroups::customerBillingScope($organization->id))->first() : null;
+        $notifications = $customerSettings
+            ? AlertRecipientGroup::where('scope', AlertRecipientGroups::customerOrganizationScope($organization->id))->first() : null;
+        $operatorNotifications = $request->routeIs('organizations.settings')
+            ? AlertRecipientGroup::where('scope', AlertRecipientGroups::operatorOrganizationScope($organization->id))->first() : null;
 
         return view($request->user('web')->role === PortalRole::ViewOnly ? 'aeris::organizations.readonly' : 'aeris::organizations.show', [
             'organization' => $organization,
@@ -60,8 +62,10 @@ class OrganizationManagementController extends Controller
                 ? PortalMembership::where('organization_id', $organization->id)->with(['user', 'sites'])->get() : collect(),
             'customerInvitations' => $request->routeIs('organizations.users')
                 ? PortalInvitation::where('organization_id', $organization->id)->whereNull('accepted_at')->where('expires_at', '>', now())->orderBy('email')->get() : collect(),
-            'billingAlertEvents' => $billingAlerts?->events ?? [],
-            'billingAlertRecipients' => $billingAlerts?->recipients ?? ($organization->billing_email ? [$organization->billing_email] : []),
+            'notificationEvents' => $notifications?->events ?? [],
+            'notificationRecipients' => $notifications?->recipients ?? [],
+            'operatorNotificationEvents' => $operatorNotifications?->events ?? [],
+            'operatorNotificationRecipients' => $operatorNotifications?->recipients ?? [mb_strtolower((string) $request->user('web')->email)],
             'billingContactPending' => $customerSettings && PortalBillingAccount::where('organization_id', $organization->id)->exists()
                 && app(StripeCustomerForOrganization::class)->pending($organization->id),
         ]);
@@ -205,20 +209,42 @@ class OrganizationManagementController extends Controller
     }
 
     /**
-     * Save the owners' shared customer billing alert preferences.
+     * Save the operator recipients and opt-in site notifications for one organization.
      *
-     * @param  Request  $request  Billing alert preferences.
+     * @param  Request  $request  Recipients and selected events.
      * @param  Organization  $organization  Managed organization.
      * @param  OrganizationAccess  $access  Operator authorization boundary.
      * @param  AlertRecipientGroups  $groups  Recipient validation and persistence.
      * @return RedirectResponse Confirmation.
      */
-    public function updateCustomerBillingAlerts(Request $request, Organization $organization, OrganizationAccess $access, AlertRecipientGroups $groups): RedirectResponse
+    public function updateOperatorAlerts(Request $request, Organization $organization, OrganizationAccess $access, AlertRecipientGroups $groups): RedirectResponse
     {
-        $data = $groups->validate($request, AlertType::billingEvents());
+        $data = $groups->validate($request, AlertType::environments());
         DB::transaction(function () use ($organization, $access, $groups, $data): void {
             $access->lockForManagement($organization->id, null);
-            $groups->saveCustomerBilling($organization->id, $data);
+            $groups->save(AlertRecipientGroups::operatorOrganizationScope($organization->id), $data,
+                ['organization_id' => $organization->id, 'portal_membership_id' => null, 'audience' => 'operator']);
+        });
+
+        return back()->with('status', Copy::text('messages.alerts.preferences-saved'));
+    }
+
+    /**
+     * Save the owners' shared customer notifications for the whole organization.
+     *
+     * @param  Request  $request  Recipients and selected events.
+     * @param  Organization  $organization  Managed organization.
+     * @param  OrganizationAccess  $access  Operator authorization boundary.
+     * @param  AlertRecipientGroups  $groups  Recipient validation and persistence.
+     * @return RedirectResponse Confirmation.
+     */
+    public function updateCustomerAlerts(Request $request, Organization $organization, OrganizationAccess $access, AlertRecipientGroups $groups): RedirectResponse
+    {
+        $data = $groups->validate($request, AlertType::customerOrganization());
+        DB::transaction(function () use ($organization, $access, $groups, $data): void {
+            $access->lockForManagement($organization->id, null);
+            $groups->save(AlertRecipientGroups::customerOrganizationScope($organization->id), $data,
+                ['organization_id' => $organization->id, 'portal_membership_id' => null, 'audience' => 'customer']);
         });
 
         return back()->with('status', Copy::text('messages.alerts.preferences-saved'));

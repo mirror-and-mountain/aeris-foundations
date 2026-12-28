@@ -15,6 +15,10 @@
             <dt>@copy('pages.customer-portals.role')</dt>
             <dd>@copy('pages.customer-portals.' . ($member->role === 'site_admin' ? 'site-administrator' : $member->role))</dd>
             <dt>@copy('pages.customers.organization')</dt><dd>{{ $organization->name }}</dd>
+            @if (app(\MM\Aeris\Integrations\Umami\Services\Umami::class)->configured())
+                <dt>@copy('pages.customer-portals.analytics-access')</dt>
+                <dd>@copy('pages.customer-portals.analytics-access-levels.'.app(\MM\Aeris\Analytics\Services\AnalyticsAccess::class)->customerLevel($member))</dd>
+            @endif
             @if ($member->role === 'site_admin')
                 <dt>@copy('pages.customer-portals.site-assignments')</dt>
                 <dd>{{ $member->sites->pluck('title')->join(', ') ?: '—' }}</dd>

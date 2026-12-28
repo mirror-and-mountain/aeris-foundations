@@ -1,4 +1,5 @@
 <h2>@copy('pages.customer-portals.members')</h2>
+@php($analyticsConfigured = app(\MM\Aeris\Integrations\Umami\Services\Umami::class)->configured())
 <div class="card table-scroll"><table class="data-table">
     <thead><tr><th scope="col">@copy('pages.customer-portals.operator-user')</th><th scope="col">@copy('pages.customer-portals.email')</th><th scope="col">@copy('pages.customer-portals.role')</th><th scope="col">@copy('pages.customer-portals.actions')</th></tr></thead>
     <tbody>
@@ -17,6 +18,15 @@
                             <fieldset :disabled="role !== 'site_admin'"><legend>@copy('pages.customer-portals.site-assignments')</legend>
                                 @foreach ($sites as $site)<label class="checkbox-label"><input type="checkbox" name="site_ids[]" value="{{ $site->id }}" @checked($member->sites->contains('id', $site->id))> {{ $site->title }}</label>@endforeach
                             </fieldset>
+                            @if ($analyticsConfigured)
+                                <label for="analytics-access-{{ $member->id }}">@copy('pages.customer-portals.analytics-access')</label>
+                                <select id="analytics-access-{{ $member->id }}" name="analytics_access">
+                                    <option value="" @selected($member->analytics_access === null)>@copy('pages.customer-portals.analytics-access-default')</option>
+                                    @foreach (\MM\Aeris\Analytics\Services\AnalyticsAccess::LEVELS as $level)
+                                        <option value="{{ $level }}" @selected($member->analytics_access === $level)>@copy('pages.customer-portals.analytics-access-levels.'.$level)</option>
+                                    @endforeach
+                                </select>
+                            @endif
                         </form>
                     @endif
                 </td>

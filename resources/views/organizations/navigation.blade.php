@@ -5,7 +5,6 @@
             <a href="{{ route('organizations.users', $organization) }}" @if (request()->routeIs('organizations.users')) aria-current="page" @endif>@copy('pages.customer-portals.operator-users-tab')</a>
         @endif
     @endif
-    <a href="{{ route('organizations.alerts', $organization) }}" @if (request()->routeIs('organizations.alerts')) aria-current="page" @endif>@copy('pages.organizations.show.mail')</a>
     @if (auth('web')->user()->role !== \MM\Aeris\Enums\PortalRole::ViewOnly)
         <a href="{{ route('organizations.domains', $organization) }}" @if (request()->routeIs('organizations.domains')) aria-current="page" @endif>@copy('pages.organizations.show.domains')</a>
         <a href="{{ route('organizations.api', $organization) }}" @if (request()->routeIs('organizations.api')) aria-current="page" @endif>@copy('pages.settings.api.title')</a>
