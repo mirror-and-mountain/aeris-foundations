@@ -13,6 +13,7 @@ use MM\Aeris\Demos\Models\DemoCredential;
 use MM\Aeris\Demos\Models\DemoRequest;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
+use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\AerisWorker;
@@ -90,7 +91,7 @@ class DemoProvisioning
                     if (! is_string($host) || $host === '') {
                         throw new RuntimeException('The reserved demo hostname is invalid.');
                     }
-                    $create = ['theme_slug' => $demo->source_slug, 'environment' => 'development', 'title' => 'Demo',
+                    $create = ['application' => Site::whereKey($demo->site_id)->value('application'), 'theme_slug' => $demo->source_slug, 'environment' => 'development', 'title' => 'Demo',
                         'public_url' => $demo->url, 'managed_ingress' => true, 'resources' => $demo->resources];
                     if ($demo->worker_size_id !== null) {
                         $create['size_id'] = $demo->worker_size_id;

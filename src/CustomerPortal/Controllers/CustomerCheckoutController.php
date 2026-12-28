@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use MM\Aeris\Applications\ApplicationRegistry;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Services\CustomerAccess;
@@ -39,7 +40,8 @@ class CustomerCheckoutController extends Controller
 
         return view('aeris::customer.purchase', [
             'organization' => $membership->organization, 'membership' => $membership, 'paymentMethods' => $methods,
-            'plans' => PortalPlan::whereIn('service_type', array_keys(app(Features::class)->serviceTypes()))->where('enabled', true)->whereNull('archived_at')->orderBy('name')->get(),
+            'plans' => PortalPlan::whereIn('service_type', array_keys(app(Features::class)->serviceTypes()))->where('enabled', true)->whereNull('archived_at')->orderBy('name')->get()
+                ->filter(fn (PortalPlan $plan): bool => $plan->orderableApplications() !== [])->values(),
             'environmentSizes' => EnvironmentSizes::current(),
         ]);
     }
@@ -47,7 +49,7 @@ class CustomerCheckoutController extends Controller
     /**
      * Place an order only after an authoritative worker hold.
      *
-     * Card orders continue to Stripe Checkout; invoice orders continue to administrator setup.
+     * Card orders continue to Stripe Checkout; invoice orders continue to administrator setup, or straight to provisioning for applications without an administrator.
      *
      * @param  Request  $request  Customer input.
      * @param  string  $organization  Organization identifier.
@@ -67,6 +69,7 @@ class CustomerCheckoutController extends Controller
         unset($request['password'], $request['password_confirmation']);
         $data = validator($input, [
             'plan' => ['required', 'integer', 'min:1'], 'period' => ['required', 'in:monthly,yearly'],
+            'application' => ['nullable', 'string', 'max:32'],
             'location' => ['nullable', 'integer', 'min:1'],
             'slug' => ['required', 'string', 'regex:/\A[a-z0-9][a-z0-9_-]{0,40}\z/'],
             'title' => ['required', 'string', 'max:160', 'not_regex:/[\r\n]/'],
@@ -86,6 +89,11 @@ class CustomerCheckoutController extends Controller
             throw $exception;
         } catch (RuntimeException) {
             throw ValidationException::withMessages(['checkout' => Copy::text('pages.customer-portals.order-unavailable')]);
+        }
+        if ($purchase->state === 'awaiting_setup' && ! app(ApplicationRegistry::class)->requiresAdministrator($purchase->siteRequest->application)) {
+            app(CustomerFulfillment::class)->completeSetup($purchase->id, [], fn () => $access->lockOwner($request, $organization));
+
+            return $this->afterSetup($organization, $purchase);
         }
         if ($data['payment_method'] === 'invoice') {
             return redirect()->route('customer.checkout.setup', [$organization, $purchase->id]);
@@ -131,20 +139,29 @@ class CustomerCheckoutController extends Controller
     public function completeSetup(Request $request, string $organization, int $purchase, CustomerAccess $access, CustomerFulfillment $fulfillment): RedirectResponse
     {
         $access->membership($request, $organization, true);
-        $order = PortalPurchase::where('organization_id', $organization)->findOrFail($purchase);
+        $order = PortalPurchase::where('organization_id', $organization)->with('siteRequest')->findOrFail($purchase);
         $input = $request->all();
         unset($request['password'], $request['password_confirmation']);
-        $data = validator($input, [
-            'admin_user' => ['required', 'string', 'max:60', 'not_regex:/[\r\n]/'],
-            'admin_email' => ['required', 'email:rfc', 'max:254'],
-            'password' => ['required', 'string', 'min:12', 'max:256', 'confirmed', 'not_regex:/[\r\n]/'],
-        ])->validate();
+        $data = validator($input, app(ApplicationRegistry::class)->administratorRules($order->siteRequest->application))->validate();
         foreach (['admin_user' => 60, 'admin_email' => 254, 'password' => 256] as $field => $limit) {
-            if (strlen($data[$field]) > $limit) {
+            if (isset($data[$field]) && strlen($data[$field]) > $limit) {
                 throw ValidationException::withMessages([$field => "This field must be at most $limit bytes."]);
             }
         }
         $fulfillment->completeSetup($order->id, $data, fn () => $access->lockOwner($request, $organization));
+
+        return $this->afterSetup($organization, $order);
+    }
+
+    /**
+     * Redirect to billing with the outcome of order setup.
+     *
+     * @param  string  $organization  Organization identifier.
+     * @param  PortalPurchase  $order  Order whose setup was just completed.
+     * @return RedirectResponse Billing with a status or an expiry error.
+     */
+    private function afterSetup(string $organization, PortalPurchase $order): RedirectResponse
+    {
         $state = $order->fresh()->state;
         if (in_array($state, ['release_pending', 'released'], true)) {
             return redirect()->route('customer.billing.show', $organization)
@@ -177,7 +194,8 @@ class CustomerCheckoutController extends Controller
 
         return view('aeris::customer.retry-checkout', [
             'organization' => $membership->organization, 'retry' => $retry,
-            'plans' => PortalPlan::whereIn('service_type', array_keys(app(Features::class)->serviceTypes()))->where('enabled', true)->whereNull('archived_at')->orderBy('name')->get(),
+            'plans' => PortalPlan::whereIn('service_type', array_keys(app(Features::class)->serviceTypes()))->where('enabled', true)->whereNull('archived_at')->orderBy('name')->get()
+                ->filter(fn (PortalPlan $plan): bool => $plan->orderableApplications() !== [])->values(),
             'environmentSizes' => EnvironmentSizes::current(), 'paymentMethods' => $methods,
         ]);
     }

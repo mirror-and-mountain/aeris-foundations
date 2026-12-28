@@ -48,7 +48,7 @@ class DemoRequestsTest extends TestCase
             'services.aeris_worker.local_portal_enabled' => true]);
         $worker = WorkerConnection::create(['name' => 'Demo worker', 'url' => 'http://127.0.0.1:8081', 'token' => str_repeat('a', 32)]);
         $allocation = ResourceAllocations::defaults('development');
-        $site = Organization::create(['slug' => 'demo-org', 'name' => 'Demo organization'])->sites()->create(['slug' => 'source', 'title' => 'Source', 'resource_plan' => ResourcePlans::fromAllocation($allocation, 'development')]);
+        $site = Organization::create(['slug' => 'demo-org', 'name' => 'Demo organization'])->sites()->create(['application' => 'meros', 'slug' => 'source', 'title' => 'Source', 'resource_plan' => ResourcePlans::fromAllocation($allocation, 'development')]);
         $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'source', 'worker_connection_id' => $worker->id,
             'status' => 'ready', 'worker_claim_confirmed' => true, 'port' => 8082, 'url' => 'https://source.example.test',
             'resource_allocation' => $allocation]);
@@ -111,7 +111,7 @@ class DemoRequestsTest extends TestCase
                         'hosting_size_slots_used' => ['development' => ['basic' => $used]]]]);
             }
 
-            return Http::response(['slug' => 'source', 'title' => 'Source', 'port' => 8082, 'url' => 'https://source.example.test',
+            return Http::response(['application' => 'meros', 'slug' => 'source', 'title' => 'Source', 'port' => 8082, 'url' => 'https://source.example.test',
                 'status' => 'ready', 'environment' => 'development', 'size_id' => $sourceSize, 'resources' => $allocation]);
         });
         $token = ApiToken::issue('Demo', ['demos:write'])['token'];

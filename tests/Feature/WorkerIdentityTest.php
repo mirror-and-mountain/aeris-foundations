@@ -216,7 +216,7 @@ class WorkerIdentityTest extends TestCase
         $this->post("/workers/{$worker->id}/identity", ['confirmation' => $worker->name])->assertConflict();
         $this->assertNull($worker->refresh()->pending_tls_renewal);
         $worker->update(['update_state' => 'idle']);
-        $site = Site::create(['slug' => 'busy', 'title' => 'Busy']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'busy', 'title' => 'Busy']);
         $site->environments()->create([
             'name' => 'development', 'worker_site_slug' => 'busy', 'worker_connection_id' => $worker->id,
             'port' => 18880, 'url' => 'http://localhost:18880',

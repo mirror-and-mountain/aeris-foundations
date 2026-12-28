@@ -139,7 +139,7 @@ class EmailAlertsTest extends TestCase
     public function test_explicit_operator_recipients_are_deduplicated_and_rechecked(): void
     {
         $organization = Organization::create(['name' => 'Team', 'slug' => 'team']);
-        $site = $organization->sites()->create(['title' => 'Site', 'slug' => 'site']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'Site', 'slug' => 'site']);
         $this->get('/settings/alerts')->assertRedirect(route('settings.mail').'#email-alerts');
         $this->get('/settings/mail')->assertOk()->assertSee('id="email-alerts"', false)->assertSee('Email recipients');
         $this->putJson('/settings/alerts', ['events' => ['environment.created']])->assertUnprocessable();
@@ -193,7 +193,7 @@ class EmailAlertsTest extends TestCase
         $types = array_column(AlertType::environments(), 'value');
         $this->subscribe($admin, $types);
         $this->subscribe($admin, $types, $organization);
-        $site = $organization->sites()->create(['slug' => 'example', 'title' => 'Example']);
+        $site = $organization->sites()->create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $environment = $site->environments()->create(['name' => 'production', 'status' => 'provisioning']);
         $environment->update(['worker_claim_confirmed' => true, 'status' => 'ready']);
         $environment->update(['status_checked_at' => now()]);
@@ -230,7 +230,7 @@ class EmailAlertsTest extends TestCase
     public function test_exhausted_jobs_notify_once_and_do_not_override_new_operation_generations(): void
     {
         $this->subscribe(auth('web')->user(), ['backup.failed', 'sync.failed', 'clone.failed', 'provisioning.failed']);
-        $site = Site::create(['slug' => 'example', 'title' => 'Example']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $backup = SiteBackup::create(['site_id' => $site->id, 'site_slug' => 'example', 'worker_site_slug' => 'example', 'environment' => 'production']);
         (new RunSiteBackup($backup->id))->failed(null);
         (new RunSiteBackup($backup->id))->failed(null);
@@ -258,11 +258,11 @@ class EmailAlertsTest extends TestCase
         $this->put("/organizations/{$organization->id}/alerts", ['events' => $types, 'recipients' => auth('web')->user()->email])->assertSessionHasNoErrors();
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example.test', 'token' => str_repeat('w', 40)]);
         $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $site = $organization->sites()->create(['slug' => 'example', 'title' => 'Example']);
+        $site = $organization->sites()->create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $environment = $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'example',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true,
             'port' => 18082, 'url' => 'http://localhost:18082', 'status' => 'stopped']);
-        $response = ['slug' => 'example', 'title' => 'Example', 'port' => 18082, 'url' => $environment->url, 'environment' => 'production'];
+        $response = ['application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 18082, 'url' => $environment->url, 'environment' => 'production'];
         Http::preventStrayRequests();
         Http::fakeSequence()
             ->push($response + ['status' => 'ready'])
@@ -302,9 +302,9 @@ class EmailAlertsTest extends TestCase
         $user = User::create(['name' => 'Operator', 'email' => 'operator@example.test', 'password' => 'operator-password', 'role' => 'organization_manager']);
         $assignment = $user->organizationAssignments()->create(['organization_id' => $organization->id]);
         $this->subscribe($user, ['environment.created']);
-        $other->sites()->create(['slug' => 'other', 'title' => 'Other'])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
+        $other->sites()->create(['application' => 'meros', 'slug' => 'other', 'title' => 'Other'])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
         $this->assertSame(0, AlertDelivery::count());
-        $site = $organization->sites()->create(['slug' => 'example', 'title' => 'Example']);
+        $site = $organization->sites()->create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $site->environments()->create(['name' => 'production', 'status' => 'provisioning']);
         $delivery = AlertDelivery::sole();
         $lease = $this->lease($delivery);
@@ -356,7 +356,7 @@ class EmailAlertsTest extends TestCase
         });
         config(['queue.connections.database.connection' => 'testing', 'queue.connections.database.table' => 'jobs']);
         $this->subscribe(auth('web')->user(), ['environment.created']);
-        Site::create(['slug' => 'example', 'title' => 'Example'])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
+        Site::create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example'])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
         $this->assertSame(1, app(AlertDeliveries::class)->dispatchDue());
         $this->assertSame(0, app(AlertDeliveries::class)->dispatchDue());
         $delivery = AlertDelivery::sole();
@@ -400,7 +400,7 @@ class EmailAlertsTest extends TestCase
             'credentials' => ['token' => 'synthetic-token'],
             'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32), 'domains_enabled' => false, 'storage_enabled' => false]]);
         $this->subscribe(auth('web')->user(), ['environment.created']);
-        Site::create(['slug' => 'example', 'title' => 'Example'])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
+        Site::create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example'])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
         $delivery = AlertDelivery::sole();
         app(AlertDeliveries::class)->send($delivery->id, $this->lease($delivery));
         $this->assertSame('sent', $delivery->fresh()->state);
@@ -566,7 +566,7 @@ class EmailAlertsTest extends TestCase
             'credentials' => ['token' => 'synthetic-token'],
             'settings' => ['connected' => true, 'account_id' => str_repeat('a', 32)]]);
         $this->subscribe(auth('web')->user(), ['environment.created']);
-        Site::create(['slug' => 'example', 'title' => 'Example'])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
+        Site::create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example'])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
         $delivery = AlertDelivery::sole();
         $responses = [
             ['success' => false, 'result' => null, 'errors' => [['message' => 'email.sending.error.email.sender_not_configured']]],
@@ -607,7 +607,7 @@ class EmailAlertsTest extends TestCase
     {
         $this->subscribe(auth('web')->user(), ['environment.created']);
         $title = "Example [external](https://untrusted.example.test) ![pixel](https://untrusted.example.test/pixel) & Co\n\n# Injected";
-        Site::create(['slug' => 'example', 'title' => $title])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
+        Site::create(['application' => 'meros', 'slug' => 'example', 'title' => $title])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
         $html = (new AlertMessage(AlertDelivery::sole()))->render();
         $this->assertStringNotContainsString('href="https://untrusted.example.test', $html);
         $this->assertStringNotContainsString('src="https://untrusted.example.test', $html);
@@ -624,7 +624,7 @@ class EmailAlertsTest extends TestCase
     public function test_environment_alert_survives_parent_deletion_and_rolls_back_with_it(): void
     {
         $this->subscribe(auth('web')->user(), ['environment.deleted']);
-        $site = Site::create(['slug' => 'example', 'title' => 'Example']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $site->environments()->create(['name' => 'production', 'status' => 'ready']);
         $delete = function () use ($site): void {
             $current = Site::findOrFail($site->id);
@@ -651,7 +651,7 @@ class EmailAlertsTest extends TestCase
     public function test_transport_failure_and_expired_dispatch_are_recoverable_without_secret_logging(): void
     {
         $this->subscribe(auth('web')->user(), ['environment.created']);
-        Site::create(['slug' => 'example', 'title' => 'Example'])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
+        Site::create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example'])->environments()->create(['name' => 'production', 'status' => 'provisioning']);
         $delivery = AlertDelivery::sole();
         $lease = $this->lease($delivery);
         Event::listen(MessageSending::class, function (): void {

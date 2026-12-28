@@ -25,7 +25,7 @@ class OrganizationUlidsTest extends TestCase
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $organization = Organization::create(['name' => 'ULID organization', 'slug' => 'ulid-organization']);
-        $site = $organization->sites()->create(['title' => 'ULID site', 'slug' => 'ulid-site']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'ULID site', 'slug' => 'ulid-site']);
         $this->assertTrue(Str::isUlid($organization->id));
         $this->assertTrue(Str::isUlid($site->id));
         $this->assertSame($organization->id, $site->fresh()->organization_id);

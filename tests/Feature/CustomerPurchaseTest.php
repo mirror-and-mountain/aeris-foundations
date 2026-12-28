@@ -62,8 +62,8 @@ class CustomerPurchaseTest extends TestCase
     public function test_checkout_rejects_disabled_customer_hosting_before_reserving_resources(): void
     {
         [$organization, $plan] = $this->setupPurchase();
-        FeatureConfiguration::where('feature', 'service:wordpress-hosting')->firstOrFail()
-            ->update(['settings' => ['enabled' => false]]);
+        FeatureConfiguration::where('feature', 'service:web-hosting')->firstOrFail()
+            ->update(['settings' => ['application_meros' => false]]);
         Http::fake();
         $this->post("/customer/organizations/{$organization->id}/checkout", $this->input($plan))
             ->assertSessionHasErrors('plan');
@@ -139,7 +139,7 @@ class CustomerPurchaseTest extends TestCase
     {
         [$org, $plan] = $this->setupPurchase();
         $org->update(['site_limit' => 0]);
-        $site = $org->sites()->create(['slug' => 'existing', 'title' => 'Existing']);
+        $site = $org->sites()->create(['application' => 'meros', 'slug' => 'existing', 'title' => 'Existing']);
         $this->reserveSiteSlot($org, $plan, $site->id);
         $this->fakeFailedCheckout(false);
 
@@ -167,7 +167,7 @@ class CustomerPurchaseTest extends TestCase
 
         try {
             app(OrganizationSiteProvisioner::class)->create($org, [
-                'slug' => 'existing', 'title' => 'Operator site', 'environment' => 'production',
+                'slug' => 'existing', 'application' => 'meros', 'title' => 'Operator site', 'environment' => 'production',
                 'worker_connection_id' => $worker->id, 'admin_user' => 'admin',
                 'admin_email' => 'admin@example.test', 'password' => 'example-password',
             ], ['production' => $size['allocation']], $size);
@@ -273,6 +273,30 @@ class CustomerPurchaseTest extends TestCase
         $this->assertSame('paid', $purchase->fresh()->state);
         $this->assertNotNull($purchase->fresh()->payment_confirmed_at);
         $this->assertSame('example-password', $purchase->fresh()->admin_password);
+    }
+
+    /**
+     * A paid order for an application without an administrator skips setup and provisions straight away.
+     *
+     * @return void
+     */
+    public function test_signed_payment_skips_setup_for_applications_without_an_administrator(): void
+    {
+        [$organization, $plan] = $this->setupPurchase();
+        $this->registerTestApplication('laravel');
+        $this->reserveSiteSlot($organization, $plan);
+        $purchase = PortalPurchase::firstOrFail();
+        $purchase->update(['state' => 'checkout', 'stripe_customer_id' => 'cus_123', 'hold_expires_at' => now()->addHour()]);
+        $purchase->siteRequest->update(['application' => 'laravel', 'admin_user' => null, 'admin_email' => null,
+            'plan_snapshot' => $plan->snapshot() + ['price' => 1200, 'period' => 'monthly']]);
+        $fulfillment = Mockery::mock(CustomerFulfillment::class);
+        $fulfillment->shouldReceive('advance')->once()->with($purchase->id);
+        $this->app->instance(CustomerFulfillment::class, $fulfillment);
+
+        $this->webhook($this->event($purchase))->assertOk();
+        $this->assertSame('paid', $purchase->fresh()->state);
+        $this->assertNotNull($purchase->fresh()->setup_completed_at);
+        $this->assertNull($purchase->fresh()->admin_password);
     }
 
     /**
@@ -384,7 +408,7 @@ class CustomerPurchaseTest extends TestCase
     public function test_operator_can_inspect_payment_recovery_details(): void
     {
         [$organization, $plan] = $this->setupPurchase();
-        $site = $organization->sites()->create(['title' => 'Existing', 'slug' => 'existing']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'Existing', 'slug' => 'existing']);
         $this->reserveSiteSlot($organization, $plan, $site->id);
         $purchase = PortalPurchase::firstOrFail();
         $purchase->update(['state' => 'refund_required', 'stripe_customer_id' => 'cus_123',
@@ -459,11 +483,11 @@ class CustomerPurchaseTest extends TestCase
                 $this->assertStringNotContainsString('example-password', DB::table('portal_purchases')->value('admin_password'));
                 $this->assertSame($held['id'], $request['resource_hold_id']);
 
-                return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => $request['public_url'],
+                return Http::response(['application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => $request['public_url'],
                     'status' => 'provisioning', 'environment' => 'production', 'resources' => $request['resources']], 202);
             }
             if (str_ends_with($url, '/v1/sites/example')) {
-                return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => 'https://example-production.example.test',
+                return Http::response(['application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => 'https://example-production.example.test',
                     'status' => 'ready', 'environment' => 'production', 'resources' => $held['environments']['production']['resources']]);
             }
             if (str_ends_with($url, '/v1/worker/runtime-default')) {
@@ -652,7 +676,7 @@ class CustomerPurchaseTest extends TestCase
                 $this->assertEquals($held['environments'][$name]['resources'], $request['resources']);
                 $this->assertSame('basic', $held['environments'][$name]['size_id']);
                 $this->assertSame('basic', $request['size_id']);
-                $site = ['slug' => $request['slug'], 'title' => 'Example', 'port' => 45678 + count($sites),
+                $site = ['application' => 'meros', 'slug' => $request['slug'], 'title' => 'Example', 'port' => 45678 + count($sites),
                     'status' => 'ready', 'environment' => $name, 'size_id' => $request['size_id'], 'resources' => $request['resources']];
                 $site['url'] = $request['public_url'];
                 if ($name !== 'production') {
@@ -723,6 +747,31 @@ class CustomerPurchaseTest extends TestCase
         $this->assertSame(14, $record->subscription->invoice_due_days);
         $this->assertNotNull($record->billing_retry_at);
         Http::assertNotSent(fn (ClientRequest $request) => str_contains($request->url(), '/v1/checkout/sessions'));
+    }
+
+    /**
+     * Invoice orders for an application without an administrator provision without a setup step.
+     *
+     * @return void
+     */
+    public function test_invoice_order_without_an_administrator_provisions_without_setup(): void
+    {
+        [$org, $plan] = $this->setupPurchase();
+        $this->registerTestApplication('laravel');
+        $plan->update(['applications' => ['laravel']]);
+        FeatureConfiguration::where('feature', 'service:web-hosting')->firstOrFail()->update(['settings' => ['application_laravel' => true]]);
+        $this->allowPaymentMethods(['allow_pay_by_subscription' => false, 'allow_pay_by_invoice' => true]);
+        $sites = $this->fakeInvoiceOrderWorker();
+
+        $this->post("/customer/organizations/{$org->id}/checkout", $this->input($plan) + ['payment_method' => 'invoice'])
+            ->assertRedirect(route('customer.billing.show', $org->id))->assertSessionHasNoErrors();
+
+        $purchase = PortalPurchase::firstOrFail();
+        $this->assertSame('ready', $purchase->state);
+        $this->assertNull($purchase->siteRequest->admin_user);
+        $this->assertSame('laravel', $sites()['example']['application']);
+        Http::assertSent(fn (ClientRequest $request) => str_ends_with($request->url(), '/v1/sites')
+            && ! array_key_exists('admin_user', $request->data()) && ! array_key_exists('admin_password', $request->data()));
     }
 
     /**
@@ -805,28 +854,28 @@ class CustomerPurchaseTest extends TestCase
     }
 
     /**
-     * Operators provision WordPress Hosting on invoice billing, without a complimentary payment option.
+     * Operators provision Web Hosting on invoice billing, without a complimentary payment option.
      *
      * @return void
      */
-    public function test_operator_provisions_wordpress_hosting_on_invoice_billing(): void
+    public function test_operator_provisions_web_hosting_on_invoice_billing(): void
     {
         [$org, $plan] = $this->setupPurchase();
         $this->allowPaymentMethods(['allow_pay_by_subscription' => false, 'allow_pay_by_invoice' => true]);
         $sites = $this->fakeInvoiceOrderWorker();
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
-        $create = route('customer-services.wordpress-hosting.create');
+        $create = route('customer-services.web-hosting.create');
         $this->get(route('organizations.show', $org))->assertOk()->assertSee($create.'?organization='.$org->id, false)
-            ->assertSee('Provision WordPress Hosting')->assertSee(route('organizations.sites.create', $org->id), false);
+            ->assertSee('Provision Web Hosting')->assertSee(route('organizations.sites.create', $org->id), false);
         $this->get($create.'?organization='.$org->id)->assertOk()->assertSee(Copy::text('pages.customer-portals.provision.title'))
             ->assertSee('<nav class="breadcrumb" aria-label="Breadcrumb"><a href="'.route('customer-orders.index').'">Orders</a> / <span aria-current="page">'.Copy::text('pages.customer-portals.provision.title').'</span></nav>', false)
-            ->assertSeeInOrder(['WordPress Hosting plan', 'id="period"', '<h2>Site Information</h2>', 'id="title"', 'id="slug"', '<legend class="mb-0"><h2 class="m-0">Billing</h2></legend>', 'WordPress administrator', '<div class="form-actions">'], false)
+            ->assertSeeInOrder(['Web Hosting plan', 'id="period"', '<h2>Site Information</h2>', 'id="title"', 'id="slug"', '<legend class="mb-0"><h2 class="m-0">Billing</h2></legend>', 'WordPress administrator', '<div class="form-actions">'], false)
             ->assertSee('Pay by invoice')->assertDontSee('Complimentary')->assertDontSee('Email a checkout link');
-        $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $org->id, 'billing' => 'checkout_link']
+        $this->post(route('customer-services.web-hosting.store'), ['organization' => $org->id, 'billing' => 'checkout_link']
             + $this->input($plan))->assertSessionHasErrors('billing');
 
-        $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $org->id, 'billing' => 'invoice']
+        $this->post(route('customer-services.web-hosting.store'), ['organization' => $org->id, 'billing' => 'invoice']
             + $this->input($plan) + $this->credentials())->assertSessionHasNoErrors();
         $invoice = PortalPurchase::firstOrFail();
         $this->assertSame('ready', $invoice->state);
@@ -834,12 +883,54 @@ class CustomerPurchaseTest extends TestCase
         $this->assertSame('setup_pending', $invoice->siteRequest->subscription->billing_status);
         $this->assertSame(PortalMembership::firstOrFail()->portal_user_id, $invoice->siteRequest->portal_user_id);
 
-        $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $org->id, 'billing' => 'complimentary',
+        $this->post(route('customer-services.web-hosting.store'), ['organization' => $org->id, 'billing' => 'complimentary',
             'slug' => 'gift', 'title' => 'Gift'] + $this->input($plan) + $this->credentials())
             ->assertSessionHasErrors('billing');
         $this->assertDatabaseCount('portal_purchases', 1);
         $this->assertCount(1, $sites());
         Http::assertNotSent(fn (ClientRequest $request) => str_contains($request->url(), '/v1/checkout/sessions'));
+    }
+
+    /**
+     * Customers order only applications their plan includes and the operator offers; operators may provision any included application.
+     *
+     * @return void
+     */
+    public function test_checkout_limits_applications_to_the_plan_and_customer_offer(): void
+    {
+        [$org, $plan] = $this->setupPurchase();
+        $this->registerTestApplication('laravel');
+        $plan->update(['applications' => ['meros', 'laravel']]);
+        $laravelOnly = PortalPlan::create(['applications' => ['laravel'], 'name' => 'Laravel only', 'enabled' => true, 'currency' => 'USD',
+            'monthly_price' => 1500, 'environments' => ['production' => 'basic']]);
+        $this->offerThroughPool($laravelOnly);
+        $sites = $this->fakeInvoiceOrderWorker();
+        $this->get("/customer/organizations/{$org->id}/orders/create")->assertOk()->assertSee($plan->name)->assertDontSee('Laravel only');
+        $this->post("/customer/organizations/{$org->id}/checkout", $this->input($plan) + ['application' => 'laravel'])
+            ->assertSessionHasErrors(['application' => Copy::text('messages.plans.application-unavailable')]);
+        $this->post("/customer/organizations/{$org->id}/checkout", $this->input($laravelOnly))->assertSessionHasErrors('application');
+        FeatureConfiguration::where('feature', 'service:web-hosting')->firstOrFail()
+            ->update(['settings' => ['application_meros' => true, 'application_laravel' => true]]);
+        $this->get("/customer/organizations/{$org->id}/orders/create")->assertOk()->assertSee('Laravel only');
+        $this->post("/customer/organizations/{$org->id}/checkout", $this->input($plan))->assertSessionHasErrors('application');
+        $this->assertDatabaseCount('portal_purchases', 0);
+        Http::assertNotSent(fn (ClientRequest $request) => str_contains($request->url(), '/v1/resource-holds'));
+
+        FeatureConfiguration::where('feature', 'service:web-hosting')->firstOrFail()->update(['settings' => ['application_meros' => true]]);
+        $this->allowPaymentMethods(['allow_pay_by_subscription' => false, 'allow_pay_by_invoice' => true]);
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->post(route('customer-services.web-hosting.store'), ['organization' => $org->id, 'billing' => 'invoice', 'application' => 'laravel']
+            + $this->input($plan) + $this->credentials())->assertSessionHasErrors(['admin_user', 'admin_email', 'password']);
+        $this->post(route('customer-services.web-hosting.store'), ['organization' => $org->id, 'billing' => 'invoice', 'application' => 'laravel']
+            + $this->input($plan))->assertSessionHasNoErrors();
+        $request = PortalPurchase::firstOrFail()->siteRequest;
+        $this->assertSame('laravel', $request->application);
+        $this->assertSame('laravel', $request->plan_snapshot['application']);
+        $this->assertSame('laravel', $sites()['example']['application']);
+        Http::assertSent(fn (ClientRequest $request) => str_ends_with($request->url(), '/v1/sites') && $request['application'] === 'laravel'
+            && ! array_key_exists('admin_user', $request->data()) && ! array_key_exists('admin_password', $request->data()));
+        $this->assertNull($request->fresh()->admin_user);
     }
 
     /**
@@ -856,14 +947,14 @@ class CustomerPurchaseTest extends TestCase
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
         foreach (['invoice', 'checkout_link'] as $billing) {
-            $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $other->id, 'billing' => $billing]
+            $this->post(route('customer-services.web-hosting.store'), ['organization' => $other->id, 'billing' => $billing]
                 + $this->input($plan) + $this->credentials())
                 ->assertSessionHasErrors(['organization' => Copy::text('pages.customer-portals.provision-owner-required')]);
         }
         $this->assertDatabaseCount('portal_purchases', 0);
         $this->assertDatabaseCount('service_offers', 0);
 
-        $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $other->id, 'billing' => 'complimentary']
+        $this->post(route('customer-services.web-hosting.store'), ['organization' => $other->id, 'billing' => 'complimentary']
             + $this->input($plan) + $this->credentials())->assertSessionHasErrors('billing');
         $this->assertDatabaseCount('portal_purchases', 0);
     }
@@ -886,7 +977,7 @@ class CustomerPurchaseTest extends TestCase
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
         foreach (['invoice', 'checkout_link'] as $billing) {
-            $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $organization->id, 'billing' => $billing]
+            $this->post(route('customer-services.web-hosting.store'), ['organization' => $organization->id, 'billing' => $billing]
                 + $this->input($plan) + $this->credentials())->assertSessionHasErrors('plan');
         }
         $this->assertDatabaseCount('portal_purchases', 0);
@@ -904,10 +995,10 @@ class CustomerPurchaseTest extends TestCase
         $this->allowPaymentMethods(['allow_pay_by_subscription' => false, 'allow_pay_by_invoice' => false]);
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
-        $this->get(route('customer-services.wordpress-hosting.create', ['organization' => $organization->id]))
+        $this->get(route('customer-services.web-hosting.create', ['organization' => $organization->id]))
             ->assertOk()->assertSee(Copy::text('pages.customer-portals.provision.no-billing-methods'))
             ->assertDontSee('name="billing"', false);
-        $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $organization->id, 'billing' => 'complimentary']
+        $this->post(route('customer-services.web-hosting.store'), ['organization' => $organization->id, 'billing' => 'complimentary']
             + $this->input($plan) + $this->credentials())->assertSessionHasErrors('billing');
         $this->assertDatabaseCount('portal_purchases', 0);
         $this->assertDatabaseCount('service_offers', 0);
@@ -925,11 +1016,11 @@ class CustomerPurchaseTest extends TestCase
         $sites = $this->fakeInvoiceOrderWorker();
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
-        $this->get(route('customer-services.wordpress-hosting.create'))->assertOk()
+        $this->get(route('customer-services.web-hosting.create'))->assertOk()
             ->assertSee('Email a Stripe payment link')->assertSee('WordPress administrator');
-        $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $org->id, 'billing' => 'checkout_link']
+        $this->post(route('customer-services.web-hosting.store'), ['organization' => $org->id, 'billing' => 'checkout_link']
             + $this->input($plan))->assertSessionHasErrors(['admin_user', 'admin_email', 'password']);
-        $this->post(route('customer-services.wordpress-hosting.store'), ['organization' => $org->id, 'billing' => 'checkout_link']
+        $this->post(route('customer-services.web-hosting.store'), ['organization' => $org->id, 'billing' => 'checkout_link']
             + $this->input($plan) + $this->credentials())->assertSessionHasNoErrors();
         $purchase = PortalPurchase::firstOrFail();
         $this->assertSame('ready', $purchase->state);
@@ -953,7 +1044,7 @@ class CustomerPurchaseTest extends TestCase
         $this->fakeInvoiceOrderWorker();
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
-        $offerData = ['service_type' => 'wordpress-hosting', 'organization_id' => $org->id,
+        $offerData = ['service_type' => 'web-hosting', 'organization_id' => $org->id,
             'portal_plan_id' => $plan->id, 'portal_user_id' => PortalMembership::firstOrFail()->portal_user_id,
             'created_by' => auth('web')->id(), 'period' => 'monthly'];
         $offer = ServiceOffer::create($offerData + ['details' => ['title' => 'Example', 'slug' => 'example']]);
@@ -1091,7 +1182,7 @@ class CustomerPurchaseTest extends TestCase
                 return Http::response($this->checkoutResponse($request));
             }
             if (str_ends_with($url, '/v1/sites') && $request->method() === 'POST') {
-                $site = ['slug' => $request['slug'], 'title' => 'Example', 'port' => 45678, 'url' => $request['public_url'] ?? 'http://localhost:45678',
+                $site = ['application' => $request['application'] ?? 'meros', 'slug' => $request['slug'], 'title' => 'Example', 'port' => 45678, 'url' => $request['public_url'] ?? 'http://localhost:45678',
                     'status' => 'ready', 'environment' => $request['environment'], 'resources' => $request['resources']];
                 $sites[$site['slug']] = $site;
 
@@ -1177,10 +1268,10 @@ class CustomerPurchaseTest extends TestCase
         [$org, $plan] = $this->setupPurchase();
         $worker = WorkerConnection::firstOrFail();
         $development = EnvironmentSizes::options()['development'][0];
-        $site = $org->sites()->create(['slug' => 'held', 'title' => 'Held']);
+        $site = $org->sites()->create(['application' => 'meros', 'slug' => 'held', 'title' => 'Held']);
         $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'held',
             'worker_connection_id' => $worker->id, 'status' => 'ready', 'worker_claim_confirmed' => true]);
-        PortalSiteRequest::create(['organization_id' => $org->id, 'portal_plan_id' => $plan->id, 'site_id' => $site->id,
+        PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $org->id, 'portal_plan_id' => $plan->id, 'site_id' => $site->id,
             'slug' => 'held', 'title' => 'Held', 'status' => 'ready', 'plan_snapshot' => ['environments' => [
                 'development' => ['id' => $development['id'], 'name' => $development['name'], 'allocation' => $development['allocation']],
             ]]]);
@@ -1573,7 +1664,7 @@ class CustomerPurchaseTest extends TestCase
     {
         [$alpha, $plan] = $this->setupPurchase();
         $beta = Organization::create(['name' => 'Beta Trading', 'slug' => 'beta-trading']);
-        $legacy = PortalPlan::create(['name' => 'Legacy Hosting', 'enabled' => false, 'currency' => 'USD', 'monthly_price' => 900,
+        $legacy = PortalPlan::create(['applications' => ['meros'], 'name' => 'Legacy Hosting', 'enabled' => false, 'currency' => 'USD', 'monthly_price' => 900,
             'environments' => ['production' => 'basic']]);
         $legacy->forceFill(['archived_at' => now()])->save();
         $shop = $this->billedRequest($alpha, ['slug' => 'shop', 'title' => 'Shop', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
@@ -1599,7 +1690,7 @@ class CustomerPurchaseTest extends TestCase
         $this->get($index.'?q='.urlencode('Legacy Hosting'))->assertOk()->assertSee('Brochure')->assertDontSee('Gifted');
         $this->get($index.'?plan='.$legacy->id)->assertOk()->assertSee('Brochure')->assertDontSee('Shop')->assertDontSee('Gifted');
         $this->get($index.'?plan='.$plan->id.'&payment_method=complimentary')->assertOk()->assertSee('Gifted')->assertDontSee('Shop');
-        $this->get($index.'?status=payment_issue&service_type=wordpress-hosting')->assertOk()->assertSee('Brochure')->assertDontSee('Shop');
+        $this->get($index.'?status=payment_issue&service_type=web-hosting')->assertOk()->assertSee('Brochure')->assertDontSee('Shop');
         $this->get($index.'?status=unknown')->assertSessionHasErrors('status');
     }
 
@@ -1789,7 +1880,7 @@ class CustomerPurchaseTest extends TestCase
     {
         [$org] = $this->setupPurchase();
         $worker = WorkerConnection::firstOrFail();
-        $site = $org->sites()->create(['title' => 'Example', 'slug' => 'example']);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Example', 'slug' => 'example']);
         $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'example',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true,
             'status' => 'ready', 'url' => 'https://example.test', 'port' => 12345]);
@@ -1800,7 +1891,7 @@ class CustomerPurchaseTest extends TestCase
         Http::fake(function (ClientRequest $request) {
             $status = str_ends_with($request->url(), '/stop') ? 'stopped' : 'ready';
 
-            return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 12345,
+            return Http::response(['application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 12345,
                 'url' => 'https://example.test', 'status' => $status, 'error' => null]);
         });
 
@@ -1840,7 +1931,7 @@ class CustomerPurchaseTest extends TestCase
     {
         [$org] = $this->setupPurchase();
         $worker = WorkerConnection::firstOrFail();
-        $site = $org->sites()->create(['title' => 'Expired', 'slug' => 'expired']);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Expired', 'slug' => 'expired']);
         $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'expired',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true,
             'status' => 'stopped', 'url' => 'https://expired.test', 'port' => 12345]);
@@ -2170,7 +2261,7 @@ class CustomerPurchaseTest extends TestCase
     {
         [$org, $plan] = $this->setupPurchase();
         $terms = $plan->snapshot() + ['price' => 1200, 'period' => 'monthly'];
-        $record = PortalSiteRequest::create(['organization_id' => $org->id, 'portal_plan_id' => $plan->id,
+        $record = PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $org->id, 'portal_plan_id' => $plan->id,
             'slug' => 'example', 'title' => 'Example', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
             'plan_snapshot' => $terms, 'status' => 'checkout']);
         $purchase = PortalPurchase::create(['reference' => str_repeat('b', 32), 'hold_id' => str_repeat('a', 32),
@@ -2411,7 +2502,7 @@ class CustomerPurchaseTest extends TestCase
      */
     private function reserveSiteSlot(Organization $organization, PortalPlan $plan, ?string $siteId = null): void
     {
-        $record = PortalSiteRequest::create(['organization_id' => $organization->id, 'portal_plan_id' => $plan->id,
+        $record = PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $organization->id, 'portal_plan_id' => $plan->id,
             'slug' => 'existing', 'title' => 'Existing', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
             'plan_snapshot' => $plan->snapshot(), 'status' => 'checkout', 'site_id' => $siteId]);
         PortalPurchase::create(['organization_id' => $organization->id, 'portal_site_request_id' => $record->id,
@@ -2443,7 +2534,7 @@ class CustomerPurchaseTest extends TestCase
      */
     private function billedRequest(Organization $organization, array $attributes, array $billing): PortalSiteRequest
     {
-        $request = PortalSiteRequest::create($attributes + ['organization_id' => $organization->id,
+        $request = PortalSiteRequest::create($attributes + ['application' => 'meros', 'organization_id' => $organization->id,
             'portal_plan_id' => PortalPlan::query()->orderBy('id')->value('id')]);
         $request->subscription->update($billing);
 
@@ -2494,7 +2585,7 @@ class CustomerPurchaseTest extends TestCase
         $setting->customer_portals_enabled = true;
         $setting->saveOrFail();
         FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-services', 'scope_key' => 'operator'], ['settings' => ['allow_pay_by_subscription' => true, 'allow_pay_by_invoice' => false, 'self_registration' => false]]);
-        FeatureConfiguration::updateOrCreate(['feature' => 'service:wordpress-hosting', 'scope_key' => 'operator'], ['settings' => ['enabled' => true]]);
+        FeatureConfiguration::updateOrCreate(['feature' => 'service:web-hosting', 'scope_key' => 'operator'], ['settings' => ['application_meros' => true]]);
         Integration::create(['provider' => 'stripe', 'enabled' => true, 'credentials' => ['secret_key' => 'sk_test_123', 'webhook_secret' => 'whsec_123'], 'settings' => []]);
         WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
@@ -2502,7 +2593,7 @@ class CustomerPurchaseTest extends TestCase
         $customer->forceFill(['email_verified_at' => now()])->saveOrFail();
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
         $this->actingAs($customer, 'customer')->withSession(['customer_password_version' => hash_hmac('sha256', $customer->password, config('app.key'))]);
-        $plan = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']]);
+        $plan = PortalPlan::create(['applications' => ['meros'], 'name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']]);
         $this->offerThroughPool($plan);
 
         return [$org, $plan->fresh()];

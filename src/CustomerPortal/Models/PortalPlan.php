@@ -7,6 +7,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Validation\ValidationException;
+use MM\Aeris\Applications\ApplicationRegistry;
+use MM\Aeris\CustomerPortal\ServiceTypes\WebHosting;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Features\ServiceType;
 use MM\Aeris\Portal\Services\InstanceCurrency;
@@ -19,7 +21,7 @@ use MM\Aeris\Workers\Services\WorkerPools;
 
 class PortalPlan extends Model
 {
-    protected $fillable = ['service_type', 'name', 'enabled', 'archived_at', 'currency', 'monthly_price', 'yearly_price', 'environments', 'included_domains', 'provider_size_id', 'location_ids'];
+    protected $fillable = ['service_type', 'name', 'enabled', 'archived_at', 'currency', 'monthly_price', 'yearly_price', 'environments', 'included_domains', 'applications', 'provider_size_id', 'location_ids'];
 
     /**
      * Location IDs to sync after the next save.
@@ -106,6 +108,47 @@ class PortalPlan extends Model
     }
 
     /**
+     * List the registered applications customers may run on this plan.
+     *
+     * @return array<int, string>
+     */
+    public function allowedApplications(): array
+    {
+        return array_values(array_intersect(app(ApplicationRegistry::class)->ids(), $this->applications ?? []));
+    }
+
+    /**
+     * List this plan's applications currently offered to customers.
+     *
+     * @return array<int, string>
+     */
+    public function orderableApplications(): array
+    {
+        return array_values(array_intersect($this->allowedApplications(), WebHosting::offeredApplications()));
+    }
+
+    /**
+     * Resolve a submitted application, defaulting to the only choice when exactly one is available.
+     *
+     * @param  mixed  $application  Submitted application ID, if any.
+     * @param  array<int, string>  $choices  Applications the actor may choose.
+     * @return string
+     *
+     * @throws ValidationException When the application is not one of the choices.
+     */
+    public static function resolveApplication(mixed $application, array $choices): string
+    {
+        if (blank($application) && count($choices) === 1) {
+            return $choices[0];
+        }
+        if (! is_string($application) || ! in_array($application, $choices, true)) {
+            throw ValidationException::withMessages(['application' => Copy::text('messages.plans.application-unavailable')]);
+        }
+
+        return $application;
+    }
+
+    /**
      * Get subscriptions that retain this plan, including cancelled subscriptions.
      *
      * @return HasMany
@@ -143,7 +186,7 @@ class PortalPlan extends Model
     protected function casts(): array
     {
         return ['provider_size_id' => 'integer', 'enabled' => 'boolean', 'archived_at' => 'datetime', 'monthly_price' => 'integer',
-            'yearly_price' => 'integer', 'environments' => 'array', 'included_domains' => 'array',
+            'yearly_price' => 'integer', 'environments' => 'array', 'included_domains' => 'array', 'applications' => 'array',
             'stripe_livemode' => 'boolean', 'stripe_synced_at' => 'datetime'];
     }
 
@@ -195,7 +238,8 @@ class PortalPlan extends Model
             'location' => ['id' => $location->id, 'name' => $location->name],
             'name' => $this->name, 'currency' => $this->currency, 'monthly_price' => $this->monthly_price,
             'yearly_price' => $this->yearly_price, 'environments' => $environments,
-            'included_domains' => array_values(array_intersect($this->included_domains ?? [], array_keys($environments)))];
+            'included_domains' => array_values(array_intersect($this->included_domains ?? [], array_keys($environments))),
+            'applications' => $this->allowedApplications()];
     }
 
     /**
@@ -265,9 +309,10 @@ class PortalPlan extends Model
      * Describe the plan for order forms, resolving each environment's current size and offered locations.
      *
      * @param  array<string, array<int, array<string, mixed>>>  $environmentSizes  Current sizes keyed by environment.
-     * @return array<string, mixed> Plan identity, prices, server, environment sizes, locations and whether any location can be ordered.
+     * @param  bool  $operator  Whether operators may choose applications not offered to customers.
+     * @return array<string, mixed> Plan identity, prices, server, environment sizes, locations, applications and whether it can be ordered.
      */
-    public function choice(array $environmentSizes): array
+    public function choice(array $environmentSizes, bool $operator = false): array
     {
         $environments = [];
         foreach ($this->environments as $environment => $id) {
@@ -289,6 +334,8 @@ class PortalPlan extends Model
                 'available' => $orderable && $pool !== null && $pool->enabled && $this->providerPlacementMatches($pool)];
         })->values()->all();
         $server = $this->providerSize;
+        $registry = app(ApplicationRegistry::class);
+        $applications = $operator ? $this->allowedApplications() : $this->orderableApplications();
 
         return ['id' => $this->id, 'name' => $this->name, 'currency' => $this->currency,
             'monthly' => $this->monthly_price, 'yearly' => $this->yearly_price, 'environments' => $environments,
@@ -296,6 +343,8 @@ class PortalPlan extends Model
                 'label' => Copy::text('pages.worker-pools.server-types.'.$server->usage),
                 'cpu_cores' => $server->cpu_cores, 'memory_gb' => $server->memory_gb, 'storage_gb' => $server->storage_gb],
             'locations' => $locations,
-            'available' => collect($locations)->contains('available', true)];
+            'applications' => array_map(fn (string $id): array => ['id' => $id, 'label' => $registry->find($id)->label(),
+                'administrator' => $registry->requiresAdministrator($id)], $applications),
+            'available' => $applications !== [] && collect($locations)->contains('available', true)];
     }
 }

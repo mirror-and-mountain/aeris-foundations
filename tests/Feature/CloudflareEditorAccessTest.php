@@ -304,7 +304,7 @@ class CloudflareEditorAccessTest extends TestCase
             'credentials' => ['token' => 'test-read-token', 'write_token' => 'test-write-token'],
             'settings' => ['account_id' => str_repeat('b', 32), 'zone_id' => str_repeat('a', 32),
                 'zone_name' => 'example.com', 'automatic_domains' => true, 'instance_id' => 'test']]);
-        $site = Site::create(['slug' => 'example', 'title' => 'Example']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $environment = $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'example',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'ready',
             'url' => 'https://dev-example.example.com', 'port' => 18082]);

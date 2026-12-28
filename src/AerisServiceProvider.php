@@ -22,6 +22,7 @@ use Illuminate\Support\ServiceProvider;
 use Livewire\Livewire;
 use MM\Aeris\Alerts\Services\AlertEvents;
 use MM\Aeris\Api\Middleware\AuthenticatePortalApi;
+use MM\Aeris\Applications\ApplicationRegistry;
 use MM\Aeris\Auth\OperatorSessionGuard;
 use MM\Aeris\CustomerPortal\Controllers\StripeWebhookController;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
@@ -116,6 +117,7 @@ class AerisServiceProvider extends ServiceProvider
         $this->mergeConfigFrom(__DIR__.'/../config/fortify.php', 'fortify');
         $this->mergeConfigFrom(__DIR__.'/../config/services.php', 'services');
         $this->mergeCopyConfig();
+        $this->app->singleton(ApplicationRegistry::class, fn (): ApplicationRegistry => new ApplicationRegistry(config('aeris.applications', [])));
         $this->app->singleton(Features::class, function (): Features {
             $features = new Features;
             NativeFeatures::register($features);

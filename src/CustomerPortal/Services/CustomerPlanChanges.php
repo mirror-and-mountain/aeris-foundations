@@ -48,7 +48,8 @@ class CustomerPlanChanges
     {
         $currentLocation = $request->plan_snapshot['location']['id'] ?? null;
         $plans = PortalPlan::with('locations')->where('service_type', $request->plan?->service_type ?? $request->subscription?->service_type)
-            ->where('enabled', true)->whereNull('archived_at')->orderBy('name')->get();
+            ->where('enabled', true)->whereNull('archived_at')->orderBy('name')->get()
+            ->filter(fn (PortalPlan $plan): bool => in_array($request->site?->application ?? $request->application, $plan->allowedApplications(), true));
 
         return $plans->map(fn (PortalPlan $plan): array => ['plan' => $plan, 'locations' => $plan->locations
             ->reject(fn (Location $location): bool => $plan->id === $request->portal_plan_id && $location->id === $currentLocation)
@@ -117,6 +118,10 @@ class CustomerPlanChanges
             || $plan->service_type !== ($request->plan?->service_type ?? $request->subscription->service_type)) {
             return ['blocker' => Copy::text('messages.plan-changes.unavailable')] + $result;
         }
+        $application = $request->site?->application ?? $request->application;
+        if (! in_array($application, $plan->allowedApplications(), true)) {
+            return ['blocker' => Copy::text('messages.plan-changes.application')] + $result;
+        }
         try {
             $terms = $plan->snapshot($locationId);
         } catch (ValidationException) {
@@ -127,6 +132,7 @@ class CustomerPlanChanges
         if (! is_int($price) || $price < 1) {
             return ['blocker' => Copy::text('messages.plan-changes.period-unavailable')] + $result;
         }
+        $terms['application'] = $application;
         $terms['period'] = $period;
         $terms['price'] = $price;
         $site = $request->site;

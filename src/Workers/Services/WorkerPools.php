@@ -5,7 +5,7 @@ namespace MM\Aeris\Workers\Services;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
-use MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting;
+use MM\Aeris\CustomerPortal\ServiceTypes\WebHosting;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerCompatibility;
 use MM\Aeris\Sites\Models\Site;
@@ -19,13 +19,13 @@ use Throwable;
 class WorkerPools
 {
     /**
-     * Manage hosting infrastructure only while WordPress Hosting is offered to customers.
+     * Manage hosting infrastructure only while Web Hosting is offered to customers.
      *
      * @return bool
      */
     public function enabled(): bool
     {
-        return isset(app(Features::class)->serviceTypes()[WordPressHosting::ID]);
+        return isset(app(Features::class)->serviceTypes()[WebHosting::ID]);
     }
 
     /**

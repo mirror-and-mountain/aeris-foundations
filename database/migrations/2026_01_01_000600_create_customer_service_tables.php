@@ -15,7 +15,7 @@ return new class extends Migration
     {
         Schema::create('portal_plans', function (Blueprint $table): void {
             $table->id();
-            $table->string('service_type', 120)->default('wordpress-hosting')->index();
+            $table->string('service_type', 120)->default('web-hosting')->index();
             $table->string('name', 100);
             $table->boolean('enabled')->default(false);
             $table->timestamp('archived_at')->nullable();
@@ -25,6 +25,7 @@ return new class extends Migration
             $table->json('environments');
             $table->json('domain_prices')->nullable();
             $table->json('included_domains')->nullable();
+            $table->json('applications')->nullable();
             $table->foreignId('provider_size_id')->nullable()->constrained('provider_sizes')->restrictOnDelete();
             $table->string('stripe_product_id')->nullable();
             $table->string('stripe_monthly_price_id')->nullable();
@@ -45,6 +46,7 @@ return new class extends Migration
             $table->foreignId('portal_plan_id')->nullable()->constrained('portal_plans')->nullOnDelete();
             $table->foreignUlid('site_id')->nullable()->unique()->constrained()->nullOnDelete();
             $table->string('slug', 41);
+            $table->string('application', 32);
             $table->string('title', 160);
             $table->string('admin_user', 60)->nullable();
             $table->string('admin_email', 254)->nullable();

@@ -5,6 +5,7 @@ namespace MM\Aeris\CustomerPortal\Services;
 use Closure;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use MM\Aeris\Applications\ApplicationRegistry;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
@@ -33,7 +34,7 @@ class CustomerFulfillment
      * capacity reservation; an expired reservation is released so the customer can order again.
      *
      * @param  int  $id  Confirmed purchase identifier.
-     * @param  array<string, string>  $data  Validated credentials, encrypted only while provisioning.
+     * @param  array<string, string>  $data  Validated credentials, encrypted only while provisioning; empty for applications without an administrator.
      * @param  Closure  $authorize  Recheck organization ownership under transaction.
      * @return void
      */
@@ -67,9 +68,10 @@ class CustomerFulfillment
 
                     return;
                 }
-                $siteRequest->update(['admin_user' => $data['admin_user'], 'admin_email' => strtolower($data['admin_email']),
-                    'status' => 'paid']);
-                $purchase->update(['admin_password' => $data['password'], 'setup_completed_at' => now(), 'state' => 'paid']);
+                $administrator = app(ApplicationRegistry::class)->requiresAdministrator($siteRequest->application);
+                $siteRequest->update(['admin_user' => $administrator ? $data['admin_user'] : null,
+                    'admin_email' => $administrator ? strtolower($data['admin_email']) : null, 'status' => 'paid']);
+                $purchase->update(['admin_password' => $administrator ? $data['password'] : null, 'setup_completed_at' => now(), 'state' => 'paid']);
             });
             $this->advanceLocked($id, false);
         });
@@ -296,7 +298,8 @@ class CustomerFulfillment
         $environments = $terms['environments'];
         $root = 'production';
         $plan = array_map(fn ($size) => $size['allocation'], $environments);
-        if (! ResourcePlans::valid($plan) || ! is_string($purchase->admin_password) || $purchase->admin_password === '') {
+        $administrator = app(ApplicationRegistry::class)->requiresAdministrator($request->application);
+        if (! ResourcePlans::valid($plan) || ($administrator && (! is_string($purchase->admin_password) || $purchase->admin_password === ''))) {
             throw new RuntimeException('Invalid paid provisioning terms.');
         }
         $purchase->update(['state' => 'provisioning']);
@@ -325,7 +328,7 @@ class CustomerFulfillment
     private function provisionRoot(PortalPurchase $purchase, PortalSiteRequest $request, string $root, array $plan, array $size): void
     {
         app(OrganizationSiteProvisioner::class)->create($purchase->organization, [
-            'slug' => $request->slug, 'title' => $request->title, 'environment' => $root,
+            'slug' => $request->slug, 'application' => $request->application, 'title' => $request->title, 'environment' => $root,
             'worker_connection_id' => $purchase->worker_connection_id, 'admin_user' => $request->admin_user,
             'admin_email' => $request->admin_email, 'password' => $purchase->admin_password,
         ], $plan, $size, reserved: function (Site $site) use ($purchase): void {
@@ -387,10 +390,13 @@ class CustomerFulfillment
             } else {
                 $environment = $this->reserveChild($purchase, $site, $name, $held);
             }
-            $payload = ['slug' => $held['slug'], 'theme_slug' => $site->slug, 'environment' => $name,
-                'source_site_slug' => $root->worker_site_slug, 'theme_source' => 'site', 'title' => $site->title,
-                'auto_port' => true, 'port' => 0, 'admin_user' => $request->admin_user, 'admin_email' => $request->admin_email,
-                'admin_password' => $purchase->admin_password, 'resources' => $held['resources'], 'resource_hold_id' => $purchase->hold_id];
+            $payload = ['slug' => $held['slug'], 'application' => $site->application, 'theme_slug' => $site->slug, 'environment' => $name,
+                'source_site_slug' => $root->worker_site_slug, 'source' => 'site', 'title' => $site->title,
+                'auto_port' => true, 'port' => 0, 'resources' => $held['resources'], 'resource_hold_id' => $purchase->hold_id];
+            if (app(ApplicationRegistry::class)->requiresAdministrator($site->application)) {
+                $payload += ['admin_user' => $request->admin_user, 'admin_email' => $request->admin_email,
+                    'admin_password' => $purchase->admin_password];
+            }
             if (isset($held['size_id'])) {
                 $payload['size_id'] = $held['size_id'];
             }

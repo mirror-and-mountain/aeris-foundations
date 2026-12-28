@@ -127,7 +127,7 @@ class PortalUiTest extends TestCase
         $this->assertMatchesRegularExpression('/\\?v=[a-f0-9]{64}$/', $script->getAttribute('src'));
         $this->assertSame(0, $xpath->query('//input[@type="range"]')->length);
         $this->assertSame(3, $xpath->query('//div[@class="resource-profile"]//tbody/tr/td/button')->length);
-        $this->assertSame(1, $xpath->query('//input[@name="resource_wordpress_memory_mb" and @type="number"]')->length);
+        $this->assertSame(1, $xpath->query('//input[@name="resource_app_memory_mb" and @type="number"]')->length);
         Http::assertNothingSent();
     }
 
@@ -320,7 +320,7 @@ class PortalUiTest extends TestCase
         $worker = WorkerConnection::create(['name' => 'Example worker', 'url' => 'https://worker.example.test', 'token' => str_repeat('w', 32)]);
         $organization = Organization::create(['name' => 'Site owner', 'slug' => 'site-owner']);
         $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $site = $organization->sites()->create(['slug' => 'example', 'title' => 'Example']);
+        $site = $organization->sites()->create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $site->environments()->create(['name' => 'development', 'title' => 'Example', 'worker_site_slug' => 'example',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true,
             'port' => 18082, 'url' => 'http://localhost:18082', 'status' => 'ready']);

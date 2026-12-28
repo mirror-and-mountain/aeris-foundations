@@ -47,7 +47,7 @@ class CustomerAccountManagementTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $organization = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $otherOrganization = Organization::create(['name' => 'Beta', 'slug' => 'beta']);
-        $site = $otherOrganization->sites()->create(['title' => 'Beta site', 'slug' => 'beta-site']);
+        $site = $otherOrganization->sites()->create(['application' => 'meros', 'title' => 'Beta site', 'slug' => 'beta-site']);
         $customer = $this->customer('customer@example.test');
         $customer->memberships()->create(['organization_id' => $organization->id, 'role' => 'owner']);
 
@@ -111,7 +111,7 @@ class CustomerAccountManagementTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $customer = $this->customer('table@example.test');
         $organization = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
-        $site = $organization->sites()->create(['title' => 'Alpha site', 'slug' => 'alpha-site']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'Alpha site', 'slug' => 'alpha-site']);
         $membership = $customer->memberships()->create(['organization_id' => $organization->id, 'role' => 'site_admin']);
         $membership->sites()->attach($site);
         $other = Organization::create(['name' => 'Beta', 'slug' => 'beta']);

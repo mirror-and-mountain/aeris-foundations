@@ -55,3 +55,22 @@ test('keeps an available location and otherwise picks the first available one', 
     form.choosePlan();
     assert.equal(form.location, '');
 });
+
+test('keeps an included application and otherwise picks the plan\'s first one', () => {
+    const meros = {id: 'meros', label: 'Meros (WP)'};
+    const laravel = {id: 'laravel', label: 'Laravel'};
+    const form = customerPlanForm([
+        {id: 1, monthly: 100, yearly: null, applications: [meros, laravel]},
+        {id: 2, monthly: 100, yearly: null, applications: [meros]},
+    ], '1', 'monthly', '', '', '', 'laravel');
+    form.choosePlan();
+    assert.equal(form.application, 'laravel');
+    assert.equal(form.applicationName, 'Laravel');
+    form.selected = '2';
+    form.choosePlan();
+    assert.equal(form.application, 'meros');
+    form.selected = '';
+    form.choosePlan();
+    assert.equal(form.application, '');
+    assert.equal(form.applicationName, '');
+});

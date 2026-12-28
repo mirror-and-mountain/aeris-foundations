@@ -227,7 +227,7 @@ class CloudflareDisconnectTest extends TestCase
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
         $worker->forceFill(['cloudflare_enabled' => true])->saveOrFail();
         $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
-        $site = $organization->sites()->create(['title' => 'Theme', 'slug' => 'theme']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'Theme', 'slug' => 'theme']);
         $environment = $site->environments()->create([
             'name' => 'development', 'worker_connection_id' => $worker->id, 'worker_site_slug' => 'theme',
             'url' => 'http://localhost:18082', 'port' => 18082, 'status' => 'ready', 'worker_claim_confirmed' => true,

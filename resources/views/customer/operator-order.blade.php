@@ -17,7 +17,9 @@
             <dl class="grid gap-4 sm:grid-cols-2">
                 <div><dt class="text-sm text-fg-muted">@copy('pages.customer-portals.request-organization')</dt><dd class="font-semibold">{{ $siteRequest->organization->name }}</dd></div>
                 <div><dt class="text-sm text-fg-muted">@copy('pages.customer-portals.request-site-slug')</dt><dd class="font-semibold">{{ $siteRequest->slug }}</dd></div>
+                @if (filled($siteRequest->admin_user))
                 <div><dt class="text-sm text-fg-muted">@copy('pages.customer-portals.request-administrator')</dt><dd class="font-semibold">{{ $siteRequest->admin_user }}</dd><dd>{{ $siteRequest->admin_email }}</dd></div>
+                @endif
                 <div><dt class="text-sm text-fg-muted">@copy('pages.customer-portals.payment-method')</dt><dd class="font-semibold">@if ($subscription) @copy('pages.customer-portals.payment-methods.'.$subscription->payment_method) @else — @endif</dd></div>
             </dl>
         </section>

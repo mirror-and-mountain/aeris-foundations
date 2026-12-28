@@ -122,7 +122,7 @@ class ResourceAllocationsTest extends TestCase
         $old = ResourceAllocations::defaults('staging');
         $old['disk_mb'] = 1000;
         $next = $old;
-        $next['wordpress']['cpu_millis'] += 200;
+        $next['app']['cpu_millis'] += 200;
         $next['disk_mb'] = 1100;
         ResourceAllocations::checkEdit($api, $old, $next, ResourcePlans::total([$old]));
         Http::assertSentCount(1);

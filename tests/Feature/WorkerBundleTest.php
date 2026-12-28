@@ -53,7 +53,8 @@ class WorkerBundleTest extends TestCase
             protected function compile(string $source, WorkerPrivateFiles $files, array $data): void
             {
                 mkdir($source.'/deploy/bundle', 0700, true);
-                mkdir($source.'/deploy/wordpress', 0700);
+                mkdir($source.'/deploy/shared', 0700);
+                mkdir($source.'/deploy/apps/meros', 0700, true);
                 mkdir($source.'/internal/cli', 0700, true);
                 file_put_contents($source.'/internal/cli/install.go', implode('; ', array_filter([
                     'const bundleUnattendedInstallVersion = 1',
@@ -64,9 +65,10 @@ class WorkerBundleTest extends TestCase
                 ])));
                 file_put_contents($source.'/deploy/bundle/install.sh', "#!/bin/sh\nexit 0\n");
                 file_put_contents($source.'/deploy/bundle/install-cloudflared.sh', "#!/bin/sh\nexit 0\n");
-                file_put_contents($source.'/deploy/wordpress/compose.yml', "services: {}\n");
+                file_put_contents($source.'/deploy/shared/compose.yaml', "services: {}\n");
+                file_put_contents($source.'/deploy/apps/meros/Dockerfile', "FROM base AS runtime\n");
                 if ($this->symlink) {
-                    symlink($source.'/deploy/bundle/install.sh', $source.'/deploy/wordpress/unsafe');
+                    symlink($source.'/deploy/bundle/install.sh', $source.'/deploy/apps/meros/unsafe');
                 }
                 $files->write('aeris', 'fixture binary', 0700);
             }
@@ -197,12 +199,14 @@ class WorkerBundleTest extends TestCase
             protected function compile(string $source, WorkerPrivateFiles $files, array $data): void
             {
                 mkdir($source.'/deploy/bundle', 0700, true);
-                mkdir($source.'/deploy/wordpress', 0700, true);
+                mkdir($source.'/deploy/shared', 0700);
+                mkdir($source.'/deploy/apps/meros', 0700, true);
                 mkdir($source.'/internal/cli', 0700, true);
                 file_put_contents($source.'/internal/cli/install.go', 'const bundleResourceSizingVersion = 1; const bundleCapacityPolicyVersion = 1; CloudflaredRequired bool `json:"cloudflared_required,omitempty"`; if bundle.CloudflaredRequired && !connectors.Available()');
                 file_put_contents($source.'/deploy/bundle/install.sh', "#!/bin/sh\nexit 0\n");
                 file_put_contents($source.'/deploy/bundle/install-cloudflared.sh', "#!/bin/sh\nexit 0\n");
-                file_put_contents($source.'/deploy/wordpress/compose.yml', "services: {}\n");
+                file_put_contents($source.'/deploy/shared/compose.yaml', "services: {}\n");
+                file_put_contents($source.'/deploy/apps/meros/Dockerfile', "FROM base AS runtime\n");
                 $files->write('aeris', 'fixture binary', 0700);
             }
         };
@@ -284,7 +288,8 @@ class WorkerBundleTest extends TestCase
             $this->assertSame(0600, $tar['credentials/worker.key']->getPerms() & 0777);
             $this->assertSame(['listen' => '0.0.0.0:8443', 'version' => $this->data['version'], 'cloudflared_required' => true], json_decode($tar['bundle.json']->getContent(), true));
             $this->assertTrue(isset($tar['RESOURCE-SIZING.txt']));
-            $this->assertTrue(isset($tar['deploy/wordpress/compose.yml']));
+            $this->assertTrue(isset($tar['deploy/shared/compose.yaml']));
+            $this->assertTrue(isset($tar['deploy/apps/meros/Dockerfile']));
             $this->assertSame($worker->token, $tar['credentials/token']->getContent());
             $this->assertSame($identity['ca_cert'], $tar['credentials/ca.crt']->getContent());
             $this->assertSame(1, openssl_x509_verify($tar['credentials/worker.crt']->getContent(), openssl_pkey_get_public($identity['ca_cert'])));

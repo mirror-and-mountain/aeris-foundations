@@ -63,7 +63,7 @@ class ScheduledSiteBackupsTest extends TestCase
 
     public function test_due_claim_is_per_environment_and_failure_does_not_retry_or_burst(): void
     {
-        $site = Site::create(['slug' => 'one', 'title' => 'One']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'one', 'title' => 'One']);
         $development = $this->environment($site, 'development');
         $production = $this->environment($site, 'production');
         $policies = ScheduledSiteBackups::policies();
@@ -83,7 +83,7 @@ class ScheduledSiteBackupsTest extends TestCase
 
     public function test_busy_site_records_a_skipped_attempt(): void
     {
-        $site = Site::create(['slug' => 'busy', 'title' => 'Busy']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'busy', 'title' => 'Busy']);
         $environment = $this->environment($site, 'development');
         $environment->forceFill(['worker_action_pending' => 'restore'])->saveOrFail();
         $policies = ScheduledSiteBackups::policies();
@@ -97,7 +97,7 @@ class ScheduledSiteBackupsTest extends TestCase
 
     public function test_due_tick_queues_once_and_does_not_replay_missed_intervals(): void
     {
-        $site = Site::create(['slug' => 'due', 'title' => 'Due']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'due', 'title' => 'Due']);
         $environment = $this->environment($site, 'production');
         $environment->forceFill(['scheduled_backup_attempted_at' => now()->subDays(30)])->saveOrFail();
         $policies = ScheduledSiteBackups::policies();
@@ -118,7 +118,7 @@ class ScheduledSiteBackupsTest extends TestCase
 
     public function test_queue_dispatch_failure_keeps_the_backup_and_environment_fenced(): void
     {
-        $site = Site::create(['slug' => 'dispatch', 'title' => 'Dispatch']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'dispatch', 'title' => 'Dispatch']);
         $environment = $this->environment($site, 'development');
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example.test', 'token' => str_repeat('w', 32)]);
         $environment->forceFill(['worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true])->saveOrFail();
@@ -144,7 +144,7 @@ class ScheduledSiteBackupsTest extends TestCase
 
     public function test_retention_protects_manual_safety_last_good_cleanup_and_recovery(): void
     {
-        $site = Site::create(['slug' => 'retain', 'title' => 'Retain']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'retain', 'title' => 'Retain']);
         $environment = $this->environment($site, 'development');
         $policies = ScheduledSiteBackups::policies();
         $policies['development']['max_count'] = 2;
@@ -169,7 +169,7 @@ class ScheduledSiteBackupsTest extends TestCase
 
     public function test_count_cap_deletes_older_scheduled_backups_even_before_age_cap(): void
     {
-        $site = Site::create(['slug' => 'count', 'title' => 'Count']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'count', 'title' => 'Count']);
         $environment = $this->environment($site, 'staging');
         $policies = ScheduledSiteBackups::policies();
         $policies['staging']['max_count'] = 1;
@@ -183,7 +183,7 @@ class ScheduledSiteBackupsTest extends TestCase
 
     public function test_retention_rechecks_current_policy_and_uses_recorded_disk(): void
     {
-        $site = Site::create(['slug' => 'disk', 'title' => 'Disk']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'disk', 'title' => 'Disk']);
         $environment = $this->environment($site, 'staging');
         $new = $this->backup($environment, 'scheduled', 1);
         $old = $this->backup($environment, 'scheduled', 2);

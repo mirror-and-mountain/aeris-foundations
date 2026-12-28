@@ -73,7 +73,7 @@ class PortalApiWebhooksTest extends TestCase
         $owned = $this->endpoint($owner->id);
         $portal = $this->endpoint();
         $foreign = $this->endpoint($other->id);
-        $site = $owner->sites()->create(['title' => 'Site', 'slug' => 'site']);
+        $site = $owner->sites()->create(['application' => 'meros', 'title' => 'Site', 'slug' => 'site']);
         $environment = $site->environments()->create(['name' => 'production', 'status' => 'provisioning',
             'worker_claim_confirmed' => true, 'port' => 18080, 'url' => 'https://site.example.com']);
         try {

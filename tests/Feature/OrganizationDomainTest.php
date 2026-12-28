@@ -58,7 +58,7 @@ class OrganizationDomainTest extends TestCase
     public function test_prepared_hostname_removal_also_cleans_its_custom_ingress(): void
     {
         [$organization, $domain] = $this->domain();
-        $site = $organization->sites()->create(['title' => 'Example', 'slug' => 'example']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'Example', 'slug' => 'example']);
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
         $environment = $site->environments()->create([
             'name' => 'production', 'worker_site_slug' => 'example', 'status' => 'ready',
@@ -97,7 +97,7 @@ class OrganizationDomainTest extends TestCase
     {
         [$organization, $domain] = $this->domain();
         $this->hostname($domain);
-        $site = $organization->sites()->create(['title' => 'Example', 'slug' => 'example']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'Example', 'slug' => 'example']);
         $environment = $site->environments()->create([
             'name' => 'production', 'worker_site_slug' => 'example', 'status' => 'ready',
             'url' => 'https://default.example.test',

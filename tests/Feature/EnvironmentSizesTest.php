@@ -45,16 +45,61 @@ class EnvironmentSizesTest extends TestCase
      *
      * @return void
      */
-    public function test_default_sizes_allocate_wordpress_resources_for_every_environment(): void
+    public function test_default_sizes_allocate_application_resources_for_every_environment(): void
     {
         $catalog = EnvironmentSizes::defaults();
         foreach (ResourcePlans::ENVIRONMENTS as $environment) {
-            foreach ([['cpu_millis' => 250, 'memory_mb' => 512],
-                ['cpu_millis' => 500, 'memory_mb' => 768],
-                ['cpu_millis' => 1000, 'memory_mb' => 1536]] as $index => $expected) {
-                $this->assertSame($expected, EnvironmentSizes::allocation($catalog[$environment][$index], $environment)['wordpress']);
+            foreach ([['cpu_millis' => 500, 'memory_mb' => 512],
+                ['cpu_millis' => 750, 'memory_mb' => 768],
+                ['cpu_millis' => 1500, 'memory_mb' => 1536]] as $index => $expected) {
+                $this->assertSame($expected, EnvironmentSizes::allocation($catalog[$environment][$index], $environment)['app']);
             }
         }
+    }
+
+    /**
+     * Keep catalog totals aligned with the documented per-environment recommendations.
+     *
+     * @return void
+     */
+    public function test_default_size_totals_match_recommended_tiers(): void
+    {
+        $catalog = EnvironmentSizes::defaults();
+        $totals = [
+            'production' => [[1100, 1792], [2000, 2048], [4000, 4096]],
+            'staging' => [[1100, 1792], [2000, 2048], [4000, 4096]],
+            'development' => [[1600, 2816], [2750, 3072], [5500, 6144]],
+        ];
+        foreach ($totals as $environment => $sizes) {
+            foreach ($sizes as $index => [$cpu, $memory]) {
+                $this->assertSame([$cpu, $memory], [
+                    $catalog[$environment][$index]['cpu_millis'], $catalog[$environment][$index]['memory_mb'],
+                ]);
+                $this->assertSame([$cpu, $memory], array_values(array_intersect_key(
+                    ResourcePlans::total([EnvironmentSizes::allocation($catalog[$environment][$index], $environment)]),
+                    array_flip(['cpu_millis', 'memory_mb']),
+                )));
+            }
+        }
+    }
+
+    /**
+     * Display the calculator and the current catalog under infrastructure.
+     *
+     * @return void
+     */
+    public function test_sizing_calculator_uses_current_hosting_sizes(): void
+    {
+        $this->signInManager();
+        config(['services.aeris_worker.local_portal_enabled' => true]);
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $catalog = EnvironmentSizes::defaults();
+        $catalog['production'][0]['name'] = 'Custom production';
+        PortalSetting::current()->forceFill(['id' => 1, 'environment_sizes' => $catalog])->saveOrFail();
+        $this->get(route('infrastructure.calculator'))->assertOk()
+            ->assertSee('Worker sizing calculator')->assertSee('Custom production')
+            ->assertSee('Recommended worker site allowance')->assertSee('Selected environments')
+            ->assertSee('aria-describedby="calculator-plans-help"', false);
     }
 
     /**
@@ -199,14 +244,16 @@ class EnvironmentSizesTest extends TestCase
         $capacity = $this->workerCapacity();
         $capacity['capacity'] = ['cpu_millis' => 8000, 'memory_mb' => 16000];
         $capacity['overhead'] = ['cpu_millis' => 800, 'memory_mb' => 1600];
+        $capacity['new_environment_overhead'] = ['cpu_millis' => 100, 'memory_mb' => 64];
         WorkerConnection::create(['name' => 'East', 'url' => 'https://worker.example', 'token' => str_repeat('x', 32), 'resource_status' => $capacity]);
         $this->get(route('infrastructure.sizes'))->assertOk()->assertSee('Required headroom')->assertSee('800m / 1600 MiB')
-            ->assertSee('Configured site allowance')->assertSee('Estimated environments');
+            ->assertSee('Configured site allowance')->assertSee('Estimated environments')
+            ->assertSee('new_environment_overhead\u0022:{\u0022cpu_millis\u0022:100,\u0022memory_mb\u0022:64', false);
         $allocation = EnvironmentSizes::allocation(EnvironmentSizes::defaults()['development'][0], 'development');
         $environment = new SiteEnvironment(['name' => 'development', 'resource_allocation' => $allocation,
             'size_snapshot' => ['name' => 'Basic', 'allocation' => $allocation]]);
         $this->assertSame('Basic', $environment->sizeLabel());
-        $allocation['wordpress']['memory_mb']++;
+        $allocation['app']['memory_mb']++;
         $environment->resource_allocation = $allocation;
         $this->assertSame('Custom or unrecorded', $environment->sizeLabel());
     }

@@ -7,16 +7,69 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use LogicException;
+use MM\Aeris\Applications\ApplicationRegistry;
+use MM\Aeris\Applications\Capability;
+use MM\Aeris\Applications\Contracts\HostedApplication;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
 use MM\Aeris\Organizations\Models\OrganizationDomain;
 use MM\Aeris\Sites\Services\ResourcePlans;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 
 class Site extends Model
 {
     use HasUlids;
 
-    protected $fillable = ['slug', 'title', 'resource_plan', 'backup_location'];
+    protected $fillable = ['slug', 'application', 'title', 'resource_plan', 'backup_location'];
+
+    /**
+     * Keep a site's hosted application fixed for its lifetime.
+     *
+     * @return void
+     */
+    protected static function booted(): void
+    {
+        static::saving(function (Site $site): void {
+            if (! app(ApplicationRegistry::class)->has($site->application)
+                || ($site->exists && $site->isDirty('application'))) {
+                throw new LogicException('A site needs a registered application that never changes.');
+            }
+        });
+    }
+
+    /**
+     * Resolve the registered application this site runs.
+     *
+     * @return HostedApplication
+     */
+    public function hostedApplication(): HostedApplication
+    {
+        return app(ApplicationRegistry::class)->find($this->application);
+    }
+
+    /**
+     * Check whether this site's application supports an optional operation.
+     *
+     * @param  string  $capability  Capability ID from {@see Capability}.
+     * @return bool
+     */
+    public function supports(string $capability): bool
+    {
+        return app(ApplicationRegistry::class)->supports($this->application, $capability);
+    }
+
+    /**
+     * Refuse an operation this site's application does not support.
+     *
+     * @param  string  $capability  Capability ID from {@see Capability}.
+     * @return void
+     */
+    public function requireCapability(string $capability): void
+    {
+        abort_unless($this->supports($capability), 422, Copy::text('messages.sites.application-unsupported',
+            ['application' => $this->hostedApplication()->label()]));
+    }
 
     /**
      * Cast site resource and lifecycle metadata.

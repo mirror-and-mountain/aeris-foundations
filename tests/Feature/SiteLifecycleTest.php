@@ -89,7 +89,7 @@ class SiteLifecycleTest extends TestCase
         $worker = WorkerConnection::create(['name' => 'Remote', 'url' => 'https://remote.example', 'token' => str_repeat('b', 32)]);
         $organization = $this->organization();
         $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $site = $organization->sites()->create(['slug' => 'example', 'title' => 'Example']);
+        $site = $organization->sites()->create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'example', 'worker_connection_id' => $worker->id,
             'worker_claim_confirmed' => true, 'port' => 8082, 'url' => 'http://localhost:8082', 'status' => 'ready']);
         Http::fake([
@@ -138,7 +138,7 @@ class SiteLifecycleTest extends TestCase
      */
     private function site(): Site
     {
-        $site = $this->organization()->sites()->create(['slug' => 'example', 'title' => 'Example']);
+        $site = $this->organization()->sites()->create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'example',
             'worker_connection_id' => WorkerConnection::where('name', 'Local')->value('id'), 'worker_claim_confirmed' => true,
             'port' => 8082, 'url' => 'http://localhost:8082', 'status' => 'ready']);
@@ -148,6 +148,6 @@ class SiteLifecycleTest extends TestCase
 
     private function workerSite(string $status): array
     {
-        return ['slug' => 'example', 'title' => 'Example', 'port' => 8082, 'url' => 'http://localhost:8082', 'status' => $status, 'error' => null];
+        return ['application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 8082, 'url' => 'http://localhost:8082', 'status' => $status, 'error' => null];
     }
 }

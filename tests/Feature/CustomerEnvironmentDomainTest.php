@@ -79,11 +79,11 @@ class CustomerEnvironmentDomainTest extends TestCase
                     throw new ConnectionException('Lost worker response.');
                 }
 
-                return Http::response(['slug' => 'site', 'title' => 'Site', 'port' => 18082,
+                return Http::response(['application' => 'meros', 'slug' => 'site', 'title' => 'Site', 'port' => 18082,
                     'url' => $workerUrl, 'status' => 'ready', 'error' => null]);
             }
             if (str_ends_with($request->url(), '/v1/sites/site')) {
-                return Http::response(['slug' => 'site', 'title' => 'Site', 'port' => 18082,
+                return Http::response(['application' => 'meros', 'slug' => 'site', 'title' => 'Site', 'port' => 18082,
                     'url' => $workerUrl, 'status' => 'ready', 'error' => null]);
             }
             if (str_contains($request->url(), '/configurations')) {
@@ -212,7 +212,7 @@ class CustomerEnvironmentDomainTest extends TestCase
         $membership->update(['role' => 'owner']);
         $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
         $this->get(str_replace("/organizations/{$organization->id}/", "/organizations/{$other->id}/", $path))->assertNotFound();
-        $otherSite = $organization->sites()->create(['title' => 'Other site', 'slug' => 'other-site']);
+        $otherSite = $organization->sites()->create(['application' => 'meros', 'title' => 'Other site', 'slug' => 'other-site']);
         $this->get(str_replace("/sites/{$environment->site_id}/", "/sites/{$otherSite->id}/", $path))->assertNotFound();
         $this->assertDatabaseMissing('cloudflare_hostnames', ['organization_domain_id' => $domain->id]);
         Http::assertNothingSent();
@@ -324,12 +324,12 @@ class CustomerEnvironmentDomainTest extends TestCase
         $this->actingAs($owner, 'customer')->withSession(['customer_password_version' => hash_hmac('sha256', $owner->password, config('app.key'))]);
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
         $worker->forceFill(['cloudflare_enabled' => true])->saveOrFail();
-        $site = $organization->sites()->create(['title' => 'Site', 'slug' => 'site']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'Site', 'slug' => 'site']);
         $environment = $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'site',
             'worker_connection_id' => $worker->id, 'status' => 'ready', 'worker_claim_confirmed' => true,
             'port' => 18082, 'url' => 'https://site.saas.test']);
-        $billing = PortalSiteRequest::create(['organization_id' => $organization->id, 'site_id' => $site->id,
-            'portal_plan_id' => PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']])->id,
+        $billing = PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $organization->id, 'site_id' => $site->id,
+            'portal_plan_id' => PortalPlan::create(['applications' => ['meros'], 'name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']])->id,
             'slug' => 'site', 'title' => 'Site', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
             'plan_snapshot' => ['environments' => ['production' => ['name' => 'Basic']], 'included_domains' => ['production']],
             'status' => 'submitted']);

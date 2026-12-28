@@ -2,7 +2,7 @@
 @section('title', \MM\Aeris\Support\Copy::text('pages.customer-portals.provision.title'))
 @section('content')
     @php
-        $planChoices = $plans->map(fn ($plan) => $plan->choice($environmentSizes))->all();
+        $planChoices = $plans->map(fn ($plan) => $plan->choice($environmentSizes, true))->all();
         $billing = old('billing', array_key_first($billingMethods));
     @endphp
     <nav class="breadcrumb" aria-label="@copy('pages.organizations.show.breadcrumb')"><a href="{{ route('customer-orders.index') }}">@copy('pages.customer-portals.orders')</a> / <span aria-current="page">@copy('pages.customer-portals.provision.title')</span></nav>
@@ -11,12 +11,12 @@
     @if ($organizations->isEmpty())
         <p class="notice">@copy('pages.customer-portals.provision.no-organizations')</p>
     @elseif ($plans->isEmpty())
-        <p class="notice">@copy('pages.customer-portals.provision.no-plans') <a href="{{ route('customer-plans.index', \MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting::ID) }}">@copy('pages.customer-portals.provision.manage-plans')</a></p>
+        <p class="notice">@copy('pages.customer-portals.provision.no-plans') <a href="{{ route('customer-plans.index', \MM\Aeris\CustomerPortal\ServiceTypes\WebHosting::ID) }}">@copy('pages.customer-portals.provision.manage-plans')</a></p>
     @elseif ($billingMethods === [])
         <p class="notice">@copy('pages.customer-portals.provision.no-billing-methods')</p>
     @else
-    <form class="card" method="post" action="{{ route('customer-services.wordpress-hosting.store') }}"
-        x-data="customerPlanForm(@js($planChoices), @js(old('plan', '')), @js(old('period', '')), @js(old('title', '')), @js(old('slug', '')), @js(old('location', '')))" x-init="choosePlan()">
+    <form class="card" method="post" action="{{ route('customer-services.web-hosting.store') }}"
+        x-data="customerPlanForm(@js($planChoices), @js(old('plan', '')), @js(old('period', '')), @js(old('title', '')), @js(old('slug', '')), @js(old('location', '')), @js(old('application', '')))" x-init="choosePlan()">
         @csrf
         <div class="grid gap-6 lg:grid-cols-2">
         <div>
@@ -44,6 +44,7 @@
                     <option value="monthly" x-bind:hidden="!plan || plan.monthly === null" x-bind:disabled="!plan || plan.monthly === null">@copy('pages.customer-portals.request-monthly')</option>
                     <option value="yearly" x-bind:hidden="!plan || plan.yearly === null" x-bind:disabled="!plan || plan.yearly === null">@copy('pages.customer-portals.request-yearly')</option>
                 </select>
+                @include('aeris::customer.partials.application-select')
                 @include('aeris::customer.partials.location-select')
             </div>
 
@@ -66,6 +67,7 @@
                 @endforeach
             </fieldset>
 
+            <template x-if="requiresAdministrator">
             <div class="form-section">
                 <h2>@copy('pages.customer-portals.provision.administrator')</h2>
                 <p class="text-fg-muted">@copy('pages.customer-portals.provision.administrator-help')</p>
@@ -78,6 +80,7 @@
                 <label for="password_confirmation">@copy('pages.customer-portals.request-password-confirmation')</label>
                 <input id="password_confirmation" name="password_confirmation" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
             </div>
+            </template>
 
             <div class="form-actions">
                 <button type="submit">@copy('pages.customer-portals.provision.submit')</button>

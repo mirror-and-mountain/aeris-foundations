@@ -38,15 +38,15 @@ class EnvironmentRefreshConcurrencyTest extends TestCase
             'services.aeris_worker.local_portal_enabled' => true]);
         $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
-        $site = $organization->sites()->create(['title' => 'Example', 'slug' => 'example']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'Example', 'slug' => 'example']);
         $environment = $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'example',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'provisioning',
             'port' => 18082, 'url' => 'http://localhost:18082']);
         Http::fake(['https://worker.example/v1/sites/example/refresh-wordpress' => Http::response([
-            'slug' => 'example', 'title' => 'Updated Example', 'port' => 18082, 'url' => 'http://localhost:18082',
+            'application' => 'meros', 'slug' => 'example', 'title' => 'Updated Example', 'port' => 18082, 'url' => 'http://localhost:18082',
             'status' => 'ready', 'error' => null,
         ]), 'https://worker.example/v1/sites/example' => Http::response([
-            'slug' => 'example', 'title' => 'Example', 'port' => 18082, 'url' => 'http://localhost:18082',
+            'application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 18082, 'url' => 'http://localhost:18082',
             'status' => 'ready', 'error' => null,
         ])]);
         $attempts = 0;

@@ -33,7 +33,7 @@ class CustomerSshTest extends TestCase
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $org->forceFill(['allow_customer_ssh' => true])->saveOrFail();
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
-        $site = $org->sites()->create(['title' => 'Example', 'slug' => 'example']);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Example', 'slug' => 'example']);
         $environment = $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'example',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'ready']);
         $customer = PortalUser::create(['name' => 'Customer', 'email' => 'customer@example.test', 'password' => 'customer-password']);
@@ -128,7 +128,7 @@ class CustomerSshTest extends TestCase
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
         $org->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $site = $org->sites()->create(['title' => 'Example', 'slug' => 'example']);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Example', 'slug' => 'example']);
         $staging = $site->environments()->create(['name' => 'staging', 'worker_site_slug' => 'example-stage',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'ready']);
         $customer = PortalUser::create(['name' => 'Customer', 'email' => 'customer@example.test', 'password' => 'customer-password']);

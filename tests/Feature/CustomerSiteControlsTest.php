@@ -48,7 +48,7 @@ class CustomerSiteControlsTest extends TestCase
         Http::preventStrayRequests();
         $this->org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
-        $this->site = $this->org->sites()->create(['title' => 'Shop', 'slug' => 'shop']);
+        $this->site = $this->org->sites()->create(['application' => 'meros', 'title' => 'Shop', 'slug' => 'shop']);
         $this->production = $this->site->environments()->create(['name' => 'production', 'worker_site_slug' => 'shop',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'ready',
             'port' => 18090, 'url' => 'https://shop.example.test']);
@@ -99,7 +99,7 @@ class CustomerSiteControlsTest extends TestCase
         $this->post(route('customer.sites.environments.lifecycle', [$other->id, $this->site->id, $this->production->id]),
             ['action' => 'stop'])->assertNotFound();
 
-        Http::fake(['*/v1/sites/shop/stop' => Http::response(['slug' => 'shop', 'title' => 'Shop', 'port' => 18090,
+        Http::fake(['*/v1/sites/shop/stop' => Http::response(['application' => 'meros', 'slug' => 'shop', 'title' => 'Shop', 'port' => 18090,
             'url' => 'https://shop.example.test', 'status' => 'stopped', 'error' => null])]);
         $this->signIn($this->member('site_admin', true));
         $this->post($lifecycle, ['action' => 'stop'])->assertRedirect()->assertSessionHasNoErrors();
@@ -237,9 +237,9 @@ class CustomerSiteControlsTest extends TestCase
     private function planRequest(array $billing = []): PortalSiteRequest
     {
         $user = PortalUser::create(['name' => 'Requester', 'email' => 'requester@example.test', 'password' => 'customer-password']);
-        $plan = PortalPlan::create(['name' => 'Business', 'enabled' => true, 'currency' => 'GBP', 'monthly_price' => 4900, 'environments' => ['production' => 'basic']]);
+        $plan = PortalPlan::create(['applications' => ['meros'], 'name' => 'Business', 'enabled' => true, 'currency' => 'GBP', 'monthly_price' => 4900, 'environments' => ['production' => 'basic']]);
 
-        $request = PortalSiteRequest::create(['organization_id' => $this->org->id, 'portal_user_id' => $user->id, 'portal_plan_id' => $plan->id,
+        $request = PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $this->org->id, 'portal_user_id' => $user->id, 'portal_plan_id' => $plan->id,
             'site_id' => $this->site->id, 'title' => 'Shop', 'slug' => 'shop', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
             'status' => 'submitted', 'plan_snapshot' => ['name' => 'Business', 'currency' => 'GBP', 'price' => 4900, 'period' => 'monthly',
                 'environments' => ['staging' => ['id' => 'small', 'name' => 'Small', 'allocation' => []],

@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Alerts\Services\AlertEvents;
+use MM\Aeris\Applications\Capability;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Backups\Services\SiteBackups;
 use MM\Aeris\Portal\Services\OperationTelemetry;
@@ -254,6 +255,7 @@ class SiteEnvironmentSync
      */
     public function queue(Site $site, string $source, string $destination, array $selection): SiteSyncRun
     {
+        $site->requireCapability(Capability::PORTAL_SYNC);
         $selection = validator($selection, [
             'theme' => ['required', 'boolean'], 'plugins' => ['required', 'boolean'],
             'uploads' => ['required', 'boolean'], 'database' => ['required', 'boolean'],

@@ -14,6 +14,32 @@ use Tests\TestCase;
 class WorkerTransportTest extends TestCase
 {
     /**
+     * Site creation must name a registered application and the worker must confirm it.
+     *
+     * @return void
+     */
+    public function test_site_creation_requires_a_confirmed_registered_application(): void
+    {
+        $returned = 'meros';
+        Http::fake(function () use (&$returned) {
+            return Http::response(['application' => $returned, 'slug' => 'example', 'title' => 'Example', 'port' => 45678,
+                'url' => 'http://localhost:45678', 'status' => 'provisioning'], 202);
+        });
+        $worker = new AerisWorker('https://worker.example.test', str_repeat('a', 32));
+        $payload = ['slug' => 'example', 'application' => 'meros', 'title' => 'Example', 'port' => 45678];
+        $this->assertSame('meros', $worker->createSite($payload)['application']);
+        foreach ([[['application' => 'unknown'] + $payload, 'meros'], [$payload, 'unknown'], [array_diff_key($payload, ['application' => true]), 'meros']] as [$request, $response]) {
+            $returned = $response;
+            try {
+                $worker->createSite($request);
+                $this->fail('Site creation must reject an unregistered or unconfirmed application.');
+            } catch (RuntimeException) {
+            }
+        }
+        Http::assertSentCount(2);
+    }
+
+    /**
      * Resource holds must match exact requested environment slugs and allocations.
      *
      * @return void
@@ -272,7 +298,7 @@ class WorkerTransportTest extends TestCase
      */
     public function test_worker_demo_deadlines_are_validated_and_preserved(): void
     {
-        $site = ['slug' => 'demo', 'title' => 'Demo', 'port' => 8080, 'url' => 'https://demo.example.test', 'status' => 'ready',
+        $site = ['application' => 'meros', 'slug' => 'demo', 'title' => 'Demo', 'port' => 8080, 'url' => 'https://demo.example.test', 'status' => 'ready',
             'is_demo' => true, 'demo_provision_by' => '2026-12-07T17:00:00Z', 'demo_expires_at' => '2026-12-07T18:00:00.123456789Z'];
         Http::fake(function () use (&$site) {
             return Http::response($site);

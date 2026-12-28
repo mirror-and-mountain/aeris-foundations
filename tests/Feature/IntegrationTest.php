@@ -375,7 +375,7 @@ class IntegrationTest extends TestCase
         $integration->update(['settings' => $integration->settings + [
             'base_domain' => 'sites.example.com', 'zone_name' => 'example.com',
         ]]);
-        $site = Site::create(['slug' => 'legacy', 'title' => 'Legacy']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'legacy', 'title' => 'Legacy']);
         $environment = $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'legacy',
             'url' => 'https://dev-legacy.sites.example.com', 'status' => 'ready']);
         $data = [
@@ -741,7 +741,7 @@ class IntegrationTest extends TestCase
         $this->integration();
         $record = Integration::firstOrFail();
         $record->update(['settings' => $record->settings + ['base_domain' => 'example.com']]);
-        $site = Site::create(['slug' => 'theme', 'title' => 'Theme', 'source' => 'composer']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'theme', 'title' => 'Theme', 'source' => 'composer']);
         $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'theme', 'status' => 'ready',
             'url' => 'https://dev-theme.example.com']);
         $this->put('/integrations/cloudflare', ['enabled' => '0'])->assertSessionHasErrors('enabled');
@@ -765,7 +765,7 @@ class IntegrationTest extends TestCase
         $this->integration();
         $record = Integration::firstOrFail();
         if (in_array($dependency, ['current-address', 'pending-address'], true)) {
-            $site = Site::create(['slug' => 'theme', 'title' => 'Theme', 'source' => 'composer']);
+            $site = Site::create(['application' => 'meros', 'slug' => 'theme', 'title' => 'Theme', 'source' => 'composer']);
             $site->environments()->create([
                 'name' => 'development', 'status' => 'ready',
                 'url' => $dependency === 'current-address' ? 'https://theme.example.com' : 'http://localhost:18082',
@@ -826,7 +826,7 @@ class IntegrationTest extends TestCase
     {
         $this->integration();
         $record = Integration::firstOrFail();
-        $site = Site::create(['slug' => 'theme', 'title' => 'Theme', 'source' => 'composer']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'theme', 'title' => 'Theme', 'source' => 'composer']);
         $environment = $site->environments()->create([
             'name' => 'development', 'status' => 'ready', 'url' => 'https://theme.example.com',
         ]);
@@ -1064,7 +1064,7 @@ class IntegrationTest extends TestCase
                 $this->assertSame('https://example-dev.example.com', $request['public_url']);
                 $this->assertTrue($request['managed_ingress']);
 
-                return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 45678,
+                return Http::response(['application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 45678,
                     'url' => $request['public_url'], 'status' => 'provisioning', 'error' => null,
                     'resources' => $request['resources']], 202);
             }

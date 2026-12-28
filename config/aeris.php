@@ -1,5 +1,7 @@
 <?php
 
+use MM\Aeris\Applications\Laravel\LaravelApplication;
+use MM\Aeris\Applications\Meros\MerosApplication;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Users\Models\User;
 
@@ -35,6 +37,22 @@ return [
     */
 
     'stylesheet' => env('AERIS_STYLESHEET'),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Hosted Applications
+    |--------------------------------------------------------------------------
+    |
+    | Applications Web Hosting can run, in display order. Each class implements
+    | MM\Aeris\Applications\Contracts\HostedApplication and its ID must match an
+    | application registered in aeris-worker.
+    |
+    */
+
+    'applications' => [
+        MerosApplication::class,
+        LaravelApplication::class,
+    ],
 
     /*
     |--------------------------------------------------------------------------

@@ -130,7 +130,7 @@ class WorkerRegistryTest extends TestCase
     public function test_assigned_connection_cannot_be_removed_or_repointed_but_can_rotate_token(): void
     {
         $worker = WorkerConnection::create(['name' => 'First', 'url' => 'https://first.example', 'token' => str_repeat('a', 32)]);
-        $site = Site::create(['slug' => 'example', 'title' => 'Example']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'example', 'worker_connection_id' => $worker->id, 'status' => 'ready']);
         $this->delete("/workers/{$worker->id}")->assertSessionHasErrors('worker');
         $this->put("/workers/{$worker->id}", ['name' => 'First', 'url' => 'https://other.example', 'password' => str_repeat('b', 32)])
@@ -209,7 +209,7 @@ class WorkerRegistryTest extends TestCase
     public function test_unfinished_sync_placement_protects_worker_if_environment_reference_is_missing(): void
     {
         $worker = WorkerConnection::create(['name' => 'First', 'url' => 'https://first.example', 'token' => str_repeat('a', 32)]);
-        $site = Site::create(['slug' => 'example', 'title' => 'Example']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $sync = SiteSyncRun::create(['site_id' => $site->id, 'source' => 'development', 'destination' => 'staging',
             'state' => 'failed', 'placement' => [['worker_connection_id' => $worker->id]]]);
         $this->delete("/workers/{$worker->id}")->assertSessionHasErrors('worker');

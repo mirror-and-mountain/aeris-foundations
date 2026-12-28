@@ -161,11 +161,33 @@ class WorkerRuntimeTest extends TestCase
      */
     public function test_transport_rejects_mutable_runtime_image(): void
     {
+        $digest = '@sha256:'.str_repeat('a', 64);
+        $mutations = [
+            'mutable application image' => fn (array &$manifest) => $manifest['applications']['meros']['runtime'] = 'ghcr.io/mirror-and-mountain/aeris-worker-meros-runtime:latest',
+            'image under another application' => fn (array &$manifest) => $manifest['applications']['meros']['setup'] = 'ghcr.io/mirror-and-mountain/aeris-worker-laravel-setup'.$digest,
+            'application image as shared' => fn (array &$manifest) => $manifest['images']['ssh'] = 'ghcr.io/mirror-and-mountain/aeris-worker-meros-ssh'.$digest,
+            'missing registered application' => function (array &$manifest): void {
+                unset($manifest['applications']['meros']);
+            },
+            'reserved application ID' => fn (array &$manifest) => $manifest['applications']['runtime'] = $manifest['applications']['laravel'],
+            'previous schema' => fn (array &$manifest) => $manifest['schema_version'] = 1,
+        ];
         $candidate = $this->candidate();
-        $candidate['manifest']['images']['runtime'] = 'ghcr.io/mirror-and-mountain/aeris-worker-runtime:latest';
-        Http::fake(['*/v1/worker/runtime-releases/resolve' => Http::response($candidate)]);
-        $this->expectException(RuntimeException::class);
-        (new AerisWorker('https://worker.example.test', str_repeat('a', 32)))->resolveRuntimeRelease('v1.0.0');
+        Http::fake(['*/v1/worker/runtime-releases/resolve' => function () use (&$candidate) {
+            return Http::response($candidate);
+        }]);
+        $worker = new AerisWorker('https://worker.example.test', str_repeat('a', 32));
+        $this->assertSame('ghcr.io/mirror-and-mountain/aeris-worker-release'.$digest, $worker->resolveRuntimeRelease('v1.0.0')['reference']);
+        foreach ($mutations as $case => $mutate) {
+            $candidate = $this->candidate();
+            $mutate($candidate['manifest']);
+            try {
+                $worker->resolveRuntimeRelease('v1.0.0');
+                $this->fail("Accepted runtime manifest with $case.");
+            } catch (RuntimeException) {
+                $this->addToAssertionCount(1);
+            }
+        }
     }
 
     /**
@@ -280,7 +302,7 @@ class WorkerRuntimeTest extends TestCase
     {
         $candidate = $this->candidate();
         Http::fake(['*/v1/sites/example' => Http::response([
-            'slug' => 'example', 'title' => 'Example', 'port' => 8080, 'url' => 'http://localhost:8080',
+            'application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 8080, 'url' => 'http://localhost:8080',
             'status' => 'ready', 'error' => null, 'runtime_reference' => $candidate['reference'],
             'runtime_version' => 'v1.0.0', 'mariadb_series' => '10.11',
         ])]);
@@ -298,7 +320,7 @@ class WorkerRuntimeTest extends TestCase
     public function test_worker_site_rejects_mutable_runtime_metadata(): void
     {
         Http::fake(['*/v1/sites/example' => Http::response([
-            'slug' => 'example', 'title' => 'Example', 'port' => 8080, 'url' => 'http://localhost:8080',
+            'application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 8080, 'url' => 'http://localhost:8080',
             'status' => 'ready', 'error' => null, 'runtime_reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release:latest',
             'runtime_version' => 'v1.0.0', 'mariadb_series' => '10.11',
         ])]);

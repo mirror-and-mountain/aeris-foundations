@@ -6,6 +6,7 @@ use Closure;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use MM\Aeris\Applications\ApplicationRegistry;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Forms\FormFields;
@@ -29,7 +30,7 @@ class OrganizationSiteProvisioner
      * Reserve and provision an organization site behind its worker's Cloudflare tunnel without retaining credentials.
      *
      * @param  Organization  $organization  Authorized organization.
-     * @param  array<string, mixed>  $data  Validated site and administrator details.
+     * @param  array<string, mixed>  $data  Validated site details, with administrator details for applications that need one.
      * @param  array<string, array<string, mixed>>  $plan  Approved environment allocations.
      * @param  array<string, mixed>  $size  Approved initial size snapshot.
      * @param  array<string, mixed>  $extensions  Validated form extensions.
@@ -39,8 +40,11 @@ class OrganizationSiteProvisioner
      */
     public function create(Organization $organization, #[\SensitiveParameter] array $data, array $plan, array $size, array $extensions = [], ?Closure $reserved = null, ?string $resourceHoldId = null): Site
     {
-        if (! app(Features::class)->enabled('aeris.wordpress-hosting')) {
-            throw ValidationException::withMessages(['site' => Copy::text('pages.services.wordpress-hosting.portal-required')]);
+        if (! app(Features::class)->enabled('aeris.web-hosting')) {
+            throw ValidationException::withMessages(['site' => Copy::text('pages.services.web-hosting.portal-required')]);
+        }
+        if (! app(ApplicationRegistry::class)->has($data['application'] ?? null)) {
+            throw ValidationException::withMessages(['application' => Copy::text('messages.plans.application-unavailable')]);
         }
         app(SiteBackupLocation::class)->fromInput($data);
         $workerId = (int) $data['worker_connection_id'];
@@ -101,7 +105,7 @@ class OrganizationSiteProvisioner
                 }
                 $org = Models::organization()::query()->lockForUpdate()->findOrFail($organization->id);
                 abort_unless($org->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
-                $site = new Site(['slug' => $data['slug'], 'title' => $data['title'], 'resource_plan' => $plan, 'backup_location' => $backupLocation]);
+                $site = new Site(['slug' => $data['slug'], 'application' => $data['application'], 'title' => $data['title'], 'resource_plan' => $plan, 'backup_location' => $backupLocation]);
                 $org->sites()->save($site);
                 if ($extensions !== []) {
                     app(FormFields::class)->save($site, $extensions);
@@ -129,10 +133,12 @@ class OrganizationSiteProvisioner
             throw ValidationException::withMessages(['site' => Copy::text('messages.users.site-creation.the-site-slug-or-domain-is-already')]);
         }
         try {
-            $payload = ['slug' => $data['slug'], 'title' => $data['title'], 'port' => 0, 'auto_port' => true,
-                'environment' => $environmentName, 'admin_user' => $data['admin_user'], 'admin_email' => $data['admin_email'],
-                'admin_password' => $data['password'], 'resources' => $allocation,
+            $payload = ['slug' => $data['slug'], 'application' => $data['application'], 'title' => $data['title'], 'port' => 0, 'auto_port' => true,
+                'environment' => $environmentName, 'resources' => $allocation,
                 'public_url' => $publicUrl, 'managed_ingress' => true];
+            if (app(ApplicationRegistry::class)->requiresAdministrator($data['application'])) {
+                $payload += ['admin_user' => $data['admin_user'], 'admin_email' => $data['admin_email'], 'admin_password' => $data['password']];
+            }
             if ($resourceHoldId !== null) {
                 $payload['resource_hold_id'] = $resourceHoldId;
             }

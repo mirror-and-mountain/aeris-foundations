@@ -1,4 +1,5 @@
 import {usableCapacity} from './provider-sizes.js';
+import {applicationRuntimeLimit} from './environment-capacity.js';
 
 export function hostingPlanSizing(sizes, providers, pools, selections, providerId) {
     return {
@@ -42,6 +43,9 @@ export function hostingPlanSizing(sizes, providers, pools, selections, providerI
             return Object.entries(size.allocation ?? {})
                 .filter(([service, limits]) => service !== 'disk_mb' && (limits.cpu_millis > 0 || limits.memory_mb > 0))
                 .map(([service, limits]) => ({service, ...limits}));
+        },
+        applicationRuntime(size) {
+            return applicationRuntimeLimit(size.allocation);
         },
     };
 }

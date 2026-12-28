@@ -60,7 +60,7 @@ class AuthorizePortalUser
 
         $durableSeedCreate = $request->routeIs('organizations.sites.environments.remote-seeds.create', 'settings.demo.tests.store', 'customer-orders.cancel', 'customer-orders.resume',
             'infrastructure.runs.store',
-            'customer-services.wordpress-hosting.store',
+            'customer-services.web-hosting.store',
             'organizations.sites.environments.runtime.start', 'organizations.sites.environments.runtime.submit',
             'organizations.sites.environments.runtime.check', 'organizations.sites.environments.runtime.retry', 'organizations.sites.environments.runtime.recover',
             'organizations.sites.environments.runtime.cancel');

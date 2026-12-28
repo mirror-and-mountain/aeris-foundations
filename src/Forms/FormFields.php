@@ -44,7 +44,7 @@ class FormFields
                     'organization_id', 'user_id', 'portal_user_id', 'created_at', 'updated_at',
                     'title', 'worker_connection_id', 'worker_site_slug', 'resource_plan', 'resources',
                     'resource_allocation', 'size', 'size_snapshot', 'port', 'auto_port', 'environment',
-                    'admin_user', 'admin_email', 'admin_password', 'theme_source', 'theme_repository', 'theme_ref',
+                    'admin_user', 'admin_email', 'admin_password', 'source', 'source_repository', 'source_ref',
                     'reserve_all_environments', 'uptime_enabled', 'domain_id', 'status', 'url',
                     'emergency_stop_requested_at', 'emergency_stop_results', 'emergency_stop_revision',
                 ], true)) || ! is_array($field)

@@ -57,10 +57,10 @@
         @csrf
         @method('PUT')
         <fieldset>
-            <legend>@copy('pages.services.wordpress-hosting.title')</legend>
-            <p class="muted">@copy('pages.services.wordpress-hosting.feature-help')</p>
-            <label class="checkbox-label"><input type="radio" name="wordpress_hosting_enabled" value="enabled" @checked(old('wordpress_hosting_enabled', ($settings->wordpress_hosting_enabled ?? true) ? 'enabled' : 'disabled') === 'enabled')> @copy('pages.settings.edit.label-enabled')</label>
-            <label class="checkbox-label"><input type="radio" name="wordpress_hosting_enabled" value="disabled" @checked(old('wordpress_hosting_enabled', ($settings->wordpress_hosting_enabled ?? true) ? 'enabled' : 'disabled') === 'disabled')> @copy('pages.settings.edit.label-disabled')</label>
+            <legend>@copy('pages.services.web-hosting.title')</legend>
+            <p class="muted">@copy('pages.services.web-hosting.feature-help')</p>
+            <label class="checkbox-label"><input type="radio" name="web_hosting_enabled" value="enabled" @checked(old('web_hosting_enabled', ($settings->web_hosting_enabled ?? true) ? 'enabled' : 'disabled') === 'enabled')> @copy('pages.settings.edit.label-enabled')</label>
+            <label class="checkbox-label"><input type="radio" name="web_hosting_enabled" value="disabled" @checked(old('web_hosting_enabled', ($settings->web_hosting_enabled ?? true) ? 'enabled' : 'disabled') === 'disabled')> @copy('pages.settings.edit.label-disabled')</label>
         </fieldset>
         <fieldset>
             <legend>@copy('pages.settings.edit.legend-demo-site')</legend>

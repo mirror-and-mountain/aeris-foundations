@@ -23,7 +23,7 @@
                 <td>@foreach (($serviceType->summary)($plan) as $line) <div>{{ $line }}</div> @endforeach</td>
                 <td>{{ $plan->currency }} @if ($plan->monthly_price !== null) @copy('pages.services.plans.per-month', ['amount' => $plan->monthly_price]) @endif @if ($plan->yearly_price !== null) @copy('pages.services.plans.per-year', ['amount' => $plan->yearly_price]) @endif</td>
                 <td>@copy($plan->archived_at ? 'pages.services.plans.status-archived' : ($plan->enabled ? 'pages.services.plans.status-enabled' : 'pages.services.plans.status-disabled'))
-                    @if ($plan->service_type === \MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting::ID)
+                    @if ($plan->service_type === \MM\Aeris\CustomerPortal\ServiceTypes\WebHosting::ID)
                         @if (! $plan->fitsMachine())<p class="notice">@copy('pages.provider-sizes.plan-inactive')</p>@endif
                         @if ($unserved = $plan->unservedLocations())<p class="notice">@copy('pages.provider-sizes.plan-unserved', ['locations' => implode(', ', $unserved)])</p>@endif
                     @endif

@@ -8,7 +8,7 @@
         $customer = $customerView ?? false;
     @endphp
     @include('aeris::sites.partials.breadcrumb', ['breadcrumbLabel' => \MM\Aeris\Support\Copy::text('pages.sites.environments.ssh.breadcrumb'), 'breadcrumbPage' => \MM\Aeris\Support\Copy::text('pages.sites.environments.ssh.open')])
-    <h1>@copy('pages.sites.environments.ssh.heading', ['environment' => $environmentLabel]) @include('aeris::guides.trigger', ['guide' => 'applications.meros.theme-editor.connection', 'title' => \MM\Aeris\Support\Copy::text('pages.guide-titles.site-environments.theme-editor.connection.heading')])</h1>
+    <h1>@copy('pages.sites.environments.ssh.heading', ['environment' => $environmentLabel]) @include('aeris::guides.trigger', ['guide' => 'applications.'.$site->application.'.editor.connection', 'title' => \MM\Aeris\Support\Copy::text('pages.guide-titles.site-environments.theme-editor.connection.heading')])</h1>
 
     @include('aeris::components.notice-source', ['noticeSource' => 'ssh', 'modelMessages' => array_filter([
         $sshError,
@@ -19,7 +19,7 @@
         @if ($sshInitial) x-data="themeEditorIdle(@js(route($routePrefix.'.ssh.status', $parameters)), @js($sshInitial), @js(config('aeris-copy.pages.sites.environments.ssh.runtime')))"
             x-effect="if (error) window.aerisNotify({source:'ssh-status',message:error}); else window.aerisNotify({source:'ssh-status',type:'clear'}); if(message) window.aerisNotify({source:'ssh-idle',message:message}); else window.aerisNotify({source:'ssh-idle',type:'clear'})"
         @endif>
-        <p>@copy('pages.sites.environments.ssh.description')</p>
+        <p>@copy('pages.applications.'.$site->application.'.ssh.description')</p>
         @if ($customer)<p class="muted">@copy('pages.sites.environments.ssh.customer-description')</p>@endif
         @if ($ssh)
             <p @if ($sshInitial) x-text="status.state === 'ready' ? @js(\MM\Aeris\Support\Copy::text('pages.sites.environments.ssh.enabled')) : @js(\MM\Aeris\Support\Copy::text('pages.sites.environments.ssh.disabled'))" @endif>
@@ -55,8 +55,10 @@
         @if ($sshOpen && $sshHostname && $cloudflareEnabled)
             <div class="mt-5" x-show="status.state === 'ready'">
                 <p><code>ssh -p {{ $ssh['port'] }} {{ $ssh['username'].'@'.$sshHostname }}</code></p>
-                <p><code>cd {{ $ssh['path'] }}</code> (@copy('pages.sites.environments.ssh.wordpress-root'))</p>
-                <p><code>cd {{ $ssh['path'] }}/wp-content/themes/{{ $site->slug }}</code> (@copy('pages.sites.environments.ssh.theme-root'))</p>
+                <p><code>cd {{ $ssh['path'] }}</code> (@copy($site->supports(\MM\Aeris\Applications\Capability::WORDPRESS_CLI) ? 'pages.sites.environments.ssh.wordpress-root' : 'pages.sites.environments.ssh.application-root'))</p>
+                @if ($site->supports(\MM\Aeris\Applications\Capability::THEME_SEED))
+                    <p><code>cd {{ $ssh['path'] }}/wp-content/themes/{{ $site->slug }}</code> (@copy('pages.sites.environments.ssh.theme-root'))</p>
+                @endif
                 <p>@copy('pages.sites.environments.ssh.idle')</p>
                 <p class="muted">@copy('pages.sites.environments.ssh.public-dns')</p>
             </div>

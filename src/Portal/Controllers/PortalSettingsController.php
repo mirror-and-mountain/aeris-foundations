@@ -160,14 +160,14 @@ class PortalSettingsController extends Controller
             $data = $request->validate([
                 'demo_site_enabled' => ['sometimes', 'required', Rule::in(['enabled', 'disabled'])],
                 'customer_portals_enabled' => ['sometimes', 'required', Rule::in(['enabled', 'disabled'])],
-                'wordpress_hosting_enabled' => ['sometimes', 'required', Rule::in(['enabled', 'disabled'])],
+                'web_hosting_enabled' => ['sometimes', 'required', Rule::in(['enabled', 'disabled'])],
             ]);
-            $hostingEnabled = isset($data['wordpress_hosting_enabled'])
-                ? $data['wordpress_hosting_enabled'] === 'enabled' : (PortalSetting::current()->wordpress_hosting_enabled ?? true);
+            $hostingEnabled = isset($data['web_hosting_enabled'])
+                ? $data['web_hosting_enabled'] === 'enabled' : (PortalSetting::current()->web_hosting_enabled ?? true);
             $demoEnabled = isset($data['demo_site_enabled'])
                 ? $data['demo_site_enabled'] === 'enabled' : (bool) PortalSetting::current()->demo_site_enabled;
             if (! $hostingEnabled && $demoEnabled) {
-                throw ValidationException::withMessages(['wordpress_hosting_enabled' => Copy::text('pages.services.wordpress-hosting.demo-requires-hosting')]);
+                throw ValidationException::withMessages(['web_hosting_enabled' => Copy::text('pages.services.web-hosting.demo-requires-hosting')]);
             }
             if (($data['demo_site_enabled'] ?? null) === 'enabled') {
                 app(DemoFeature::class)->assertCloudflareReady();
@@ -187,8 +187,8 @@ class PortalSettingsController extends Controller
         if (array_key_exists('customer_portals_enabled', $data)) {
             $settings->customer_portals_enabled = $data['customer_portals_enabled'] === 'enabled';
         }
-        if (array_key_exists('wordpress_hosting_enabled', $data)) {
-            $settings->wordpress_hosting_enabled = $data['wordpress_hosting_enabled'] === 'enabled';
+        if (array_key_exists('web_hosting_enabled', $data)) {
+            $settings->web_hosting_enabled = $data['web_hosting_enabled'] === 'enabled';
         }
         $settings->saveOrFail();
         if (array_key_exists('customer_portals_enabled', $data) && ! $settings->customer_portals_enabled) {

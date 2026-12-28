@@ -53,7 +53,7 @@ class CustomerCheckout
      * @param  string  $organization  Organization identifier.
      * @param  PortalUser|null  $owner  Organization owner billed for the order; required for card and invoice orders.
      * @param  Closure  $authorize  Lock the organization and recheck the actor inside the order transaction.
-     * @param  array<string, mixed>  $data  Validated order input, including payment_method.
+     * @param  array<string, mixed>  $data  Validated order input, including payment_method and, for operator orders, operator => true.
      * @return PortalPurchase Durable order.
      */
     public function place(string $organization, ?PortalUser $owner, Closure $authorize, #[\SensitiveParameter] array $data): PortalPurchase
@@ -78,6 +78,8 @@ class CustomerCheckout
                 if (! isset(app(Features::class)->serviceTypes()[$plan->service_type])) {
                     throw ValidationException::withMessages(['plan' => 'This service is not currently offered.']);
                 }
+                $application = PortalPlan::resolveApplication($data['application'] ?? null,
+                    ($data['operator'] ?? false) === true ? $plan->allowedApplications() : $plan->orderableApplications());
                 $location = $plan->resolveLocation($data['location'] ?? null);
                 if ($location === null) {
                     throw ValidationException::withMessages(['location' => Copy::text('messages.plans.location-required')]);
@@ -97,6 +99,10 @@ class CustomerCheckout
                 if (Site::where('slug', $data['slug'])->exists() || PortalPurchase::where('reserved_slug', $data['slug'])->exists()) {
                     throw ValidationException::withMessages(['slug' => 'This site slug is already in use.']);
                 }
+                if ($previous !== null && $previous->siteRequest->application !== $application) {
+                    throw ValidationException::withMessages(['checkout' => 'This order changed. Refresh it before starting another checkout.']);
+                }
+                $terms['application'] = $application;
                 $terms['period'] = $data['period'];
                 $terms['price'] = $price;
                 $description = implode(', ', array_map(
@@ -104,7 +110,7 @@ class CustomerCheckout
                     array_keys($terms['environments']), array_values($terms['environments'])
                 ));
                 $requestRecord = PortalSiteRequest::create(['organization_id' => $organization, 'portal_user_id' => $owner?->id,
-                    'portal_plan_id' => $plan->id, 'slug' => $data['slug'], 'title' => $data['title'],
+                    'portal_plan_id' => $plan->id, 'slug' => $data['slug'], 'application' => $application, 'title' => $data['title'],
                     'admin_user' => null, 'admin_email' => null, 'plan_snapshot' => $terms,
                     'status' => 'checkout']);
                 $requestRecord->subscription->update(['payment_method' => $data['payment_method'] ?? 'subscription']);

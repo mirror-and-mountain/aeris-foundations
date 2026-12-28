@@ -153,7 +153,7 @@ class UserDomainsTest extends TestCase
     public function test_adding_a_domain_already_used_by_an_environment_is_rejected(): void
     {
         [$user, $organization] = $this->organization('owner');
-        $site = Site::create(['slug' => 'existing', 'title' => 'Existing']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'existing', 'title' => 'Existing']);
         $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'existing',
             'status' => 'ready', 'url' => 'https://example.com']);
         $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()])

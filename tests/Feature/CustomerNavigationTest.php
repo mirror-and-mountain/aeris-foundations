@@ -90,7 +90,7 @@ class CustomerNavigationTest extends TestCase
         $customer = $this->customer('owner@example.test');
         $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
         PortalMembership::create(['organization_id' => $organization->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
-        PortalSiteRequest::create(['organization_id' => $organization->id, 'title' => 'Old request', 'slug' => 'old-request',
+        PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $organization->id, 'title' => 'Old request', 'slug' => 'old-request',
             'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'plan_snapshot' => ['name' => 'Standard']]);
         $this->signInCustomer($customer);
 
@@ -199,7 +199,7 @@ class CustomerNavigationTest extends TestCase
         $organization = Organization::create(['name' => 'Protected', 'slug' => 'protected']);
         $organization->forceFill(['require_customer_mfa' => true])->saveOrFail();
         PortalMembership::create(['organization_id' => $organization->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
-        PortalSiteRequest::create(['organization_id' => $organization->id, 'title' => 'Protected request', 'slug' => 'protected-request',
+        PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $organization->id, 'title' => 'Protected request', 'slug' => 'protected-request',
             'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'plan_snapshot' => ['name' => 'Standard']]);
         $this->signInCustomer($customer);
 

@@ -6,6 +6,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use LogicException;
 use MM\Aeris\Demos\Services\DemoFeature;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
@@ -118,7 +119,7 @@ class SiteManagementTest extends TestCase
         $integration = Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
             'connected' => true, 'storage_enabled' => true, 'cleanup_pending' => true,
         ]]);
-        $site = $this->organization()->sites()->create(['slug' => 'existing', 'title' => 'Existing', 'backup_location' => 'aeris']);
+        $site = $this->organization()->sites()->create(['application' => 'meros', 'slug' => 'existing', 'title' => 'Existing', 'backup_location' => 'aeris']);
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $url = "/organizations/{$site->organization_id}/sites/{$site->id}/backup-location";
         $this->put($url, ['backup_location' => 'aeris-r2:one'])->assertSessionHasErrors('backup_location');
@@ -263,7 +264,7 @@ class SiteManagementTest extends TestCase
      */
     private function registeredSite(array $data): Site
     {
-        $site = $this->organization()->sites()->create(['slug' => $data['slug'], 'title' => $data['title']]);
+        $site = $this->organization()->sites()->create(['application' => 'meros', 'slug' => $data['slug'], 'title' => $data['title']]);
         $site->environments()->create([
             'name' => 'development', 'worker_site_slug' => $data['slug'],
             'worker_connection_id' => WorkerConnection::where('name', 'Local')->value('id'),
@@ -278,8 +279,29 @@ class SiteManagementTest extends TestCase
      *
      * @return array<string, mixed> Worker site response.
      */
+    /**
+     * A site's application is required and fixed for the site's lifetime.
+     *
+     * @return void
+     */
+    public function test_site_application_is_registered_and_immutable(): void
+    {
+        $organization = Organization::create(['name' => 'Example', 'slug' => 'example-org']);
+        $site = $organization->sites()->create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
+        $this->assertSame('meros', $site->hostedApplication()->id());
+        foreach ([fn () => $site->update(['application' => 'laravel']),
+            fn () => $organization->sites()->create(['application' => 'unknown', 'slug' => 'other', 'title' => 'Other'])] as $attempt) {
+            try {
+                $attempt();
+                $this->fail('Sites must keep one registered application.');
+            } catch (LogicException) {
+            }
+        }
+        $this->assertSame('meros', $site->fresh()->application);
+    }
+
     private function workerSite(): array
     {
-        return ['slug' => 'example', 'title' => 'Example', 'port' => 8082, 'url' => 'http://localhost:8082', 'status' => 'ready'];
+        return ['application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 8082, 'url' => 'http://localhost:8082', 'status' => 'ready'];
     }
 }

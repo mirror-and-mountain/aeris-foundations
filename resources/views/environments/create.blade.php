@@ -51,12 +51,14 @@
                 @else
                     <p>@copy('pages.sites.environments.create.site-address-2') <span x-text="workerAddresses[worker]?.[environment] || @js(\MM\Aeris\Support\Copy::text('pages.sites.environments.create.address-unavailable'))">{{ $defaultAddress }}</span></p>
                 @endif
+                @if ($site->supports(\MM\Aeris\Applications\Capability::WORDPRESS_ADMIN))
                 <div x-cloak x-show="ready && worker === originalWorker">
                 <label>@copy('pages.sites.environments.create.wordpress-administrator-username')<input name="admin_user" maxlength="60" value="{{ old('admin_user', 'admin') }}" :disabled="worker !== originalWorker" required></label>
                 <label>@copy('pages.sites.environments.create.administrator-email')<input name="admin_email" type="email" maxlength="254" value="{{ old('admin_email') }}" :disabled="worker !== originalWorker" required></label>
                 <label>@copy('pages.sites.environments.create.administrator-password')<input name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" :disabled="worker !== originalWorker" required></label>
                 <label>@copy('pages.sites.environments.create.confirm-password')<input name="password_confirmation" type="password" minlength="12" maxlength="256" autocomplete="new-password" :disabled="worker !== originalWorker" required></label>
                 </div>
+                @endif
                 @foreach (config('aeris-copy.forms.sites.resource-plan.services') as $service => $label)
                     @foreach (['cpu_millis', 'memory_mb'] as $unit)
                         <input type="hidden" name="resource_{{ $service }}_{{ $unit }}" :value="plan[environmentName()]?.{{ $service }}.{{ $unit }}"

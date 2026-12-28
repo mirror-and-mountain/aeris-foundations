@@ -47,15 +47,15 @@ always enable it in production. This replaces the former
 `AERIS_MANAGEMENT_REQUIRE_MFA` environment variable. **Infrastructure** has
 **Workers**, **Backups**, **Hosting sizes**, **Locations**,
 **Machine sizes**, **Profiles** and **Pools** tabs; Machine sizes need hosting
-management, and Locations, Profiles and Pools appear when WordPress Hosting is
+management, and Locations, Profiles and Pools appear when Web Hosting is
 offered to customers. Each tab shows
 a one-line definition, and the **How infrastructure fits together** guide
 explains how they relate and the setup order.
 
 ### Locations and pools
 
-Locations, profiles and pools are available when WordPress Hosting is offered to
-customers in **Settings > Customer Services > WordPress Hosting**. A location is an Aeris label, such as London;
+Locations, profiles and pools are available when at least one application is offered to
+customers in **Settings > Customer Services > Web Hosting**. A location is an Aeris label, such as London;
 its data centre, network and provider credentials stay in the GitHub environment of
 the connector assigned to it. Each provisioning profile uses one connector, so it
 belongs to that connector's location.
@@ -194,7 +194,10 @@ default under Settings → Features. When enabled, it provides the customer
 portal and the services customers can buy. Its settings page has a **General**
 tab for settings shared by every service (self-registration, payment methods
 and invoice terms) and one tab per service type with its own settings. The
-**WordPress Hosting** tab holds the site retention period.
+**Web Hosting** tab chooses which hosted applications (such as **Meros (WP) Hosting**)
+are offered to customers and holds the site retention period. Applications are
+registered in `config/aeris.php` under `applications`; each site records its
+application ID, which never changes and is sent to the worker on every create.
 Customers use `/c/login`, separate identities and password resets; existing
 `/customer` links remain available and email verification is required.
 Organization owners can invite customers, assign
@@ -214,7 +217,7 @@ organization managers can also manage the customer MFA policy, billing contact,
 billing alerts, and WordPress SSH and VS Code policies from organization settings.
 Changing the customer MFA policy requires the operator's password. Owners and assigned site
 administrators can configure alert recipients for the sites they can access.
-When WordPress Hosting is no longer offered to customers, existing accessible
+When no Web Hosting application is offered to customers, existing accessible
 sites remain visible, but customers cannot start a new site from Services.
 Customer Services can only be enabled once the Stripe integration is configured
 under **Settings > Integrations**. Operators then find **Plans** and **Orders**
@@ -222,10 +225,10 @@ in the **Services** navigation section, between Workspace and Administration.
 Order prices, sizes and environment allocations are snapshotted.
 
 Plans belong to a service type. **Plans** has one tab per registered type;
-WordPress Hosting is the native type, with the **WordPress Hosting Plans** tab
-and **Create WordPress Hosting Plan**. Each type defines its plan fields,
-validation, Stripe product description and name prefix. WordPress Hosting
-plans are saved as `WP Hosting: <name>`, and Stripe shows the same name, so the
+Web Hosting is the native type, with the **Web Hosting Plans** tab
+and **Create Web Hosting Plan**. Each type defines its plan fields,
+validation, Stripe product description and name prefix. Web Hosting
+plans are saved as `Web Hosting: <name>`, and Stripe shows the same name, so the
 service is clear on products and invoices. Operators enter the name without the
 prefix, which is applied once.
 
@@ -298,7 +301,7 @@ Aeris had stopped. At the end of an effective cancellation, or after a payment
 issue remains unresolved for the retention period, Aeris removes worker
 environments and their owned routing resources, site backups and the site
 record. The invoice due period is configured on the Customer Services
-**General** tab and the retention duration on its **WordPress Hosting** tab;
+**General** tab and the retention duration on its **Web Hosting** tab;
 retention defaults to 30 days. Run the
 Laravel scheduler continuously so reconciliation, stop/restart and cleanup
 policies run promptly. Stripe subscription, payment-method and invoice access
@@ -308,7 +311,7 @@ features are disabled.
 
 Billing state lives on service subscriptions, not on orders. Each subscription
 records its service type, organization, plan (always required; plans are
-retained whenever referenced by a subscription), subject (for WordPress Hosting, the site order),
+retained whenever referenced by a subscription), subject (for Web Hosting, the site order),
 payment method (`subscription` for card, `invoice`, or `complimentary` for a
 plan without Stripe billing), Stripe IDs and status, billing status, period end
 and cancellation dates. Webhooks match a subscription by its recorded Stripe ID
@@ -322,8 +325,8 @@ subscription's status, period end and cancellation dates with the same rules as
 webhooks; failures are written to **Logs > Stripe**.
 
 Super administrators can provision a service for a customer organization with
-**Provision WordPress Hosting** (on **Orders**, **Subscriptions** and the
-organization page). The form chooses an organization, an enabled WordPress
+**Provision Web Hosting** (on **Orders**, **Subscriptions** and the
+organization page). The form chooses an organization, an enabled Web
 Hosting plan, period, site title and short name, and billing:
 
 - **Pay by invoice** (when invoices are enabled) holds capacity and provisions

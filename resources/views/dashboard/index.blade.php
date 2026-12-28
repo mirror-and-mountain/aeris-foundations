@@ -5,10 +5,10 @@
 @section('content')
     <h1>@copy('pages.dashboard.management-dashboard') @include('aeris::guides.trigger', ['guide' => 'dashboard.index.management-dashboard', 'title' => \MM\Aeris\Support\Copy::text('pages.dashboard.management-dashboard')])</h1>
 
-    @if ($showSetup && $wordpressHostingEnabled) @include('aeris::setup.introduction') @endif
+    @if ($showSetup && $webHostingEnabled) @include('aeris::setup.introduction') @endif
     <div class="card-grid">
     @if (auth('web')->user()?->role === \MM\Aeris\Enums\PortalRole::SuperAdmin)
-        @if ($wordpressHostingEnabled)
+        @if ($webHostingEnabled)
         <section class="card">
             <h2>@copy('pages.dashboard.cloudflare')</h2>
             <div class="dashboard-integration-status">

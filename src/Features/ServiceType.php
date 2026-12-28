@@ -11,7 +11,7 @@ final readonly class ServiceType
      * Describe a purchasable service whose plans operators publish to Stripe and customers subscribe to.
      *
      * @param  string  $id  Stable identifier stored on plans and subscriptions.
-     * @param  string  $title  Service name, such as WordPress Hosting.
+     * @param  string  $title  Service name, such as Web Hosting.
      * @param  string  $plansTitle  Plan list tab title.
      * @param  string  $planTitle  Singular plan noun used in buttons and headings.
      * @param  string  $prefix  Name prefix applied to every plan of this type in Aeris and Stripe.

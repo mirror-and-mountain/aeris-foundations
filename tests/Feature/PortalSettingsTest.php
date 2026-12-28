@@ -58,7 +58,7 @@ class PortalSettingsTest extends TestCase
      */
     public function test_currency_change_requires_plans_to_be_explicitly_repriced(): void
     {
-        $plan = PortalPlan::create(['name' => 'Launch', 'service_type' => 'wordpress-hosting',
+        $plan = PortalPlan::create(['applications' => ['meros'], 'name' => 'Launch', 'service_type' => 'web-hosting',
             'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']]);
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $this->get(route('settings.edit'))->assertOk()->assertSee('Instance currency');
@@ -83,8 +83,8 @@ class PortalSettingsTest extends TestCase
     public function test_currency_remains_locked_after_a_sale_is_removed(): void
     {
         $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
-        $plan = PortalPlan::create(['name' => 'Launch', 'currency' => 'USD', 'environments' => []]);
-        $subscription = ServiceSubscription::create(['service_type' => 'wordpress-hosting', 'organization_id' => $organization->id,
+        $plan = PortalPlan::create(['applications' => ['meros'], 'name' => 'Launch', 'currency' => 'USD', 'environments' => []]);
+        $subscription = ServiceSubscription::create(['service_type' => 'web-hosting', 'organization_id' => $organization->id,
             'portal_plan_id' => $plan->id, 'title' => 'Sale', 'payment_method' => 'invoice', 'stripe_subscription_id' => 'sub_example']);
         $this->assertNotNull(DB::table('instance_currency')->where('id', 1)->value('locked_at'));
         $subscription->delete();
@@ -102,8 +102,8 @@ class PortalSettingsTest extends TestCase
     public function test_currency_change_waits_for_a_definitively_expired_checkout(): void
     {
         $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
-        $plan = PortalPlan::create(['name' => 'Launch', 'currency' => 'USD', 'environments' => []]);
-        $order = PortalSiteRequest::create(['organization_id' => $organization->id, 'portal_plan_id' => $plan->id,
+        $plan = PortalPlan::create(['applications' => ['meros'], 'name' => 'Launch', 'currency' => 'USD', 'environments' => []]);
+        $order = PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $organization->id, 'portal_plan_id' => $plan->id,
             'title' => 'Example', 'slug' => 'example', 'plan_snapshot' => []]);
         $purchase = PortalPurchase::create(['organization_id' => $organization->id, 'portal_site_request_id' => $order->id,
             'reference' => str_repeat('a', 32), 'hold_id' => str_repeat('b', 32), 'hold_environments' => [],
@@ -123,20 +123,20 @@ class PortalSettingsTest extends TestCase
      *
      * @return void
      */
-    public function test_wordpress_hosting_can_be_disabled_without_cloudflare(): void
+    public function test_web_hosting_can_be_disabled_without_cloudflare(): void
     {
         $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
         $this->withSession(['auth.password_confirmed_at' => time()]);
-        $this->put('/settings/features', ['wordpress_hosting_enabled' => 'disabled'])->assertSessionHasNoErrors();
-        $this->assertFalse(PortalSetting::current()->wordpress_hosting_enabled);
+        $this->put('/settings/features', ['web_hosting_enabled' => 'disabled'])->assertSessionHasNoErrors();
+        $this->assertFalse(PortalSetting::current()->web_hosting_enabled);
         $this->get('/')->assertOk()->assertDontSee('href="'.route('workers.index').'"', false)
             ->assertDontSee(route('settings.integrations.cloudflare'));
-        $this->get('/settings/features')->assertOk()->assertSee('WordPress Hosting')
-            ->assertSee('name="wordpress_hosting_enabled"', false);
+        $this->get('/settings/features')->assertOk()->assertSee('Web Hosting')
+            ->assertSee('name="web_hosting_enabled"', false);
         $this->get(route('organizations.show', $organization))->assertOk()
             ->assertDontSee(route('organizations.sites.create', $organization));
-        $this->put('/settings/features', ['wordpress_hosting_enabled' => 'enabled'])->assertSessionHasNoErrors();
-        $this->assertTrue(PortalSetting::current()->wordpress_hosting_enabled);
+        $this->put('/settings/features', ['web_hosting_enabled' => 'enabled'])->assertSessionHasNoErrors();
+        $this->assertTrue(PortalSetting::current()->web_hosting_enabled);
         $this->get('/')->assertOk()->assertSee(route('settings.integrations.cloudflare'));
         $this->get(route('organizations.show', $organization))->assertOk()
             ->assertSee(route('organizations.sites.create', $organization));
@@ -175,11 +175,11 @@ class PortalSettingsTest extends TestCase
     {
         PortalSetting::current()->forceFill(['demo_site_enabled' => true])->saveOrFail();
         $this->withSession(['auth.password_confirmed_at' => time()])
-            ->put('/settings/features', ['wordpress_hosting_enabled' => 'disabled'])
-            ->assertSessionHasErrors('wordpress_hosting_enabled');
-        $this->put('/settings/features', ['wordpress_hosting_enabled' => 'disabled', 'demo_site_enabled' => 'disabled'])
+            ->put('/settings/features', ['web_hosting_enabled' => 'disabled'])
+            ->assertSessionHasErrors('web_hosting_enabled');
+        $this->put('/settings/features', ['web_hosting_enabled' => 'disabled', 'demo_site_enabled' => 'disabled'])
             ->assertSessionHasNoErrors();
-        $this->assertFalse(PortalSetting::current()->wordpress_hosting_enabled);
+        $this->assertFalse(PortalSetting::current()->web_hosting_enabled);
         $this->assertFalse(PortalSetting::current()->demo_site_enabled);
     }
 

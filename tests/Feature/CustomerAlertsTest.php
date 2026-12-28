@@ -93,10 +93,10 @@ class CustomerAlertsTest extends TestCase
     public function test_site_alerts_are_personal_and_only_accept_authorized_sites(): void
     {
         $org = Organization::create(['name' => 'Team', 'slug' => 'team']);
-        $allowed = $org->sites()->create(['title' => 'Allowed', 'slug' => 'allowed']);
-        $hidden = $org->sites()->create(['title' => 'Hidden', 'slug' => 'hidden']);
+        $allowed = $org->sites()->create(['application' => 'meros', 'title' => 'Allowed', 'slug' => 'allowed']);
+        $hidden = $org->sites()->create(['application' => 'meros', 'title' => 'Hidden', 'slug' => 'hidden']);
         $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
-        $foreign = $other->sites()->create(['title' => 'Foreign', 'slug' => 'foreign']);
+        $foreign = $other->sites()->create(['application' => 'meros', 'title' => 'Foreign', 'slug' => 'foreign']);
         $admin = $this->customer('admin@example.test');
         $membership = PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $admin->id, 'role' => 'site_admin']);
         $membership->sites()->attach($allowed);
@@ -135,8 +135,8 @@ class CustomerAlertsTest extends TestCase
     public function test_shared_owner_and_site_administrator_recipients_are_scoped_and_rechecked(): void
     {
         $org = Organization::create(['name' => 'Team', 'slug' => 'team']);
-        $site = $org->sites()->create(['title' => 'Site', 'slug' => 'site']);
-        $hidden = $org->sites()->create(['title' => 'Hidden', 'slug' => 'hidden']);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Site', 'slug' => 'site']);
+        $hidden = $org->sites()->create(['application' => 'meros', 'title' => 'Hidden', 'slug' => 'hidden']);
         $owner = $this->customer('owner@example.test');
         $secondOwner = $this->customer('owner2@example.test');
         $admin = $this->customer('admin@example.test');
@@ -227,7 +227,7 @@ class CustomerAlertsTest extends TestCase
         $required = Organization::create(['name' => 'Required', 'slug' => 'required']);
         $required->forceFill(['require_customer_mfa' => true])->save();
         $optional = Organization::create(['name' => 'Optional', 'slug' => 'optional']);
-        $site = $required->sites()->create(['title' => 'Allowed', 'slug' => 'allowed']);
+        $site = $required->sites()->create(['application' => 'meros', 'title' => 'Allowed', 'slug' => 'allowed']);
         $customer = $this->customer('owner@example.test');
         PortalMembership::create(['organization_id' => $required->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
         PortalMembership::create(['organization_id' => $optional->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
@@ -257,7 +257,7 @@ class CustomerAlertsTest extends TestCase
     public function test_required_mfa_enrollment_is_rechecked_for_background_alerts(): void
     {
         $org = Organization::create(['name' => 'Team', 'slug' => 'team']);
-        $site = $org->sites()->create(['title' => 'Allowed', 'slug' => 'allowed']);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Allowed', 'slug' => 'allowed']);
         $customer = $this->customer('owner@example.test');
         $membership = PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
         $subscription = CustomerAlertSubscription::create(['portal_membership_id' => $membership->id, 'events' => ['environment.created']]);
@@ -292,8 +292,8 @@ class CustomerAlertsTest extends TestCase
     public function test_fanout_is_site_scoped_deduplicated_and_uses_customer_mailer_and_links(): void
     {
         $org = Organization::create(['name' => 'Team', 'slug' => 'team']);
-        $site = $org->sites()->create(['title' => 'Allowed', 'slug' => 'allowed']);
-        $hidden = $org->sites()->create(['title' => 'Hidden', 'slug' => 'hidden']);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Allowed', 'slug' => 'allowed']);
+        $hidden = $org->sites()->create(['application' => 'meros', 'title' => 'Hidden', 'slug' => 'hidden']);
         $owner = $this->customer('owner@example.test');
         $admin = $this->customer('admin@example.test');
         $ownerMembership = PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
@@ -332,7 +332,7 @@ class CustomerAlertsTest extends TestCase
     public function test_cloudflare_customer_sender_never_falls_back_on_failure(bool $accepted): void
     {
         $org = Organization::create(['name' => 'Team', 'slug' => 'team']);
-        $site = $org->sites()->create(['title' => 'Allowed', 'slug' => 'allowed']);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Allowed', 'slug' => 'allowed']);
         $customer = $this->customer('owner@example.test');
         $membership = PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
         $subscription = CustomerAlertSubscription::create(['portal_membership_id' => $membership->id, 'events' => ['environment.created']]);
@@ -371,7 +371,7 @@ class CustomerAlertsTest extends TestCase
     public function test_pending_delivery_is_cancelled_when_customer_access_changes(string $change): void
     {
         $org = Organization::create(['name' => 'Team', 'slug' => 'team']);
-        $site = $org->sites()->create(['title' => 'Allowed', 'slug' => 'allowed']);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Allowed', 'slug' => 'allowed']);
         $customer = $this->customer('admin@example.test');
         $membership = PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $customer->id, 'role' => 'site_admin']);
         $membership->sites()->attach($site);

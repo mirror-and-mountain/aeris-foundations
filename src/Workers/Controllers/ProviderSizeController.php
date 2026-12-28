@@ -24,7 +24,7 @@ class ProviderSizeController extends Controller
      */
     public function edit(): View
     {
-        abort_unless(app(Features::class)->enabled('aeris.wordpress-hosting'), 404);
+        abort_unless(app(Features::class)->enabled('aeris.web-hosting'), 404);
         $this->requireSchema();
         $catalog = DB::table('provider_size_catalog')->where('id', 1)->first();
         abort_unless($catalog !== null, 503);
@@ -44,7 +44,7 @@ class ProviderSizeController extends Controller
      */
     public function update(Request $request): RedirectResponse
     {
-        abort_unless(app(Features::class)->enabled('aeris.wordpress-hosting'), 404);
+        abort_unless(app(Features::class)->enabled('aeris.web-hosting'), 404);
         $this->requireSchema();
         $data = $request->validate([
             'catalog_ready' => ['accepted'],

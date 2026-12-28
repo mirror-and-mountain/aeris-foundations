@@ -16,6 +16,7 @@ return new class extends Migration
         Schema::create('sites', function (Blueprint $table): void {
             $table->ulid('id')->primary();
             $table->string('slug', 41)->unique();
+            $table->string('application', 32);
             $table->string('title');
             $table->foreignUlid('organization_id')->nullable()->constrained()->restrictOnDelete();
             $table->foreignId('organization_domain_id')->nullable()->unique()->constrained()->restrictOnDelete();

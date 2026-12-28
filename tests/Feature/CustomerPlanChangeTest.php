@@ -53,7 +53,7 @@ class CustomerPlanChangeTest extends TestCase
         $setting->customer_portals_enabled = true;
         $setting->saveOrFail();
         FeatureConfiguration::updateOrCreate(['feature' => 'aeris.customer-services', 'scope_key' => 'operator'], ['settings' => ['allow_pay_by_subscription' => true]]);
-        FeatureConfiguration::updateOrCreate(['feature' => 'service:wordpress-hosting', 'scope_key' => 'operator'], ['settings' => ['enabled' => true]]);
+        FeatureConfiguration::updateOrCreate(['feature' => 'service:web-hosting', 'scope_key' => 'operator'], ['settings' => ['application_meros' => true]]);
         Integration::create(['provider' => 'stripe', 'enabled' => true, 'credentials' => ['secret_key' => 'sk_test_123', 'webhook_secret' => 'whsec_123'], 'settings' => []]);
         $this->worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
         $this->organization = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
@@ -62,7 +62,7 @@ class CustomerPlanChangeTest extends TestCase
         $customer->forceFill(['email_verified_at' => now()])->saveOrFail();
         PortalMembership::create(['organization_id' => $this->organization->id, 'portal_user_id' => $customer->id, 'role' => 'owner']);
         $this->actingAs($customer, 'customer')->withSession(['customer_password_version' => hash_hmac('sha256', $customer->password, config('app.key'))]);
-        $this->launch = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200,
+        $this->launch = PortalPlan::create(['applications' => ['meros'], 'name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200,
             'environments' => ['production' => 'basic']]);
         $this->offerThroughPool($this->launch);
     }
@@ -74,7 +74,7 @@ class CustomerPlanChangeTest extends TestCase
      */
     public function test_customer_change_resizes_in_place_and_prorates_the_subscription(): void
     {
-        $grow = PortalPlan::create(['name' => 'Grow', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 2400,
+        $grow = PortalPlan::create(['applications' => ['meros'], 'name' => 'Grow', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 2400,
             'environments' => ['production' => 'standard', 'staging' => 'basic']]);
         $this->offerThroughPool($grow);
         $order = $this->planSite();
@@ -118,7 +118,7 @@ class CustomerPlanChangeTest extends TestCase
         $this->setUpPortalAuthentication();
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
-        $renamed = PortalPlan::create(['name' => 'Launch plus', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1500,
+        $renamed = PortalPlan::create(['applications' => ['meros'], 'name' => 'Launch plus', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1500,
             'environments' => ['production' => 'basic']]);
         $this->offerThroughPool($renamed);
         $order = $this->planSite('complimentary', null);
@@ -144,7 +144,7 @@ class CustomerPlanChangeTest extends TestCase
         $order->site->environments()->create(['name' => 'staging', 'worker_site_slug' => 'example-staging', 'worker_claim_confirmed' => true,
             'worker_connection_id' => $this->worker->id, 'status' => 'stopped', 'port' => 18083, 'url' => 'https://staging.example.test',
             'resource_allocation' => EnvironmentSizes::allocation(EnvironmentSizes::find('staging', 'basic'), 'staging')]);
-        $smaller = PortalPlan::create(['name' => 'Solo', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 900,
+        $smaller = PortalPlan::create(['applications' => ['meros'], 'name' => 'Solo', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 900,
             'environments' => ['production' => 'basic']]);
         $this->offerThroughPool($smaller);
 
@@ -165,13 +165,35 @@ class CustomerPlanChangeTest extends TestCase
     }
 
     /**
+     * Plans that do not include the site's application are neither listed nor accepted, even when otherwise compatible.
+     *
+     * @return void
+     */
+    public function test_plan_change_requires_the_sites_application(): void
+    {
+        $this->registerTestApplication('laravel');
+        $order = $this->planSite();
+        $other = PortalPlan::create(['applications' => ['laravel'], 'name' => 'Laravel launch', 'enabled' => true, 'currency' => 'USD',
+            'monthly_price' => 1500, 'environments' => ['production' => 'basic']]);
+        $this->offerThroughPool($other);
+
+        $this->assertNotContains($other->id, array_map(fn (array $option): int => $option['plan']->id, app(CustomerPlanChanges::class)->options($order->fresh())));
+        $this->assertSame(Copy::text('messages.plan-changes.application'),
+            app(CustomerPlanChanges::class)->preview($order->fresh(), $other->fresh())['blocker']);
+        $this->post(route('customer.billing.plan.store', [$this->organization->id, $order->id]), ['plan' => $other->id, 'confirm' => '1'])
+            ->assertSessionHasErrors('plan');
+        $this->assertDatabaseCount('service_plan_changes', 0);
+        Http::assertNothingSent();
+    }
+
+    /**
      * Refuse an in-place change when the server cannot also keep the new plan's uncreated environments.
      *
      * @return void
      */
     public function test_in_place_change_requires_capacity_for_uncreated_environments(): void
     {
-        $grow = PortalPlan::create(['name' => 'Grow', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 2400,
+        $grow = PortalPlan::create(['applications' => ['meros'], 'name' => 'Grow', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 2400,
             'environments' => ['production' => 'standard', 'staging' => 'basic']]);
         $this->offerThroughPool($grow);
         $order = $this->planSite();
@@ -227,8 +249,8 @@ class CustomerPlanChangeTest extends TestCase
     {
         $basic = EnvironmentSizes::find('production', 'basic');
         $allocation = EnvironmentSizes::allocation($basic, 'production');
-        $site = $this->organization->sites()->create(['title' => 'Example', 'slug' => 'example', 'resource_plan' => ['production' => $allocation]]);
-        $order = PortalSiteRequest::create(['organization_id' => $this->organization->id, 'portal_plan_id' => $this->launch->id,
+        $site = $this->organization->sites()->create(['application' => 'meros', 'title' => 'Example', 'slug' => 'example', 'resource_plan' => ['production' => $allocation]]);
+        $order = PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $this->organization->id, 'portal_plan_id' => $this->launch->id,
             'site_id' => $site->id, 'slug' => 'example', 'title' => 'Example', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
             'plan_snapshot' => $this->launch->snapshot() + ['period' => 'monthly', 'price' => 1200], 'status' => 'ready']);
         $order->subscription->update(['payment_method' => $payment, 'stripe_subscription_id' => $stripeId, 'billing_status' => 'active']);
@@ -250,7 +272,7 @@ class CustomerPlanChangeTest extends TestCase
     private function fakeWorker(array &$limits, string &$status): void
     {
         $site = function () use (&$status, &$limits) {
-            return ['slug' => 'example', 'title' => 'Example', 'port' => 18082, 'url' => 'https://example.test',
+            return ['application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 18082, 'url' => 'https://example.test',
                 'status' => $status, 'error' => null, 'environment' => 'production', 'resources' => $limits,
                 'resource_overhead' => ['cpu_millis' => 0, 'memory_mb' => 0],
                 'reserved_resources' => ['cpu_millis' => 0, 'memory_mb' => 0, 'disk_mb' => 0]];

@@ -1,3 +1,5 @@
+import {environmentCapacity, applicationRuntimeLimit} from './environment-capacity.js';
+
 const minimumServiceLimits = {cpu_millis: 10, memory_mb: 16};
 
 const validResourceCapacity = capacity => !!capacity && capacity.environment_reservations === true
@@ -8,7 +10,7 @@ const validResourceCapacity = capacity => !!capacity && capacity.environment_res
         ['cpu_millis', 'memory_mb'].every(unit => Number.isInteger(capacity[field]?.[unit])));
 
 const validResourceAllocation = (allocation, name) => {
-    const services = ['wordpress', 'database', 'setup', 'ssh', 'editor', 'test_db'];
+    const services = ['app', 'database', 'setup', 'ssh', 'editor', 'test_db'];
     return ['development', 'staging', 'production'].includes(name)
         && !!allocation && typeof allocation === 'object' && Object.keys(allocation).length === services.length + 1
             && Number.isInteger(allocation.disk_mb) && allocation.disk_mb >= 0 && allocation.disk_mb <= 1048576
@@ -90,8 +92,8 @@ export const environmentSizeCatalog = (sizes, workers, copy, allocationDefaults 
     },
     services(environment) {
         return environment === 'development'
-            ? ['wordpress', 'database', 'setup', 'ssh', 'editor', 'test_db']
-            : ['wordpress', 'database', 'setup', 'ssh'];
+            ? ['app', 'database', 'setup', 'ssh', 'editor', 'test_db']
+            : ['app', 'database', 'setup', 'ssh'];
     },
     updateTotals(size, environment) {
         Object.assign(size, this.allocationTotals(size.allocation, environment));
@@ -106,6 +108,9 @@ export const environmentSizeCatalog = (sizes, workers, copy, allocationDefaults 
     },
     get configuringTotals() {
         return this.configuring ? this.allocationTotals(this.configuring.allocation, this.configuring.environment) : {cpu_millis: 0, memory_mb: 0};
+    },
+    get configuringApplicationRuntime() {
+        return this.configuring ? applicationRuntimeLimit(this.configuring.allocation) : null;
     },
     get configuringValid() {
         return !!this.configuring && Object.values(this.configuring.allocation).every(limits =>
@@ -127,10 +132,16 @@ export const environmentSizeCatalog = (sizes, workers, copy, allocationDefaults 
         const cpu = Number(size.cpu_millis), memory = Number(size.memory_mb), disk = Number(size.disk_mb);
         if (!Number.isInteger(cpu) || cpu <= 0 || !Number.isInteger(memory) || memory <= 0 || !Number.isInteger(disk) || disk < 0) return '—';
         if (disk > 0 && !capacity.disk_quota_supported) return this.copy['quota-unavailable'];
+        const overhead = capacity.new_environment_overhead;
+        if (!['cpu_millis', 'memory_mb'].every(unit => Number.isInteger(overhead?.[unit]) && overhead[unit] >= 0)) {
+            return this.copy['overhead-unknown'];
+        }
+        const cost = environmentCapacity({cpu_millis: cpu, memory_mb: memory}, overhead);
         const totalLimit = capacity.environment_limit_supported && capacity.max_environments > 0 ? capacity.max_environments : Infinity;
         const typeLimit = capacity.environment_type_limits_supported && capacity.environment_type_limits?.[environment] > 0
             ? capacity.environment_type_limits[environment] : Infinity;
-        return Math.min(Math.floor(capacity.budget.cpu_millis / cpu), Math.floor(capacity.budget.memory_mb / memory),
+        return Math.min(Math.floor(capacity.budget.cpu_millis / cost.cpu_millis),
+            Math.floor(capacity.budget.memory_mb / cost.memory_mb),
             disk > 0 ? Math.floor(capacity.disk_budget_mb / disk) : Infinity, totalLimit, typeLimit);
     },
 });
@@ -573,6 +584,9 @@ export const environmentResourceAllocation = (profiles, allocation, environment,
         const total = resourceTotals(plan);
         for (const unit of ['cpu_millis', 'memory_mb']) total[unit] += this.serviceOverhead?.[unit] ?? 0;
         return total;
+    },
+    applicationRuntime(limits) {
+        return applicationRuntimeLimit(limits);
     },
     environmentProfileAvailable(index, name) {
         if (name !== environment) return false;

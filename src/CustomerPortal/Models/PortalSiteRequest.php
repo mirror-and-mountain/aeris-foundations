@@ -7,13 +7,13 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
-use MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting;
+use MM\Aeris\CustomerPortal\ServiceTypes\WebHosting;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Support\Models;
 
 class PortalSiteRequest extends Model
 {
-    protected $fillable = ['organization_id', 'portal_user_id', 'portal_plan_id', 'site_id', 'slug', 'title',
+    protected $fillable = ['organization_id', 'portal_user_id', 'portal_plan_id', 'site_id', 'slug', 'application', 'title',
         'admin_user', 'admin_email', 'plan_snapshot', 'status', 'notification_status', 'review_note',
         'terms_approval_required', 'terms_approved_by', 'terms_approved_at', 'approved_terms_token',
         'billing_deletion_at', 'billing_operation_started_at', 'billing_lease_token', 'billing_lease_expires_at', 'billing_retry_at',
@@ -32,7 +32,7 @@ class PortalSiteRequest extends Model
                 return;
             }
             $request->subscription()->create([
-                'service_type' => PortalPlan::whereKey($request->portal_plan_id)->value('service_type') ?? WordPressHosting::ID,
+                'service_type' => PortalPlan::whereKey($request->portal_plan_id)->value('service_type') ?? WebHosting::ID,
                 'organization_id' => $request->organization_id, 'portal_plan_id' => $request->portal_plan_id, 'title' => $request->title,
             ]);
         });

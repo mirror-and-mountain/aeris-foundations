@@ -1,4 +1,4 @@
-Pools, profiles and locations are available when **WordPress Hosting** is offered to customers in **Settings → Services**.
+Pools, profiles and locations are available when **Web Hosting** is offered to customers in **Settings → Services**.
 
 ## What each part is
 

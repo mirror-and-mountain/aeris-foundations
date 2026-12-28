@@ -54,6 +54,12 @@
             <span x-text="serviceOverhead?.cpu_millis"></span> millicores /
             <span x-text="serviceOverhead?.memory_mb"></span> MiB.
         </p>
+        <p class="muted" x-cloak x-show="applicationRuntime(plan.{{ $resourceProfileName }})">
+            @copy('forms.sites.resource-plan.application-runtime'):
+            <span x-text="applicationRuntime(plan.{{ $resourceProfileName }})?.cpu_millis"></span> millicores /
+            <span x-text="applicationRuntime(plan.{{ $resourceProfileName }})?.memory_mb"></span> MiB.
+            @copy('forms.sites.resource-plan.application-runtime-help')
+        </p>
     @endif
     @if (isset($resourceProfileName) && ($resourceExisting ?? true))
         <details>

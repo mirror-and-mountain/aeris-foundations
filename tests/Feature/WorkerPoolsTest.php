@@ -13,7 +13,7 @@ use Illuminate\Validation\ValidationException;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
-use MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting;
+use MM\Aeris\CustomerPortal\ServiceTypes\WebHosting;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Features\Models\FeatureConfiguration;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerCompatibility;
@@ -57,7 +57,7 @@ class WorkerPoolsTest extends TestCase
     }
 
     /**
-     * Pools, profiles and locations follow offering WordPress Hosting to customers and stay with super admins.
+     * Pools, profiles and locations follow offering Web Hosting to customers and stay with super admins.
      *
      * @return void
      */
@@ -79,7 +79,7 @@ class WorkerPoolsTest extends TestCase
             'email' => 'organization-manager@example.test', 'password' => 'example-password']), 'web');
         $this->get(route('infrastructure.pools.index'))->assertForbidden();
         $this->actingAs($operator, 'web');
-        PortalSetting::current()->update(['wordpress_hosting_enabled' => false]);
+        PortalSetting::current()->update(['web_hosting_enabled' => false]);
         $this->get(route('infrastructure.pools.index'))->assertNotFound();
         $this->get(route('infrastructure.locations.index'))->assertNotFound();
     }
@@ -529,7 +529,7 @@ class WorkerPoolsTest extends TestCase
         $this->delete($url, $data)->assertSessionHasErrors('pool');
         $worker->forceFill(['worker_pool_id' => null])->saveOrFail();
         $organization = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
-        PortalSiteRequest::create(['organization_id' => $organization->id, 'slug' => 'first',
+        PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $organization->id, 'slug' => 'first',
             'title' => 'First', 'status' => 'ready', 'plan_snapshot' => ['worker_pool' => ['id' => $pool->id]]]);
         $this->delete($url, $data)->assertSessionHasErrors('pool');
         $this->assertDatabaseHas('worker_pools', ['id' => $pool->id]);
@@ -1123,7 +1123,7 @@ class WorkerPoolsTest extends TestCase
         $this->enableHosting();
         $worker = $this->worker($this->pool('dedicated'));
         $organization = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
-        $site = $organization->sites()->create(['slug' => 'recovering', 'title' => 'Recovering']);
+        $site = $organization->sites()->create(['application' => 'meros', 'slug' => 'recovering', 'title' => 'Recovering']);
         SiteRecovery::create(['site_id' => $site->id, 'kind' => 'migration', 'state' => 'queued',
             'destination_worker_id' => $worker->id, 'environments' => [], 'routing' => []]);
         $this->expectException(ValidationException::class);
@@ -1193,7 +1193,7 @@ class WorkerPoolsTest extends TestCase
         $pool = $this->pool('dedicated');
         $worker = $this->worker($pool);
         $organization = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
-        $request = PortalSiteRequest::create(['organization_id' => $organization->id, 'slug' => 'first',
+        $request = PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $organization->id, 'slug' => 'first',
             'title' => 'First', 'status' => 'checkout', 'plan_snapshot' => []]);
         $purchase = PortalPurchase::create(['organization_id' => $organization->id, 'portal_site_request_id' => $request->id,
             'reference' => str_repeat('a', 32), 'hold_id' => str_repeat('b', 32), 'worker_connection_id' => $worker->id,
@@ -1209,7 +1209,7 @@ class WorkerPoolsTest extends TestCase
     }
 
     /**
-     * Keep established isolation after WordPress Hosting stops being offered to customers.
+     * Keep established isolation after Web Hosting stops being offered to customers.
      *
      * @return void
      */
@@ -1219,7 +1219,7 @@ class WorkerPoolsTest extends TestCase
         $worker = $this->worker($this->pool('dedicated'));
         $organization = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $first = $this->environment($organization, 'first', $worker);
-        PortalSetting::current()->update(['wordpress_hosting_enabled' => false]);
+        PortalSetting::current()->update(['web_hosting_enabled' => false]);
         $this->assertFalse(app(WorkerPools::class)->enabled());
         $first->site->environments()->create(['name' => 'staging', 'worker_site_slug' => 'first-stage',
             'worker_connection_id' => $worker->id, 'status' => 'provisioning']);
@@ -1237,13 +1237,14 @@ class WorkerPoolsTest extends TestCase
     {
         $this->enableHosting();
         $pool = $this->pool('dedicated');
-        $plan = PortalPlan::create(['name' => 'Dedicated', 'currency' => 'USD', 'monthly_price' => 1200,
+        $plan = PortalPlan::create(['applications' => ['meros'], 'name' => 'Dedicated', 'currency' => 'USD', 'monthly_price' => 1200,
             'environments' => ['production' => 'basic'], 'provider_size_id' => $pool->provider_size_id, 'location_ids' => [$pool->location_id]]);
         $terms = $plan->snapshot();
         $this->assertSame(['id' => $pool->id, 'name' => $pool->name, 'mode' => $pool->mode], $terms['worker_pool']);
         $this->assertSame(['id' => $pool->location_id, 'name' => 'London'], $terms['location']);
-        $this->assertSame([$pool->location_id], WordPressHosting::validate(Request::create('/', 'POST', [
+        $this->assertSame([$pool->location_id], WebHosting::validate(Request::create('/', 'POST', [
             'environments' => ['production' => 'basic'], 'provider_size_id' => $pool->provider_size_id, 'location_ids' => [$pool->location_id],
+            'applications' => ['meros'],
         ]))['location_ids']);
         $pool->update(['name' => 'Renamed', 'enabled' => false]);
         $this->assertSame('Test dedicated', $terms['worker_pool']['name']);
@@ -1265,7 +1266,7 @@ class WorkerPoolsTest extends TestCase
         $other = $this->worker(null, 'other');
         $organization = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $environment = $this->environment($organization, 'first', $worker);
-        PortalSiteRequest::create(['organization_id' => $organization->id, 'site_id' => $environment->site_id,
+        PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $organization->id, 'site_id' => $environment->site_id,
             'slug' => 'first', 'title' => 'First', 'status' => 'ready',
             'plan_snapshot' => ['worker_pool' => ['id' => $pool->id, 'mode' => $pool->mode]]]);
         $this->expectException(ValidationException::class);
@@ -1316,7 +1317,7 @@ class WorkerPoolsTest extends TestCase
         $environment = $this->environment($organization, 'first', $worker);
         $this->assertFalse(app(WorkerPools::class)->report($pool)['below_target']);
         $staging = EnvironmentSizes::options()['staging'][0];
-        PortalSiteRequest::create(['organization_id' => $organization->id, 'site_id' => $environment->site_id,
+        PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $organization->id, 'site_id' => $environment->site_id,
             'slug' => 'first', 'title' => 'First', 'status' => 'ready', 'plan_snapshot' => ['environments' => [
                 'staging' => ['id' => $staging['id'], 'name' => $staging['name'], 'allocation' => $staging['allocation']],
             ]]]);
@@ -1348,7 +1349,7 @@ class WorkerPoolsTest extends TestCase
     }
 
     /**
-     * Offer WordPress Hosting to customers, which makes pools, profiles and locations available.
+     * Offer Web Hosting to customers, which makes pools, profiles and locations available.
      *
      * @return void
      */
@@ -1357,10 +1358,10 @@ class WorkerPoolsTest extends TestCase
         $settings = PortalSetting::current();
         $settings->id = 1;
         $settings->customer_portals_enabled = true;
-        $settings->wordpress_hosting_enabled = true;
+        $settings->web_hosting_enabled = true;
         $settings->saveOrFail();
-        FeatureConfiguration::updateOrCreate(['feature' => 'service:wordpress-hosting', 'scope_key' => 'operator'],
-            ['settings' => ['enabled' => true]]);
+        FeatureConfiguration::updateOrCreate(['feature' => 'service:web-hosting', 'scope_key' => 'operator'],
+            ['settings' => ['application_meros' => true]]);
     }
 
     /**
@@ -1496,7 +1497,7 @@ class WorkerPoolsTest extends TestCase
      */
     private function environment(Organization $organization, string $slug, WorkerConnection $worker): SiteEnvironment
     {
-        $site = $organization->sites()->create(['slug' => $slug, 'title' => ucfirst($slug)]);
+        $site = $organization->sites()->create(['application' => 'meros', 'slug' => $slug, 'title' => ucfirst($slug)]);
 
         return $site->environments()->create(['name' => 'production', 'worker_site_slug' => $slug,
             'worker_connection_id' => $worker->id, 'status' => 'ready', 'worker_claim_confirmed' => true]);

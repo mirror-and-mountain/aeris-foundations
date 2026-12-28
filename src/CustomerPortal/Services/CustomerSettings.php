@@ -2,7 +2,7 @@
 
 namespace MM\Aeris\CustomerPortal\Services;
 
-use MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting;
+use MM\Aeris\CustomerPortal\ServiceTypes\WebHosting;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Features\FeatureSettings;
 
@@ -51,6 +51,6 @@ class CustomerSettings
      */
     public function retentionDays(): int
     {
-        return (int) ($this->serviceValues(WordPressHosting::ID)['retention_days'] ?? 30);
+        return (int) ($this->serviceValues(WebHosting::ID)['retention_days'] ?? 30);
     }
 }

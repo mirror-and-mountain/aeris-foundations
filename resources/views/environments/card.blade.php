@@ -1,6 +1,7 @@
 @php
     $parameters = $routeParameters + ['environment' => $environment->id];
     $customerView = $customerView ?? false;
+    $supportsAdministrators = $site->supports(\MM\Aeris\Applications\Capability::WORDPRESS_ADMIN);
     $operatorControls = $canManageSites && ! $customerView;
     $cloneTargets = collect(['development', 'staging', 'production'])->filter(function ($name) use ($site, $environment, $customerView) {
         $target = $site->environments->firstWhere('name', $name);
@@ -82,7 +83,7 @@
                     @if ($operatorControls && (($idle && $environment->status === 'ready') || str_starts_with($environment->worker_action_pending ?? '', 'runtime:')))
                         <a class="icon-action" href="{{ route($routePrefix.'.runtime.show', $parameters) }}" title="@copy('pages.environment-runtime.title')" aria-label="@copy('pages.environment-runtime.title')"><svg class="action-icon" aria-hidden="true"><use href="#icon-settings"></use></svg></a>
                     @endif
-                    @if ($idle && ! $syncActive && $environment->status === 'ready')
+                    @if ($supportsAdministrators && $idle && ! $syncActive && $environment->status === 'ready')
                         <a class="icon-action" href="{{ route($routePrefix.'.wordpress-administrators.create', $parameters) }}" title="@copy('pages.sites.show.environment-card.add-wordpress-administrator')" aria-label="@copy('pages.sites.show.environment-card.add-wordpress-administrator-value', ['value' => config('aeris-copy.pages.sites.show.environment-card.environment-names.'.$environment->name, ucfirst($environment->name))])"><svg class="action-icon" aria-hidden="true"><use href="#icon-users"></use></svg></a>
                     @endif
                     @if ($environment->status === 'ready')

@@ -4,7 +4,7 @@ namespace MM\Aeris\Features;
 
 use Illuminate\Contracts\Filesystem\Filesystem;
 use MM\Aeris\CustomerPortal\Rules\AtLeastOnePaymentMethod;
-use MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting;
+use MM\Aeris\CustomerPortal\ServiceTypes\WebHosting;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareEmail;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
 use MM\Aeris\Integrations\Models\Integration as IntegrationRecord;
@@ -80,8 +80,8 @@ class NativeFeatures
                 fn (IntegrationRecord $record): bool => $record->enabled && filled($record->settings['app_id'] ?? null)
                     && filled($record->settings['installation_id'] ?? null) && filled($record->credentials['private_key'] ?? null)),
         ]));
-        $features->register(new Feature('aeris.wordpress-hosting', Copy::text('pages.services.wordpress-hosting.title'),
-            enabled: fn (): bool => PortalSetting::current()->wordpress_hosting_enabled ?? true));
+        $features->register(new Feature('aeris.web-hosting', Copy::text('pages.services.web-hosting.title'),
+            enabled: fn (): bool => PortalSetting::current()->web_hosting_enabled ?? true));
         $features->register(new Feature('aeris.customer-services', Copy::text('pages.customer-portals.feature-title'),
             pages: [
                 new Page('customers', Copy::text('pages.customers.title'), section: 'services', route: 'management.customers.index', icon: 'users'),
@@ -90,7 +90,7 @@ class NativeFeatures
                 new Page('orders', Copy::text('pages.customer-portals.orders'), section: 'services', route: 'customer-orders.index', icon: 'orders'),
                 new Page('subscriptions', Copy::text('pages.customer-portals.subscriptions'), section: 'services', route: 'customer-subscriptions.index', icon: 'subscriptions'),
             ],
-            serviceTypes: [WordPressHosting::definition()],
+            serviceTypes: [WebHosting::definition()],
             settings: [
                 new Setting('self_registration', Copy::text('pages.customer-portals.self-registration'), ['boolean'], default: false, type: 'checkbox'),
                 new Setting('allow_pay_by_subscription', Copy::text('pages.customer-portals.allow-pay-by-subscription'), ['boolean'],

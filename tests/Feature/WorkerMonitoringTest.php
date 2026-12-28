@@ -85,7 +85,7 @@ class WorkerMonitoringTest extends TestCase
     {
         $organization = Organization::create(['name' => 'Example organization', 'slug' => 'example-org']);
         $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $site = $organization->sites()->create(['title' => 'Example', 'slug' => 'example']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'Example', 'slug' => 'example']);
 
         return $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'example',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true,
@@ -100,7 +100,7 @@ class WorkerMonitoringTest extends TestCase
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true,
             'port' => 18083, 'url' => 'http://localhost:18083', 'status' => 'ready', 'worker_action_pending' => 'stop']);
         Http::fake(['worker.example.test:8443/v1/sites/example' => Http::response([
-            'slug' => 'example', 'title' => 'Example', 'port' => 18082,
+            'application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 18082,
             'url' => 'http://localhost:18082', 'status' => 'ready', 'error' => null,
             'runtime_version' => 'v1.0.0-beta.3', 'mariadb_series' => '10.11',
             'runtime_reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release@sha256:'.str_repeat('a', 64),
@@ -129,7 +129,7 @@ class WorkerMonitoringTest extends TestCase
         $environment = $this->environment($this->worker());
         $status = 'provisioning';
         Http::fake(function () use (&$status) {
-            return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 18082,
+            return Http::response(['application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 18082,
                 'url' => 'http://localhost:18082', 'status' => $status, 'error' => null]);
         });
         $monitor = app(EnvironmentStatusMonitor::class);
@@ -156,7 +156,7 @@ class WorkerMonitoringTest extends TestCase
                 throw new ConnectionException('private credentials');
             }
 
-            return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 18082,
+            return Http::response(['application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 18082,
                 'url' => 'http://localhost:18082', 'status' => 'ready', 'error' => null]);
         });
         app(EnvironmentStatusMonitor::class)->dispatchDue();
@@ -186,7 +186,7 @@ class WorkerMonitoringTest extends TestCase
         $page->assertSee('class="status status-unknown"', false)->assertDontSee('class="status status-ready"', false);
         $this->assertNull($environment->fresh()->browserUrl());
         Http::fake(['worker.example.test:8443/v1/sites/example' => Http::response([
-            'slug' => 'example', 'title' => 'Example', 'port' => 18082,
+            'application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 18082,
             'url' => 'http://localhost:18082', 'status' => 'stopped', 'error' => null,
         ])]);
         app(EnvironmentStatusMonitor::class)->dispatchDue();
@@ -208,7 +208,7 @@ class WorkerMonitoringTest extends TestCase
                 $worker->update(['token' => str_repeat('new-token', 6)]);
             }
 
-            return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 18082,
+            return Http::response(['application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 18082,
                 'url' => 'http://localhost:18082', 'status' => 'ready', 'error' => null]);
         });
         app(EnvironmentStatusMonitor::class)->dispatchDue();
@@ -236,7 +236,7 @@ class WorkerMonitoringTest extends TestCase
             $this->assertSame($current->status_check_lease, $environment->fresh()->status_check_lease);
             $duplicateChecked = true;
 
-            return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 18082,
+            return Http::response(['application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 18082,
                 'url' => 'http://localhost:18082', 'status' => 'ready', 'error' => null]);
         });
         $this->assertSame(1, $monitor->dispatchDue());
@@ -553,7 +553,7 @@ class WorkerMonitoringTest extends TestCase
     }
 
     /**
-     * Register a downloaded provisioning bundle with enabled Cloudflare and WordPress Hosting pools.
+     * Register a downloaded provisioning bundle with enabled Cloudflare and Web Hosting pools.
      *
      * @return WorkerConnection Worker awaiting its first runtime and health observations.
      */

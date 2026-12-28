@@ -154,8 +154,8 @@ class PortalApiTest extends TestCase
         $assigned = $this->worker('Assigned');
         $foreign = $this->worker('Foreign');
         $organization->workerAssignments()->create(['worker_connection_id' => $assigned->id]);
-        $owned = $organization->sites()->create(['slug' => 'owned-site', 'title' => 'Owned site']);
-        $hidden = $other->sites()->create(['slug' => 'hidden-site', 'title' => 'Hidden site']);
+        $owned = $organization->sites()->create(['application' => 'meros', 'slug' => 'owned-site', 'title' => 'Owned site']);
+        $hidden = $other->sites()->create(['application' => 'meros', 'slug' => 'hidden-site', 'title' => 'Hidden site']);
         $ownedEnvironment = $owned->environments()->create(['name' => 'development', 'status' => 'stopped']);
         $hiddenEnvironment = $hidden->environments()->create(['name' => 'development', 'status' => 'stopped']);
         $issued = ApiToken::issue('Org read', ['sites:read', 'workers:read', 'organizations:read'], $organization->id);
@@ -216,12 +216,12 @@ class PortalApiTest extends TestCase
         $rootWorker = $this->worker('Root');
         $candidate = $this->worker('Candidate');
         $organization->workerAssignments()->create(['worker_connection_id' => $rootWorker->id]);
-        $site = $organization->sites()->create(['slug' => 'example', 'title' => 'Example']);
+        $site = $organization->sites()->create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $site->environments()->create(['name' => 'development', 'status' => 'ready', 'worker_connection_id' => $rootWorker->id]);
         $capacity = $this->workerCapacity();
         $capacity['size_presets'] = 'recommended';
         $capacity['environments_registered'] = 2;
-        $capacity['remaining'] = ['cpu_millis' => 475, 'memory_mb' => 1536];
+        $capacity['remaining'] = ['cpu_millis' => 1100, 'memory_mb' => 1792];
         Http::fake(['*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $capacity])]);
         $this->withToken(ApiToken::issue('Operator', ['workers:read', 'sites:read', 'organizations:write'])['secret']);
         $url = "/api/v1/workers/{$candidate->id}/sizes?environment=production&site_id={$site->id}";
@@ -260,7 +260,7 @@ class PortalApiTest extends TestCase
         $worker = $this->worker('Worker');
         $organization = Organization::create(['name' => 'Funded', 'slug' => 'funded']);
         $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $site = $organization->sites()->create(['slug' => 'funded', 'title' => 'Funded',
+        $site = $organization->sites()->create(['application' => 'meros', 'slug' => 'funded', 'title' => 'Funded',
             'resource_plan' => ResourcePlans::profiles()['lightweight']]);
         $site->environments()->create(['name' => 'development', 'status' => 'ready', 'worker_connection_id' => $worker->id]);
         $capacity = $this->workerCapacity();
@@ -287,7 +287,7 @@ class PortalApiTest extends TestCase
         $root->update(['url' => 'https://root.example.test']);
         $candidate->update(['url' => 'https://candidate.example.test']);
         $organization->workerAssignments()->create(['worker_connection_id' => $root->id]);
-        $site = $organization->sites()->create(['slug' => 'example', 'title' => 'Example']);
+        $site = $organization->sites()->create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $site->environments()->create(['name' => 'development', 'status' => 'ready', 'worker_connection_id' => $root->id]);
         $capacity = $this->workerCapacity();
         $groupSupported = true;
@@ -363,8 +363,8 @@ class PortalApiTest extends TestCase
     {
         $organization = Organization::create(['name' => 'Owned', 'slug' => 'owned']);
         $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
-        $site = $organization->sites()->create(['slug' => 'owned-site', 'title' => 'Owned']);
-        $foreign = $other->sites()->create(['slug' => 'foreign-site', 'title' => 'Foreign']);
+        $site = $organization->sites()->create(['application' => 'meros', 'slug' => 'owned-site', 'title' => 'Owned']);
+        $foreign = $other->sites()->create(['application' => 'meros', 'slug' => 'foreign-site', 'title' => 'Foreign']);
         $run = SiteSyncRun::create(['site_id' => $site->id, 'source' => 'development', 'destination' => 'production',
             'state' => 'queued', 'phase' => 'safety_backup', 'selection' => ['theme' => true]]);
         $recovery = SiteRecovery::create(['site_id' => $site->id, 'kind' => 'clone', 'state' => 'queued', 'phase' => 'preparing',
@@ -397,7 +397,7 @@ class PortalApiTest extends TestCase
      */
     public function test_site_sync_api_surfaces_queue_errors_and_requires_write_permission(): void
     {
-        $site = Site::create(['slug' => 'example', 'title' => 'Example']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $this->mock(SiteEnvironmentSync::class)->shouldReceive('queue')->once()
             ->andThrow(new \RuntimeException('Worker is unavailable.'));
         $input = ['source' => 'development', 'destination' => 'staging', 'overwrite_confirmation' => true,
@@ -460,7 +460,7 @@ class PortalApiTest extends TestCase
                     'resources' => array_replace($this->workerCapacity(), ['size_presets' => 'recommended'])]);
             }
 
-            return Http::response(['slug' => $request['slug'], 'title' => $request['title'],
+            return Http::response(['application' => 'meros', 'slug' => $request['slug'], 'title' => $request['title'],
                 'environment' => 'development', 'port' => 45678, 'url' => $request['public_url'],
                 'status' => 'provisioning', 'error' => null, 'resources' => $request['resources']], 202);
         });
@@ -493,10 +493,10 @@ class PortalApiTest extends TestCase
     public function test_api_down_detection_updates_are_scoped_validated_and_idempotent(): void
     {
         $organization = Organization::create(['name' => 'Owned', 'slug' => 'owned']);
-        $site = $organization->sites()->create(['slug' => 'owned', 'title' => 'Owned']);
+        $site = $organization->sites()->create(['application' => 'meros', 'slug' => 'owned', 'title' => 'Owned']);
         $environment = $site->environments()->create(['name' => 'production', 'status' => 'ready',
             'worker_claim_confirmed' => true, 'status_revision' => 5]);
-        $other = Site::create(['slug' => 'other', 'title' => 'Other']);
+        $other = Site::create(['application' => 'meros', 'slug' => 'other', 'title' => 'Other']);
         $foreign = $other->environments()->create(['name' => 'production', 'status' => 'ready', 'worker_claim_confirmed' => true]);
         $path = "/api/v1/sites/{$site->id}/environments/{$environment->id}/uptime";
         $this->withToken(ApiToken::issue('Reader', ['sites:read'], $organization->id)['secret']);
@@ -558,7 +558,7 @@ class PortalApiTest extends TestCase
                 $input = $request->data();
                 $port = 45678 + count($remote);
                 $remote[$input['slug']] = [
-                    'slug' => $input['slug'], 'title' => $input['title'], 'environment' => $input['environment'],
+                    'application' => 'meros', 'slug' => $input['slug'], 'title' => $input['title'], 'environment' => $input['environment'],
                     'port' => $port, 'url' => $input['public_url'] ?? 'http://localhost:'.$port, 'status' => 'ready', 'error' => null,
                     'resources' => $input['resources'],
                     'reserve_all_environments' => $input['reserve_all_environments'] ?? false,
@@ -643,7 +643,7 @@ class PortalApiTest extends TestCase
     public function test_uncertain_api_lifecycle_keeps_its_durable_fence_and_returns_an_error(): void
     {
         $worker = $this->worker('Assigned');
-        $site = Site::create(['slug' => 'uncertain', 'title' => 'Uncertain']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'uncertain', 'title' => 'Uncertain']);
         $environment = $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'uncertain',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true,
             'status' => 'ready', 'url' => 'http://localhost:45678', 'port' => 45678,

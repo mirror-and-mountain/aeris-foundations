@@ -7,6 +7,8 @@ use Illuminate\Support\Facades\Http;
 use Laravel\Fortify\FortifyServiceProvider;
 use Livewire\LivewireServiceProvider;
 use MM\Aeris\AerisServiceProvider;
+use MM\Aeris\Applications\ApplicationRegistry;
+use MM\Aeris\Applications\Meros\MerosApplication;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\Features\Models\FeatureConfiguration;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
@@ -17,9 +19,11 @@ use MM\Aeris\Workers\Models\Location;
 use MM\Aeris\Workers\Models\ProviderSize;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Models\WorkerPool;
+use MM\Aeris\Workers\Services\AerisWorker;
 use Mockery;
 use Mockery\MockInterface;
 use Orchestra\Testbench\TestCase as BaseTestCase;
+use Tests\Fixtures\TestApplication;
 
 abstract class TestCase extends BaseTestCase
 {
@@ -83,22 +87,35 @@ abstract class TestCase extends BaseTestCase
     }
 
     /**
-     * Enable WordPress Hosting with a London pool for a machine size, returning the plan form placement fields.
+     * Register an additional hosted application alongside Meros for the current test.
+     *
+     * @param  string  $id  Application ID.
+     * @param  array<int, string>  $capabilities  Declared capabilities.
+     * @return void
+     */
+    protected function registerTestApplication(string $id, array $capabilities = []): void
+    {
+        $this->app->instance(ApplicationRegistry::class,
+            new ApplicationRegistry([MerosApplication::class, new TestApplication($id, $capabilities)]));
+    }
+
+    /**
+     * Enable Web Hosting with a London pool for a machine size, returning the plan form placement fields.
      *
      * @param  string  $usage  Machine size usage, either shared or dedicated.
-     * @return array{provider_size_id: int, location_ids: array<int, int>} Plan placement input.
+     * @return array{provider_size_id: int, location_ids: array<int, int>, applications: array<int, string>} Plan placement and application input.
      */
     protected function hostingPlacement(string $usage = 'shared'): array
     {
-        FeatureConfiguration::updateOrCreate(['feature' => 'service:wordpress-hosting', 'scope_key' => 'operator'],
-            ['settings' => ['enabled' => true]]);
+        FeatureConfiguration::updateOrCreate(['feature' => 'service:web-hosting', 'scope_key' => 'operator'],
+            ['settings' => ['application_meros' => true]]);
         $location = Location::firstOrCreate(['name' => 'London']);
         $size = ProviderSize::where('name', 'Rock '.$usage)->first() ?? ProviderSize::forceCreate(['provider' => 'Katapult',
             'name' => 'Rock '.$usage, 'memory_gb' => 64, 'cpu_cores' => 32, 'storage_gb' => 500, 'usage' => $usage]);
         WorkerPool::serving($size->id, $location->id)
             ?? WorkerPool::create(['name' => $size->name.' · London', 'mode' => $usage, 'provider_size_id' => $size->id, 'location_id' => $location->id]);
 
-        return ['provider_size_id' => $size->id, 'location_ids' => [$location->id]];
+        return ['provider_size_id' => $size->id, 'location_ids' => [$location->id], 'applications' => ['meros']];
     }
 
     /**
@@ -144,20 +161,30 @@ abstract class TestCase extends BaseTestCase
     /**
      * Construct a valid immutable release candidate for worker API fixtures.
      *
+     * @param  string  $digestCharacter  Hex character repeated to form every digest.
+     * @param  string  $version  Release version.
+     * @param  string  $commitCharacter  Hex character repeated to form the source commit.
+     * @param  string  $mariadbSeries  Database series.
      * @return array{reference: string, manifest: array<string, mixed>}
      */
-    protected function workerRuntimeCandidate(): array
+    protected function workerRuntimeCandidate(string $digestCharacter = 'a', string $version = 'v1.0.0', string $commitCharacter = 'b', string $mariadbSeries = '10.11'): array
     {
-        $digest = 'sha256:'.str_repeat('a', 64);
+        $digest = 'sha256:'.str_repeat($digestCharacter, 64);
         $images = ['mariadb' => 'docker.io/library/mariadb@'.$digest];
-        foreach (['runtime', 'development-tools', 'setup', 'ssh', 'editor'] as $name) {
-            $images[$name] = 'ghcr.io/mirror-and-mountain/aeris-worker-'.$name.'@'.$digest;
+        foreach (AerisWorker::SHARED_RUNTIME_IMAGES as $role) {
+            $images[$role] = 'ghcr.io/mirror-and-mountain/aeris-worker-'.$role.'@'.$digest;
+        }
+        $applications = [];
+        foreach (['meros', 'laravel'] as $application) {
+            foreach (AerisWorker::APPLICATION_RUNTIME_IMAGES as $role) {
+                $applications[$application][$role] = 'ghcr.io/mirror-and-mountain/aeris-worker-'.$application.'-'.$role.'@'.$digest;
+            }
         }
 
         return [
             'reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release@'.$digest,
-            'manifest' => ['schema_version' => 1, 'version' => 'v1.0.0', 'source_commit' => str_repeat('b', 40),
-                'site_uid' => 33, 'site_gid' => 33, 'mariadb_series' => '10.11', 'images' => $images],
+            'manifest' => ['schema_version' => 2, 'version' => $version, 'source_commit' => str_repeat($commitCharacter, 40),
+                'site_uid' => 33, 'site_gid' => 33, 'mariadb_series' => $mariadbSeries, 'images' => $images, 'applications' => $applications],
         ];
     }
 

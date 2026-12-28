@@ -17,6 +17,16 @@ use MM\Aeris\Workers\Models\WorkerConnection;
 class EnvironmentSizeController extends Controller
 {
     /**
+     * Show machine and worker budget recommendations for a hosting plan.
+     *
+     * @return View
+     */
+    public function calculator(): View
+    {
+        return view('aeris::workers.capacity-calculator', ['sizes' => EnvironmentSizes::options()]);
+    }
+
+    /**
      * Show the portal's environment size catalog.
      *
      * @return View

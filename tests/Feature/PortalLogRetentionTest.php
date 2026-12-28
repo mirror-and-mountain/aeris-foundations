@@ -73,7 +73,7 @@ class PortalLogRetentionTest extends TestCase
         touch($this->fixture.'/logs/portal-2026-10-01.log', strtotime('2026-12-04 00:00:00'));
         $locked = fopen($this->fixture.'/logs/portal-2026-10-02.log', 'rb');
         $this->assertTrue(flock($locked, LOCK_EX | LOCK_NB));
-        $site = Site::create(['slug' => 'example', 'title' => 'Example']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $backup = SiteBackup::create(['site_id' => $site->id, 'worker_site_slug' => 'example', 'site_slug' => 'example', 'environment' => 'development']);
         try {
             $result = app(PortalLogRetention::class)->prune();

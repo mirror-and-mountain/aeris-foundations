@@ -139,7 +139,7 @@ class CloudflareR2StorageTest extends TestCase
         $this->assertStringContainsString('Probe failed.', $dialog->textContent);
         $this->assertSame('second-secret', $record->fresh()->credentials['r2_profiles'][$record->settings['r2_profile_id']]['secret_access_key']);
         $this->assertSame($first, $service->defaultLocation());
-        $legacy = Site::create(['slug' => 'legacy-site', 'title' => 'Legacy site']);
+        $legacy = Site::create(['application' => 'meros', 'slug' => 'legacy-site', 'title' => 'Legacy site']);
         $this->put('/integrations/cloudflare', ['service' => 'storage', 'storage_enabled' => '0'])
             ->assertSessionHasErrors(['r2_bucket' => Copy::text('messages.integrations.management.r2-default-location')]);
         $this->assertNull($legacy->fresh()->backup_location);
@@ -148,7 +148,7 @@ class CloudflareR2StorageTest extends TestCase
         $this->assertSame($first, $legacy->fresh()->backup_location);
         $this->put('/settings/backups/location', ['default_backup_location' => 'aeris'])->assertSessionHasNoErrors();
         $this->assertSame('aeris', $service->defaultLocation());
-        $site = Site::create(['slug' => 'assigned-site', 'title' => 'Assigned site']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'assigned-site', 'title' => 'Assigned site']);
         DB::table('sites')->where('id', $site->id)->update(['backup_location' => $first]);
         $this->put('/integrations/cloudflare', ['service' => 'storage', 'storage_enabled' => '0'])
             ->assertSessionHasErrors(['r2_bucket' => 'Sites still use Cloudflare R2 as their backup location. Change their locations before disabling R2 storage.']);
@@ -607,7 +607,7 @@ class CloudflareR2StorageTest extends TestCase
             'default_backup_location' => 'aeris-r2:'.$integration->settings['r2_profile_id']]);
         $configs = [];
         $this->mockBuiltDisk($configs);
-        $site = Site::create(['slug' => 'example', 'title' => 'Example']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $run = SiteSyncRun::create(['site_id' => $site->id, 'source' => 'development', 'destination' => 'staging', 'state' => 'queued']);
         $environment = $site->environments()->create(['name' => 'staging', 'worker_site_slug' => 'example-stage',
             'worker_action_pending' => 'sync:'.$run->id, 'status' => 'ready']);

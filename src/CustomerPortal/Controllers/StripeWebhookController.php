@@ -6,6 +6,7 @@ use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
+use MM\Aeris\Applications\ApplicationRegistry;
 use MM\Aeris\CustomerPortal\Exceptions\InvalidStripeEvent;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalStripeEvent;
@@ -143,10 +144,14 @@ class StripeWebhookController extends Controller
                 PortalStripeEvent::create(['event_id' => $event['id'], 'event_type' => $type, 'checkout_session_id' => $session, 'processed_at' => now()]);
                 $purchase->checkout_session_id = $session;
                 if ($paid && in_array($purchase->state, ['holding', 'checkout', 'checkout_uncertain'], true)) {
+                    $administrator = app(ApplicationRegistry::class)->requiresAdministrator($purchase->siteRequest->application);
                     $legacyCredentials = is_string($purchase->admin_password) && $purchase->admin_password !== ''
                         && filled($purchase->siteRequest->admin_user) && filled($purchase->siteRequest->admin_email);
-                    $purchase->state = $legacyCredentials ? 'paid' : 'awaiting_setup';
-                    if (! $legacyCredentials) {
+                    $purchase->state = ! $administrator || $legacyCredentials ? 'paid' : 'awaiting_setup';
+                    if (! $administrator) {
+                        $purchase->setup_completed_at = now();
+                    }
+                    if (! $administrator || ! $legacyCredentials) {
                         $purchase->admin_password = null;
                     }
                     $purchase->payment_confirmed_at = now();

@@ -17,7 +17,7 @@ use MM\Aeris\CustomerPortal\Services\CustomerMfaPolicy;
 use MM\Aeris\CustomerPortal\Services\CustomerSettings;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
 use MM\Aeris\CustomerPortal\Services\StripeCustomerForOrganization;
-use MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting;
+use MM\Aeris\CustomerPortal\ServiceTypes\WebHosting;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Organizations\Services\BillingContact;
@@ -120,8 +120,8 @@ class CustomerOrganizationController extends Controller
 
         return view('aeris::customer.organization', [
             'organization' => $org, 'membership' => $membership, 'sites' => $sites,
-            'wordpressHostingAvailable' => $request->routeIs('customer.organizations.show', 'customer.legacy.organizations.show')
-                && isset(app(Features::class)->serviceTypes()[WordPressHosting::ID]),
+            'webHostingAvailable' => $request->routeIs('customer.organizations.show', 'customer.legacy.organizations.show')
+                && isset(app(Features::class)->serviceTypes()[WebHosting::ID]),
             'members' => $membership->role === 'owner' ? PortalMembership::where('organization_id', $organization)->with(['user', 'sites'])->get() : collect(),
             'paymentMethods' => app(CustomerSettings::class)->paymentMethods(),
             'billingContactPending' => $request->routeIs('customer.organizations.settings', 'customer.legacy.organizations.settings')

@@ -27,7 +27,7 @@
                         </td>
                         <td><a href="{{ route('settings.integrations.github') }}">{{ $counts['connectors'] }}</a></td>
                         <td><a href="{{ route('infrastructure.pools.index') }}" wire:navigate>{{ $counts['pools'] }}</a></td>
-                        <td><a href="{{ route('customer-plans.index', ['serviceType' => \MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting::ID]) }}" wire:navigate>{{ $counts['plans'] }}</a></td>
+                        <td><a href="{{ route('customer-plans.index', ['serviceType' => \MM\Aeris\CustomerPortal\ServiceTypes\WebHosting::ID]) }}" wire:navigate>{{ $counts['plans'] }}</a></td>
                         <td>
                             @if (array_sum($counts) === 0)
                                 <form method="POST" action="{{ route('infrastructure.locations.destroy', $location) }}">

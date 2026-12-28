@@ -254,7 +254,7 @@ class CloudflareWorkerCompatibilityTest extends TestCase
         $worker->forceFill(['cloudflare_enabled' => true])->saveOrFail();
         $this->put('/integrations/cloudflare', ['service' => 'domains', 'operation' => 'save',
             'enabled' => '0', 'zone_id' => str_repeat('b', 32)])->assertSessionHasErrors('enabled');
-        $site = Site::create(['slug' => 'example', 'title' => 'Example']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $environment = $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'example',
             'worker_connection_id' => $worker->id, 'url' => 'https://example-dev.example.com', 'status' => 'ready']);
         $path = "/integrations/cloudflare/workers/{$worker->id}";

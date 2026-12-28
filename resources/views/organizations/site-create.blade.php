@@ -10,7 +10,9 @@
     @elseif (! $automaticDomains)
         <p class="notice">@copy('forms.sites.organization-creation.cloudflare-required')</p>
     @else
+    @php($administratorApplications = collect($applications)->map->id()->filter(fn ($id) => app(\MM\Aeris\Applications\ApplicationRegistry::class)->requiresAdministrator($id))->values())
     <div x-data="{
+        application: @js(old('application', collect($applications)->first()?->id())), administratorApplications: @js($administratorApplications),
         busy: false, complete: false, uncertain: false, resourceReady: false, message: '', errors: [], slugEdited: @js((bool) old('slug')), environment: @js(old('environment', 'development')),
         async submit(form) {
             if (this.busy || this.complete || this.uncertain || !this.resourceReady) return
@@ -41,8 +43,7 @@
                 this.message = {{ (string) \Illuminate\Support\Js::from(\MM\Aeris\Support\Copy::text('forms.sites.organization-creation.request-uncertain')) }}
             } finally {
                 if (this.errors.length || this.message) window.aerisNotify({source: 'create-site', message: this.errors.length ? this.errors : this.message, open: true})
-                form.querySelector('#password').value = ''
-                form.querySelector('#password_confirmation').value = ''
+                form.querySelectorAll('#password, #password_confirmation').forEach((input) => input.value = '')
                 this.busy = false
             }
         }
@@ -72,6 +73,14 @@
         <div x-cloak x-show="ready">
         <section class="form-section">
         <h2>@copy('forms.sites.organization-creation.site-information') @include('aeris::guides.trigger', ['guide' => 'organizations.site-create.site-details', 'title' => \MM\Aeris\Support\Copy::text('forms.sites.organization-creation.site-information')])</h2>
+        @if (count($applications) > 1)
+        <label for="application">@copy('forms.sites.organization-creation.application')</label>
+        <select id="application" name="application" x-model="application" required>
+            @foreach ($applications as $application)
+            <option value="{{ $application->id() }}" @selected(old('application') === $application->id())>{{ $application->label() }}</option>
+            @endforeach
+        </select>
+        @endif
         <label for="title">@copy('forms.sites.organization-creation.site-name')</label>
         <input id="title" name="title" maxlength="160" value="{{ old('title') }}" required
             x-on:input="if (!slugEdited) $refs.slug.value = $event.target.value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 41)">
@@ -79,6 +88,7 @@
         <input id="slug" name="slug" x-ref="slug" x-on:input="slugEdited = true" maxlength="41" pattern="[a-z0-9][a-z0-9_\-]*" value="{{ old('slug') }}" required>
         @include('aeris::sites.partials.backup-location-select')
         </section>
+        <template x-if="administratorApplications.includes(application)">
         <section class="form-section">
         <h2>@copy('forms.sites.organization-creation.wordpress-administrator') @include('aeris::guides.trigger', ['guide' => 'organizations.site-create.3-wordpress-administrator', 'title' => \MM\Aeris\Support\Copy::text('forms.sites.organization-creation.wordpress-administrator')])</h2>
 
@@ -91,6 +101,7 @@
         <label for="password_confirmation">@copy('forms.sites.organization-creation.confirm-password')</label>
         <input id="password_confirmation" name="password_confirmation" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
         </section>
+        </template>
         </div>
         </div>
         @include('aeris::forms.fields', ['form' => 'site', 'operation' => 'create', 'record' => null])

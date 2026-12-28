@@ -93,7 +93,7 @@ class PortalUserAccessTest extends TestCase
     {
         $this->signInManager();
         $organization = Organization::create(['name' => 'Example organization', 'slug' => 'example']);
-        $site = $organization->sites()->create(['title' => 'Example', 'slug' => 'example']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'Example', 'slug' => 'example']);
         $environment = $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'example-production', 'status' => 'ready']);
         SiteBackup::create(['organization_id' => $organization->id, 'site_id' => $site->id,
             'site_environment_id' => $environment->id, 'site_slug' => $site->slug,
@@ -246,11 +246,11 @@ class PortalUserAccessTest extends TestCase
     {
         $first = Organization::create(['name' => 'Assigned', 'slug' => 'assigned']);
         $second = Organization::create(['name' => 'Other organization', 'slug' => 'other']);
-        $firstSite = $first->sites()->create(['title' => 'Assigned site', 'slug' => 'assigned-site']);
+        $firstSite = $first->sites()->create(['application' => 'meros', 'title' => 'Assigned site', 'slug' => 'assigned-site']);
         $domain = $first->domains()->create(['hostname' => 'assigned.test', 'verification_token' => str_repeat('a', 64)]);
         $firstSite->forceFill(['organization_domain_id' => $domain->id])->save();
         $firstSite->environments()->create(['name' => 'development', 'worker_site_slug' => 'assigned-site', 'status' => 'ready', 'worker_action_pending' => 'stop']);
-        $secondSite = $second->sites()->create(['title' => 'Other site', 'slug' => 'other-site']);
+        $secondSite = $second->sites()->create(['application' => 'meros', 'title' => 'Other site', 'slug' => 'other-site']);
         $manager = User::create(['name' => 'Manager', 'email' => 'assigned-manager@example.test',
             'password' => 'example-password', 'role' => PortalRole::OrganizationManager]);
         $manager->organizationAssignments()->create(['organization_id' => $first->id]);
@@ -285,7 +285,7 @@ class PortalUserAccessTest extends TestCase
     public function test_view_only_portal_user_cannot_mutate_or_access_management_livewire(): void
     {
         $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
-        $site = $organization->sites()->create(['title' => 'Read-only site', 'slug' => 'read-only']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'Read-only site', 'slug' => 'read-only']);
         $viewer = User::create(['name' => 'Viewer', 'email' => 'viewer@example.test',
             'password' => 'example-password', 'role' => PortalRole::ViewOnly]);
         $this->actingAs($viewer, 'web')->withSession(['auth.password_confirmed_at' => time()]);

@@ -5,7 +5,7 @@ namespace MM\Aeris\CustomerPortal\Services;
 use Illuminate\Support\Str;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
-use MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting;
+use MM\Aeris\CustomerPortal\ServiceTypes\WebHosting;
 use MM\Aeris\Features\Features;
 use RuntimeException;
 
@@ -154,7 +154,7 @@ class StripePlanCatalog
      */
     public function description(PortalPlan $plan, array $terms): string
     {
-        $type = app(Features::class)->serviceType($plan->service_type ?? WordPressHosting::ID);
+        $type = app(Features::class)->serviceType($plan->service_type ?? WebHosting::ID);
 
         return $type === null ? '' : mb_substr(($type->describe)($terms), 0, 500);
     }

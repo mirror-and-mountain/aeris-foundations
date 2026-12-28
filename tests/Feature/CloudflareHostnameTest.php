@@ -77,7 +77,7 @@ class CloudflareHostnameTest extends TestCase
         $user = User::factory()->create(['role' => 'super_admin']);
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
         $worker->forceFill(['cloudflare_enabled' => true])->saveOrFail();
-        $site = $organization->sites()->create(['title' => 'Example', 'slug' => 'example']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'Example', 'slug' => 'example']);
         $environment = $site->environments()->create([
             'name' => 'development', 'worker_site_slug' => 'example', 'worker_connection_id' => $worker->id,
             'status' => 'ready', 'worker_claim_confirmed' => true, 'port' => 18082, 'url' => 'https://dev-example.saas.test',
@@ -111,7 +111,7 @@ class CloudflareHostnameTest extends TestCase
         $remoteId = '11111111-1111-4111-8111-111111111111';
         Http::fake(function ($request) use ($remoteId, &$certificateReady, &$preparedOrigin) {
             if (str_ends_with($request->url(), '/v1/sites/example/address')) {
-                return Http::response(['slug' => 'example', 'title' => 'Example', 'port' => 18082,
+                return Http::response(['application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 18082,
                     'url' => $request['public_url'], 'status' => 'ready', 'error' => null]);
             }
             if (str_contains($request->url(), '/configurations')) {
@@ -329,7 +329,7 @@ class CloudflareHostnameTest extends TestCase
         [$organization, $domain] = $this->verifiedDomain();
         $user = User::factory()->create(['role' => 'super_admin']);
         $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
-        $site = $other->sites()->create(['title' => 'Other', 'slug' => 'other']);
+        $site = $other->sites()->create(['application' => 'meros', 'title' => 'Other', 'slug' => 'other']);
         $environment = $site->environments()->create(['name' => 'development', 'status' => 'ready']);
         Integration::create([
             'provider' => 'cloudflare', 'enabled' => true,
@@ -423,7 +423,7 @@ class CloudflareHostnameTest extends TestCase
     public function test_hostname_creation_is_blocked_while_site_deletion_is_unconfirmed(): void
     {
         [$organization, $domain] = $this->verifiedDomain();
-        $site = $organization->sites()->make(['slug' => 'example', 'title' => 'Example']);
+        $site = $organization->sites()->make(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $site->organization_domain_id = $domain->id;
         $site->saveOrFail();
         $site->environments()->create(['name' => 'development', 'status' => 'ready', 'worker_deletion_pending' => true]);

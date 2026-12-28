@@ -110,33 +110,19 @@ class WorkerBundle
         mkdir($bundle, 0700);
         mkdir($bundle.'/credentials', 0700);
         mkdir($bundle.'/deploy', 0700);
-        foreach (['deploy', 'deploy/bundle', 'deploy/wordpress'] as $directory) {
+        foreach (['deploy', 'deploy/bundle', 'deploy/shared', 'deploy/apps'] as $directory) {
             if (is_link($source.'/'.$directory) || ! is_dir($source.'/'.$directory)) {
                 throw new WorkerBundleFailure(Copy::text('messages.workers.installer.build.the-source-bundle-directories-must-be-regular'));
             }
         }
         $this->copyFile($source.'/deploy/bundle/install.sh', $bundle.'/install.sh', 0700);
         $this->copyFile($source.'/deploy/bundle/install-cloudflared.sh', $bundle.'/install-cloudflared.sh', 0700);
-        $templates = $source.'/deploy/wordpress';
-        if (! is_dir($templates) || is_link($templates)) {
-            throw new WorkerBundleFailure(Copy::text('messages.workers.installer.build.the-source-tag-does-not-contain-wordpress'));
-        }
-        mkdir($bundle.'/deploy/wordpress', 0700);
-        $entries = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($templates, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::SELF_FIRST);
         $count = 0;
-        foreach ($entries as $entry) {
-            if (++$count > 2000 || $entry->isLink()) {
-                throw new WorkerBundleFailure(Copy::text('messages.workers.installer.build.the-source-templates-contain-unsupported-entries'));
-            }
-            $target = $bundle.'/deploy/wordpress/'.substr($entry->getPathname(), strlen($templates) + 1);
-            if ($entry->isDir()) {
-                mkdir($target, 0700);
-            } else {
-                $this->copyFile($entry->getPathname(), $target, ($entry->getPerms() & 0111) ? 0700 : 0600);
-            }
+        foreach (['shared', 'apps'] as $tree) {
+            $count += $this->copyTemplates($source.'/deploy/'.$tree, $bundle.'/deploy/'.$tree, 2000 - $count);
         }
-        if ($count === 0) {
-            throw new WorkerBundleFailure(Copy::text('messages.workers.installer.build.the-source-tag-contains-no-wordpress-templates'));
+        if (glob($bundle.'/deploy/apps/*', GLOB_ONLYDIR) === []) {
+            throw new WorkerBundleFailure(Copy::text('messages.workers.installer.build.the-source-tag-contains-no-application-templates'));
         }
         $this->copyFile($files->path.'/aeris', $bundle.'/aeris', 0700);
         $identity = (new WorkerCertificates)->generate(parse_url($data['url'], PHP_URL_HOST), $files);
@@ -207,6 +193,34 @@ class WorkerBundle
      * @param  int  $mode  Required file mode.
      * @return void
      */
+    /**
+     * Copy one environment template tree into the bundle.
+     *
+     * @param  string  $templates  Source template directory.
+     * @param  string  $target  Bundle directory to create.
+     * @param  int  $limit  Remaining number of entries the bundle may contain.
+     * @return int Number of entries copied.
+     */
+    private function copyTemplates(string $templates, string $target, int $limit): int
+    {
+        mkdir($target, 0700);
+        $entries = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($templates, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::SELF_FIRST);
+        $count = 0;
+        foreach ($entries as $entry) {
+            if (++$count > $limit || $entry->isLink()) {
+                throw new WorkerBundleFailure(Copy::text('messages.workers.installer.build.the-source-templates-contain-unsupported-entries'));
+            }
+            $path = $target.'/'.substr($entry->getPathname(), strlen($templates) + 1);
+            if ($entry->isDir()) {
+                mkdir($path, 0700);
+            } else {
+                $this->copyFile($entry->getPathname(), $path, ($entry->getPerms() & 0111) ? 0700 : 0600);
+            }
+        }
+
+        return $count;
+    }
+
     private function copyFile(string $source, string $target, int $mode): void
     {
         if (is_link($source) || ! is_file($source) || filesize($source) > 256 * 1024 * 1024 || ! copy($source, $target) || ! chmod($target, $mode)) {

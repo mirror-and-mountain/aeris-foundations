@@ -45,6 +45,7 @@ use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Sites\Services\SiteEnvironmentSync;
 use MM\Aeris\Sites\Services\SiteRecoveries;
+use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\LegacyMessage;
 use MM\Aeris\Users\Models\User;
 use MM\Aeris\Workers\Models\WorkerConnection;
@@ -104,6 +105,43 @@ class SiteEnvironmentsTest extends TestCase
     }
 
     /**
+     * WordPress-only actions are hidden and refused for an application that does not declare their capabilities.
+     *
+     * @return void
+     */
+    public function test_application_capabilities_gate_wordpress_operations(): void
+    {
+        $this->registerTestApplication('laravel');
+        $site = $this->site('laravel');
+        $environment = $site->developmentEnvironment;
+        $base = "/organizations/{$site->organization_id}/sites/{$site->id}/environments";
+        $unsupported = Copy::text('messages.sites.application-unsupported', ['application' => 'Laravel']);
+
+        $this->get(route('organizations.sites.show', [$site->organization_id, $site->id]))->assertOk()
+            ->assertSee('<span class="tag" title="Application">Laravel</span>', false)
+            ->assertDontSee("$base/{$environment->id}/wordpress-administrators/create", false)
+            ->assertSee("$base/{$environment->id}/backup", false)
+            ->assertDontSee("$base/sync/run", false);
+        $this->get("$base/{$environment->id}/wordpress-administrators/create")->assertStatus(422);
+        $this->post("$base/{$environment->id}/wordpress-administrators", ['username' => 'admin', 'email' => 'admin@example.test',
+            'password' => 'a-strong-password', 'password_confirmation' => 'a-strong-password'])->assertStatus(422);
+        $this->post("$base/{$environment->id}/information")->assertStatus(422);
+        $this->getJson("$base/sync/tables/{$environment->id}")->assertStatus(422);
+        $this->post(route('organizations.sites.environments.store', [$site->organization_id, $site]), [
+            'name' => 'staging', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
+            'password' => 'a-strong-password', 'password_confirmation' => 'a-strong-password',
+        ])->assertSessionHasErrors(['admin_user', 'admin_email', 'password']);
+        try {
+            app(SiteEnvironmentSync::class)->queue($site->fresh(), 'development', 'staging', ['theme' => true, 'plugins' => false, 'uploads' => false, 'database' => false, 'tables' => []]);
+            $this->fail('Unsupported operations must be refused.');
+        } catch (HttpException $exception) {
+            $this->assertSame([422, $unsupported], [$exception->getStatusCode(), $exception->getMessage()]);
+        }
+        $this->assertDatabaseCount('site_sync_runs', 0);
+        Http::assertNothingSent();
+    }
+
+    /**
      * Route individual lifecycle and observation requests to the confirmed assigned worker.
      *
      * @return void
@@ -119,7 +157,7 @@ class SiteEnvironmentsTest extends TestCase
             'name' => 'staging', 'worker_site_slug' => 'example-stage', 'worker_connection_id' => $worker->id,
             'worker_claim_confirmed' => true, 'status' => 'ready', 'port' => 18083, 'url' => 'https://stage.example',
         ]);
-        $response = ['slug' => 'example-stage', 'title' => 'Example', 'port' => 18083,
+        $response = ['application' => 'meros', 'slug' => 'example-stage', 'title' => 'Example', 'port' => 18083,
             'url' => 'https://stage.example', 'status' => 'ready', 'error' => null];
         Http::fake([
             'https://remote.example/v1/sites/example-stage' => Http::response($response),
@@ -329,7 +367,7 @@ class SiteEnvironmentsTest extends TestCase
         $allocation = ResourceAllocations::defaults('development');
         $environment->update(['status' => 'stopped', 'resource_allocation' => $allocation]);
         $overhead = ['cpu_millis' => 100, 'memory_mb' => 64];
-        $remaining = ['cpu_millis' => 2500, 'memory_mb' => 6144];
+        $remaining = ['cpu_millis' => 2750, 'memory_mb' => 6144];
         $name = 'development';
         $credit = ['cpu_millis' => 0, 'memory_mb' => 0, 'disk_mb' => 0];
         Http::fake(function ($request) use (&$allocation, &$remaining, &$name, &$credit, $overhead) {
@@ -351,18 +389,18 @@ class SiteEnvironmentsTest extends TestCase
         });
         $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/resources";
         $this->getJson($path.'/capacity')->assertOk()->assertJsonPath('overhead', $overhead)
-            ->assertJsonPath('capacity.remaining.cpu_millis', 2500);
+            ->assertJsonPath('capacity.remaining.cpu_millis', 2750);
         $input = ['resource_disk_mb' => 0, 'resource_ssh_memory_mb' => 1024];
         $this->put($path, $input)->assertSessionHasErrors('resources');
         Http::assertNotSent(fn ($request) => $request->method() === 'PUT');
-        $remaining['cpu_millis'] = 2600;
+        $remaining['cpu_millis'] = 2850;
         $remaining['memory_mb'] = 3647;
         $this->put($path, $input)->assertSessionHasErrors('resources');
         Http::assertNotSent(fn ($request) => $request->method() === 'PUT');
         $remaining['memory_mb'] = 3648;
         $this->put($path, $input)->assertSessionHasNoErrors();
         $this->assertSame(1024, $environment->fresh()->resource_allocation['ssh']['memory_mb']);
-        $this->assertSame(500, $environment->fresh()->resource_allocation['wordpress']['cpu_millis']);
+        $this->assertSame(750, $environment->fresh()->resource_allocation['app']['cpu_millis']);
         $environment->update(['name' => 'production', 'resource_allocation' => ResourceAllocations::defaults('production')]);
         $name = 'production';
         $allocation = $environment->resource_allocation;
@@ -425,7 +463,7 @@ class SiteEnvironmentsTest extends TestCase
         $limits = $stage->resource_allocation;
         $plan = $site->resource_plan;
         $siteResult = function () use ($stage, &$limits, &$plan) {
-            return ['slug' => $stage->worker_site_slug, 'title' => 'Example', 'environment' => 'staging', 'status' => 'stopped',
+            return ['application' => 'meros', 'slug' => $stage->worker_site_slug, 'title' => 'Example', 'environment' => 'staging', 'status' => 'stopped',
                 'port' => $stage->port, 'url' => $stage->url, 'error' => null, 'resources' => $limits,
                 'resource_plan' => $plan, 'reserve_all_environments' => false,
                 'resource_overhead' => ['cpu_millis' => 0, 'memory_mb' => 0],
@@ -481,15 +519,15 @@ class SiteEnvironmentsTest extends TestCase
         $capacity['site_limit'] = 1;
         $capacity['sites_reserved'] = 1;
         $capacity['sites_remaining'] = 0;
-        $capacity['remaining'] = ['cpu_millis' => 1000, 'memory_mb' => 1536];
+        $capacity['remaining'] = ['cpu_millis' => 1100, 'memory_mb' => 1792];
         $capacity['size_presets'] = 'recommended';
         Http::fake(['*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1', 'resources' => $capacity])]);
         $url = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/create/capacity?name=staging";
         $plan = $this->getJson($url)->assertOk()->json('profiles.lightweight');
         $this->assertTrue(ResourceAllocations::valid($plan, 'staging'));
         $total = ResourcePlans::total([$plan]);
-        $this->assertLessThanOrEqual(1000, $total['cpu_millis']);
-        $this->assertLessThanOrEqual(1536, $total['memory_mb']);
+        $this->assertLessThanOrEqual(1100, $total['cpu_millis']);
+        $this->assertLessThanOrEqual(1792, $total['memory_mb']);
         $response = $this->getJson($url)->assertOk();
         $this->assertSame(ResourceAllocations::profiles('staging')['expanded'], $response->json('profiles.expanded'));
         $response->assertJsonMissingPath('ceiling')->assertJsonMissingPath('capacity.sites_remaining');
@@ -533,7 +571,7 @@ class SiteEnvironmentsTest extends TestCase
         $this->mockManagedRouting();
         $this->fakeWorkerCapacity();
         Http::fake(['*/v1/sites' => fn ($request) => Http::response([
-            'slug' => $request['slug'], 'title' => 'Example', 'port' => 45679,
+            'application' => 'meros', 'slug' => $request['slug'], 'title' => 'Example', 'port' => 45679,
             'url' => $request['public_url'], 'status' => 'provisioning',
             'environment' => $request['environment'], 'resources' => $request['resources'],
         ], 202)]);
@@ -585,7 +623,7 @@ class SiteEnvironmentsTest extends TestCase
                 'state' => $state, 'safety_backup_id' => $backup->id]),
         ]);
         $site->developmentEnvironment->update(['worker_action_pending' => 'sync:'.$runs['failed']->id]);
-        $other = Site::create(['title' => 'Other', 'slug' => 'other']);
+        $other = Site::create(['application' => 'meros', 'title' => 'Other', 'slug' => 'other']);
         $foreign = SiteSyncRun::create(['site_id' => $other->id, 'source' => 'development', 'destination' => 'staging', 'state' => 'succeeded']);
         $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/sync/history";
 
@@ -639,6 +677,27 @@ class SiteEnvironmentsTest extends TestCase
     }
 
     /**
+     * Describe editing and SSH with the site's application copy and guides.
+     *
+     * @return void
+     */
+    public function test_editor_and_ssh_pages_use_application_copy_and_guides(): void
+    {
+        $this->editorCloudflare();
+        $this->registerTestApplication('laravel');
+        $site = $this->site('laravel');
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$site->developmentEnvironment->id}";
+        Http::fake(['*/theme-editor' => Http::response($this->themeEditorStatus()),
+            '*/development-ssh' => Http::response($this->nativeSSHStatus())]);
+        $editor = $this->get("$path/theme")->assertOk()->assertSee('Edit your development code')
+            ->assertSee('Need a terminal, Artisan or Composer?')->assertSee('Commit and push your changes with Git')
+            ->assertDontSee('Edit your development theme')->assertDontSee('Environment sync');
+        $this->assertSiteSubpageBreadcrumb($editor, $site, 'Edit code');
+        $this->get("$path/ssh")->assertOk()->assertSee('run Artisan, Composer and Git')
+            ->assertSee('Laravel project root')->assertDontSee('WordPress document root')->assertDontSee('WP-CLI');
+    }
+
+    /**
      * Show each environment's own observed runtime without fetching worker data on page reads.
      *
      * @return void
@@ -654,7 +713,7 @@ class SiteEnvironmentsTest extends TestCase
         Http::fake(['*/v1/sites/'.$development->worker_site_slug.'/refresh-wordpress' => Http::response(array_replace($this->workerSite(), [
             'title' => 'Updated WordPress title', 'url' => $development->url, 'port' => $development->port,
         ])), '*/v1/sites/'.$development->worker_site_slug => Http::response([
-            'slug' => $development->worker_site_slug, 'title' => 'Example', 'port' => $development->port,
+            'application' => 'meros', 'slug' => $development->worker_site_slug, 'title' => 'Example', 'port' => $development->port,
             'url' => $development->url, 'status' => 'ready', 'error' => null,
             'runtime_version' => 'v1.0.0-beta.3', 'mariadb_series' => '10.11',
             'runtime_reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release@sha256:'.str_repeat('a', 64),
@@ -1189,7 +1248,7 @@ class SiteEnvironmentsTest extends TestCase
                 return Http::response('', 200);
             }
 
-            return Http::response(['slug' => $stage->worker_site_slug, 'title' => 'Example', 'port' => $stage->port,
+            return Http::response(['application' => 'meros', 'slug' => $stage->worker_site_slug, 'title' => 'Example', 'port' => $stage->port,
                 'url' => $stage->url, 'status' => 'ready', 'error' => null]);
         });
         $backup = app(SiteBackups::class)->queue($stage->fresh());
@@ -1349,7 +1408,7 @@ class SiteEnvironmentsTest extends TestCase
                 return Http::response('', 204);
             }
             if (str_starts_with($url, 'https://remote.example')) {
-                return Http::response(['slug' => $stage->worker_site_slug, 'title' => 'Example', 'port' => $stage->port,
+                return Http::response(['application' => 'meros', 'slug' => $stage->worker_site_slug, 'title' => 'Example', 'port' => $stage->port,
                     'url' => $stage->url, 'status' => 'ready', 'error' => null]);
             }
 
@@ -1556,7 +1615,7 @@ class SiteEnvironmentsTest extends TestCase
                 return Http::response('', 204);
             }
             if (str_starts_with($url, 'https://remote.example')) {
-                return Http::response(['slug' => $stage->worker_site_slug, 'title' => 'Example', 'port' => $stage->port,
+                return Http::response(['application' => 'meros', 'slug' => $stage->worker_site_slug, 'title' => 'Example', 'port' => $stage->port,
                     'url' => $stage->url, 'status' => 'ready', 'error' => null]);
             }
 
@@ -1636,7 +1695,7 @@ class SiteEnvironmentsTest extends TestCase
                 return Http::response('', 200);
             }
             if (str_starts_with($url, 'https://remote.example')) {
-                return Http::response(['slug' => $stage->worker_site_slug, 'title' => 'Example', 'port' => $stage->port,
+                return Http::response(['application' => 'meros', 'slug' => $stage->worker_site_slug, 'title' => 'Example', 'port' => $stage->port,
                     'url' => $stage->url, 'status' => 'ready', 'error' => null]);
             }
 
@@ -1702,7 +1761,7 @@ class SiteEnvironmentsTest extends TestCase
                 return Http::response(['enabled' => false]);
             }
             if ($source) {
-                return Http::response(['slug' => $stage->worker_site_slug, 'title' => 'Example', 'port' => $stage->port,
+                return Http::response(['application' => 'meros', 'slug' => $stage->worker_site_slug, 'title' => 'Example', 'port' => $stage->port,
                     'url' => $stage->url, 'status' => 'ready', 'error' => null]);
             }
 
@@ -1780,7 +1839,7 @@ class SiteEnvironmentsTest extends TestCase
                     'safety_backup_missing' => ! str_starts_with($url, 'https://remote.example')]);
             }
             if (str_starts_with($url, 'https://remote.example')) {
-                return Http::response(['slug' => $stage->worker_site_slug, 'title' => 'Example', 'port' => $stage->port,
+                return Http::response(['application' => 'meros', 'slug' => $stage->worker_site_slug, 'title' => 'Example', 'port' => $stage->port,
                     'url' => $stage->url, 'status' => 'ready', 'error' => null]);
             }
 
@@ -2123,12 +2182,12 @@ class SiteEnvironmentsTest extends TestCase
                 return null;
             }
             if ($request->method() === 'POST') {
-                $this->assertSame('site', $request['theme_source']);
+                $this->assertSame('site', $request['source']);
                 $this->assertSame('example', $request['source_site_slug']);
                 $this->assertSame('example', $request['theme_slug']);
                 $this->assertTrue($request['auto_port']);
                 $childResult = [
-                    'slug' => $request['slug'], 'theme_slug' => 'example', 'source_site_slug' => 'example',
+                    'application' => 'meros', 'slug' => $request['slug'], 'theme_slug' => 'example', 'source_site_slug' => 'example',
                     'environment' => 'staging', 'title' => 'Example', 'port' => 45679,
                     'url' => $request['public_url'], 'status' => 'provisioning', 'error' => null, 'resources' => $request['resources'],
                 ];
@@ -2202,7 +2261,7 @@ class SiteEnvironmentsTest extends TestCase
             } elseif ($name === 'reserved') {
                 $domain->cloudflareHostname()->create(['zone_id' => str_repeat('b', 32), 'request_key' => '11111111-1111-4111-8111-111111111111', 'state' => 'creating']);
             } elseif ($name === 'assigned' || $name === 'pending') {
-                $other = $site->organization->sites()->create(['slug' => $name, 'title' => $name]);
+                $other = $site->organization->sites()->create(['application' => 'meros', 'slug' => $name, 'title' => $name]);
                 $other->environments()->create(['name' => 'development', 'worker_site_slug' => $name, 'status' => 'provisioning',
                     $name === 'assigned' ? 'url' : 'pending_url' => 'https://'.$domain->hostname]);
             }
@@ -2248,7 +2307,7 @@ class SiteEnvironmentsTest extends TestCase
         $this->app->instance(CloudflareRouting::class, $routing);
         $this->dns($domain);
         Http::fake(['worker.example/v1/sites' => fn ($request) => Http::response([
-            'slug' => $request['slug'], 'title' => 'Example', 'port' => 45679,
+            'application' => 'meros', 'slug' => $request['slug'], 'title' => 'Example', 'port' => 45679,
             'url' => $request['public_url'], 'status' => 'provisioning', 'environment' => $request['environment'], 'resources' => $request['resources'],
         ], 202)]);
         $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
@@ -2277,7 +2336,7 @@ class SiteEnvironmentsTest extends TestCase
             && $environment->url === 'https://example.vanity.example' && $environment->worker_claim_confirmed);
         $this->app->instance(CloudflareRouting::class, $routing);
         Http::fake(['127.0.0.1:8081/v1/sites' => fn ($request) => Http::response([
-            'slug' => $request['slug'], 'title' => 'Example', 'port' => 45679,
+            'application' => 'meros', 'slug' => $request['slug'], 'title' => 'Example', 'port' => 45679,
             'url' => $request['public_url'], 'status' => 'provisioning', 'environment' => $request['environment'], 'resources' => $request['resources'],
         ], 202)]);
         $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments", [
@@ -3002,7 +3061,7 @@ class SiteEnvironmentsTest extends TestCase
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'ready',
             'port' => 18083, 'url' => 'https://stage.example']);
         Http::fake(['https://remote.example/v1/sites/example-stage' => Http::response([
-            'slug' => 'example-stage', 'title' => 'Example', 'port' => 18083,
+            'application' => 'meros', 'slug' => 'example-stage', 'title' => 'Example', 'port' => 18083,
             'url' => 'https://stage.example', 'status' => 'ready', 'error' => null,
         ])]);
         (new ReconcileSiteEnvironment($site->id, $environment->id))->handle(app(SiteEnvironmentOperations::class));
@@ -3539,7 +3598,7 @@ class SiteEnvironmentsTest extends TestCase
                 return Http::response(['operation_id' => $request['operation_id'], 'state' => 'succeeded', 'error' => null]);
             }
             if (str_starts_with($url, 'https://remote.example')) {
-                return Http::response(['slug' => $production->worker_site_slug, 'title' => 'Example', 'port' => $production->port,
+                return Http::response(['application' => 'meros', 'slug' => $production->worker_site_slug, 'title' => 'Example', 'port' => $production->port,
                     'url' => $production->url, 'status' => 'ready', 'error' => null]);
             }
 
@@ -3628,7 +3687,7 @@ class SiteEnvironmentsTest extends TestCase
             }
             foreach ([$stage, $production] as $member) {
                 if (str_ends_with($url, '/v1/sites/'.$member->worker_site_slug)) {
-                    $response = ['slug' => $member->worker_site_slug, 'title' => 'Example', 'port' => $member->port,
+                    $response = ['application' => 'meros', 'slug' => $member->worker_site_slug, 'title' => 'Example', 'port' => $member->port,
                         'url' => $member->url, 'status' => 'ready', 'theme_slug' => $site->slug, 'environment' => $member->name];
                     if ($member->id === $production->id) {
                         $response['source_site_slug'] = $wrongGroup ? 'different-root' : $stage->worker_site_slug;
@@ -3891,7 +3950,7 @@ class SiteEnvironmentsTest extends TestCase
             }
 
             return Http::response([
-                'slug' => $request['slug'], 'title' => 'Example', 'environment' => 'development',
+                'application' => 'meros', 'slug' => $request['slug'], 'title' => 'Example', 'environment' => 'development',
                 'source_site_slug' => 'example', 'theme_slug' => 'example', 'status' => 'provisioning',
                 'port' => 18083, 'url' => $request['public_url'], 'error' => null, 'resources' => $request['resources'],
             ], 202);
@@ -3925,7 +3984,7 @@ class SiteEnvironmentsTest extends TestCase
         ]);
         $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments";
         $this->getJson("$path/sync/tables/{$root->id}")->assertOk()->assertJsonPath('tables.0', 'wp_posts');
-        $other = Site::create(['title' => 'Other', 'slug' => 'other']);
+        $other = Site::create(['application' => 'meros', 'title' => 'Other', 'slug' => 'other']);
         $foreign = $other->environments()->create(['name' => 'production', 'worker_site_slug' => 'other', 'status' => 'ready']);
         $this->getJson("$path/sync/tables/{$foreign->id}")->assertNotFound();
         $input = ['source' => 'development', 'destination' => 'staging', 'overwrite_confirmation' => '1',
@@ -4097,7 +4156,7 @@ class SiteEnvironmentsTest extends TestCase
             'environments' => [[
                 'environment_id' => $environment->id, 'name' => $environment->name, 'slug' => $environment->worker_site_slug,
                 'worker_id' => $environment->worker_connection_id, 'url' => $environment->url, 'port' => $environment->port,
-                'cleaned' => true, 'result' => ['slug' => $environment->worker_site_slug, 'status' => 'ready',
+                'cleaned' => true, 'result' => ['application' => 'meros', 'slug' => $environment->worker_site_slug, 'status' => 'ready',
                     'port' => 19082, 'url' => 'http://localhost:19082'],
             ]],
             'routing' => ['routes' => $snapshots, 'address_mode' => 'local', 'complete' => false],
@@ -4232,12 +4291,18 @@ class SiteEnvironmentsTest extends TestCase
         $response->assertSee('<nav class="breadcrumb" aria-label="Breadcrumb"><a href="'.$organizationUrl.'">'.e($site->organization->name).'</a> / <a href="'.$organizationUrl.'">Sites</a> / <a href="'.$siteUrl.'">'.e($site->title).'</a> / <span aria-current="page">'.e($page).'</span></nav>', false);
     }
 
-    private function site(): Site
+    /**
+     * Create a ready development site on the local worker.
+     *
+     * @param  string  $application  Registered application ID.
+     * @return Site
+     */
+    private function site(string $application = 'meros'): Site
     {
         $organization = Organization::create(['name' => 'Site owner', 'slug' => 'site-owner']);
         $worker = WorkerConnection::where('name', 'Local')->value('id');
         $organization->workerAssignments()->create(['worker_connection_id' => $worker]);
-        $site = $organization->sites()->create(['title' => 'Example', 'slug' => 'example', 'resource_plan' => ResourcePlans::fromAllocation(
+        $site = $organization->sites()->create(['application' => $application, 'title' => 'Example', 'slug' => 'example', 'resource_plan' => ResourcePlans::fromAllocation(
             ResourceAllocations::defaults('development'), 'development',
         )]);
         $environment = $site->environments()->create([
@@ -4268,7 +4333,7 @@ class SiteEnvironmentsTest extends TestCase
     private function workerSite(): array
     {
         return [
-            'slug' => 'example', 'title' => 'Example', 'port' => 18082,
+            'application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 18082,
             'url' => 'https://dev.example.vanity.example', 'status' => 'ready', 'error' => null,
             'resource_overhead' => ['cpu_millis' => 0, 'memory_mb' => 0],
         ];

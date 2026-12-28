@@ -1,0 +1,1 @@
+Save changes first. Close browser editing and disable SSH separately before site data operations. Each control disconnects its own sessions without closing the other; saved files and public keys are kept.

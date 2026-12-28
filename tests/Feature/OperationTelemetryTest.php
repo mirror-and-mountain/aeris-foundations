@@ -53,7 +53,7 @@ class OperationTelemetryTest extends TestCase
 
     public function test_recorded_transitions_cancellation_and_query_update_failure_are_logged_without_error_text(): void
     {
-        $site = Organization::create(['name' => 'Example organization', 'slug' => 'example-org'])->sites()->create(['slug' => 'example', 'title' => 'Example']);
+        $site = Organization::create(['name' => 'Example organization', 'slug' => 'example-org'])->sites()->create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $backup = SiteBackup::create(['site_id' => $site->id, 'organization_id' => $site->organization_id, 'worker_site_slug' => 'example',
             'site_slug' => 'example', 'environment' => 'development']);
         $backup->update(['state' => 'running', 'phase' => 'packaging']);
@@ -86,7 +86,7 @@ class OperationTelemetryTest extends TestCase
 
     public function test_provisioning_observations_are_logged_without_worker_error_details(): void
     {
-        $site = Site::create(['slug' => 'example', 'title' => 'Example']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $environment = $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'example',
             'worker_connection_id' => null, 'status' => 'provisioning', 'worker_claim_confirmed' => false]);
         $environment->update(['worker_claim_confirmed' => true]);
@@ -302,7 +302,7 @@ class OperationTelemetryTest extends TestCase
      */
     private function runtimeChange(string $previous, string $target): RuntimeUpgradeRun
     {
-        $site = Site::create(['slug' => 'example', 'title' => 'Example']);
+        $site = Site::create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $worker = WorkerConnection::create(['name' => 'Test', 'url' => 'https://worker.example.test', 'token' => str_repeat('t', 40)]);
         $environment = $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'example',
             'worker_connection_id' => $worker->id, 'status' => 'ready', 'worker_claim_confirmed' => true]);

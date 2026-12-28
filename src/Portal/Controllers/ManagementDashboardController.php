@@ -33,7 +33,7 @@ class ManagementDashboardController extends Controller
             'customerServicesEnabled' => (bool) $settings->customer_portals_enabled,
             'showSetup' => $showSetup,
             'stripeConfigured' => $settings->customer_portals_enabled && app(Stripe::class)->configured(),
-            'wordpressHostingEnabled' => app(Features::class)->enabled('aeris.wordpress-hosting'),
+            'webHostingEnabled' => app(Features::class)->enabled('aeris.web-hosting'),
         ]);
     }
 }

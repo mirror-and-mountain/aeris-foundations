@@ -16,12 +16,12 @@ class ResourceAllocations
     public const DEVELOPMENT_SERVICES = ['editor', 'test_db'];
 
     private const RECOMMENDED_MINIMUMS = [
-        'wordpress' => ['cpu_millis' => 250, 'memory_mb' => 512],
-        'database' => ['cpu_millis' => 100, 'memory_mb' => 256],
-        'setup' => ['cpu_millis' => 100, 'memory_mb' => 512],
-        'ssh' => ['cpu_millis' => 25, 'memory_mb' => 256],
-        'editor' => ['cpu_millis' => 100, 'memory_mb' => 512],
-        'test_db' => ['cpu_millis' => 50, 'memory_mb' => 256],
+        'app' => ['cpu_millis' => 500, 'memory_mb' => 512],
+        'database' => ['cpu_millis' => 250, 'memory_mb' => 512],
+        'setup' => ['cpu_millis' => 250, 'memory_mb' => 512],
+        'ssh' => ['cpu_millis' => 100, 'memory_mb' => 256],
+        'editor' => ['cpu_millis' => 250, 'memory_mb' => 512],
+        'test_db' => ['cpu_millis' => 100, 'memory_mb' => 256],
     ];
 
     /**
@@ -68,7 +68,7 @@ class ResourceAllocations
         $development = $environment === 'development';
 
         return [
-            'wordpress' => ['cpu_millis' => 500, 'memory_mb' => 768],
+            'app' => ['cpu_millis' => 750, 'memory_mb' => 768],
             'database' => ['cpu_millis' => 500, 'memory_mb' => 512],
             'setup' => ['cpu_millis' => 500, 'memory_mb' => 512],
             'ssh' => ['cpu_millis' => 250, 'memory_mb' => $development ? 512 : 256],
@@ -111,6 +111,7 @@ class ResourceAllocations
     {
         $minimums = self::RECOMMENDED_MINIMUMS;
         if ($allocation['editor']['memory_mb'] > 0) {
+            $minimums['ssh']['cpu_millis'] = 250;
             $minimums['ssh']['memory_mb'] = 512;
         }
         foreach ($minimums as $service => $limits) {
@@ -179,7 +180,7 @@ class ResourceAllocations
             throw ValidationException::withMessages(['resources' => 'The source environment has no verified resource allocation.']);
         }
         $allocation = self::defaults($destination);
-        foreach (['wordpress', 'database', 'setup', 'ssh', 'disk_mb'] as $service) {
+        foreach (['app', 'database', 'setup', 'ssh', 'disk_mb'] as $service) {
             $allocation[$service] = $source[$service];
         }
         if ($sourceEnvironment === 'development' && $destination === 'development') {

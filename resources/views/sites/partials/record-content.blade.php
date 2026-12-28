@@ -75,7 +75,7 @@
     @include('aeris::sites.partials.queue-health')
 @endunless
 <div class="site-record-header">
-    <div><h1>{{ $site->title }}</h1></div>
+    <div><h1>{{ $site->title }} <span class="tag" title="@copy('pages.sites.show.content.application')">{{ $site->hostedApplication()->label() }}</span></h1></div>
 </div>
 @include($customerView ? 'aeris::customer.partials.site-issues' : 'aeris::sites.partials.issues')
 @include('aeris::sites.partials.jobs')
@@ -95,7 +95,9 @@
 @empty
     <p>@copy('pages.sites.show.content.no-environments-yet')</p>
 @endforelse
-@include('aeris::environments.sync')
+@if ($site->supports(\MM\Aeris\Applications\Capability::PORTAL_SYNC))
+    @include('aeris::environments.sync')
+@endif
 <section class="card" id="backups">
     <div class="card-header">
         <h2>@copy('pages.sites.show.content.backups')</h2>

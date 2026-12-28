@@ -117,7 +117,7 @@ class DemoRequests
             abort_unless($routing->siteUrl($slug, 'development', $workerId) === $url, 409);
             $backup = app(SiteBackups::class)->queue($current);
             $backup->update(['provenance' => 'demo']);
-            $site = $currentSource->organization->sites()->create(['slug' => $slug, 'title' => 'Demo', 'resource_plan' => $plan]);
+            $site = $currentSource->organization->sites()->create(['slug' => $slug, 'application' => $currentSource->application, 'title' => 'Demo', 'resource_plan' => $plan]);
             $demo = new DemoRequest([
                 'api_token_id' => $owner->id, 'idempotency_hash' => $hash, 'source_site_id' => $source->id,
                 'source_environment_id' => $current->id, 'site_id' => $site->id, 'worker_connection_id' => $workerId,

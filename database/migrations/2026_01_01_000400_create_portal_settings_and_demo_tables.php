@@ -32,7 +32,7 @@ return new class extends Migration
                 $table->string($audience.'_mail_from_name', 120)->nullable();
             }
             $table->boolean('customer_portals_enabled')->default(false);
-            $table->boolean('wordpress_hosting_enabled')->default(true);
+            $table->boolean('web_hosting_enabled')->default(true);
             $table->boolean('demo_site_enabled')->default(false);
             $table->foreignUlid('demo_source_site_id')->nullable()->constrained('sites')->nullOnDelete();
             $table->unsignedBigInteger('demo_lifetime_seconds')->default(3600);

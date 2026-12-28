@@ -592,25 +592,18 @@ class RuntimeUpgradesTest extends TestCase
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example.test', 'token' => str_repeat('w', 32)]);
         $organization = Organization::create(['name' => 'Example', 'slug' => 'example-org']);
         $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $site = $organization->sites()->create(['slug' => 'example', 'title' => 'Example']);
+        $site = $organization->sites()->create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example']);
         $environment = $site->environments()->create(['name' => 'development', 'title' => 'Example', 'worker_site_slug' => 'example',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true,
             'port' => 18082, 'url' => 'http://localhost:18082', 'status' => 'ready']);
         $site->environments()->create(['name' => 'staging', 'title' => 'Example', 'worker_site_slug' => 'example-staging',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true,
             'port' => 18083, 'url' => 'http://localhost:18083', 'status' => 'ready']);
-        $source = ['slug' => 'example', 'title' => 'Example', 'theme_slug' => 'example', 'environment' => 'development',
+        $source = ['application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'theme_slug' => 'example', 'environment' => 'development',
             'port' => 18082, 'url' => 'http://localhost:18082', 'status' => 'ready', 'error' => null,
             'runtime_reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release@sha256:'.str_repeat('a', 64),
             'runtime_version' => 'v1.0.0', 'mariadb_series' => '10.11'];
-        $digest = 'sha256:'.str_repeat('b', 64);
-        $images = ['mariadb' => 'docker.io/library/mariadb@'.$digest];
-        foreach (['runtime', 'development-tools', 'setup', 'ssh', 'editor'] as $name) {
-            $images[$name] = 'ghcr.io/mirror-and-mountain/aeris-worker-'.$name.'@'.$digest;
-        }
-        $candidate = ['reference' => 'ghcr.io/mirror-and-mountain/aeris-worker-release@'.$digest,
-            'manifest' => ['schema_version' => 1, 'version' => 'v2.0.0', 'source_commit' => str_repeat('c', 40),
-                'site_uid' => 33, 'site_gid' => 33, 'mariadb_series' => '11.4', 'images' => $images]];
+        $candidate = $this->workerRuntimeCandidate('b', 'v2.0.0', 'c', '11.4');
 
         return [$site, $environment->fresh(), $source, $candidate];
     }

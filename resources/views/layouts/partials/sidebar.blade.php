@@ -29,7 +29,7 @@
 
         $administration = $superAdmin ? [
             $link('management.users.index', 'management.users.*', 'portal-users', $text('pages.layout.text-users'), false),
-            ...(app(\MM\Aeris\Features\Features::class)->enabled('aeris.wordpress-hosting') ? [
+            ...(app(\MM\Aeris\Features\Features::class)->enabled('aeris.web-hosting') ? [
                 $link('workers.index', ['workers.*', 'infrastructure.*', 'backups.*'], 'workers', $text('pages.infrastructure.title')),
             ] : []),
             $link('logs.index', 'logs.*', 'logs', $text('pages.settings.logs.navigation')),

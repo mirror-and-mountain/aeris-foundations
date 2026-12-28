@@ -9,6 +9,7 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use LogicException;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
@@ -87,6 +88,21 @@ class UserSiteProvisioningTest extends TestCase
      *
      * @return void
      */
+    public function test_site_application_must_be_registered_sent_to_the_worker_and_immutable(): void
+    {
+        [$user, $org] = $this->fixture();
+        $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
+        $this->post("/organizations/{$org->id}/sites", $this->input() + ['application' => 'unknown'])->assertSessionHasErrors('application');
+        Http::assertNothingSent();
+        Http::fake(['worker.example/v1/sites' => Http::response($this->workerSite(), 202)]);
+        $this->post("/organizations/{$org->id}/sites", $this->input())->assertSessionHasNoErrors();
+        Http::assertSent(fn ($request) => $request->method() === 'POST' && $request['application'] === 'meros');
+        $site = $org->sites()->firstOrFail();
+        $this->assertSame('meros', $site->application);
+        $this->expectException(LogicException::class);
+        $site->update(['application' => 'laravel']);
+    }
+
     public function test_organization_backup_location_selection_and_authorization(): void
     {
         [$user, $org] = $this->fixture();
@@ -114,7 +130,7 @@ class UserSiteProvisioningTest extends TestCase
         $this->put($url, ['backup_location' => 'aeris'])->assertSessionHasNoErrors();
         $this->assertSame('aeris', $site->fresh()->backup_location);
         $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
-        $otherSite = $other->sites()->create(['slug' => 'other', 'title' => 'Other']);
+        $otherSite = $other->sites()->create(['application' => 'meros', 'slug' => 'other', 'title' => 'Other']);
         $this->put("/organizations/{$org->id}/sites/{$otherSite->id}/backup-location", ['backup_location' => 'aeris'])->assertNotFound();
         $manager->update(['role' => PortalRole::ViewOnly]);
         $this->get("/organizations/{$org->id}/sites/{$site->id}")->assertOk()->assertDontSee('name="backup_location"', false);
@@ -264,7 +280,7 @@ class UserSiteProvisioningTest extends TestCase
                 'Site information', 'name="title"', 'name="slug"',
                 'WordPress administrator', 'name="admin_user"',
             ], false);
-        $this->assertMatchesRegularExpression('/<div x-cloak x-show="ready">\\s*<section class="form-section">\\s*<h2>Site information.*?name="slug".*?<\\/section>\\s*<section class="form-section">\\s*<h2>WordPress administrator.*?name="admin_user"/s', $response->getContent());
+        $this->assertMatchesRegularExpression('/<div x-cloak x-show="ready">\\s*<section class="form-section">\\s*<h2>Site information.*?name="slug".*?<\\/section>\\s*<template x-if="administratorApplications.includes\\(application\\)">\\s*<section class="form-section">\\s*<h2>WordPress administrator.*?name="admin_user"/s', $response->getContent());
     }
 
     /**
@@ -411,7 +427,7 @@ class UserSiteProvisioningTest extends TestCase
     public function test_site_record_displays_wordpress_refresh_failure(): void
     {
         [$user, $org, $domain, $worker] = $this->fixture();
-        $site = $org->sites()->create(['title' => 'Original', 'slug' => 'example']);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Original', 'slug' => 'example']);
         $site->forceFill(['organization_domain_id' => $domain->id])->save();
         $site->environments()->create([
             'name' => 'development', 'worker_site_slug' => 'example', 'worker_connection_id' => $worker->id,
@@ -553,7 +569,7 @@ class UserSiteProvisioningTest extends TestCase
     {
         [$user, $org, $domain, $worker] = $this->fixture();
         $org->update(['site_limit' => 0]);
-        $org->sites()->create(['title' => 'Existing', 'slug' => 'existing']);
+        $org->sites()->create(['application' => 'meros', 'title' => 'Existing', 'slug' => 'existing']);
         Http::fake(['worker.example/*' => Http::response($this->workerSite(), 202)]);
         $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()]);
         $path = "/organizations/{$org->id}/sites";
@@ -595,7 +611,7 @@ class UserSiteProvisioningTest extends TestCase
             $original = $org->sites()->firstOrFail();
             $original->developmentEnvironment()->delete();
             $original->deleteOrFail();
-            $replacement = $org->sites()->make(['slug' => 'example', 'title' => 'Replacement']);
+            $replacement = $org->sites()->make(['application' => 'meros', 'slug' => 'example', 'title' => 'Replacement']);
             $replacement->organization_domain_id = $domain->id;
             $replacement->saveOrFail();
             $replacement->environments()->create([
@@ -807,7 +823,7 @@ class UserSiteProvisioningTest extends TestCase
      */
     private function workerSite(): array
     {
-        return ['slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => 'https://example-development.example.test', 'status' => 'provisioning',
+        return ['application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => 45678, 'url' => 'https://example-development.example.test', 'status' => 'provisioning',
             'resources' => ResourceAllocations::defaults('development'),
             'reserve_all_environments' => false,
             'resource_plan' => ResourcePlans::fromAllocation(ResourceAllocations::defaults('development'), 'development')];

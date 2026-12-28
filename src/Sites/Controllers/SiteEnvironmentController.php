@@ -17,6 +17,8 @@ use Illuminate\View\View;
 use MM\Aeris\Alerts\Services\AlertEvents;
 use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Api\Support\ApiResources;
+use MM\Aeris\Applications\ApplicationRegistry;
+use MM\Aeris\Applications\Capability;
 use MM\Aeris\Applications\Meros\Exceptions\ThemeEditingOpen;
 use MM\Aeris\Applications\Meros\Services\SiteThemeSeeds;
 use MM\Aeris\Backups\Models\SiteBackup;
@@ -114,7 +116,7 @@ class SiteEnvironmentController extends Controller
             $editorError = $exception->getMessage();
         }
 
-        return view('aeris::applications.meros.theme-editor', $this->pageData($request, $environment->site) + [
+        return view('aeris::environments.editor', $this->pageData($request, $environment->site) + [
             'environment' => $environment, 'editor' => $status, 'editorError' => $editorError,
             'cloudflareEnabled' => $cloudflareEnabled, 'sshAllowed' => $this->sshAllowed($request, $environment),
             'browserRouteConfigured' => CloudflareRoute::where('site_environment_id', $environment->id)->where('kind', 'editor')->exists(),
@@ -177,7 +179,7 @@ class SiteEnvironmentController extends Controller
                 throw new RuntimeException('The browser editor did not return the configured tunnel hostname.');
             }
 
-            return response()->view('aeris::applications.meros.theme-editor-opening', $data + [
+            return response()->view('aeris::environments.editor-opening', $data + [
                 'handoff' => $handoff,
             ])->header('Cache-Control', 'no-store')->header('Referrer-Policy', 'no-referrer')
                 ->header('Content-Security-Policy', "frame-ancestors 'none'");
@@ -479,7 +481,7 @@ class SiteEnvironmentController extends Controller
 
         $workers = WorkerConnection::whereKey($site->rootEnvironment?->worker_connection_id)->get();
         $commercial = $site->customerRequest;
-        if ($commercial === null) {
+        if ($commercial === null && $site->supports(Capability::THEME_SEED)) {
             $workers = WorkerConnection::where(fn ($query) => $query->whereKey($site->rootEnvironment?->worker_connection_id)
                 ->orWhereIn('id', $site->organization->workerAssignments()->select('worker_connection_id')))
                 ->orderBy('name')->get();
@@ -523,6 +525,7 @@ class SiteEnvironmentController extends Controller
     public function createWordPressAdministrator(Request $request): View
     {
         $environment = $this->environment($request);
+        $environment->site->requireCapability(Capability::WORDPRESS_ADMIN);
 
         return view('aeris::environments.administrator', $this->pageData($request, $environment->site) + [
             'environment' => $environment,
@@ -540,6 +543,7 @@ class SiteEnvironmentController extends Controller
     public function storeWordPressAdministrator(Request $request, SiteEnvironmentOperations $operations): RedirectResponse
     {
         $environment = $this->environment($request);
+        $environment->site->requireCapability(Capability::WORDPRESS_ADMIN);
         $operations->assertSyncIdle($environment->site);
         $operations->assertIdle($environment);
         abort_unless($environment->status === 'ready', 409, Copy::text('messages.shared.guards.start-this-environment-before-adding-an-administrator'));
@@ -578,8 +582,10 @@ class SiteEnvironmentController extends Controller
      */
     public function information(Request $request, SiteEnvironmentOperations $operations): RedirectResponse
     {
+        $environment = $this->environment($request);
+        $environment->site->requireCapability(Capability::WORDPRESS_CLI);
         try {
-            $operations->updateInformation($this->environment($request));
+            $operations->updateInformation($environment);
         } catch (RuntimeException $exception) {
             report($exception);
 
@@ -600,7 +606,7 @@ class SiteEnvironmentController extends Controller
      */
     public function store(Request $request, SiteEnvironmentOperations $operations, CloudflareRouting $routing, SiteThemeSeeds $seeds): RedirectResponse|JsonResponse
     {
-        abort_unless(app(Features::class)->enabled('aeris.wordpress-hosting'), 404);
+        abort_unless(app(Features::class)->enabled('aeris.web-hosting'), 404);
         $site = $this->site($request);
         $operations->assertSyncIdle($site);
         $api = $request->attributes->get(ApiToken::class) instanceof ApiToken;
@@ -610,19 +616,17 @@ class SiteEnvironmentController extends Controller
                 return $this->prepareRemote($request, $seeds, $operations, $routing);
             }
         }
+        $administrator = app(ApplicationRegistry::class)->requiresAdministrator($site->application);
         $data = $request->validate([
             'name' => ['required', 'in:development,staging,production'],
             'worker_connection_id' => [$api ? 'sometimes' : 'prohibited', 'integer', 'min:1'],
             'uptime_enabled' => ['sometimes', 'boolean'],
             'public_url' => ['nullable', 'string', 'max:261'],
-            'admin_user' => ['required', 'string', 'max:60', 'not_regex:/[\r\n]/'],
-            'admin_email' => ['required', 'email:rfc', 'max:254'],
-            'password' => ['required', 'string', 'min:12', 'max:256', 'confirmed', 'not_regex:/[\r\n]/'],
-        ]);
+        ] + app(ApplicationRegistry::class)->administratorRules($site->application));
         if (! $site->allowsEnvironment($data['name'])) {
             throw ValidationException::withMessages(['name' => Copy::text('messages.sites.environments.plan.not-included')]);
         }
-        if (strlen($data['password']) > 256 || strlen($data['admin_user']) > 60 || strlen($data['admin_email']) > 254) {
+        if ($administrator && (strlen($data['password']) > 256 || strlen($data['admin_user']) > 60 || strlen($data['admin_email']) > 254)) {
             throw ValidationException::withMessages(['password' => Copy::text('messages.sites.environments.actions.administrator-details-exceed-the-worker-byte-limits')]);
         }
         $root = $site->rootEnvironment;
@@ -704,14 +708,16 @@ class SiteEnvironmentController extends Controller
         }
         try {
             $payload = [
-                'slug' => $environment->worker_site_slug, 'theme_slug' => $site->slug,
+                'slug' => $environment->worker_site_slug, 'application' => $site->application, 'theme_slug' => $site->slug,
                 'environment' => $data['name'], 'source_site_slug' => $root->worker_site_slug,
-                'theme_source' => 'site', 'title' => $site->title,
-                'auto_port' => true, 'port' => 0, 'admin_user' => $data['admin_user'],
-                'admin_email' => $data['admin_email'], 'admin_password' => $data['password'],
+                'source' => 'site', 'title' => $site->title,
+                'auto_port' => true, 'port' => 0,
                 'managed_ingress' => $automatic && $url !== null,
                 'resources' => $allocation,
             ];
+            if ($administrator) {
+                $payload += ['admin_user' => $data['admin_user'], 'admin_email' => $data['admin_email'], 'admin_password' => $data['password']];
+            }
             if (($capacity['hosting_size_policy_supported'] ?? false) === true && isset($size['id'])) {
                 $payload['size_id'] = $size['id'];
             }
@@ -759,7 +765,7 @@ class SiteEnvironmentController extends Controller
      */
     public function prepareRemote(Request $request, SiteThemeSeeds $seeds, SiteEnvironmentOperations $operations, CloudflareRouting $routing): RedirectResponse|JsonResponse
     {
-        abort_unless(app(Features::class)->enabled('aeris.wordpress-hosting'), 404);
+        abort_unless(app(Features::class)->enabled('aeris.web-hosting'), 404);
         $site = $this->site($request);
         $data = $request->validate([
             'name' => ['required', 'in:development,staging,production'],
@@ -927,7 +933,7 @@ class SiteEnvironmentController extends Controller
         $environment = $this->environment($request);
         try {
             $environment = $operations->refresh($environment);
-            if ($environment->status === 'ready') {
+            if ($environment->status === 'ready' && $environment->site->supports(Capability::WORDPRESS_CLI)) {
                 $operations->updateInformation($environment);
             }
         } catch (DeadlockException $exception) {
@@ -1453,6 +1459,7 @@ class SiteEnvironmentController extends Controller
     public function syncTables(Request $request, SiteEnvironmentOperations $operations): JsonResponse
     {
         $environment = $this->environment($request);
+        $environment->site->requireCapability(Capability::PORTAL_SYNC);
         $operations->assertSyncIdle($environment->site);
         $operations->assertIdle($environment);
         abort_unless($environment->status === 'ready', 409, Copy::text('messages.shared.guards.start-the-source-environment-before-loading-its'));

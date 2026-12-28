@@ -73,7 +73,7 @@ class DemoProvisioningTest extends TestCase
             'account_id' => str_repeat('a', 32), 'zone_id' => str_repeat('b', 32),
             'tunnel_id' => '12345678-1234-4234-8234-123456789abc', 'name' => 'Demo', 'state' => 'configured']);
         $allocation = ResourceAllocations::defaults('development');
-        $source = Organization::create(['slug' => 'demo-org', 'name' => 'Demo organization'])->sites()->create(['slug' => 'source', 'title' => 'Source', 'resource_plan' => ResourcePlans::fromAllocation($allocation, 'development')]);
+        $source = Organization::create(['slug' => 'demo-org', 'name' => 'Demo organization'])->sites()->create(['application' => 'meros', 'slug' => 'source', 'title' => 'Source', 'resource_plan' => ResourcePlans::fromAllocation($allocation, 'development')]);
         $source->environments()->create(['name' => 'development', 'worker_site_slug' => 'source', 'worker_connection_id' => $worker->id,
             'status' => 'ready', 'worker_claim_confirmed' => true, 'port' => 8082, 'url' => 'https://source.example.test',
             'resource_allocation' => $allocation,
@@ -150,7 +150,7 @@ class DemoProvisioningTest extends TestCase
                     'resources' => $capacity]);
             }
             if ($request->method() === 'GET' && str_ends_with($url, '/v1/sites/source')) {
-                return Http::response(['slug' => 'source', 'title' => 'Source', 'port' => 8082, 'url' => 'https://source.example.test',
+                return Http::response(['application' => 'meros', 'slug' => 'source', 'title' => 'Source', 'port' => 8082, 'url' => 'https://source.example.test',
                     'status' => 'ready', 'environment' => 'development', 'size_id' => 'basic', 'resources' => $allocation]);
             }
             $demo = $observations->demo;
@@ -198,7 +198,7 @@ class DemoProvisioningTest extends TestCase
                 return Http::response([], 404);
             }
 
-            $site = ['slug' => $demo->slug, 'title' => 'Demo', 'port' => 8083, 'url' => $demo->url,
+            $site = ['application' => 'meros', 'slug' => $demo->slug, 'title' => 'Demo', 'port' => 8083, 'url' => $demo->url,
                 'status' => $observations->site_removed ? 'removed' : ($observations->site_stopped ? 'stopped' : 'ready'), 'is_demo' => true,
                 'theme_slug' => $observations->site_mismatch ? 'other' : 'source', 'environment' => 'development',
                 'resources' => $allocation, 'demo_provision_by' => now()->addHours(2)->toRfc3339String(),

@@ -40,7 +40,7 @@ class CustomerOrganizationTabsTest extends TestCase
         $setting->id = 1;
         $setting->customer_portals_enabled = true;
         $setting->saveOrFail();
-        FeatureConfiguration::create(['feature' => 'service:wordpress-hosting', 'scope_key' => 'operator', 'settings' => ['enabled' => true]]);
+        FeatureConfiguration::create(['feature' => 'service:web-hosting', 'scope_key' => 'operator', 'settings' => ['application_meros' => true]]);
         Http::preventStrayRequests();
     }
 
@@ -52,8 +52,8 @@ class CustomerOrganizationTabsTest extends TestCase
     public function test_tabs_scope_sites_and_owner_controls(): void
     {
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
-        $allowed = $org->sites()->create(['title' => 'Visible site', 'slug' => 'visible']);
-        $hidden = $org->sites()->create(['title' => 'Hidden site', 'slug' => 'hidden']);
+        $allowed = $org->sites()->create(['application' => 'meros', 'title' => 'Visible site', 'slug' => 'visible']);
+        $hidden = $org->sites()->create(['application' => 'meros', 'title' => 'Hidden site', 'slug' => 'hidden']);
         $owner = $this->customer('owner@example.test');
         $ownerMembership = PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
         $admin = $this->customer('admin@example.test');
@@ -114,11 +114,11 @@ class CustomerOrganizationTabsTest extends TestCase
         $create = route('customer.checkout.create', $org);
         $this->get($url)->assertOk()->assertSee('Sites and environments')->assertSee($create)->assertDontSee('No services yet.');
 
-        $service = FeatureConfiguration::where('feature', 'service:wordpress-hosting')->firstOrFail();
-        $service->update(['settings' => ['enabled' => false]]);
+        $service = FeatureConfiguration::where('feature', 'service:web-hosting')->firstOrFail();
+        $service->update(['settings' => ['application_meros' => false]]);
         $this->get($url)->assertOk()->assertSee('No services yet.')->assertDontSee('Sites and environments')->assertDontSee('organization-sites-table')
             ->assertDontSee($create);
-        $site = $org->sites()->create(['title' => 'Existing site', 'slug' => 'existing']);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Existing site', 'slug' => 'existing']);
         $this->get($url)->assertOk()->assertSee('Sites and environments')->assertSee('Existing site')->assertDontSee('No services yet.')
             ->assertSee(route('customer.sites.show', [$org->id, $site->id]))->assertDontSee($create);
 
@@ -128,10 +128,10 @@ class CustomerOrganizationTabsTest extends TestCase
         $this->get($url)->assertOk()->assertSee('Sites and environments')->assertSee('Existing site')->assertDontSee($create);
 
         $this->signIn($owner);
-        $service->update(['settings' => ['enabled' => true]]);
-        PortalSetting::current()->forceFill(['wordpress_hosting_enabled' => false])->saveOrFail();
+        $service->update(['settings' => ['application_meros' => true]]);
+        PortalSetting::current()->forceFill(['web_hosting_enabled' => false])->saveOrFail();
         $this->get($url)->assertOk()->assertSee('Existing site')->assertDontSee($create);
-        PortalSetting::current()->forceFill(['wordpress_hosting_enabled' => true])->saveOrFail();
+        PortalSetting::current()->forceFill(['web_hosting_enabled' => true])->saveOrFail();
         $this->get($url)->assertOk()->assertSee('Existing site')->assertSee($create);
     }
 
@@ -147,8 +147,8 @@ class CustomerOrganizationTabsTest extends TestCase
         $owner = $this->customer('owner@example.test');
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
         $this->signIn($owner);
-        $site = $org->sites()->create(['title' => 'Site', 'slug' => 'site']);
-        $foreign = $other->sites()->create(['title' => 'Other site', 'slug' => 'other-site']);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Site', 'slug' => 'site']);
+        $foreign = $other->sites()->create(['application' => 'meros', 'title' => 'Other site', 'slug' => 'other-site']);
         $foreign->environments()->create(['name' => 'production', 'worker_site_slug' => 'other-site', 'status' => 'ready']);
         $url = route('customer.organizations.settings', $org->id);
         $siteManagement = route('customer.organizations.settings', ['organization' => $org->id, 'section' => 'site-management']);
@@ -210,13 +210,13 @@ class CustomerOrganizationTabsTest extends TestCase
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $other = Organization::create(['name' => 'Other', 'slug' => 'other']);
-        $foreign = $other->sites()->create(['title' => 'Other site', 'slug' => 'other-site']);
+        $foreign = $other->sites()->create(['application' => 'meros', 'title' => 'Other site', 'slug' => 'other-site']);
         $foreign->environments()->create(['name' => 'production', 'worker_site_slug' => 'other-site', 'status' => 'ready']);
         $url = route('organizations.settings', $org->id);
         $siteManagement = route('organizations.settings', ['organization' => $org->id, 'section' => 'site-management']);
         $this->get($url)->assertOk()->assertDontSee('Customer SSH access')->assertDontSee('Customer VS Code access')
             ->assertSee('Organization details')->assertDontSee('Site Management');
-        $site = $org->sites()->create(['title' => 'Site', 'slug' => 'site']);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Site', 'slug' => 'site']);
         $environment = $site->environments()->create([
             'name' => 'production', 'worker_site_slug' => 'site', 'status' => 'provisioning', 'worker_claim_confirmed' => false,
         ]);
@@ -249,7 +249,7 @@ class CustomerOrganizationTabsTest extends TestCase
     public function test_authorized_operators_manage_customer_organization_settings(): void
     {
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha', 'billing_email' => 'initial@example.test']);
-        $site = $org->sites()->create(['title' => 'Site', 'slug' => 'site']);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Site', 'slug' => 'site']);
         $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'site', 'status' => 'ready', 'worker_claim_confirmed' => true]);
         $owner = $this->customer('owner@example.test');
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
@@ -355,7 +355,7 @@ class CustomerOrganizationTabsTest extends TestCase
     public function test_unassigned_site_administrator_can_view_organization_but_not_its_sites_or_billing(): void
     {
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
-        $site = $org->sites()->create(['title' => 'Private site', 'slug' => 'private']);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Private site', 'slug' => 'private']);
         $owner = $this->customer('owner@example.test');
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
         $admin = $this->customer('admin@example.test');
@@ -439,9 +439,9 @@ class CustomerOrganizationTabsTest extends TestCase
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $owner = $this->customer('owner@example.test');
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
-        $plan = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']]);
+        $plan = PortalPlan::create(['applications' => ['meros'], 'name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']]);
         $this->offerThroughPool($plan);
-        $record = PortalSiteRequest::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'portal_plan_id' => $plan->id,
+        $record = PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $org->id, 'portal_user_id' => $owner->id, 'portal_plan_id' => $plan->id,
             'title' => 'Requested site', 'slug' => 'requested-site', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
             'plan_snapshot' => $plan->snapshot() + ['price' => 1200, 'period' => 'monthly']]);
         $purchase = PortalPurchase::create(['organization_id' => $org->id, 'portal_site_request_id' => $record->id,
@@ -484,7 +484,7 @@ class CustomerOrganizationTabsTest extends TestCase
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $owner = $this->customer('owner@example.test');
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
-        $plan = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']]);
+        $plan = PortalPlan::create(['applications' => ['meros'], 'name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']]);
         $this->offerThroughPool($plan);
         $purchases = [];
         foreach ([
@@ -494,7 +494,7 @@ class CustomerOrganizationTabsTest extends TestCase
             ['Recovery project', 'recovery-short', 'Premium', 'refund_required'],
             ['Old attempt', 'old-short', 'Launch', 'superseded'],
         ] as $index => [$title, $slug, $planName, $state]) {
-            $record = PortalSiteRequest::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'portal_plan_id' => $plan->id,
+            $record = PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $org->id, 'portal_user_id' => $owner->id, 'portal_plan_id' => $plan->id,
                 'title' => $title, 'slug' => $slug, 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
                 'plan_snapshot' => array_replace($plan->snapshot(), ['name' => $planName])]);
             $purchases[] = PortalPurchase::create(['organization_id' => $org->id, 'portal_site_request_id' => $record->id,
@@ -557,7 +557,7 @@ class CustomerOrganizationTabsTest extends TestCase
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $owner = $this->customer('owner@example.test');
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
-        PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'GBP', 'monthly_price' => 1000,
+        PortalPlan::create(['applications' => ['meros'], 'name' => 'Launch', 'enabled' => true, 'currency' => 'GBP', 'monthly_price' => 1000,
             'environments' => ['production' => 'basic', 'staging' => 'basic']]);
         $this->signIn($owner);
 
@@ -584,7 +584,7 @@ class CustomerOrganizationTabsTest extends TestCase
     public function test_shared_site_table_uses_customer_and_operator_links(): void
     {
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
-        $site = $org->sites()->create(['title' => 'Visible site', 'slug' => 'visible']);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Visible site', 'slug' => 'visible']);
         $environment = $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'visible', 'status' => 'ready']);
         $environment->forceFill(['worker_action_pending' => 'cleanup:visible'])->saveOrFail();
         $owner = $this->customer('owner@example.test');
@@ -638,7 +638,7 @@ class CustomerOrganizationTabsTest extends TestCase
         $owner = $this->customer('owner@example.test');
         PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
-        $site = $org->sites()->create(['title' => 'Site', 'slug' => 'site']);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Site', 'slug' => 'site']);
         $environment = $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'site', 'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'ready']);
         PortalSshKey::create(['site_environment_id' => $environment->id, 'portal_user_id' => $owner->id, 'public_keys' => ['ssh-ed25519 AAAA customer']]);
         $this->signIn($owner);
@@ -673,7 +673,7 @@ class CustomerOrganizationTabsTest extends TestCase
     {
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
-        $site = $org->sites()->create(['title' => 'Site', 'slug' => 'site']);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Site', 'slug' => 'site']);
         $environment = $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'site',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'stopped',
             'port' => 18090, 'url' => 'https://site.example.test']);
@@ -693,7 +693,7 @@ class CustomerOrganizationTabsTest extends TestCase
 
         $this->signIn($owner);
         $this->get(route('customer.sites.show', [$org->id, $site->id]))->assertOk()->assertSee($check);
-        Http::fake(['*/v1/sites' => Http::response([['slug' => 'site', 'title' => 'Site', 'port' => 18090,
+        Http::fake(['*/v1/sites' => Http::response([['application' => 'meros', 'slug' => 'site', 'title' => 'Site', 'port' => 18090,
             'url' => 'https://site.example.test', 'status' => 'ready', 'error' => null]])]);
         $this->post($check)->assertRedirect()->assertSessionHasNoErrors()
             ->assertSessionHas('status', Copy::text('pages.shared.issues.customer-resolved'));
@@ -711,7 +711,7 @@ class CustomerOrganizationTabsTest extends TestCase
     {
         $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
-        $site = $org->sites()->create(['title' => 'Site', 'slug' => 'site']);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Site', 'slug' => 'site']);
         $environment = $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'site',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'stopped',
             'port' => 18090, 'url' => 'https://site.example.test']);
@@ -733,7 +733,7 @@ class CustomerOrganizationTabsTest extends TestCase
         $this->get(route('customer.sites.show', [$org->id, $site->id]))->assertOk()
             ->assertSee('The theme volume is missing.')->assertSee($retry)->assertSee($check)
             ->assertSee(Copy::text('pages.shared.issues.actions.retry'));
-        Http::fake(['*/v1/sites/site/start' => Http::response(['slug' => 'site', 'title' => 'Site', 'port' => 18090,
+        Http::fake(['*/v1/sites/site/start' => Http::response(['application' => 'meros', 'slug' => 'site', 'title' => 'Site', 'port' => 18090,
             'url' => 'https://site.example.test', 'status' => 'ready', 'error' => null])]);
         $this->post($retry)->assertRedirect()->assertSessionHasNoErrors()
             ->assertSessionHas('status', Copy::text('pages.shared.issues.retry-started', ['environment' => 'Production']));

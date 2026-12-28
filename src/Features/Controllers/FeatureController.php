@@ -7,6 +7,8 @@ use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use InvalidArgumentException;
+use MM\Aeris\Applications\ApplicationRegistry;
+use MM\Aeris\CustomerPortal\ServiceTypes\WebHosting;
 use MM\Aeris\Features\Feature;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Features\FeatureSettings;
@@ -93,9 +95,13 @@ class FeatureController extends Controller
     public function updateService(Request $request, string $feature, string $serviceType): RedirectResponse
     {
         [, $type] = $this->serviceConfiguration($request, $feature, $serviceType);
-        if ($type->id === 'wordpress-hosting' && $request->boolean('feature_settings.enabled')
-            && ! app(Features::class)->enabled('aeris.wordpress-hosting')) {
-            throw ValidationException::withMessages(['feature_settings.enabled' => Copy::text('pages.services.wordpress-hosting.portal-required')]);
+        if ($type->id === WebHosting::ID && ! app(Features::class)->enabled('aeris.web-hosting')) {
+            foreach (app(ApplicationRegistry::class)->ids() as $application) {
+                $key = 'feature_settings.'.WebHosting::applicationSetting($application);
+                if ($request->boolean($key)) {
+                    throw ValidationException::withMessages([$key => Copy::text('pages.services.web-hosting.portal-required')]);
+                }
+            }
         }
         app(FeatureSettings::class)->saveService($type, $request);
 

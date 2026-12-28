@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Alerts\Services\AlertEvents;
+use MM\Aeris\Applications\Capability;
 use MM\Aeris\Backups\Services\SiteBackups;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
@@ -45,6 +46,7 @@ class SiteThemeSeeds
      */
     public function reserve(Site $site, string $name, int $workerId, array $allocation, ?string $url, bool $automatic, bool $uptimeEnabled = false, mixed $sizeId = null): SiteRecovery
     {
+        $site->requireCapability(Capability::THEME_SEED);
         $queue = config('queue.default');
         if (! in_array(config('queue.connections.'.$queue.'.driver'), ['database', 'redis'], true)
             || (int) config('queue.connections.'.$queue.'.retry_after') <= 1050) {
@@ -120,7 +122,7 @@ class SiteThemeSeeds
                         $operations->reserveAddress($target, $url);
                     }
                     $members->push($target);
-                    $payload = ['theme_slug' => $current->slug, 'environment' => $name, 'title' => $current->title,
+                    $payload = ['application' => $current->application, 'theme_slug' => $current->slug, 'environment' => $name, 'title' => $current->title,
                         'resources' => $allocation, 'managed_ingress' => $automatic && $url !== null];
                     if ($workerSizeId !== null) {
                         $payload['size_id'] = $workerSizeId;
@@ -279,7 +281,7 @@ class SiteThemeSeeds
                     $payload = $entry['create'] + [
                         'slug' => $entry['slug'], 'auto_port' => true, 'port' => 0,
                         'admin_user' => $user, 'admin_email' => $email, 'admin_password' => $password,
-                        'theme_source' => 'seed', 'theme_seed' => [
+                        'source' => 'seed', 'theme_seed' => [
                             'operation_id' => $recovery->id, 'size' => $receipt['size'], 'sha256' => $receipt['sha256'],
                             'source' => ['site_slug' => $entry['external_source']['site_slug'], 'environment' => $entry['external_source']['environment']],
                         ],

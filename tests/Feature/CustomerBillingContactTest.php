@@ -196,8 +196,8 @@ class CustomerBillingContactTest extends TestCase
         AlertRecipientGroup::create(['scope' => "customer-billing:{$this->organization->id}", 'organization_id' => $this->organization->id,
             'audience' => 'customer', 'recipients' => ['owner@example.test'],
             'events' => ['billing.payment_failed', 'billing.invoice_issued', 'billing.subscription_cancelled']]);
-        PortalSiteRequest::create(['organization_id' => $this->organization->id, 'slug' => 'shop', 'title' => 'Shop',
-            'portal_plan_id' => PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']])->id,
+        PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $this->organization->id, 'slug' => 'shop', 'title' => 'Shop',
+            'portal_plan_id' => PortalPlan::create(['applications' => ['meros'], 'name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']])->id,
             'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'plan_snapshot' => []])
             ->subscription->update(['stripe_subscription_id' => 'sub_1']);
         $invoice = ['id' => 'in_1', 'object' => 'invoice', 'customer' => 'cus_1', 'subscription' => 'sub_1', 'number' => 'INV-0001',
@@ -228,9 +228,9 @@ class CustomerBillingContactTest extends TestCase
         $this->travelTo(now()->setDate(2027, 1, 15));
         AlertRecipientGroup::create(['scope' => "customer-billing:{$this->organization->id}", 'organization_id' => $this->organization->id,
             'audience' => 'customer', 'recipients' => ['owner@example.test'], 'events' => ['billing.card_expiring']]);
-        $plan = PortalPlan::create(['name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']])->id;
+        $plan = PortalPlan::create(['applications' => ['meros'], 'name' => 'Launch', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']])->id;
         foreach (['sub_soon' => 'Soon', 'sub_later' => 'Later'] as $subscription => $title) {
-            PortalSiteRequest::create(['organization_id' => $this->organization->id, 'slug' => strtolower($title), 'title' => $title,
+            PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $this->organization->id, 'slug' => strtolower($title), 'title' => $title,
                 'portal_plan_id' => $plan, 'admin_user' => 'admin', 'admin_email' => 'admin@example.test', 'plan_snapshot' => []])
                 ->subscription->update(['stripe_subscription_id' => $subscription]);
         }

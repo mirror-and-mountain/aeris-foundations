@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use MM\Aeris\Applications\ApplicationRegistry;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
@@ -15,7 +16,7 @@ use MM\Aeris\CustomerPortal\Models\ServiceOffer;
 use MM\Aeris\CustomerPortal\Services\CustomerCheckout;
 use MM\Aeris\CustomerPortal\Services\CustomerFulfillment;
 use MM\Aeris\CustomerPortal\Services\CustomerSettings;
-use MM\Aeris\CustomerPortal\ServiceTypes\WordPressHosting;
+use MM\Aeris\CustomerPortal\ServiceTypes\WebHosting;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Portal\Services\InstanceCurrency;
@@ -24,19 +25,19 @@ use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
 use RuntimeException;
 
-class OperatorWordPressHostingController extends Controller
+class OperatorWebHostingController extends Controller
 {
     /**
-     * Show the form that provisions WordPress Hosting for a customer organization on one of its plans.
+     * Show the form that provisions Web Hosting for a customer organization on one of its plans.
      *
      * @param  Request  $request  Operator request, optionally preselecting an organization.
      * @return View
      */
     public function create(Request $request): View
     {
-        abort_unless(isset(app(Features::class)->serviceTypes()[WordPressHosting::ID]), 404);
+        abort_unless(isset(app(Features::class)->serviceTypes()[WebHosting::ID]), 404);
 
-        return view('aeris::customer.operator-provision-wordpress-hosting', [
+        return view('aeris::customer.operator-provision-web-hosting', [
             'organizations' => Models::organization()::query()->orderBy('name')->get(),
             'selectedOrganization' => $request->query('organization'),
             'plans' => $this->plans()->get(),
@@ -46,7 +47,7 @@ class OperatorWordPressHostingController extends Controller
     }
 
     /**
-     * Provision WordPress Hosting for a customer and bill via a Stripe-hosted invoice.
+     * Provision Web Hosting for a customer and bill via a Stripe-hosted invoice.
      *
      * Operator orders start provisioning with the supplied administrator credentials.
      * Stripe emails a payment link when the invoice is issued after setup.
@@ -58,21 +59,20 @@ class OperatorWordPressHostingController extends Controller
      */
     public function store(Request $request, CustomerCheckout $checkout, CustomerFulfillment $fulfillment): RedirectResponse
     {
-        abort_unless(isset(app(Features::class)->serviceTypes()[WordPressHosting::ID]), 404);
+        abort_unless(isset(app(Features::class)->serviceTypes()[WebHosting::ID]), 404);
         $input = $request->all();
         unset($request['password'], $request['password_confirmation']);
+        $application = $this->orderApplication($input);
         $data = validator($input, [
             'organization' => ['required', 'ulid'],
             'plan' => ['required', 'integer', 'min:1'],
             'period' => ['required', 'in:monthly,yearly'],
+            'application' => ['nullable', 'string', 'max:32'],
             'location' => ['nullable', 'integer', 'min:1'],
             'title' => ['required', 'string', 'max:160', 'not_regex:/[\r\n]/'],
             'slug' => ['required', 'string', 'regex:/\A[a-z0-9][a-z0-9_-]{0,40}\z/'],
             'billing' => ['required', 'string', Rule::in(array_keys($this->billingMethods()))],
-            'admin_user' => ['required', 'string', 'max:60', 'not_regex:/[\r\n]/'],
-            'admin_email' => ['required', 'email:rfc', 'max:254'],
-            'password' => ['required', 'string', 'min:12', 'max:256', 'confirmed', 'not_regex:/[\r\n]/'],
-        ])->validate();
+        ] + ($application === null ? [] : app(ApplicationRegistry::class)->administratorRules($application)))->validate();
         foreach (['title' => 160, 'admin_user' => 60, 'admin_email' => 254, 'password' => 256] as $field => $limit) {
             if (isset($data[$field]) && strlen($data[$field]) > $limit) {
                 throw ValidationException::withMessages([$field => "This field must be at most $limit bytes."]);
@@ -91,12 +91,11 @@ class OperatorWordPressHostingController extends Controller
             $purchase = $checkout->place($organization->id, $owner,
                 fn () => Models::organization()::query()->lockForUpdate()->findOrFail($organization->id),
                 ['plan' => $plan->id, 'period' => $data['period'], 'location' => $data['location'] ?? null, 'slug' => $data['slug'], 'title' => $data['title'],
-                    'payment_method' => 'invoice']);
+                    'application' => $data['application'] ?? null, 'payment_method' => 'invoice', 'operator' => true]);
         } catch (RuntimeException) {
             throw ValidationException::withMessages(['checkout' => Copy::text('pages.customer-portals.order-unavailable')]);
         }
-        $fulfillment->completeSetup($purchase->id, ['admin_user' => $data['admin_user'], 'admin_email' => $data['admin_email'],
-            'password' => $data['password']], fn () => null);
+        $fulfillment->completeSetup($purchase->id, array_intersect_key($data, array_flip(['admin_user', 'admin_email', 'password'])), fn () => null);
 
         return redirect()->route('customer-orders.show', $purchase->id)
             ->with('status', Copy::text('pages.customer-portals.provision-started'));
@@ -129,13 +128,32 @@ class OperatorWordPressHostingController extends Controller
     }
 
     /**
-     * Query purchasable WordPress Hosting plans.
+     * Resolve the application an operator order will provision, so administrator fields are validated only when it needs one.
+     *
+     * @param  array<string, mixed>  $input  Raw order input.
+     * @return string|null The application, or null when the plan or application is invalid and later validation reports it.
+     */
+    private function orderApplication(array $input): ?string
+    {
+        $plan = is_numeric($input['plan'] ?? null) ? $this->plans()->find((int) $input['plan']) : null;
+        if ($plan === null) {
+            return null;
+        }
+        try {
+            return PortalPlan::resolveApplication($input['application'] ?? null, $plan->allowedApplications());
+        } catch (ValidationException) {
+            return null;
+        }
+    }
+
+    /**
+     * Query purchasable Web Hosting plans.
      *
      * @return Builder<PortalPlan>
      */
     private function plans(): Builder
     {
-        return PortalPlan::query()->where('service_type', WordPressHosting::ID)->where('enabled', true)
+        return PortalPlan::query()->where('service_type', WebHosting::ID)->where('enabled', true)
             ->whereNull('archived_at')
             ->where('currency', app(InstanceCurrency::class)->current()->currency)->orderBy('name');
     }

@@ -105,7 +105,7 @@ class DomainUiTest extends TestCase
     public function test_readiness_requires_matching_validation_and_keeps_environment_return_link(): void
     {
         [$organization, $domain] = $this->domain(true);
-        $site = $organization->sites()->create(['title' => 'Prepared site', 'slug' => 'prepared-site']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'Prepared site', 'slug' => 'prepared-site']);
         $environment = $site->environments()->create([
             'name' => 'staging', 'worker_site_slug' => 'prepared-site-stage', 'status' => 'ready',
             'url' => 'https://default.example.test', 'worker_claim_confirmed' => true,
@@ -138,7 +138,7 @@ class DomainUiTest extends TestCase
     public function test_domain_page_links_current_and_pending_bindings_without_binding_controls(): void
     {
         [$organization] = $this->domain(true);
-        $site = $organization->sites()->create(['title' => 'Bound site', 'slug' => 'bound-site']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'Bound site', 'slug' => 'bound-site']);
         $environment = $site->environments()->create([
             'name' => 'production', 'worker_site_slug' => 'bound-site', 'status' => 'ready',
             'url' => 'https://example.com', 'worker_claim_confirmed' => true,

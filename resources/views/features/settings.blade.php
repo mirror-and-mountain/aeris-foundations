@@ -21,19 +21,30 @@
             $organization !== null => route('organizations.extensions.update', ['organization' => $organization, 'feature' => $feature->id]),
             default => route('settings.extensions.update', $feature->id),
         };
-        $hostingServiceSettings = ($serviceType ?? null)?->id === 'wordpress-hosting';
-        $hostingFeatureEnabled = app(\MM\Aeris\Features\Features::class)->enabled('aeris.wordpress-hosting');
-        $hostingEnabled = $hostingFeatureEnabled && (bool) old('feature_settings.enabled', $values['enabled'] ?? false);
+        $hostingServiceSettings = ($serviceType ?? null)?->id === 'web-hosting';
+        $hostingFeatureEnabled = app(\MM\Aeris\Features\Features::class)->enabled('aeris.web-hosting');
+        $offeredApplications = [];
+        if ($hostingServiceSettings) {
+            foreach (app(\MM\Aeris\Applications\ApplicationRegistry::class)->ids() as $application) {
+                $setting = \MM\Aeris\CustomerPortal\ServiceTypes\WebHosting::applicationSetting($application);
+                $offeredApplications[$setting] = $hostingFeatureEnabled && (bool) old('feature_settings.'.$setting, $values[$setting] ?? false);
+            }
+        }
     @endphp
     <form class="card" method="post" action="{{ $action }}"
-        @if ($hostingServiceSettings) x-data="{ hostingEnabled: @js($hostingEnabled) }" @endif>
+        @if ($hostingServiceSettings) x-data="{ offered: @js((object) $offeredApplications), get hostingEnabled() { return Object.values(this.offered).some(Boolean) } }" @endif>
         @csrf
         @method('PUT')
         @if ($hostingServiceSettings && ! $hostingFeatureEnabled)
-            <p class="configuration-notice">@copy('pages.services.wordpress-hosting.portal-required') <a href="{{ route('settings.features') }}">@copy('pages.settings.navigation.features')</a></p>
+            <p class="configuration-notice">@copy('pages.services.web-hosting.portal-required') <a href="{{ route('settings.features') }}">@copy('pages.settings.navigation.features')</a></p>
+        @endif
+        @if ($hostingServiceSettings && $offeredApplications !== [])
+            <h3>@copy('pages.services.web-hosting.applications')</h3>
+            <p class="muted">@copy('pages.services.web-hosting.applications-help')</p>
         @endif
         @foreach ($fields as $key => $field)
             @php
+                $offerToggle = array_key_exists($key, $offeredApplications);
                 $id = 'feature-'.$key;
                 $name = 'feature_settings['.$key.']';
                 $errorKey = 'feature_settings.'.$key;
@@ -42,7 +53,7 @@
             <div class="form-field" @if ($hostingServiceSettings && $key === 'retention_days') x-cloak x-show="hostingEnabled" @endif>
                 @if ($field->type === 'checkbox' && ! $field->secret)
                     <input type="hidden" name="{{ $name }}" value="0">
-                    <label class="checkbox-label" for="{{ $id }}"><input id="{{ $id }}" name="{{ $name }}" type="checkbox" value="1" @checked($value && (! $hostingServiceSettings || $hostingFeatureEnabled)) @if ($hostingServiceSettings && $key === 'enabled') x-model="hostingEnabled" @disabled(! $hostingFeatureEnabled) @endif> {{ $field->label }}</label>
+                    <label class="checkbox-label" for="{{ $id }}"><input id="{{ $id }}" name="{{ $name }}" type="checkbox" value="1" @checked($value && (! $offerToggle || $hostingFeatureEnabled)) @if ($offerToggle) x-model="offered[@js($key)]" @disabled(! $hostingFeatureEnabled) @endif> {{ $field->label }}</label>
                 @else
                     <label for="{{ $id }}">{{ $field->label }}</label>
                     @if ($field->type === 'textarea' && ! $field->secret)

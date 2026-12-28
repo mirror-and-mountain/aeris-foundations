@@ -608,7 +608,7 @@ class SiteRecoveries
                         $payload = null;
                         if ($create) {
                             abort_unless(ResourceAllocations::valid($target->resource_allocation, $target->name), 409);
-                            $payload = ['theme_slug' => $current->slug, 'environment' => $target->name,
+                            $payload = ['application' => $current->application, 'theme_slug' => $current->slug, 'environment' => $target->name,
                                 'title' => $target->title ?: $current->title, 'managed_ingress' => false,
                                 'resources' => $target->resource_allocation];
                             if ($kind === 'clone' && $cloneWorkerSizeId !== null) {

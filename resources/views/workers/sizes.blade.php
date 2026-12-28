@@ -43,13 +43,14 @@
             </table>
         </div>
     </section>
-    @php($estimateWorkers = $workers->mapWithKeys(fn ($worker) => [$worker->id => is_array($worker->resource_status) ? array_intersect_key($worker->resource_status, array_flip(['configured', 'budget', 'disk_quota_supported', 'disk_budget_mb', 'environment_limit_supported', 'max_environments', 'environment_type_limits_supported', 'environment_type_limits'])) : null]))
-    @php($serviceLabels = collect(['wordpress', 'database', 'setup', 'ssh', 'editor', 'test_db'])->mapWithKeys(fn ($service) => [$service => \MM\Aeris\Support\Copy::text('forms.sites.resource-plan.services.'.$service)]))
+    @php($estimateWorkers = $workers->mapWithKeys(fn ($worker) => [$worker->id => is_array($worker->resource_status) ? array_intersect_key($worker->resource_status, array_flip(['configured', 'budget', 'disk_quota_supported', 'disk_budget_mb', 'environment_limit_supported', 'max_environments', 'environment_type_limits_supported', 'environment_type_limits', 'new_environment_overhead'])) : null]))
+    @php($serviceLabels = collect(['app', 'database', 'setup', 'ssh', 'editor', 'test_db'])->mapWithKeys(fn ($service) => [$service => \MM\Aeris\Support\Copy::text('forms.sites.resource-plan.services.'.$service)]))
     <form class="card" method="post" action="{{ route('infrastructure.sizes.update') }}"
         x-data="environmentSizeCatalog(@js(old('sizes', $sizes)), @js($estimateWorkers), @js([
             'select-worker' => \MM\Aeris\Support\Copy::text('pages.infrastructure.estimate-select'),
             'unverified' => \MM\Aeris\Support\Copy::text('pages.infrastructure.estimate-unverified'),
             'quota-unavailable' => \MM\Aeris\Support\Copy::text('pages.infrastructure.estimate-quota-unavailable'),
+            'overhead-unknown' => \MM\Aeris\Support\Copy::text('pages.infrastructure.estimate-overhead-unknown'),
         ]), @js($allocationDefaults))">
         @csrf
         @method('PUT')
@@ -141,6 +142,12 @@
                 </div>
             </template>
             <p class="notice" x-show="configuring && !configuringValid" x-cloak>@copy('pages.infrastructure.allocation-input-invalid')</p>
+            <p class="field-help" x-show="configuringValid && configuringApplicationRuntime" x-cloak>
+                <strong>@copy('forms.sites.resource-plan.application-runtime'):</strong>
+                <span x-text="configuringApplicationRuntime?.cpu_millis"></span> millicores /
+                <span x-text="configuringApplicationRuntime?.memory_mb"></span> MiB.
+                @copy('forms.sites.resource-plan.application-runtime-help')
+            </p>
             <p class="muted">@copy('pages.infrastructure.allocation-saved-later')</p>
             <div class="dialog-actions">
                 <button type="button" class="button-secondary" x-on:click="$refs.configureSize.close()">@copy('pages.infrastructure.allocation-cancel')</button>

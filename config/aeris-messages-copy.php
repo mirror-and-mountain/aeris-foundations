@@ -26,6 +26,7 @@ return [
         'failure-recorded' => 'The provisioning failure was recorded. GitHub status and external resources were not changed.',
     ],
     'plan-changes' => [
+        'application' => 'This plan does not include the site\'s application.',
         'no-site' => 'This order has no provisioned site and subscription to change.',
         'cancelling' => 'This subscription is set to cancel. Resume it before changing plan.',
         'billing-stopped' => 'This site is stopped for non-payment. Settle billing before changing plan.',
@@ -127,8 +128,7 @@ return [
                 'the-requesting-operator-no-longer-has-permission-to-publish-workers' => 'The requesting user no longer has permission to publish workers.',
                 'the-requesting-operator-no-longer-has-permission-to-build-workers' => 'The requesting user no longer has permission to build workers.',
                 'the-source-bundle-directories-must-be-regular' => 'The source bundle directories must be regular directories.',
-                'the-source-tag-contains-no-wordpress-templates' => 'The source tag contains no WordPress templates.',
-                'the-source-tag-does-not-contain-wordpress' => 'The source tag does not contain WordPress bundle templates.',
+                'the-source-tag-contains-no-application-templates' => 'The source tag contains no application templates.',
                 'the-source-tag-is-missing-a-required' => 'The source tag is missing a required regular bundle file.',
                 'the-source-templates-contain-unsupported-entries' => 'The source templates contain unsupported entries.',
             ],
@@ -224,6 +224,7 @@ return [
             'different-default' => 'The worker’s selected runtime has changed. Refresh its status before trying again.',
             'invalid-metadata' => 'Aeris could not verify the details for this runtime release.',
             'invalid-images' => 'Aeris could not verify the images included in this runtime release.',
+            'missing-application' => 'This runtime release does not include images for the :application application.',
             'invalid-database-image' => 'Aeris could not verify the database image for this runtime release.',
             'upgrade-observation-mismatch' => 'The worker did not confirm the expected environment and runtime. The operation is paused to prevent further changes.',
             'upgrade-failed' => 'The runtime upgrade failed. Inspect the worker and safety backup before choosing recovery.',
@@ -344,6 +345,7 @@ return [
         'test-failed' => 'The test email could not be sent: :reason',
     ],
     'sites' => [
+        'application-unsupported' => ':application sites do not support this operation.',
         'environments' => [
             'plan' => [
                 'not-included' => 'This environment is not included in the site plan.',
@@ -815,6 +817,8 @@ return [
     ],
     'plans' => [
         'location-required' => 'Choose a location for this plan.',
+        'application-unavailable' => 'This application is not currently offered.',
+        'application-required' => 'Choose at least one application for this plan.',
         'created' => 'Plan created and published to Stripe.',
         'updated' => 'Plan updated in Aeris and Stripe. Existing orders and subscriptions keep their original terms.',
         'archived' => 'Plan archived in Aeris and Stripe. Existing subscriptions continue to bill.',

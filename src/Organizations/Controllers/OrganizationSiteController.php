@@ -7,10 +7,12 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Api\Support\ApiResources;
+use MM\Aeris\Applications\ApplicationRegistry;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Services\CustomerBillingGate;
 use MM\Aeris\Features\Features;
@@ -267,7 +269,7 @@ class OrganizationSiteController extends Controller
      */
     public function create(Request $request, string $organization, OrganizationAccess $access): View
     {
-        abort_unless(app(Features::class)->enabled('aeris.wordpress-hosting'), 404);
+        abort_unless(app(Features::class)->enabled('aeris.web-hosting'), 404);
         $organization = $access->lockForManagement($organization, $access->actor($request));
         $workerIds = $organization->workerAssignments()->orderBy('id')->pluck('worker_connection_id');
 
@@ -277,6 +279,7 @@ class OrganizationSiteController extends Controller
             'defaultWorkerId' => null,
             'automaticDomains' => app(CloudflareApi::class)->automaticDomains(),
             'creationForm' => app(Features::class)->form('site', $request),
+            'applications' => app(ApplicationRegistry::class)->all(),
         ]);
     }
 
@@ -310,23 +313,24 @@ class OrganizationSiteController extends Controller
     public function store(Request $request, string $organization, OrganizationAccess $access): RedirectResponse|JsonResponse
     {
         $access->lockForManagement($organization, $access->actor($request));
+        $applications = app(ApplicationRegistry::class);
+        $application = $request->input('application', $applications->ids()[0]);
         $data = $request->validate([
             'slug' => ['required', 'string', 'regex:/\A[a-z0-9][a-z0-9_-]{0,40}\z/'],
+            'application' => ['sometimes', 'required', 'string', Rule::in(app(ApplicationRegistry::class)->ids())],
             'title' => ['required', 'string', 'max:160', 'not_regex:/[\r\n]/'],
             'domain_id' => ['prohibited'],
             'environment' => ['sometimes', 'required', 'in:development,staging,production'],
             'reserve_all_environments' => ['prohibited'],
             'uptime_enabled' => ['sometimes', 'boolean'],
             'worker_connection_id' => ['required', 'integer', 'min:1'],
-            'admin_user' => ['required', 'string', 'max:60', 'not_regex:/[\r\n]/'],
-            'admin_email' => ['required', 'email:rfc', 'max:254'],
-            'password' => ['required', 'string', 'min:12', 'max:256', 'confirmed', 'not_regex:/[\r\n]/'],
             'backup_location' => ['sometimes', 'required', 'string'],
-        ], ['domain_id.prohibited' => 'Create the site first, then connect a custom domain through the enabled Cloudflare Domains & Tunnels service.']);
+        ] + $applications->administratorRules(is_string($application) ? $application : null), ['domain_id.prohibited' => 'Create the site first, then connect a custom domain through the enabled Cloudflare Domains & Tunnels service.']);
         $data['environment'] ??= 'development';
+        $data['application'] ??= $applications->ids()[0];
         $extensions = app(FormFields::class)->validate('site', 'create', $request);
         foreach (['title' => 160, 'admin_user' => 60, 'admin_email' => 254, 'password' => 256] as $field => $limit) {
-            if (strlen($data[$field]) > $limit) {
+            if (isset($data[$field]) && strlen($data[$field]) > $limit) {
                 throw ValidationException::withMessages([$field => "This field must be at most $limit bytes."]);
             }
         }

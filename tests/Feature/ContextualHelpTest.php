@@ -165,7 +165,7 @@ class ContextualHelpTest extends TestCase
         ])->render();
         $this->assertStringContainsString('Add a separate environment for Example &amp; Co.', $html);
         $this->assertStringContainsString('The theme is copied from development', $html);
-        $html = view('aeris::guides.applications.meros.theme-editor.automatic-closing', [
+        $html = view('aeris::guides.applications.meros.editor.automatic-closing', [
             'editor' => ['idle_timeout_seconds' => 125],
         ])->render();
         $this->assertStringContainsString('close after 3 minutes', $html);

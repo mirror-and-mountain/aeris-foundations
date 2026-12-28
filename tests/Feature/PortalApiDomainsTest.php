@@ -122,11 +122,11 @@ class PortalApiDomainsTest extends TestCase
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
         $worker->forceFill(['cloudflare_enabled' => true])->save();
         $owner->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $site = $owner->sites()->create(['title' => 'Site', 'slug' => 'site']);
+        $site = $owner->sites()->create(['application' => 'meros', 'title' => 'Site', 'slug' => 'site']);
         $environment = $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'site',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true,
             'status' => 'ready', 'url' => 'https://site.saas.test', 'port' => 18082]);
-        $foreign = $other->sites()->create(['title' => 'Other', 'slug' => 'other'])->environments()->create(['name' => 'production', 'status' => 'ready']);
+        $foreign = $other->sites()->create(['application' => 'meros', 'title' => 'Other', 'slug' => 'other'])->environments()->create(['name' => 'production', 'status' => 'ready']);
         $integration = Integration::sole();
         $integration->update(['settings' => $integration->settings + [
             'account_id' => str_repeat('b', 32), 'zone_name' => 'saas.test', 'instance_id' => 'test',
@@ -154,7 +154,7 @@ class PortalApiDomainsTest extends TestCase
                     return Http::response(['configured' => true, 'environments' => ['production'], 'pending' => []]);
                 }
 
-                return Http::response(['slug' => 'site', 'title' => 'Site', 'port' => 18082,
+                return Http::response(['application' => 'meros', 'slug' => 'site', 'title' => 'Site', 'port' => 18082,
                     'url' => $request['public_url'] ?? 'https://site.saas.test', 'status' => 'ready', 'error' => null]);
             }
             if (str_contains($request->url(), '/configurations')) {

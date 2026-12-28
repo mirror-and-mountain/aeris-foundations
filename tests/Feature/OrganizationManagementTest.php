@@ -76,8 +76,8 @@ class OrganizationManagementTest extends TestCase
         config(['aeris.users_enabled' => true]);
         $first = Organization::create(['name' => 'First', 'slug' => 'first']);
         $second = Organization::create(['name' => 'Second', 'slug' => 'second']);
-        $first->sites()->create(['title' => 'First site', 'slug' => 'first-site']);
-        $second->sites()->create(['title' => 'Other site', 'slug' => 'other-site']);
+        $first->sites()->create(['application' => 'meros', 'title' => 'First site', 'slug' => 'first-site']);
+        $second->sites()->create(['application' => 'meros', 'title' => 'Other site', 'slug' => 'other-site']);
         User::factory()->create();
 
         $this->get('/')->assertOk()->assertSee('Management dashboard')
@@ -176,7 +176,7 @@ class OrganizationManagementTest extends TestCase
         config(['aeris.users_enabled' => true]);
         $first = Organization::create(['name' => 'Acme', 'slug' => 'acme']);
         $second = Organization::create(['name' => 'Bravo', 'slug' => 'bravo']);
-        $first->sites()->create(['title' => 'Site', 'slug' => 'test-site']);
+        $first->sites()->create(['application' => 'meros', 'title' => 'Site', 'slug' => 'test-site']);
         Livewire::test(OrganizationManager::class)->set('search', 'acme')->assertSee('Acme')->assertDontSee('Bravo');
         Livewire::test(OrganizationManager::class)->set('siteFilter', 'without')->assertSee('Bravo')->assertDontSee('Acme');
     }
@@ -258,7 +258,7 @@ class OrganizationManagementTest extends TestCase
         $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
         $user = User::factory()->create();
         $user->organizationAssignments()->create(['organization_id' => $organization->id]);
-        $site = $organization->sites()->create(['title' => 'Site', 'slug' => 'site']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'Site', 'slug' => 'site']);
         $domain = $organization->domains()->create(['hostname' => 'example.com', 'verification_token' => str_repeat('a', 64)]);
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $path = "/organizations/{$organization->id}";
@@ -276,7 +276,7 @@ class OrganizationManagementTest extends TestCase
     {
         $organization = Organization::create(['name' => 'Example', 'slug' => 'example', 'domain_limit' => 1, 'site_limit' => 0]);
         $organization->domains()->create(['hostname' => 'example.com', 'verification_token' => str_repeat('a', 64)]);
-        $organization->sites()->create(['title' => 'Existing', 'slug' => 'existing']);
+        $organization->sites()->create(['application' => 'meros', 'title' => 'Existing', 'slug' => 'existing']);
         $this->withSession(['auth.password_confirmed_at' => time()])
             ->get("/organizations/{$organization->id}/settings")
             ->assertOk()->assertDontSee('Maximum domain claims')->assertDontSee('Maximum organization sites');
@@ -363,7 +363,7 @@ class OrganizationManagementTest extends TestCase
         $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
         $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('a', 32)]);
         $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $site = $organization->sites()->create(['title' => 'Site', 'slug' => 'site']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'Site', 'slug' => 'site']);
         $environment = $site->environments()->create(['name' => 'development', 'worker_site_slug' => 'site', 'worker_connection_id' => $worker->id,
             'status' => 'provisioning', 'worker_claim_confirmed' => false]);
         $this->withSession(['auth.password_confirmed_at' => time()])->get("/organizations/{$organization->id}/workers")->assertOk()
@@ -388,7 +388,7 @@ class OrganizationManagementTest extends TestCase
             $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
             $other->workerAssignments()->create(['worker_connection_id' => $worker->id]);
         }
-        $site = $organization->sites()->create(['title' => 'Site', 'slug' => 'site']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'Site', 'slug' => 'site']);
         $recovery = SiteRecovery::create(['site_id' => $site->id, 'kind' => 'migration', 'state' => 'unknown',
             'destination_worker_id' => $destination->id, 'environments' => [['worker_id' => $source->id]], 'routing' => []]);
         $this->withSession(['auth.password_confirmed_at' => time()]);

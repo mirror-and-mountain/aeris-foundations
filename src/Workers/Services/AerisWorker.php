@@ -7,6 +7,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use MM\Aeris\Applications\ApplicationRegistry;
 use MM\Aeris\Applications\Meros\Exceptions\ThemeEditingOpen;
 use MM\Aeris\Portal\Services\OperationTelemetry;
 use MM\Aeris\Sites\Services\ResourceAllocations;
@@ -21,6 +22,12 @@ use RuntimeException;
 
 class AerisWorker
 {
+    /** Release image roles shared by every hosted application. */
+    public const SHARED_RUNTIME_IMAGES = ['development-tools', 'ssh', 'editor'];
+
+    /** Release image roles published separately for each hosted application. */
+    public const APPLICATION_RUNTIME_IMAGES = ['runtime', 'setup'];
+
     private ?int $connectionId = null;
 
     /**
@@ -473,18 +480,34 @@ class AerisWorker
         $manifest = is_array($value) ? ($value['manifest'] ?? null) : null;
         $reference = is_array($value) ? ($value['reference'] ?? null) : null;
         if (! is_string($reference) || ! preg_match('#\Aghcr\.io/mirror-and-mountain/aeris-worker-release@sha256:[a-f0-9]{64}\z#', $reference)
-            || ! is_array($manifest) || ($manifest['schema_version'] ?? null) !== 1
+            || ! is_array($manifest) || ($manifest['schema_version'] ?? null) !== 2
             || ! is_string($manifest['version'] ?? null) || ! WorkerVersion::valid($manifest['version'])
             || ! is_string($manifest['source_commit'] ?? null) || ! preg_match('/\A[a-f0-9]{40}\z/', $manifest['source_commit'])
             || ($manifest['site_uid'] ?? null) !== 33 || ($manifest['site_gid'] ?? null) !== 33
             || ! is_string($manifest['mariadb_series'] ?? null) || ! preg_match('/\A[1-9][0-9]*\.(0|[1-9][0-9]*)\z/', $manifest['mariadb_series'])
-            || ! is_array($manifest['images'] ?? null) || count($manifest['images']) !== 6) {
+            || ! is_array($manifest['images'] ?? null) || count($manifest['images']) !== count(self::SHARED_RUNTIME_IMAGES) + 1
+            || ! is_array($manifest['applications'] ?? null) || $manifest['applications'] === [] || count($manifest['applications']) > 32) {
             throw new RuntimeException(Copy::text('messages.workers.runtime.invalid-metadata'));
         }
-        foreach (['runtime', 'development-tools', 'setup', 'ssh', 'editor'] as $target) {
-            $image = $manifest['images'][$target] ?? null;
-            if (! is_string($image) || ! preg_match('#\Aghcr\.io/mirror-and-mountain/aeris-worker-'.preg_quote($target, '#').'@sha256:[a-f0-9]{64}\z#', $image)) {
+        foreach (self::SHARED_RUNTIME_IMAGES as $role) {
+            if (! $this->publishedImage($manifest['images'][$role] ?? null, $role)) {
                 throw new RuntimeException(Copy::text('messages.workers.runtime.invalid-images'));
+            }
+        }
+        foreach ($manifest['applications'] as $application => $images) {
+            if (! is_string($application) || ! ApplicationRegistry::validId($application)
+                || ! is_array($images) || count($images) !== count(self::APPLICATION_RUNTIME_IMAGES)) {
+                throw new RuntimeException(Copy::text('messages.workers.runtime.invalid-images'));
+            }
+            foreach (self::APPLICATION_RUNTIME_IMAGES as $role) {
+                if (! $this->publishedImage($images[$role] ?? null, $application.'-'.$role)) {
+                    throw new RuntimeException(Copy::text('messages.workers.runtime.invalid-images'));
+                }
+            }
+        }
+        foreach (app(ApplicationRegistry::class)->ids() as $application) {
+            if (! isset($manifest['applications'][$application])) {
+                throw new RuntimeException(Copy::text('messages.workers.runtime.missing-application', ['application' => $application]));
             }
         }
         if (! is_string($manifest['images']['mariadb'] ?? null)
@@ -512,6 +535,19 @@ class AerisWorker
         }
 
         return ['reference' => $reference, 'manifest' => $manifest];
+    }
+
+    /**
+     * Check that a release image is the digest-pinned published repository for one role.
+     *
+     * @param  mixed  $image  Untrusted image reference.
+     * @param  string  $name  Repository suffix after aeris-worker-, such as ssh or meros-runtime.
+     * @return bool
+     */
+    private function publishedImage(mixed $image, string $name): bool
+    {
+        return is_string($image)
+            && preg_match('#\Aghcr\.io/mirror-and-mountain/aeris-worker-'.preg_quote($name, '#').'@sha256:[a-f0-9]{64}\z#', $image) === 1;
     }
 
     /** Check current certificate maintenance state, including changes since client creation. */
@@ -916,7 +952,10 @@ class AerisWorker
      */
     public function createSite(#[\SensitiveParameter] array $data): array
     {
-        $response = $this->request('POST', '/v1/sites', $data, timeout: ($data['theme_source'] ?? null) === 'seed' ? 900 : 10);
+        if (! app(ApplicationRegistry::class)->has($data['application'] ?? null)) {
+            throw new RuntimeException(Copy::text('messages.plans.application-unavailable'));
+        }
+        $response = $this->request('POST', '/v1/sites', $data, timeout: ($data['source'] ?? null) === 'seed' ? 900 : 10);
         if ($response->status() !== 202) {
             throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-unexpected-creation-response'));
         }
@@ -928,7 +967,7 @@ class AerisWorker
         if (isset($data['size_id']) && ($site['size_id'] ?? null) !== $data['size_id']) {
             throw new RuntimeException('The worker did not confirm the requested hosting size.');
         }
-        if ($site['slug'] !== $data['slug']) {
+        if ($site['slug'] !== $data['slug'] || ($site['application'] ?? null) !== $data['application']) {
             throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-unexpected-site'));
         }
         $expectedPort = empty($data['auto_port']) ? $data['port'] : $site['port'];
@@ -2122,6 +2161,9 @@ class AerisWorker
                 throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-environment-identity'));
             }
         }
+        if (array_key_exists('application', $value) && ! app(ApplicationRegistry::class)->has($value['application'])) {
+            throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-site-data'));
+        }
         if (array_key_exists('environment', $value) && ! in_array($value['environment'], ['development', 'staging', 'production'], true)) {
             throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-invalid-environment-name'));
         }
@@ -2194,7 +2236,7 @@ class AerisWorker
             'url' => $value['url'],
             'status' => $value['status'],
             'error' => $value['error'] ?? null,
-        ] + array_intersect_key($value, array_flip(['theme_slug', 'source_site_slug', 'environment', 'size_id', 'resources',
+        ] + array_intersect_key($value, array_flip(['application', 'theme_slug', 'source_site_slug', 'environment', 'size_id', 'resources',
             'reserved_resources', 'resource_overhead', 'uptime', 'is_demo', 'demo_provision_by', 'demo_expires_at',
             'runtime_reference', 'runtime_version', 'mariadb_series']));
     }

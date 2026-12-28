@@ -37,7 +37,7 @@ class ScheduledSiteBackups
     public function dispatchDue(): int
     {
         $queued = 0;
-        SiteEnvironment::whereIn('name', self::ENVIRONMENTS)->orderBy('id')->chunkById(100, function ($environments) use (&$queued): void {
+        SiteEnvironment::whereIn('name', self::ENVIRONMENTS)->with('site')->orderBy('id')->chunkById(100, function ($environments) use (&$queued): void {
             foreach ($environments as $environment) {
                 Cache::lock('scheduled-backup-policy', 1200)->block(5, function () use ($environment, &$queued): void {
                     $claimed = DB::transaction(function () use ($environment): bool {

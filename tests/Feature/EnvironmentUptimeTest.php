@@ -51,7 +51,7 @@ class EnvironmentUptimeTest extends TestCase
     private function environment(?Site $site = null, string $name = 'development'): SiteEnvironment
     {
         $organization = Organization::firstOrCreate(['slug' => 'example-org'], ['name' => 'Example organization']);
-        $site ??= $organization->sites()->create(['title' => 'Example', 'slug' => 'example']);
+        $site ??= $organization->sites()->create(['application' => 'meros', 'title' => 'Example', 'slug' => 'example']);
         $worker = WorkerConnection::create(['name' => $name, 'url' => 'https://'.$name.'.example.test', 'token' => str_repeat('t', 40)]);
         $organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
 
@@ -126,7 +126,7 @@ class EnvironmentUptimeTest extends TestCase
         AlertSubscription::create(['user_id' => auth('web')->id(), 'scope' => 'portal', 'events' => ['environment.down', 'environment.recovered']]);
         $status = $this->workerUptime($environment);
         Http::fake(['production.example.test/v1/sites/*' => Http::response([
-            'slug' => $environment->worker_site_slug, 'title' => 'Example', 'url' => $environment->url,
+            'application' => 'meros', 'slug' => $environment->worker_site_slug, 'title' => 'Example', 'url' => $environment->url,
             'port' => $environment->port, 'status' => 'ready', 'uptime' => $status,
         ])]);
         $this->check($environment);
@@ -149,7 +149,7 @@ class EnvironmentUptimeTest extends TestCase
     {
         $environment = $this->environment();
         $environment->forceFill(['uptime_enabled' => true, 'uptime_token' => (string) Str::uuid()])->save();
-        $response = ['slug' => $environment->worker_site_slug, 'title' => 'Example', 'url' => $environment->url, 'port' => $environment->port, 'status' => 'ready'];
+        $response = ['application' => 'meros', 'slug' => $environment->worker_site_slug, 'title' => 'Example', 'url' => $environment->url, 'port' => $environment->port, 'status' => 'ready'];
         $disabled = ['enabled' => false, 'state' => 'disabled', 'sequence' => 0, 'transitions' => [], 'checked_at' => null, 'consecutive_failures' => 0];
         $waiting = $disabled + ['token' => $environment->uptime_token];
         $waiting['enabled'] = true;
@@ -203,7 +203,7 @@ class EnvironmentUptimeTest extends TestCase
             $environment->forceFill(['uptime_enabled' => false, 'uptime_token' => (string) Str::uuid(),
                 'status_revision' => $environment->status_revision + 1])->save();
 
-            return Http::response(['slug' => $environment->worker_site_slug, 'title' => 'Example',
+            return Http::response(['application' => 'meros', 'slug' => $environment->worker_site_slug, 'title' => 'Example',
                 'url' => $environment->url, 'port' => $environment->port, 'status' => 'ready', 'uptime' => $status]);
         });
         $this->check($environment);
@@ -227,7 +227,7 @@ class EnvironmentUptimeTest extends TestCase
         $worker = WorkerConnection::create(['name' => 'Destination', 'url' => 'https://destination.example.test', 'token' => str_repeat('t', 40)]);
         $environment->update(['worker_connection_id' => $worker->id]);
         $this->assertSame('pending', EnvironmentUptime::displayState($environment->fresh()));
-        $response = ['slug' => $environment->worker_site_slug, 'title' => 'Example',
+        $response = ['application' => 'meros', 'slug' => $environment->worker_site_slug, 'title' => 'Example',
             'url' => $environment->url, 'port' => $environment->port, 'status' => 'ready'];
         $disabled = ['enabled' => false, 'state' => 'disabled', 'sequence' => 0, 'transitions' => [], 'checked_at' => null, 'consecutive_failures' => 0];
         $waiting = array_replace($disabled, ['enabled' => true, 'state' => 'waiting', 'token' => $environment->uptime_token]);
@@ -261,7 +261,7 @@ class EnvironmentUptimeTest extends TestCase
         $status = $this->workerUptime($environment);
         data_set($status, $field, $value);
         Http::fake(['*' => Http::response([
-            'slug' => $environment->worker_site_slug, 'title' => 'Example', 'url' => $environment->url,
+            'application' => 'meros', 'slug' => $environment->worker_site_slug, 'title' => 'Example', 'url' => $environment->url,
             'port' => $environment->port, 'status' => 'ready', 'uptime' => $status,
         ])]);
         $this->expectException(\RuntimeException::class);

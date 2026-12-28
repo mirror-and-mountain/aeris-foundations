@@ -179,7 +179,7 @@ class SiteRecoveriesTest extends TestCase
                 $createTransactionLevel = DB::transactionLevel();
                 $createPhase = SiteRecovery::where('site_id', $site->id)->where('kind', 'fresh')->firstOrFail()->phase;
 
-                return Http::response(['slug' => $request['slug'], 'theme_slug' => $request['theme_slug'],
+                return Http::response(['application' => 'meros', 'slug' => $request['slug'], 'theme_slug' => $request['theme_slug'],
                     'environment' => $request['environment'], 'title' => $request['title'], 'port' => 18090,
                     'url' => $request['public_url'], 'status' => 'provisioning', 'resources' => $request['resources']], 202);
             }
@@ -240,7 +240,7 @@ class SiteRecoveriesTest extends TestCase
         $this->assertSame('cleanup', $result->fresh()->phase);
         $this->assertStringNotContainsString('private-password-123', json_encode($result->fresh()->toArray(), JSON_THROW_ON_ERROR));
         Http::assertSent(fn ($request) => $request->method() === 'POST' && str_ends_with($request->url(), '/v1/sites')
-            && $request['theme_source'] === 'seed' && $request['admin_password'] === 'private-password-123');
+            && $request['source'] === 'seed' && $request['admin_password'] === 'private-password-123');
         $entries = $result->fresh()->environments;
         $entries[0]['create']['managed_ingress'] = true;
         $entries[0]['create']['public_url'] = $target->url;
@@ -290,7 +290,7 @@ class SiteRecoveriesTest extends TestCase
                         'site_limit' => 1, 'sites_reserved' => 1, 'sites_remaining' => 0])]);
             }
             if (str_ends_with($url, '/v1/sites/'.$stage->worker_site_slug)) {
-                return Http::response(['slug' => $stage->worker_site_slug, 'title' => 'Example', 'port' => $stage->port,
+                return Http::response(['application' => 'meros', 'slug' => $stage->worker_site_slug, 'title' => 'Example', 'port' => $stage->port,
                     'url' => $stage->url, 'status' => 'ready', 'theme_slug' => $site->slug, 'environment' => $stage->name]);
             }
             if (str_ends_with($url, '/fence') || str_ends_with($url, '/release')) {
@@ -314,7 +314,7 @@ class SiteRecoveriesTest extends TestCase
                 return Http::response('', 204);
             }
             if ($request->method() === 'POST' && str_ends_with($url, '/v1/sites')) {
-                return Http::response(['slug' => $request['slug'], 'theme_slug' => $request['theme_slug'],
+                return Http::response(['application' => 'meros', 'slug' => $request['slug'], 'theme_slug' => $request['theme_slug'],
                     'source_site_slug' => $request['source_site_slug'], 'environment' => $request['environment'],
                     'title' => $request['title'], 'port' => 18090, 'url' => $request['public_url'],
                     'status' => 'provisioning', 'resources' => $request['resources']], 202);
@@ -335,7 +335,7 @@ class SiteRecoveriesTest extends TestCase
         $this->postJson("$base/environment-seeds/$seedId/create", ['admin_user' => 'admin', 'admin_email' => 'admin@example.test',
             'password' => 'private-password-123', 'password_confirmation' => 'private-password-123'])->assertAccepted();
         Http::assertSent(fn ($request) => $request->method() === 'POST' && str_ends_with($request->url(), '/v1/sites')
-            && $request['source_site_slug'] === $stage->worker_site_slug && $request['theme_source'] === 'seed');
+            && $request['source_site_slug'] === $stage->worker_site_slug && $request['source'] === 'seed');
         $this->assertSame('ready', app(SiteRecoveries::class)->reconcile($seed->fresh())->state);
     }
 
@@ -360,7 +360,7 @@ class SiteRecoveriesTest extends TestCase
                 'worker_id' => $worker->id, 'source_environment_id' => $source->id,
                 'external_source' => ['site_slug' => $source->worker_site_slug, 'environment' => $source->name,
                     'worker_connection_id' => $source->worker_connection_id],
-                'create' => ['theme_slug' => $site->slug, 'resources' => $allocation]]],
+                'create' => ['application' => 'meros', 'theme_slug' => $site->slug, 'resources' => $allocation]]],
             'routing' => ['organization_id' => $site->organization_id,
                 'placement' => $members->map(fn ($member) => $member->only(['id', 'name', 'worker_connection_id', 'worker_site_slug']))->all(),
                 'receipt' => ['size' => 12, 'sha256' => str_repeat('a', 64)]]]);
@@ -379,7 +379,7 @@ class SiteRecoveriesTest extends TestCase
                 return Http::response([], 404);
             }
 
-            return Http::response(['slug' => $source->worker_site_slug, 'title' => 'Example', 'port' => $source->port,
+            return Http::response(['application' => 'meros', 'slug' => $source->worker_site_slug, 'title' => 'Example', 'port' => $source->port,
                 'url' => $source->url, 'status' => 'ready']);
         });
         $this->withToken(ApiToken::issue('Provisioner', ['sites:write'], $site->organization_id)['secret']);
@@ -426,7 +426,7 @@ class SiteRecoveriesTest extends TestCase
                 'worker_id' => $worker->id, 'source_environment_id' => $source->id,
                 'external_source' => ['site_slug' => $source->worker_site_slug, 'environment' => $source->name,
                     'worker_connection_id' => $source->worker_connection_id],
-                'create' => ['theme_slug' => $site->slug, 'environment' => 'staging', 'title' => $site->title,
+                'create' => ['application' => 'meros', 'theme_slug' => $site->slug, 'environment' => 'staging', 'title' => $site->title,
                     'managed_ingress' => false, 'resources' => $allocation]]],
             'routing' => ['organization_id' => $site->organization_id,
                 'placement' => $members->map(fn ($member) => $member->only(['id', 'name', 'worker_connection_id', 'worker_site_slug']))->all(),
@@ -1915,7 +1915,7 @@ class SiteRecoveriesTest extends TestCase
             'state' => 'transferring', 'phase' => 'transferring']);
         $sync = SiteSyncRun::create(['site_id' => $site->id, 'source' => 'development', 'destination' => 'staging',
             'state' => 'running', 'operation_generation' => 0]);
-        $other = Site::create(['slug' => 'other', 'title' => 'Other']);
+        $other = Site::create(['application' => 'meros', 'slug' => 'other', 'title' => 'Other']);
         $path = "/organizations/{$site->organization_id}/sites/{$site->id}/emergency-stop";
         $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertSee('Stop all site operations')
             ->assertSee(Copy::text('pages.shared.issues.stop-all.body'));
@@ -1994,7 +1994,7 @@ class SiteRecoveriesTest extends TestCase
             }
             $member = str_ends_with($request->url(), '/example-stage') ? $stage : $root;
 
-            return Http::response(['slug' => $member->worker_site_slug, 'title' => $member->title,
+            return Http::response(['application' => 'meros', 'slug' => $member->worker_site_slug, 'title' => $member->title,
                 'url' => $member->url, 'port' => $member->port, 'status' => 'ready', 'error' => null]);
         });
         try {
@@ -2140,7 +2140,7 @@ class SiteRecoveriesTest extends TestCase
             }
 
             return str_ends_with($request->url(), '/v1/sites/example')
-                ? Http::response(['slug' => 'example', 'title' => 'Example', 'port' => $environment->port,
+                ? Http::response(['application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'port' => $environment->port,
                     'url' => $environment->url, 'status' => 'stopped', 'error' => null])
                 : Http::response($proof);
         });
@@ -2943,11 +2943,11 @@ class SiteRecoveriesTest extends TestCase
     {
         [$site] = $this->site();
         $destination = $this->destination();
-        $old = PortalPlan::create(['name' => 'Old', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1000, 'environments' => []]);
-        $new = PortalPlan::create(['name' => 'New', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 2000, 'environments' => []]);
+        $old = PortalPlan::create(['applications' => ['meros'], 'name' => 'Old', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1000, 'environments' => []]);
+        $new = PortalPlan::create(['applications' => ['meros'], 'name' => 'New', 'enabled' => true, 'currency' => 'USD', 'monthly_price' => 2000, 'environments' => []]);
         $size = collect(EnvironmentSizes::options()['development'])->firstWhere('id', 'standard');
         $terms = ['environments' => ['development' => $size], 'period' => 'monthly', 'price' => 2000];
-        $order = PortalSiteRequest::create(['organization_id' => $site->organization_id, 'portal_plan_id' => $old->id, 'site_id' => $site->id,
+        $order = PortalSiteRequest::create(['application' => 'meros', 'organization_id' => $site->organization_id, 'portal_plan_id' => $old->id, 'site_id' => $site->id,
             'slug' => 'example', 'title' => 'Example', 'admin_user' => 'admin', 'admin_email' => 'admin@example.test',
             'plan_snapshot' => ['environments' => [], 'period' => 'monthly', 'price' => 1000], 'status' => 'ready']);
         $order->subscription->update(['payment_method' => 'complimentary']);
@@ -3468,7 +3468,7 @@ class SiteRecoveriesTest extends TestCase
         $this->assertLessThanOrEqual(1000, $preview['totals']['cpu_millis']);
         $this->assertLessThan(512, $plan['development']['setup']['memory_mb']);
         $over = $plan;
-        $over['development']['wordpress']['memory_mb'] = 1536;
+        $over['development']['app']['memory_mb'] = 1536;
         $this->getJson($url.'?'.http_build_query(['worker_connection_id' => $destination->id, 'resource_plan' => json_encode($over)]))
             ->assertUnprocessable()->assertJsonValidationErrors('resources');
         $this->getJson($url.'?'.http_build_query(array_replace($query, ['fit' => 'invalid'])))
@@ -3546,7 +3546,7 @@ class SiteRecoveriesTest extends TestCase
         $worker = $this->worker('Source');
         $org = Organization::create(['slug' => 'example-org', 'name' => 'Example organization']);
         $org->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $site = $org->sites()->create(['slug' => 'example', 'title' => 'Example', 'resource_plan' => ResourcePlans::fromAllocation(ResourceAllocations::defaults('development'), 'development')]);
+        $site = $org->sites()->create(['application' => 'meros', 'slug' => 'example', 'title' => 'Example', 'resource_plan' => ResourcePlans::fromAllocation(ResourceAllocations::defaults('development'), 'development')]);
         $user = $operator ? User::factory()->create(['role' => 'super_admin']) : null;
         $site->environments()->create(['name' => 'development', 'title' => 'Example', 'worker_site_slug' => 'example',
             'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true,
@@ -3666,7 +3666,7 @@ class SiteRecoveriesTest extends TestCase
         foreach ($site->environments as $environment) {
             if ($environment->worker_claim_confirmed) {
                 $key = $environment->workerConnection->url.'/v1/sites/'.$environment->worker_site_slug;
-                $states[$key] = ['slug' => $environment->worker_site_slug, 'title' => 'Example', 'port' => $environment->port,
+                $states[$key] = ['application' => 'meros', 'slug' => $environment->worker_site_slug, 'title' => 'Example', 'port' => $environment->port,
                     'url' => $environment->url, 'status' => $environment->status, 'error' => null, 'theme_slug' => $site->slug, 'environment' => $environment->name,
                     'resources' => $environment->resource_allocation, 'reserve_all_environments' => $site->reserve_all_environments];
                 if ($sourceSizeId !== null) {
@@ -3770,7 +3770,7 @@ class SiteRecoveriesTest extends TestCase
                 $create = $request->data()['create'] ?? null;
                 if ($create !== null) {
                     $port = 22000 + count($states);
-                    $states[$key] = ['slug' => $slug, 'title' => 'Restored', 'port' => $port,
+                    $states[$key] = ['application' => 'meros', 'slug' => $slug, 'title' => 'Restored', 'port' => $port,
                         'url' => $create['public_url'] ?? 'http://localhost:'.$port, 'status' => ! empty($create['restore_stopped']) ? 'stopped' : 'ready', 'error' => null,
                         'theme_slug' => $site->slug, 'environment' => $create['environment'], 'resources' => $create['resources'],
                         'reserve_all_environments' => $create['reserve_all_environments'] ?? $site->reserve_all_environments];
@@ -3784,7 +3784,7 @@ class SiteRecoveriesTest extends TestCase
                         $states[$key]['size_id'] = $create['size_id'];
                     }
                     if ($wrongRestoredResources) {
-                        $states[$key]['resources']['wordpress']['memory_mb'] += 64;
+                        $states[$key]['resources']['app']['memory_mb'] += 64;
                     }
                 }
 

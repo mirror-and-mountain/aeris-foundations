@@ -18,7 +18,7 @@
     $selectedPaymentMethod = old('payment_method', in_array($retry->siteRequest->subscription->payment_method ?? null, $paymentMethods, true) ? $retry->siteRequest->subscription->payment_method : $paymentMethods[0]);
 @endphp
 <form class="card" method="post" action="{{ route('customer.checkout.store', $organization->id) }}"
-    x-data="customerPlanForm(@js($planChoices), @js(old('plan', $retry->siteRequest->portal_plan_id ?? '')), @js(old('period', $retry->siteRequest->plan_snapshot['period'] ?? '')), @js(old('title', $retry->siteRequest->title ?? '')), @js(old('slug', $retry->siteRequest->slug ?? '')), @js(old('location', $retryLocation ?? '')))" x-init="choosePlan()">
+    x-data="customerPlanForm(@js($planChoices), @js(old('plan', $retry->siteRequest->portal_plan_id ?? '')), @js(old('period', $retry->siteRequest->plan_snapshot['period'] ?? '')), @js(old('title', $retry->siteRequest->title ?? '')), @js(old('slug', $retry->siteRequest->slug ?? '')), @js(old('location', $retryLocation ?? '')), @js(old('application', $retry->siteRequest->application ?? '')))" x-init="choosePlan()">
     @csrf
     @isset($retry)
         <input type="hidden" name="retry_of_purchase_id" value="{{ $retry->id }}">
@@ -40,6 +40,7 @@
         <option value="monthly" @selected(old('period') === 'monthly') x-bind:hidden="!plan || plan.monthly === null" x-bind:disabled="!plan || plan.monthly === null">@copy('pages.customer-portals.request-monthly')</option>
         <option value="yearly" @selected(old('period') === 'yearly') x-bind:hidden="!plan || plan.yearly === null" x-bind:disabled="!plan || plan.yearly === null">@copy('pages.customer-portals.request-yearly')</option>
     </select>
+    @include('aeris::customer.partials.application-select')
     @include('aeris::customer.partials.location-select')
     <label for="title">@copy('pages.customer-portals.request-site-title')</label>
     <input id="title" name="title" maxlength="160" value="{{ old('title', $retry->siteRequest->title ?? '') }}" x-model="title" x-on:input="formatShortName()" @isset($retry) readonly @endisset required>

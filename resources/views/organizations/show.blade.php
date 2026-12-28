@@ -13,7 +13,7 @@
     @if (request()->routeIs('organizations.show'))
     <h2>@copy('pages.organizations.show.sites-and-environments')</h2>
     <div class="mb-4 flex flex-wrap gap-2">
-        @if (app(\MM\Aeris\Features\Features::class)->enabled('aeris.wordpress-hosting'))
+        @if (app(\MM\Aeris\Features\Features::class)->enabled('aeris.web-hosting'))
             <a class="button" href="{{ route('organizations.sites.create', $organization) }}">@copy('pages.organizations.show.create-a-site')</a>
         @endif
         @include('aeris::customer.partials.provision-buttons', ['inline' => true])

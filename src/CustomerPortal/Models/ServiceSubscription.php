@@ -110,7 +110,7 @@ class ServiceSubscription extends Model
     }
 
     /**
-     * Get the service record this subscription pays for, such as a WordPress hosting order.
+     * Get the service record this subscription pays for, such as a web hosting order.
      *
      * @return MorphTo
      */
