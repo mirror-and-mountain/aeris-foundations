@@ -7,6 +7,7 @@ use Laravel\Fortify\Http\Controllers\TwoFactorAuthenticatedSessionController;
 use MM\Aeris\Alerts\Controllers\AlertPreferencesController;
 use MM\Aeris\Analytics\Controllers\AnalyticsController;
 use MM\Aeris\Api\Controllers\ApiTokenController;
+use MM\Aeris\Api\Controllers\WebhookEndpointController;
 use MM\Aeris\Auth\Controllers\ManagementSecurityController;
 use MM\Aeris\Auth\Controllers\ManagementTwoFactorRecoveryController;
 use MM\Aeris\Auth\Middleware\RequireManagementMfa;
@@ -23,7 +24,6 @@ use MM\Aeris\CustomerPortal\Controllers\OperatorWebHostingController;
 use MM\Aeris\CustomerPortal\Controllers\PlanChangeController;
 use MM\Aeris\CustomerPortal\Controllers\StripeIntegrationController;
 use MM\Aeris\CustomerPortal\Middleware\CustomerPortalEnabled;
-use MM\Aeris\Demos\Controllers\DemoSettingsController;
 use MM\Aeris\Features\Controllers\FeatureController;
 use MM\Aeris\Integrations\Cloudflare\Controllers\CloudflareHostnameController;
 use MM\Aeris\Integrations\Cloudflare\Controllers\CloudflareRoutingController;
@@ -166,9 +166,19 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::put('/settings/alerts', [AlertPreferencesController::class, 'updatePortal'])->name('settings.alerts.update');
                 Route::get('/settings/api', [ApiTokenController::class, 'index'])->name('settings.api');
                 Route::post('/settings/api', [ApiTokenController::class, 'store'])->middleware('throttle:10,1')->name('settings.api.store');
-                Route::patch('/settings/api/{token}', [ApiTokenController::class, 'update'])->name('settings.api.update');
-                Route::post('/settings/api/{token}/rotate', [ApiTokenController::class, 'rotate'])->middleware('throttle:10,1')->name('settings.api.rotate');
-                Route::delete('/settings/api/{token}', [ApiTokenController::class, 'destroy'])->name('settings.api.destroy');
+                Route::patch('/settings/api/{token}', [ApiTokenController::class, 'update'])->whereNumber('token')->name('settings.api.update');
+                Route::post('/settings/api/{token}/rotate', [ApiTokenController::class, 'rotate'])->whereNumber('token')->middleware('throttle:10,1')->name('settings.api.rotate');
+                Route::delete('/settings/api/{token}', [ApiTokenController::class, 'destroy'])->whereNumber('token')->name('settings.api.destroy');
+                Route::get('/settings/webhooks', [WebhookEndpointController::class, 'index'])->name('settings.webhooks');
+                Route::post('/settings/webhooks', [WebhookEndpointController::class, 'store'])->middleware('throttle:10,1')->name('settings.webhooks.store');
+                Route::prefix('/settings/webhooks/{webhook}')->whereNumber('webhook')->name('settings.webhooks.')->group(function (): void {
+                    Route::get('/', [WebhookEndpointController::class, 'show'])->name('show');
+                    Route::patch('/', [WebhookEndpointController::class, 'update'])->name('update');
+                    Route::delete('/', [WebhookEndpointController::class, 'destroy'])->name('destroy');
+                    Route::post('/secret', [WebhookEndpointController::class, 'secret'])->middleware('throttle:20,1')->name('secret');
+                    Route::post('/roll', [WebhookEndpointController::class, 'roll'])->middleware('throttle:10,1')->name('roll');
+                    Route::post('/deliveries/{delivery}/retry', [WebhookEndpointController::class, 'retry'])->whereUuid('delivery')->name('retry');
+                });
                 Route::delete('/backups/{backup}', [BackupController::class, 'destroy'])->name('backups.destroy');
                 Route::get('/settings/integrations', [IntegrationController::class, 'index'])->name('settings.integrations');
                 Route::get('/settings/integrations/cloudflare', [IntegrationController::class, 'cloudflare'])->name('settings.integrations.cloudflare');
@@ -176,6 +186,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::get('/', [IntegrationController::class, 'index'])->name('index');
                     Route::get('/cloudflare', [IntegrationController::class, 'cloudflare'])->name('cloudflare');
                     Route::put('/cloudflare', [IntegrationController::class, 'saveCloudflare'])->name('cloudflare.save');
+                    Route::post('/cloudflare/zones', [IntegrationController::class, 'updateCloudflareZone'])->middleware('throttle:20,1')->name('cloudflare.zones.update');
                     Route::post('/cloudflare/workers/{worker}/check', [IntegrationController::class, 'checkCloudflareWorker'])->middleware('throttle:30,1')->name('cloudflare.workers.check');
                     Route::post('/cloudflare/workers/{worker}/tunnel', [IntegrationController::class, 'setupCloudflareWorker'])->middleware('throttle:10,1')->name('cloudflare.workers.tunnel');
                     Route::put('/cloudflare/workers/{worker}', [IntegrationController::class, 'saveCloudflareWorker'])->middleware('throttle:10,1')->name('cloudflare.workers.save');
@@ -207,11 +218,6 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::get('/cloudflare', [CloudflareStatusController::class, 'show'])->name('settings.cloudflare');
                 Route::post('/cloudflare/check', [CloudflareStatusController::class, 'check'])
                     ->middleware('throttle:10,1')->name('settings.cloudflare.check');
-                Route::get('/organizations/{organization}/api', [ApiTokenController::class, 'index'])->name('organizations.api');
-                Route::post('/organizations/{organization}/api', [ApiTokenController::class, 'store'])->middleware('throttle:10,1')->name('organizations.api.store');
-                Route::patch('/organizations/{organization}/api/{token}', [ApiTokenController::class, 'update'])->name('organizations.api.update');
-                Route::post('/organizations/{organization}/api/{token}/rotate', [ApiTokenController::class, 'rotate'])->middleware('throttle:10,1')->name('organizations.api.rotate');
-                Route::delete('/organizations/{organization}/api/{token}', [ApiTokenController::class, 'destroy'])->name('organizations.api.destroy');
                 Route::delete('/organizations/{organization}/sites/{site}/backups/{backup}', [BackupController::class, 'destroyForSite'])->name('organizations.sites.backups.destroy');
                 Route::post('/organizations/{organization}/sites/{site}/backups/{backup}/restore', [SiteRecoveryController::class, 'restore'])->name('organizations.sites.backups.restore');
                 Route::post('/organizations/{organization}/sites/{site}/clone', [SiteRecoveryController::class, 'clone'])->name('organizations.sites.clone');
@@ -339,13 +345,6 @@ Route::middleware(PortalAccess::class)->group(function (): void {
             Route::put('/settings', [PortalSettingsController::class, 'update'])->name('settings.update');
             Route::put('/settings/security', [PortalSettingsController::class, 'updateSecurity'])->name('settings.security.update');
             Route::put('/settings/features', [PortalSettingsController::class, 'updateFeatures'])->name('settings.features.update');
-            Route::get('/settings/demo', [DemoSettingsController::class, 'edit'])->name('settings.demo');
-            Route::put('/settings/demo', [DemoSettingsController::class, 'update'])->name('settings.demo.update');
-            Route::post('/settings/demo/source', [DemoSettingsController::class, 'createSource'])->name('settings.demo.source.store');
-            Route::post('/settings/demo/tests', [DemoSettingsController::class, 'createTest'])
-                ->middleware(['password.confirm', 'throttle:6,1'])->name('settings.demo.tests.store');
-            Route::post('/settings/demo/tests/{demo}/credentials', [DemoSettingsController::class, 'claimTest'])
-                ->whereUuid('demo')->middleware(['password.confirm', 'throttle:6,1'])->name('settings.demo.tests.credentials');
             Route::get('/organizations', [OrganizationDirectoryController::class, 'index'])->name('organizations.index');
 
             Route::middleware('password.confirm')->group(function (): void {

@@ -110,6 +110,7 @@ class CloudflareCleanup
         $hosts = $routes->pluck('hostname')->merge($hostnames->map(fn ($hostname) => $hostname->domain?->hostname))->filter()
             ->map(fn (string $host): string => strtolower($host));
         $bases = collect([$integration->settings['base_domain'] ?? null, $integration->settings['zone_name'] ?? null])
+            ->merge(array_column($integration->settings['hosting_zones'] ?? [], 'name'))
             ->filter(fn ($base): bool => is_string($base) && $base !== '')->map(fn (string $base): string => strtolower(rtrim($base, '.')));
         $inUse = SiteEnvironment::where('status', '!=', 'removed')->get()->contains(function (SiteEnvironment $environment) use ($workers, $hosts, $bases): bool {
             if ($workers->contains($environment->worker_connection_id)

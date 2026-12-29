@@ -7,12 +7,11 @@ use Illuminate\Database\Eloquent\Model;
 class WebhookEndpoint extends Model
 {
     public const EVENTS = [
-        'environment.provisioned', 'environment.provisioning_failed', 'environment.provisioning_unconfirmed',
-        'environment.started', 'environment.stopped', 'environment.removed', 'environment.failed',
-        'environment.address_changed', 'environment.deleted', 'environment.operation_unconfirmed', 'environment.operation_resolved',
+        'organization.created', 'organization.updated', 'organization.deleted',
+        'organization_user.created', 'organization_user.updated', 'organization_user.deleted',
     ];
 
-    protected $fillable = ['organization_id', 'label', 'url', 'events', 'enabled'];
+    protected $fillable = ['label', 'url', 'events', 'enabled'];
 
     protected $hidden = ['signing_secret'];
 
@@ -23,6 +22,6 @@ class WebhookEndpoint extends Model
      */
     protected function casts(): array
     {
-        return ['organization_id' => 'string', 'events' => 'array', 'enabled' => 'boolean', 'signing_secret' => 'encrypted'];
+        return ['events' => 'array', 'enabled' => 'boolean', 'signing_secret' => 'encrypted'];
     }
 }

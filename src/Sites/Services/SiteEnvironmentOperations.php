@@ -57,7 +57,7 @@ class SiteEnvironmentOperations
         $vanity = [];
         foreach (['development', 'staging', 'production'] as $name) {
             if (! $site->environments->contains('name', $name)) {
-                $vanity[$name] = app(CloudflareRouting::class)->siteUrl($site->slug, $name, $site->rootEnvironment?->worker_connection_id);
+                $vanity[$name] = app(CloudflareRouting::class)->siteUrl($site->slug, $name, $site->rootEnvironment?->worker_connection_id, $site->cloudflare_zone_id);
             }
         }
         $domains = collect();

@@ -12,7 +12,7 @@ class WebhookEvent extends Model
 
     protected $keyType = 'string';
 
-    protected $fillable = ['id', 'organization_id', 'type', 'payload', 'created_at'];
+    protected $fillable = ['id', 'type', 'payload', 'created_at'];
 
     /**
      * Keep the original payload and owner immutable across delivery retries.
@@ -21,6 +21,6 @@ class WebhookEvent extends Model
      */
     protected function casts(): array
     {
-        return ['organization_id' => 'string', 'payload' => 'array', 'created_at' => 'datetime'];
+        return ['payload' => 'array', 'created_at' => 'datetime'];
     }
 }

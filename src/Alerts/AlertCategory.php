@@ -13,6 +13,7 @@ enum AlertCategory: string
     case Environments = 'environments';
     case Operations = 'operations';
     case Availability = 'availability';
+    case Infrastructure = 'infrastructure';
     case Billing = 'billing';
 
     /**
@@ -26,13 +27,13 @@ enum AlertCategory: string
     }
 
     /**
-     * Check whether the category can currently be shown and selected; site categories need Web Hosting.
+     * Check whether the category can currently be shown and selected; site and infrastructure categories need Web Hosting.
      *
      * @return bool
      */
     public function available(): bool
     {
-        return ! $this->site() || app(Features::class)->enabled('aeris.web-hosting');
+        return (! $this->site() && $this !== self::Infrastructure) || app(Features::class)->enabled('aeris.web-hosting');
     }
 
     /**

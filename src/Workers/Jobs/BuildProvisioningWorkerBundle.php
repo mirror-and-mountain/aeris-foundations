@@ -6,6 +6,8 @@ use Exception;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\DB;
+use MM\Aeris\Alerts\AlertType;
+use MM\Aeris\Alerts\Services\AlertEvents;
 use MM\Aeris\Workers\Exceptions\WorkerBundleFailure;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\InfrastructureInstallationPolicy;
@@ -126,5 +128,6 @@ class BuildProvisioningWorkerBundle implements ShouldQueue
         DB::table('infrastructure_runs')->where('id', $this->runId)->whereIn('bundle_state', ['queued', 'building'])
             ->update(['bundle_state' => 'failed', 'bundle_error' => $message, 'updated_at' => now()]);
         app(WorkerBundleArchive::class)->delete($this->runId);
+        app(AlertEvents::class)->infrastructure($this->runId, AlertType::InfrastructureFailed);
     }
 }

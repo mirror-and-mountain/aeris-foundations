@@ -57,8 +57,8 @@ class OrganizationManagementTest extends TestCase
         $settings->forceFill(['customer_portals_enabled' => true])->save();
         $this->withSession(['auth.password_confirmed_at' => time()]);
         foreach ([
-            [PortalRole::SuperAdmin, true, ['Services', 'Users', 'Domains', 'API', 'Workers', 'Settings']],
-            [PortalRole::SuperAdmin, false, ['Services', 'Domains', 'API', 'Workers', 'Settings']],
+            [PortalRole::SuperAdmin, true, ['Services', 'Users', 'Domains', 'Workers', 'Settings']],
+            [PortalRole::SuperAdmin, false, ['Services', 'Domains', 'Workers', 'Settings']],
             [PortalRole::ViewOnly, false, ['Services']],
         ] as [$role, $enabled, $expected]) {
             auth('web')->user()->update(['role' => $role]);
@@ -106,7 +106,7 @@ class OrganizationManagementTest extends TestCase
 
     public function test_dashboard_shows_cloudflare_connection_and_zone_readiness(): void
     {
-        $this->get('/')->assertOk()->assertSee('Cloudflare account not connected.')
+        $this->get('/')->assertOk()->assertSeeInOrder(['Cloudflare', 'Not Connected'])
             ->assertSee(route('settings.integrations.cloudflare'));
 
         $integration = Integration::create([
@@ -114,38 +114,38 @@ class OrganizationManagementTest extends TestCase
             'settings' => ['connected' => true, 'zone_id' => 'zone', 'zone_verified' => false, 'domains_enabled' => false],
         ]);
         WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('a', 32)]);
-        $this->get('/')->assertOk()->assertDontSee('Start setup')->assertSee('Cloudflare account connected.')
-            ->assertSee('Site zone verification not recorded')->assertSee('Domains and tunnels are not currently enabled.')
-            ->assertDontSee('Site zone verification recorded.');
+        $this->get('/')->assertOk()->assertDontSee('Start setup')
+            ->assertSeeInOrder(['Cloudflare', 'Connected', 'No active default hosting zone']);
 
         $integration->update(['enabled' => true, 'settings' => [
-            'connected' => true, 'zone_id' => 'zone', 'zone_verified' => true, 'domains_enabled' => true,
+            'connected' => true, 'zone_id' => 'zone', 'zone_name' => 'example.test', 'zone_verified' => true, 'domains_enabled' => true,
         ]]);
-        $this->get('/')->assertOk()->assertSee('Site zone verification recorded.')
-            ->assertSee('Domains and tunnels are enabled.');
+        $this->get('/')->assertOk()->assertSee('Default hosting zone ready');
 
         $integration->update(['settings' => [
             'connected' => true, 'zone_verified' => true, 'domains_enabled' => true, 'cleanup_pending' => true,
         ]]);
-        $this->get('/')->assertOk()->assertSee('Site zone verification not recorded')
-            ->assertSee('Domains and tunnels are not currently enabled.');
+        $this->get('/')->assertOk()->assertSee('No active default hosting zone')->assertDontSee('Default hosting zone ready');
     }
 
-    public function test_stripe_dashboard_card_requires_customer_services_and_reports_configuration(): void
+    public function test_stripe_dashboard_reports_configuration_even_without_customer_services(): void
     {
-        $this->get('/')->assertOk()->assertDontSee(route('settings.integrations.stripe'));
-        PortalSetting::current()->forceFill(['customer_portals_enabled' => true])->save();
+        $connected = '<span class="status status-ready">Connected</span>';
+        $disconnected = '<span class="status status-stopped">Not Connected</span>';
         $this->get('/')->assertOk()->assertSee(route('settings.integrations.stripe'))
-            ->assertSee('Stripe credentials are missing, invalid, or disabled.');
+            ->assertSeeInOrder(['<h3>Stripe</h3>', $disconnected], false);
 
         $integration = Integration::create(['provider' => 'stripe', 'enabled' => true, 'credentials' => [
             'secret_key' => 'sk_test_123', 'webhook_secret' => 'whsec_123',
         ]]);
-        $this->get('/')->assertOk()->assertSee('Stripe credentials are configured.')
-            ->assertSee('Ensure the webhook endpoint is subscribed')->assertDontSee('sk_test_123')
+        $this->get('/')->assertOk()->assertSeeInOrder(['<h3>Stripe</h3>', $connected], false)
+            ->assertDontSee('sk_test_123')
             ->assertDontSee('whsec_123');
+        $this->withSession(['auth.password_confirmed_at' => time()])->get(route('settings.integrations'))->assertOk()
+            ->assertSeeInOrder(['Stripe</a></h3>', $connected], false)
+            ->assertSee($disconnected, false);
         $integration->update(['enabled' => false]);
-        $this->get('/')->assertOk()->assertSee('Stripe credentials are missing, invalid, or disabled.');
+        $this->get('/')->assertOk()->assertSeeInOrder(['<h3>Stripe</h3>', $disconnected], false);
     }
 
     public function test_dashboard_setup_links_are_not_exposed_to_other_roles(): void

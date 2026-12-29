@@ -20,11 +20,11 @@ class CustomerInvitations
      * @param  string  $email  Normalized customer email.
      * @param  string  $role  Validated customer role.
      * @param  array<int, string>  $siteIds  Validated site assignments.
-     * @param  int  $operatorId  Inviting operator identifier.
+     * @param  int|null  $operatorId  Inviting operator, or null for an API token.
      * @param  string  $token  Raw one-time token.
      * @return PortalInvitation|null The invitation, or null when an existing user was added.
      */
-    public function recordForOperator(Organization $organization, string $email, string $role, array $siteIds, int $operatorId, #[\SensitiveParameter] string $token): ?PortalInvitation
+    public function recordForOperator(Organization $organization, string $email, string $role, array $siteIds, ?int $operatorId, #[\SensitiveParameter] string $token): ?PortalInvitation
     {
         $customer = PortalUser::where('email', $email)->first();
         if ($customer && PortalMembership::where('organization_id', $organization->id)->where('portal_user_id', $customer->id)->exists()) {
@@ -39,7 +39,7 @@ class CustomerInvitations
             return null;
         }
 
-        return PortalInvitation::create(['organization_id' => $organization->id, 'issuer_type' => 'operator',
+        return PortalInvitation::create(['organization_id' => $organization->id, 'issuer_type' => $operatorId === null ? 'api' : 'operator',
             'operator_invited_by' => $operatorId, 'email' => $email, 'role' => $role,
             'site_ids' => $siteIds, 'token_hash' => hash('sha256', $token), 'expires_at' => now()->addDays(7)]);
     }

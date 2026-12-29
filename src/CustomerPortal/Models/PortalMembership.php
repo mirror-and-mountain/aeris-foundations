@@ -41,4 +41,18 @@ class PortalMembership extends Model
     {
         return $this->belongsToMany(Site::class, 'portal_membership_sites');
     }
+
+    /**
+     * Replace the assigned sites, touching the membership when they change so update observers see it.
+     *
+     * @param  array<int, string>  $siteIds  The complete site assignment.
+     * @return void
+     */
+    public function syncSites(array $siteIds): void
+    {
+        $changes = $this->sites()->sync($siteIds);
+        if ($changes['attached'] !== [] || $changes['detached'] !== []) {
+            $this->touch();
+        }
+    }
 }

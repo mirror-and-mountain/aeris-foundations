@@ -53,7 +53,7 @@ class RuntimeUpgrades
             abort_unless(($source['slug'] ?? null) === $current->worker_site_slug
                 && ($source['theme_slug'] ?? null) === $site->slug && ($source['environment'] ?? null) === $current->name
                 && ($source['status'] ?? null) === 'ready' && ($source['url'] ?? null) === $current->url
-                && ($source['port'] ?? null) === $current->port && ! ($source['is_demo'] ?? false)
+                && ($source['port'] ?? null) === $current->port
                 && is_string($source['runtime_reference'] ?? null) && is_string($source['runtime_version'] ?? null)
                 && is_string($candidate['reference'] ?? null) && is_string($candidate['manifest']['version'] ?? null)
                 && $source['runtime_reference'] !== $candidate['reference'], 409);
@@ -356,8 +356,7 @@ class RuntimeUpgrades
             || ($observed['url'] ?? null) !== $environment->url || ($observed['port'] ?? null) !== $environment->port
             || ($observed['theme_slug'] ?? null) !== $environment->site->slug
             || ($observed['environment'] ?? null) !== $environment->name
-            || ($observed['runtime_reference'] ?? null) !== $reference || ($observed['runtime_version'] ?? null) !== $version
-            || ($observed['is_demo'] ?? false)) {
+            || ($observed['runtime_reference'] ?? null) !== $reference || ($observed['runtime_version'] ?? null) !== $version) {
             throw new RuntimeException(Copy::text('messages.workers.runtime.upgrade-observation-mismatch'));
         }
     }

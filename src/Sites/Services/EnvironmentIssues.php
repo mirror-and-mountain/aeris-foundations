@@ -31,7 +31,7 @@ class EnvironmentIssues
     public const PLAIN_ACTIONS = ['start', 'stop', 'remove', 'resources', 'emergency-stop'];
 
     /** Reservations owned and shown by their own operation panels. */
-    private const MANAGED_PREFIXES = ['recovery:', 'sync:', 'runtime:', 'demo:', 'cleanup:', 'billing-'];
+    private const MANAGED_PREFIXES = ['recovery:', 'sync:', 'runtime:', 'cleanup:', 'billing-'];
 
     /** Seconds an in-flight request may hold a reservation before it is reported as stuck. */
     private const GRACE_SECONDS = 180;

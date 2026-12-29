@@ -11,15 +11,12 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Illuminate\Validation\ValidationException;
-use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Applications\Meros\Exceptions\ThemeEditingOpen;
 use MM\Aeris\Applications\Meros\MerosApplication;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Backups\Services\SiteBackups;
-use MM\Aeris\Demos\Models\DemoRequest;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
@@ -2361,8 +2358,8 @@ class SiteEnvironmentsTest extends TestCase
         $site = $this->site();
         $workerId = $site->developmentEnvironment->worker_connection_id;
         $routing = Mockery::mock(CloudflareRouting::class);
-        $routing->shouldReceive('siteUrl')->with('example', 'staging', $workerId)->andReturn('https://stage-example.vanity.example');
-        $routing->shouldReceive('siteUrl')->with('example', 'production', $workerId)->andReturn('https://example.vanity.example');
+        $routing->shouldReceive('siteUrl')->with('example', 'staging', $workerId, null)->andReturn('https://stage-example.vanity.example');
+        $routing->shouldReceive('siteUrl')->with('example', 'production', $workerId, null)->andReturn('https://example.vanity.example');
         $routing->shouldReceive('ensureWorkerTunnel')->once()->with($workerId);
         $routing->shouldReceive('publishSite')->once()->withArgs(fn ($environment) => $environment->name === 'production'
             && $environment->url === 'https://example.vanity.example' && $environment->worker_claim_confirmed);
@@ -2990,39 +2987,6 @@ class SiteEnvironmentsTest extends TestCase
         Http::assertNothingSent();
     }
 
-    /**
-     * Reuse address compatibility, confirmation and cutover guards for independent API keys.
-     *
-     * @return void
-     */
-    public function test_api_address_changes_require_compatible_routing_and_confirm_the_new_address(): void
-    {
-        [$site] = $this->organizationSite();
-        $environment = $site->developmentEnvironment;
-        $this->withToken(ApiToken::issue('Address automation', ['sites:write'], $site->organization_id)['secret']);
-        $path = "/api/v1/sites/{$site->id}/environments/{$environment->id}";
-        $input = ['expected_url' => $environment->url, 'public_url' => 'https://custom.example', 'confirmation' => 'custom.example'];
-        $this->getJson($path.'/addresses')->assertOk()->assertJsonPath('supported', false);
-        $this->putJson($path.'/address', $input)->assertUnprocessable();
-        Http::assertNothingSent();
-        $this->enableDomainRouting($site);
-        $deployment = CloudflareDeployment::create([
-            'worker_key' => 'worker:'.$environment->worker_connection_id, 'worker_connection_id' => $environment->worker_connection_id,
-            'account_id' => str_repeat('b', 32), 'zone_id' => str_repeat('a', 32), 'state' => 'running',
-            'name' => 'test', 'tunnel_id' => '12345678-1234-1234-1234-123456789abc',
-        ]);
-        $deployment->routes()->create(['site_environment_id' => $environment->id, 'kind' => 'site',
-            'hostname' => 'custom.example', 'origin' => 'http://localhost:18082', 'state' => 'configured']);
-        Http::fake(['worker.example/v1/sites/example/address' => Http::response(array_replace($this->workerSite(), ['url' => 'https://custom.example']))]);
-        $this->putJson($path.'/address', array_replace($input, ['confirmation' => 'incorrect']))->assertUnprocessable();
-        $this->putJson($path.'/address', array_replace($input, ['expected_url' => 'https://stale.example']))->assertConflict();
-        Http::assertNothingSent();
-        $this->putJson($path.'/address', $input)->assertOk()->assertJsonPath('data.url', 'https://custom.example');
-        $this->assertSame('https://custom.example', $environment->fresh()->url);
-        $this->assertNull($environment->fresh()->worker_action_pending);
-        $this->assertNull($environment->fresh()->pending_url);
-    }
-
     public function test_lost_address_response_retains_the_reservation_and_can_be_confirmed_without_repeating_the_mutation(): void
     {
         [$site] = $this->organizationSite();
@@ -3130,52 +3094,6 @@ class SiteEnvironmentsTest extends TestCase
         $this->assertSame('stopped', $environment->fresh()->status);
         Http::assertSent(fn ($request) => $request->method() === 'GET');
         Http::assertSentCount(1);
-    }
-
-    /**
-     * A demo reservation cannot be cleared through ordinary operation recovery.
-     *
-     * @return void
-     */
-    public function test_demo_reservation_cannot_be_released_through_operation_recovery(): void
-    {
-        $site = $this->site();
-        $environment = $site->developmentEnvironment;
-        $fence = 'demo:'.Str::uuid();
-        $environment->update(['worker_action_pending' => $fence]);
-
-        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/recover",
-            ['confirmation' => 'example', 'inspected' => '1'])->assertStatus(409);
-
-        $this->assertSame($fence, $environment->fresh()->worker_action_pending);
-        Http::assertNothingSent();
-    }
-
-    /**
-     * A pending demo purge cannot be mistaken for an ordinary missing-site recovery.
-     *
-     * @return void
-     */
-    public function test_demo_purge_reservation_cannot_be_cleared_through_operation_recovery(): void
-    {
-        $site = $this->site();
-        $environment = $site->developmentEnvironment;
-        $environment->update(['worker_action_pending' => null, 'worker_deletion_pending' => true]);
-        DemoRequest::create([
-            'idempotency_hash' => hash('sha256', 'demo'), 'site_id' => $site->id,
-            'worker_connection_id' => $environment->worker_connection_id, 'restore_id' => (string) Str::uuid(),
-            'slug' => $site->slug, 'source_slug' => 'source', 'url' => 'https://demo.example.test',
-            'resources' => ResourceAllocations::defaults('development'), 'reset_tables' => [],
-            'lifetime_seconds' => 3600, 'provision_by' => now()->addHour(),
-        ]);
-        Http::fake(['127.0.0.1:8081/v1/sites' => Http::response([])]);
-
-        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/recover",
-            ['confirmation' => 'example', 'inspected' => '1'])->assertStatus(409);
-
-        $this->assertModelExists($environment);
-        $this->assertTrue($environment->fresh()->worker_deletion_pending);
-        Http::assertNothingSent();
     }
 
     /**

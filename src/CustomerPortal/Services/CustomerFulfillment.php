@@ -331,6 +331,7 @@ class CustomerFulfillment
             'slug' => $request->slug, 'application' => $request->application, 'title' => $request->title, 'environment' => $root,
             'worker_connection_id' => $purchase->worker_connection_id, 'admin_user' => $request->admin_user,
             'admin_email' => $request->admin_email, 'password' => $purchase->admin_password,
+            'cloudflare_zone_id' => $request->plan_snapshot['cloudflare_zone_id'] ?? null,
         ], $plan, $size, reserved: function (Site $site) use ($purchase): void {
             $request = $purchase->siteRequest()->lockForUpdate()->firstOrFail();
             if ($request->site_id !== null) {
@@ -427,7 +428,7 @@ class CustomerFulfillment
     private function reserveChild(PortalPurchase $purchase, Site $site, string $name, array $held): SiteEnvironment
     {
         $routing = app(CloudflareRouting::class);
-        $url = $routing->siteUrl($site->slug, $name, $purchase->worker_connection_id);
+        $url = $routing->siteUrl($site->slug, $name, $purchase->worker_connection_id, $site->cloudflare_zone_id);
         if ($url === null) {
             throw new RuntimeException(Copy::text('messages.users.site-creation.cloudflare-required'));
         }
@@ -436,7 +437,7 @@ class CustomerFulfillment
         return DB::transaction(function () use ($purchase, $site, $name, $held, $routing, $url): SiteEnvironment {
             Models::organization()::whereKey($purchase->organization_id)->lockForUpdate()->firstOrFail();
             $site = Site::whereKey($site->id)->lockForUpdate()->firstOrFail();
-            if ($routing->siteUrl($site->slug, $name, $purchase->worker_connection_id) !== $url) {
+            if ($routing->siteUrl($site->slug, $name, $purchase->worker_connection_id, $site->cloudflare_zone_id) !== $url) {
                 throw new RuntimeException('Routing policy changed.');
             }
             $environment = $site->environments()->create(['name' => $name, 'worker_site_slug' => $held['slug'],

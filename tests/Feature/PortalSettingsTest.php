@@ -130,11 +130,23 @@ class PortalSettingsTest extends TestCase
         $this->put('/settings/features', ['web_hosting_enabled' => 'disabled'])->assertSessionHasNoErrors();
         $this->assertFalse(PortalSetting::current()->web_hosting_enabled);
         $this->get('/')->assertOk()->assertDontSee('href="'.route('workers.index').'"', false)
-            ->assertDontSee(route('settings.integrations.cloudflare'));
+            ->assertSee(route('settings.integrations.cloudflare'));
         $this->get('/settings/features')->assertOk()->assertSee('Web Hosting')
-            ->assertSee('name="web_hosting_enabled"', false);
+            ->assertSee('name="web_hosting_enabled" value="enabled" disabled', false)
+            ->assertDontSee('name="customer_portals_enabled"', false);
         $this->get(route('organizations.show', $organization))->assertOk()
             ->assertDontSee(route('organizations.sites.create', $organization));
+        $this->put('/settings/features', ['web_hosting_enabled' => 'enabled'])->assertSessionHasErrors('web_hosting_enabled');
+        Integration::create(['provider' => 'cloudflare', 'enabled' => true, 'settings' => [
+            'connected' => true, 'domains_enabled' => true, 'zone_verified' => true,
+            'zone_id' => str_repeat('a', 32), 'zone_name' => 'example.test',
+        ]]);
+        $this->put('/settings/features', ['customer_portals_enabled' => 'enabled'])->assertSessionHasErrors('customer_portals_enabled');
+        $this->put(route('settings.integrations.stripe.update'), ['secret_key' => 'sk_test_example', 'webhook_secret' => 'whsec_example'])
+            ->assertSessionHasNoErrors();
+        $this->get(route('settings.integrations.stripe'))->assertOk()
+            ->assertSee('placeholder="Stored securely"', false)->assertDontSee('sk_test_example')->assertDontSee('whsec_example');
+        $this->get('/settings/features')->assertOk()->assertSee('name="customer_portals_enabled"', false);
         $this->put('/settings/features', ['web_hosting_enabled' => 'enabled'])->assertSessionHasNoErrors();
         $this->assertTrue(PortalSetting::current()->web_hosting_enabled);
         $this->get('/')->assertOk()->assertSee(route('settings.integrations.cloudflare'));
@@ -149,38 +161,20 @@ class PortalSettingsTest extends TestCase
      */
     public function test_dashboard_shows_integration_status_without_organization_or_worker_cards(): void
     {
-        PortalSetting::current()->forceFill(['customer_portals_enabled' => true])->saveOrFail();
         Integration::create([
             'provider' => 'cloudflare', 'enabled' => true, 'credentials' => [],
             'settings' => ['connected' => true, 'zone_id' => 'example-zone', 'zone_verified' => true, 'domains_enabled' => true],
         ]);
 
         $this->get('/')->assertOk()
-            ->assertSee('class="dashboard-integration-status"', false)
-            ->assertSee('Cloudflare account connected.')
-            ->assertSee('Site zone verification recorded.')
-            ->assertSee('Domains and tunnels are enabled.')
+            ->assertSeeInOrder(['Integrations', 'Cloudflare', 'Connected', 'Stripe', 'Not Connected', 'GitHub (Provisioning)', 'Umami'])
             ->assertSee(route('settings.integrations.cloudflare'))
             ->assertSee(route('settings.integrations.stripe'))
+            ->assertSee(route('settings.integrations.github'))
+            ->assertSee(route('settings.integrations.umami'))
+            ->assertDontSee(route('management.setup'))
             ->assertDontSee('Worker connections:')
             ->assertDontSee('organization-owned sites');
-    }
-
-    /**
-     * A demo cannot remain enabled when its hosting feature is switched off.
-     *
-     * @return void
-     */
-    public function test_hosting_disable_requires_disabling_the_demo(): void
-    {
-        PortalSetting::current()->forceFill(['demo_site_enabled' => true])->saveOrFail();
-        $this->withSession(['auth.password_confirmed_at' => time()])
-            ->put('/settings/features', ['web_hosting_enabled' => 'disabled'])
-            ->assertSessionHasErrors('web_hosting_enabled');
-        $this->put('/settings/features', ['web_hosting_enabled' => 'disabled', 'demo_site_enabled' => 'disabled'])
-            ->assertSessionHasNoErrors();
-        $this->assertFalse(PortalSetting::current()->web_hosting_enabled);
-        $this->assertFalse(PortalSetting::current()->demo_site_enabled);
     }
 
     /**
@@ -199,66 +193,6 @@ class PortalSettingsTest extends TestCase
         $this->get('/login')->assertOk()
             ->assertSee('href="/build/portal-custom.css?v=', false)
             ->assertDontSee(asset('vendor/aeris/css/aeris.css'), false);
-    }
-
-    /**
-     * Require a connected, verified and writable Cloudflare domain service for demo sites.
-     *
-     * @return void
-     */
-    public function test_demo_feature_requires_cloudflare_domains_and_preserves_omitted_changes(): void
-    {
-        $input = ['demo_site_enabled' => 'enabled'];
-        $this->put('/settings/features', $input)->assertSessionHasErrors('demo_site_enabled');
-        $integration = Integration::create([
-            'provider' => 'cloudflare', 'enabled' => true,
-            'credentials' => ['token' => 'read-token', 'write_token' => 'write-token'],
-            'settings' => ['connected' => true, 'domains_enabled' => true, 'zone_verified' => false,
-                'account_id' => str_repeat('a', 32), 'zone_id' => str_repeat('b', 32), 'zone_name' => 'example.test'],
-        ]);
-        $this->put('/settings/features', $input)->assertSessionHasErrors('demo_site_enabled');
-        $integration->settings = array_merge($integration->settings, ['zone_verified' => true]);
-        $integration->credentials = ['token' => 'read-token'];
-        $integration->saveOrFail();
-        $this->put('/settings/features', $input)->assertSessionHasErrors('demo_site_enabled');
-        $integration->credentials = ['token' => 'read-token', 'write_token' => 'write-token'];
-        $integration->saveOrFail();
-        $integration->settings = array_merge($integration->settings, ['zone_name' => '']);
-        $integration->saveOrFail();
-        $this->put('/settings/features', $input)->assertSessionHasErrors('demo_site_enabled');
-        $integration->settings = array_merge($integration->settings, ['zone_name' => 'example.test']);
-        $integration->saveOrFail();
-        $this->put('/settings/features', $input)->assertSessionHasNoErrors();
-        $this->assertTrue(PortalSetting::current()->demo_site_enabled);
-        $this->put('/settings/features', [])->assertSessionHasNoErrors();
-        $this->assertTrue(PortalSetting::current()->demo_site_enabled);
-        $this->put('/settings/features', ['demo_site_enabled' => 'disabled'])
-            ->assertSessionHasNoErrors();
-        $this->assertFalse(PortalSetting::current()->demo_site_enabled);
-    }
-
-    /**
-     * Restrict demo settings to the enabled feature and validate worker-compatible input.
-     *
-     * @return void
-     */
-    public function test_demo_settings_are_gated_and_validate_lifetime_and_tables(): void
-    {
-        $this->get('/settings/demo')->assertNotFound();
-        $settings = PortalSetting::create(['portal_name' => 'Aeris', 'demo_site_enabled' => true]);
-        $this->get('/settings/demo')->assertOk()->assertSee('value="3600"', false)
-            ->assertSee('WordPress users and user metadata are always reset');
-        $this->put('/settings/demo', ['demo_lifetime_seconds' => 0])->assertSessionHasErrors('demo_lifetime_seconds');
-        $this->put('/settings/demo', ['demo_lifetime_seconds' => 3600, 'demo_reset_tables' => "wp_logs\nwp_logs"])
-            ->assertSessionHasErrors('demo_reset_tables');
-        $this->put('/settings/demo', ['demo_lifetime_seconds' => 3600, 'demo_reset_tables' => 'wp-invalid'])
-            ->assertSessionHasErrors('demo_reset_tables');
-        $this->put('/settings/demo', ['demo_lifetime_seconds' => 7200, 'demo_reset_tables' => "wp_logs\nwp_orders"])
-            ->assertRedirect('/settings/demo')->assertSessionHasNoErrors();
-        $this->assertSame(7200, $settings->fresh()->demo_lifetime_seconds);
-        $this->assertSame(['wp_logs', 'wp_orders'], $settings->fresh()->demo_reset_tables);
-        $settings->update(['demo_site_enabled' => false]);
-        $this->put('/settings/demo', ['demo_lifetime_seconds' => 10])->assertNotFound();
     }
 
     public function test_branding_and_uploaded_logo_are_saved_and_displayed(): void
@@ -372,8 +306,8 @@ class PortalSettingsTest extends TestCase
     {
         $this->withSession(['auth.password_confirmed_at' => time()]);
         foreach ([
-            '/settings' => ['settings.edit', 'name="portal_name"', 'name="demo_site_enabled"'],
-            '/settings/features' => ['settings.features', 'name="demo_site_enabled"', 'name="portal_name"'],
+            '/settings' => ['settings.edit', 'name="portal_name"', 'name="web_hosting_enabled"'],
+            '/settings/features' => ['settings.features', 'name="web_hosting_enabled"', 'name="portal_name"'],
             '/settings/integrations' => ['settings.integrations', 'Cloudflare', 'name="portal_name"'],
             '/settings/integrations/cloudflare' => ['settings.integrations', 'name="account_id"', 'name="portal_name"'],
             '/integrations' => ['settings.integrations', 'Cloudflare', 'name="portal_name"'],
@@ -393,15 +327,15 @@ class PortalSettingsTest extends TestCase
     public function test_settings_validation_returns_to_the_corresponding_section(): void
     {
         $this->from('/settings/features')->put('/settings/features', [
-            'demo_site_enabled' => 'invalid',
-        ])->assertRedirect('/settings/features')->assertSessionHasErrors('demo_site_enabled');
-        $this->get('/settings/features')->assertOk()->assertSee('name="demo_site_enabled"', false);
+            'web_hosting_enabled' => 'invalid',
+        ])->assertRedirect('/settings/features')->assertSessionHasErrors('web_hosting_enabled');
+        $this->get('/settings/features')->assertOk()->assertSee('name="web_hosting_enabled"', false);
 
         $this->from('/settings/features')->put('/settings', [
             'portal_name' => '',
         ])->assertRedirect('/settings')->assertSessionHasErrors('portal_name');
-        $this->putJson('/settings/features', ['demo_site_enabled' => 'invalid'])
-            ->assertUnprocessable()->assertJsonValidationErrors('demo_site_enabled');
+        $this->putJson('/settings/features', ['web_hosting_enabled' => 'invalid'])
+            ->assertUnprocessable()->assertJsonValidationErrors('web_hosting_enabled');
     }
 
     public function test_integration_validation_returns_to_the_settings_integration_page(): void

@@ -28,6 +28,7 @@ use MM\Aeris\Integrations\Cloudflare\Services\CloudflareSettingsLock;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareStatus;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerCompatibility;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerSetup;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareZones;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Portal\Services\PortalMail;
@@ -62,8 +63,9 @@ class IntegrationController extends Controller
         return view('aeris::integrations.cloudflare.index', [
             'integration' => $integration,
             'connected' => $integration?->connected() ?? false,
-            'zoneReady' => $this->cloudflareZoneReady($integration),
-            'zoneLocked' => $this->cloudflareZoneLocked($integration),
+            'hostingZones' => app(CloudflareZones::class)->records($integration),
+            'hostingZonesInUse' => app(CloudflareZones::class)->inUse($integration),
+            'defaultHostingZone' => app(CloudflareZones::class)->defaultId($integration),
             'r2Locations' => $integration ? app(CloudflareR2Storage::class)->verifiedLocations($integration) : [],
             'emailAvailable' => $integration?->settings['email_available'] ?? null,
             'emailCheckedAt' => $integration?->settings['email_checked_at'] ?? null,
@@ -71,6 +73,38 @@ class IntegrationController extends Controller
             'tunnelHealth' => $this->cloudflareTunnelHealth($deployments),
             'workers' => WorkerConnection::orderBy('name')->get(),
         ]);
+    }
+
+    public function updateCloudflareZone(Request $request, CloudflareZones $zones): RedirectResponse
+    {
+        $token = $request->input('zone_token');
+        unset($request['zone_token']);
+        $data = validator($request->only(['zone_id', 'action', 'use_main_token']) + ['zone_token' => $token], [
+            'zone_id' => ['required', 'string', 'regex:/\A[a-f0-9]{32}\z/i'],
+            'action' => ['required', 'in:test,activate,deactivate,default,remove'],
+            'zone_token' => ['nullable', 'string', 'max:4096', 'not_regex:/[\x00-\x20\x7f]/'],
+            'use_main_token' => ['sometimes', 'boolean'],
+        ])->validate();
+
+        return app(CloudflareSettingsLock::class)->synchronized(function () use ($data, $zones): RedirectResponse {
+            $integration = Integration::where('provider', 'cloudflare')->first();
+            abort_unless($integration?->connected() && ! ($integration->settings['cleanup_pending'] ?? false), 409);
+            $id = strtolower($data['zone_id']);
+            if ($data['action'] === 'test') {
+                try {
+                    $zones->test($integration, $id, $data['zone_token'] ?? null, (bool) ($data['use_main_token'] ?? false));
+                } catch (CloudflareOperationException $exception) {
+                    report($exception);
+                    throw ValidationException::withMessages(['zone_id' => $exception->getMessage()]);
+                }
+            } elseif ($data['action'] === 'remove') {
+                $zones->remove($integration, $id);
+            } else {
+                $zones->change($integration, $id, $data['action']);
+            }
+
+            return back()->with('status', Copy::text('pages.integrations.cloudflare.hosting-zones.saved.'.$data['action']));
+        }, 'zone_id', 'messages.integrations.management.another-administrator-is-updating-cloudflare-please-refresh');
     }
 
     /**
@@ -362,6 +396,9 @@ class IntegrationController extends Controller
                     ? Copy::text('messages.integrations.management.r2-configuration-tested-and-saved-you-can')
                     : Copy::text('messages.integrations.management.r2-storage-settings-saved-domains-and-tunnels'));
             }
+            if (isset($settings['hosting_zones'])) {
+                throw ValidationException::withMessages(['zone_id' => Copy::text('pages.integrations.cloudflare.hosting-zones.use-zone-table')]);
+            }
             if (array_key_exists('enabled', $data) && ! (bool) $data['enabled']) {
                 throw ValidationException::withMessages(['enabled' => Copy::text('pages.integrations.cloudflare.domains-required')]);
             }
@@ -588,17 +625,19 @@ class IntegrationController extends Controller
         if (WorkerConnection::where('cloudflare_enabled', true)->exists() || CloudflareRoute::exists() || CloudflareHostname::exists()) {
             return true;
         }
-        $base = $integration?->settings['base_domain'] ?? $integration?->settings['zone_name'] ?? null;
-        if (! is_string($base) || $base === '') {
+        $settings = $integration?->settings ?? [];
+        $bases = collect([$settings['base_domain'] ?? $settings['zone_name'] ?? null])
+            ->merge(array_column($settings['hosting_zones'] ?? [], 'name'))->filter()
+            ->map(fn (string $base): string => strtolower(rtrim($base, '.')));
+        if ($bases->isEmpty()) {
             return false;
         }
-        $base = strtolower(rtrim($base, '.'));
 
         return SiteEnvironment::where('status', '!=', 'removed')->get(['url', 'pending_url'])
-            ->contains(function (SiteEnvironment $environment) use ($base): bool {
+            ->contains(function (SiteEnvironment $environment) use ($bases): bool {
                 foreach ([$environment->url, $environment->pending_url] as $url) {
                     $host = is_string($url) ? parse_url($url, PHP_URL_HOST) : null;
-                    if (is_string($host) && (strtolower($host) === $base || str_ends_with(strtolower($host), '.'.$base))) {
+                    if (is_string($host) && $bases->contains(fn (string $base): bool => strtolower($host) === $base || str_ends_with(strtolower($host), '.'.$base))) {
                         return true;
                     }
                 }

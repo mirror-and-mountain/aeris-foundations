@@ -64,7 +64,7 @@ class ManagementAuthenticationTest extends TestCase
         $this->assertSame('/workers', parse_url(route('workers.index'), PHP_URL_PATH));
         $this->assertSame('/settings', parse_url(route('settings.edit'), PHP_URL_PATH));
         $this->assertSame('/organizations', parse_url(route('organizations.index'), PHP_URL_PATH));
-        $this->assertSame('/api/v1/sites', parse_url(route('api.v1.sites.index'), PHP_URL_PATH));
+        $this->assertSame('/api/v1/organizations', parse_url(route('api.v1.organizations.index'), PHP_URL_PATH));
         $this->get('/management/login')->assertNotFound();
         $this->post('/management/login')->assertNotFound();
         $this->get('/management/workers')->assertNotFound();

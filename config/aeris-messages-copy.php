@@ -79,6 +79,8 @@ return [
         'organization' => 'Organization: :organization',
         'site' => 'Site: :site',
         'environment' => 'Environment: :environment',
+        'pool' => 'Worker pool: :pool',
+        'address' => 'Private address: :address',
         'occurred' => 'Occurred at: :time',
         'inspect' => 'Open Aeris to check the current status and any recovery steps. This email does not include credentials or diagnostic details.',
         'open-portal' => 'Open Aeris',

@@ -21,6 +21,16 @@
 
 
 @endif
+@if (! empty($context['pool']))
+@copy('messages.alerts.pool', ['pool' => $context['pool']])
+
+
+@endif
+@if (! empty($context['address']))
+@copy('messages.alerts.address', ['address' => $context['address']])
+
+
+@endif
 @if (! empty($context['ends_at']))
 @copy('messages.alerts.billing.ends_at', ['value' => $context['ends_at']])
 

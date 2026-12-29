@@ -21,7 +21,7 @@ class Site extends Model
 {
     use HasUlids;
 
-    protected $fillable = ['slug', 'application', 'title', 'resource_plan', 'backup_location'];
+    protected $fillable = ['slug', 'application', 'title', 'resource_plan', 'backup_location', 'cloudflare_zone_id'];
 
     /**
      * Keep a site's hosted application fixed for its lifetime.

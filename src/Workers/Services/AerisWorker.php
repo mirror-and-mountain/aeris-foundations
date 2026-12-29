@@ -1878,49 +1878,6 @@ class AerisWorker
     }
 
     /**
-     * Submit a demo restore once; reconcile ambiguous outcomes with inspectRestore.
-     *
-     * @param  string  $slug  Destination worker identity.
-     * @param  string  $id  Restore operation UUID.
-     * @param  int  $size  Verified archive size.
-     * @param  string  $sha256  Verified archive digest.
-     * @param  array<string, mixed>  $create  Standalone development destination.
-     * @param  array{site_slug: string, environment: string}  $externalSource  Approved source identity.
-     * @param  array{lifetime_seconds: int, reset_tables: array<string>}  $options  Demo lifetime and tables.
-     * @param  array{username: string, email: string, password: string}  $administrator  Private administrator credentials.
-     * @return array<string, mixed> Validated worker progress.
-     */
-    public function startDemoRestore(string $slug, string $id, int $size, string $sha256, array $create, array $externalSource, array $options, #[\SensitiveParameter] array $administrator): array
-    {
-        $this->validateBackupIdentity($slug, $id);
-        if ($size < 1 || $size > 10 * 1024 * 1024 * 1024 || ! preg_match('/\A[a-f0-9]{64}\z/', $sha256)) {
-            throw new RuntimeException(Copy::text('messages.workers.transport.invalid-restore-archive'));
-        }
-        $this->checkDemoRestoreSupport();
-        $data = $this->request('POST', '/v1/sites/'.$slug.'/demo-restores', [
-            'restore' => ['operation_id' => $id, 'size' => $size, 'sha256' => $sha256, 'create' => $create, 'external_source' => $externalSource],
-            'options' => $options, 'administrator' => $administrator,
-        ], 15)->json();
-        $status = $this->restoreResult($slug, $id, $data);
-
-        return array_intersect_key($status, array_flip(['operation_id', 'site_slug', 'state', 'phase', 'error']));
-    }
-
-    /**
-     * Require worker support for standalone temporary demo restores.
-     *
-     * @return void
-     */
-    public function checkDemoRestoreSupport(): void
-    {
-        $data = $this->request('GET', '/v1/worker', timeout: 5)->json();
-        if (! is_array($data) || ($data['service'] ?? null) !== 'aeris-worker' || ($data['api_version'] ?? null) !== '1'
-            || ($data['demo_restore_supported'] ?? null) !== true) {
-            throw new RuntimeException(Copy::text('messages.workers.transport.update-the-worker-before-restoring-or-moving'));
-        }
-    }
-
-    /**
      * Inspect an operation without starting or repeating a restore.
      *
      * @param  string  $slug  Destination worker identity.
@@ -2239,29 +2196,6 @@ class AerisWorker
                 throw new RuntimeException(Copy::text('messages.workers.runtime.invalid-metadata'));
             }
         }
-        if (array_key_exists('is_demo', $value) || array_key_exists('demo_provision_by', $value) || array_key_exists('demo_expires_at', $value)) {
-            if (($value['is_demo'] ?? null) !== true || ! isset($value['demo_provision_by'])) {
-                throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-site-data'));
-            }
-            foreach (['demo_provision_by', 'demo_expires_at'] as $field) {
-                if (! array_key_exists($field, $value)) {
-                    continue;
-                }
-                if (! is_string($value[$field]) || ! preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\z/', $value[$field])) {
-                    throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-site-data'));
-                }
-                try {
-                    new \DateTimeImmutable($value[$field]);
-                    $errors = \DateTimeImmutable::getLastErrors();
-                } catch (\Exception) {
-                    throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-site-data'));
-                }
-                if ($errors !== false && ($errors['warning_count'] !== 0 || $errors['error_count'] !== 0)) {
-                    throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-invalid-site-data'));
-                }
-            }
-        }
-
         if (array_key_exists('analytics', $value) && (! is_array($value['analytics'])
             || ! is_string($value['analytics']['script_url'] ?? null) || strlen($value['analytics']['script_url']) > 512
             || ! is_string($value['analytics']['website_id'] ?? null) || strlen($value['analytics']['website_id']) > 64)) {
@@ -2276,7 +2210,7 @@ class AerisWorker
             'status' => $value['status'],
             'error' => $value['error'] ?? null,
         ] + array_intersect_key($value, array_flip(['application', 'theme_slug', 'source_site_slug', 'environment', 'size_id', 'resources',
-            'reserved_resources', 'resource_overhead', 'uptime', 'is_demo', 'demo_provision_by', 'demo_expires_at',
+            'reserved_resources', 'resource_overhead', 'uptime',
             'runtime_reference', 'runtime_version', 'mariadb_series', 'analytics']));
     }
 }

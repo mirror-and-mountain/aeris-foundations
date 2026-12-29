@@ -236,7 +236,7 @@ class CustomerOrganizationController extends Controller
             $environments = $ssh->markOrganization($organization);
             $ssh->pruneMember($member, $data['role'], $ids);
             $member->update(['role' => $data['role']] + (array_key_exists('analytics_access', $data) ? ['analytics_access' => $data['analytics_access']] : []));
-            $member->sites()->sync($ids);
+            $member->syncSites($ids);
 
             return $environments;
         });

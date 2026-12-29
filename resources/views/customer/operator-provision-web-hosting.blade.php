@@ -55,6 +55,7 @@
                 <label for="slug">@copy('pages.customer-portals.request-site-slug')</label>
                 <input id="slug" name="slug" maxlength="41" pattern="[a-z0-9][a-z0-9_-]*" x-model="slug" x-on:input="slugEdited = true" aria-describedby="short-name-help" required>
                 <small id="short-name-help">@copy('pages.customer-portals.request-short-name-help')</small>
+                @include('aeris::sites.partials.hosting-zone-select')
             </div>
 
             <fieldset class="form-section">

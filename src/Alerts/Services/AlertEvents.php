@@ -5,6 +5,7 @@ namespace MM\Aeris\Alerts\Services;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use MM\Aeris\Alerts\AlertCategory;
 use MM\Aeris\Alerts\AlertType;
 use MM\Aeris\Alerts\Mail\AlertMessage;
 use MM\Aeris\Alerts\Models\AlertDelivery;
@@ -26,6 +27,9 @@ use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Sites\Models\SiteSyncRun;
 use MM\Aeris\Support\Models;
 use MM\Aeris\Users\Models\User;
+use MM\Aeris\Workers\Models\WorkerConnection;
+use MM\Aeris\Workers\Models\WorkerPool;
+use MM\Aeris\Workers\Services\WorkerPools;
 use Throwable;
 
 class AlertEvents
@@ -153,6 +157,49 @@ class AlertEvents
         }
         $this->record($type, 'billing:'.$organizationId.':'.$key, $organizationId,
             ['organization' => Models::organization()::whereKey($organizationId)->value('name')] + $details);
+    }
+
+    /**
+     * Record a worker pool machine provisioning transition once per run; alert failures never interrupt provisioning.
+     *
+     * @param  string  $runId  Infrastructure run UUID.
+     * @param  AlertType  $type  Queued, failed or succeeded infrastructure event.
+     * @return void
+     */
+    public function infrastructure(string $runId, AlertType $type): void
+    {
+        try {
+            $run = DB::table('infrastructure_runs')->where('id', $runId)->first();
+            if ($run === null || $run->operation !== 'provision' || $type->category() !== AlertCategory::Infrastructure) {
+                return;
+            }
+            $this->record($type, 'infrastructure:'.$run->id, null, [
+                'pool_id' => $run->worker_pool_id, 'pool' => WorkerPool::whereKey($run->worker_pool_id)->value('name'),
+                'address' => explode('/', (string) $run->private_address, 2)[0], 'run_id' => $run->id,
+            ]);
+        } catch (Throwable $exception) {
+            report($exception);
+        }
+    }
+
+    /**
+     * Report success once a recently provisioned pool worker is installed, online and routable.
+     *
+     * @param  WorkerConnection  $worker  Freshly observed worker.
+     * @return void
+     */
+    public function workerProvisioned(WorkerConnection $worker): void
+    {
+        if ($worker->worker_pool_id === null) {
+            return;
+        }
+        $run = DB::table('infrastructure_runs')->where('worker_connection_id', $worker->id)->where('operation', 'provision')
+            ->where('bundle_state', 'consumed')->whereNull('operator_failed_at')->where('created_at', '>', now()->subDay())->value('id');
+        if ($run === null || AlertDelivery::where('event_key', hash('sha256', AlertType::InfrastructureSucceeded->value.':infrastructure:'.$run))->exists()
+            || ! app(WorkerPools::class)->ready($worker)) {
+            return;
+        }
+        $this->infrastructure($run, AlertType::InfrastructureSucceeded);
     }
 
     /**

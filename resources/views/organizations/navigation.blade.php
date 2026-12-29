@@ -7,7 +7,6 @@
     @endif
     @if (auth('web')->user()->role !== \MM\Aeris\Enums\PortalRole::ViewOnly)
         <a href="{{ route('organizations.domains', $organization) }}" @if (request()->routeIs('organizations.domains')) aria-current="page" @endif>@copy('pages.organizations.show.domains')</a>
-        <a href="{{ route('organizations.api', $organization) }}" @if (request()->routeIs('organizations.api')) aria-current="page" @endif>@copy('pages.settings.api.title')</a>
         @if (auth('web')->user()->role === \MM\Aeris\Enums\PortalRole::SuperAdmin && app(\MM\Aeris\Features\Features::class)->enabled('aeris.web-hosting'))
             <a href="{{ route('organizations.workers', $organization) }}" @if (request()->routeIs('organizations.workers')) aria-current="page" @endif>@copy('pages.organizations.show.workers')</a>
         @endif

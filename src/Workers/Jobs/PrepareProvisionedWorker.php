@@ -8,6 +8,8 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\DB;
 use LogicException;
+use MM\Aeris\Alerts\AlertType;
+use MM\Aeris\Alerts\Services\AlertEvents;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareApi;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerSetup;
@@ -116,5 +118,9 @@ class PrepareProvisionedWorker implements ShouldBeUnique, ShouldQueue
         ]);
         report(new RuntimeException('Automatic Cloudflare setup failed for worker '.$this->workerId.' ('
             .($exception ? class_basename($exception) : 'queue failure').'). Inspect the worker and retained Cloudflare reservations before retrying.'));
+        $run = DB::table('infrastructure_runs')->where('worker_connection_id', $this->workerId)->where('operation', 'provision')->value('id');
+        if ($run !== null) {
+            app(AlertEvents::class)->infrastructure($run, AlertType::InfrastructureFailed);
+        }
     }
 }

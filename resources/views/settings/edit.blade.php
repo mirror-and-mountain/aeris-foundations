@@ -59,21 +59,19 @@
         <fieldset>
             <legend>@copy('pages.services.web-hosting.title')</legend>
             <p class="muted">@copy('pages.services.web-hosting.feature-help')</p>
-            <label class="checkbox-label"><input type="radio" name="web_hosting_enabled" value="enabled" @checked(old('web_hosting_enabled', ($settings->web_hosting_enabled ?? true) ? 'enabled' : 'disabled') === 'enabled')> @copy('pages.settings.edit.label-enabled')</label>
+            @unless ($cloudflareConfigured)
+                <p class="configuration-notice">@copy('pages.services.web-hosting.cloudflare-required')</p>
+            @endunless
+            <label class="checkbox-label"><input type="radio" name="web_hosting_enabled" value="enabled" @disabled(! $cloudflareConfigured) @checked(old('web_hosting_enabled', ($settings->web_hosting_enabled ?? true) ? 'enabled' : 'disabled') === 'enabled')> @copy('pages.settings.edit.label-enabled')</label>
             <label class="checkbox-label"><input type="radio" name="web_hosting_enabled" value="disabled" @checked(old('web_hosting_enabled', ($settings->web_hosting_enabled ?? true) ? 'enabled' : 'disabled') === 'disabled')> @copy('pages.settings.edit.label-disabled')</label>
         </fieldset>
-        <fieldset>
-            <legend>@copy('pages.settings.edit.legend-demo-site')</legend>
-            <p class="muted">@copy('pages.settings.edit.demo-site-requirements')</p>
-            <p class="configuration-notice">@copy('pages.settings.edit.demo-site-incomplete')</p>
-            <label class="checkbox-label"><input type="radio" name="demo_site_enabled" value="enabled" @checked(old('demo_site_enabled', $settings->demo_site_enabled ? 'enabled' : 'disabled') === 'enabled')> @copy('pages.settings.edit.label-enabled')</label>
-            <label class="checkbox-label"><input type="radio" name="demo_site_enabled" value="disabled" @checked(old('demo_site_enabled', $settings->demo_site_enabled ? 'enabled' : 'disabled') === 'disabled')> @copy('pages.settings.edit.label-disabled')</label>
-        </fieldset>
+        @if ($stripeConfigured)
         <fieldset>
             <legend>@copy('pages.customer-portals.feature-title')</legend>
             <label class="checkbox-label"><input type="radio" name="customer_portals_enabled" value="enabled" @checked(old('customer_portals_enabled', $settings->customer_portals_enabled ? 'enabled' : 'disabled') === 'enabled')> @copy('pages.settings.edit.label-enabled')</label>
             <label class="checkbox-label"><input type="radio" name="customer_portals_enabled" value="disabled" @checked(old('customer_portals_enabled', $settings->customer_portals_enabled ? 'enabled' : 'disabled') === 'disabled')> @copy('pages.settings.edit.label-disabled')</label>
         </fieldset>
+        @endif
         <button class="button" type="submit">@copy('pages.settings.edit.button-save-feature-settings')</button>
     </form>
     @endif

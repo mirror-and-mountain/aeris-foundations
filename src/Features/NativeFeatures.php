@@ -31,10 +31,9 @@ class NativeFeatures
             'backups' => ['settings.backups', 'pages.settings.navigation.backups'],
             'logs' => ['settings.logs', 'pages.settings.logs.navigation'],
             'api' => ['settings.api', 'pages.settings.api.title'],
-            'demo' => ['settings.demo', 'pages.settings.demo.title'],
+            'webhooks' => ['settings.webhooks', 'pages.settings.webhooks.title'],
         ] as $id => [$route, $label]) {
-            $pages[] = new Page($id, Copy::text($label), route: $route,
-                visible: $id === 'demo' ? fn (): bool => (bool) PortalSetting::current()->demo_site_enabled : null);
+            $pages[] = new Page($id, Copy::text($label), route: $route);
         }
         $features->register(new Feature('aeris.core', 'Aeris', pages: $pages, forms: [
             new Form('user', Copy::text('pages.layout.text-users')),

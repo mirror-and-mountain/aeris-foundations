@@ -4,7 +4,6 @@ namespace MM\Aeris\Sites\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
-use MM\Aeris\Api\Services\WebhookEvents;
 use MM\Aeris\Sites\Support\SiteUrl;
 use MM\Aeris\Support\Concerns\TransactionalModelEvents;
 use MM\Aeris\Support\Copy;
@@ -33,9 +32,6 @@ class SiteEnvironment extends Model
                 }
             }
         });
-        static::created(fn (self $environment) => app(WebhookEvents::class)->changed($environment, true));
-        static::updated(fn (self $environment) => app(WebhookEvents::class)->changed($environment));
-        static::deleted(fn (self $environment) => app(WebhookEvents::class)->record($environment, 'environment.deleted'));
     }
 
     /**

@@ -86,6 +86,7 @@
             x-on:input="if (!slugEdited) $refs.slug.value = $event.target.value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 41)">
         <label for="slug">@copy('forms.sites.organization-creation.short-name')</label>
         <input id="slug" name="slug" x-ref="slug" x-on:input="slugEdited = true" maxlength="41" pattern="[a-z0-9][a-z0-9_\-]*" value="{{ old('slug') }}" required>
+        @include('aeris::sites.partials.hosting-zone-select')
         @include('aeris::sites.partials.backup-location-select')
         </section>
         <template x-if="administratorApplications.includes(application)">

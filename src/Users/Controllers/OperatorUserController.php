@@ -3,7 +3,6 @@
 namespace MM\Aeris\Users\Controllers;
 
 use Illuminate\Database\UniqueConstraintViolationException;
-use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -11,8 +10,6 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Password;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
-use MM\Aeris\Api\Models\ApiToken;
-use MM\Aeris\Api\Support\ApiResources;
 use MM\Aeris\Auth\Rules\ValidUserPassword;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Forms\FormFields;
@@ -89,9 +86,9 @@ class OperatorUserController extends Controller
      * Create a user with an explicitly chosen role.
      *
      * @param  Request  $request  The authorized super-admin request.
-     * @return RedirectResponse|JsonResponse
+     * @return RedirectResponse
      */
-    public function store(Request $request): RedirectResponse|JsonResponse
+    public function store(Request $request): RedirectResponse
     {
         $data = $request->validate([
             'name' => ['required', 'string', 'max:255'],
@@ -119,7 +116,7 @@ class OperatorUserController extends Controller
             throw ValidationException::withMessages(['email' => Copy::text('messages.users.operators.a-portal-user-already-exists-for-this')]);
         }
 
-        return $this->mutationSuccess($request, Copy::text('messages.users.operators.portal-user-created-share-the-initial-password'), route('management.users.index'), ApiResources::user($user), 201);
+        return $this->mutationSuccess($request, Copy::text('messages.users.operators.portal-user-created-share-the-initial-password'), route('management.users.index'));
     }
 
     /**
@@ -127,9 +124,9 @@ class OperatorUserController extends Controller
      *
      * @param  Request  $request  The authorized super-admin request.
      * @param  int  $user  The target user.
-     * @return RedirectResponse|JsonResponse
+     * @return RedirectResponse
      */
-    public function update(Request $request, int $user): RedirectResponse|JsonResponse
+    public function update(Request $request, int $user): RedirectResponse
     {
         $data = $request->validate([
             'name' => ['sometimes', 'required', 'string', 'max:255'],
@@ -138,7 +135,7 @@ class OperatorUserController extends Controller
         ]);
         $fields = app(FormFields::class);
         $extensions = $fields->validate('user', 'update', $request);
-        $browserId = $request->attributes->get(ApiToken::class) instanceof ApiToken ? null : $request->user('web')?->id;
+        $browserId = $request->user('web')?->id;
         try {
             DB::connection()->transaction(function () use ($browserId, $user, $data, $fields, $extensions): void {
                 $users = Models::user()::query()->orderBy('id')->lockForUpdate()->get();
@@ -177,7 +174,7 @@ class OperatorUserController extends Controller
             throw ValidationException::withMessages(['email' => Copy::text('messages.users.operators.a-portal-user-already-exists-for-this')]);
         }
 
-        return $this->mutationSuccess($request, Copy::text('messages.users.operators.portal-user-updated'), data: ApiResources::user(Models::user()::query()->findOrFail($user)));
+        return $this->mutationSuccess($request, Copy::text('messages.users.operators.portal-user-updated'));
     }
 
     /**
@@ -185,12 +182,12 @@ class OperatorUserController extends Controller
      *
      * @param  Request  $request  The deletion confirmation.
      * @param  int  $user  The target user.
-     * @return RedirectResponse|JsonResponse The directory page or confirmed API result.
+     * @return RedirectResponse The directory page.
      */
-    public function destroy(Request $request, int $user): RedirectResponse|JsonResponse
+    public function destroy(Request $request, int $user): RedirectResponse
     {
         $data = $request->validate(['confirmation' => ['required', 'string']]);
-        $browserId = $request->attributes->get(ApiToken::class) instanceof ApiToken ? null : $request->user('web')?->id;
+        $browserId = $request->user('web')?->id;
         DB::transaction(function () use ($browserId, $user, $data): void {
             $users = Models::user()::query()->orderBy('id')->lockForUpdate()->get();
             $target = $users->firstWhere('id', $user);
@@ -215,9 +212,9 @@ class OperatorUserController extends Controller
      *
      * @param  Request  $request
      * @param  int  $user
-     * @return RedirectResponse|JsonResponse
+     * @return RedirectResponse
      */
-    public function assign(Request $request, int $user): RedirectResponse|JsonResponse
+    public function assign(Request $request, int $user): RedirectResponse
     {
         $data = $request->validate(['organization_id' => ['required', 'ulid']]);
         DB::connection()->transaction(function () use ($user, $data): void {
@@ -241,9 +238,9 @@ class OperatorUserController extends Controller
      * @param  Request  $request  The browser or independent API request.
      * @param  int  $user
      * @param  int  $assignment
-     * @return RedirectResponse|JsonResponse
+     * @return RedirectResponse
      */
-    public function unassign(Request $request, int $user, int $assignment): RedirectResponse|JsonResponse
+    public function unassign(Request $request, int $user, int $assignment): RedirectResponse
     {
         DB::connection()->transaction(function () use ($user, $assignment): void {
             $target = Models::user()::query()->lockForUpdate()->findOrFail($user);

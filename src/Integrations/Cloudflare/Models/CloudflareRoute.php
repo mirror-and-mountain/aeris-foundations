@@ -28,4 +28,9 @@ class CloudflareRoute extends Model
     {
         return $this->belongsTo(CloudflareDeployment::class, 'cloudflare_deployment_id');
     }
+
+    public function dnsZoneId(): string
+    {
+        return $this->zone_id ?? $this->deployment->zone_id;
+    }
 }

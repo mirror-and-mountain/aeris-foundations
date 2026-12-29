@@ -34,6 +34,9 @@ enum AlertType: string
     case BillingSubscriptionCreated = 'billing.subscription_created';
     case BillingSubscriptionEnding = 'billing.subscription_ending';
     case BillingSubscriptionCancelled = 'billing.subscription_cancelled';
+    case InfrastructureQueued = 'infrastructure.queued';
+    case InfrastructureFailed = 'infrastructure.failed';
+    case InfrastructureSucceeded = 'infrastructure.succeeded';
 
     /**
      * Resolve the shared, host-customisable event label.
@@ -59,6 +62,7 @@ enum AlertType: string
             self::EnvironmentCreated, self::EnvironmentDeleted, self::ProvisioningSucceeded, self::ProvisioningFailed => AlertCategory::Environments,
             self::EnvironmentDown, self::EnvironmentRecovered => AlertCategory::Availability,
             self::BillingSubscriptionCreated, self::BillingSubscriptionEnding, self::BillingSubscriptionCancelled => AlertCategory::Billing,
+            self::InfrastructureQueued, self::InfrastructureFailed, self::InfrastructureSucceeded => AlertCategory::Infrastructure,
             default => AlertCategory::Operations,
         };
     }
@@ -100,7 +104,7 @@ enum AlertType: string
      */
     public function operatorRequired(): bool
     {
-        return $this->failure() || $this->billing()
+        return $this->failure() || $this->billing() || $this->category() === AlertCategory::Infrastructure
             || in_array($this, [self::EnvironmentDown, self::EnvironmentRecovered], true);
     }
 

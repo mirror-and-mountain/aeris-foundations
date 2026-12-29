@@ -14,7 +14,6 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Illuminate\Validation\ValidationException;
-use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Backups\Jobs\RunSiteBackup;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Backups\Services\SiteBackups;
@@ -107,352 +106,6 @@ class SiteRecoveriesTest extends TestCase
     }
 
     /**
-     * Refuse a remote seed before contacting workers or reserving an address without Cloudflare.
-     *
-     * @return void
-     */
-    public function test_remote_seed_requires_cloudflare_before_worker_operations(): void
-    {
-        [$site] = $this->site(true);
-        $worker = $this->worker('Destination');
-        $site->organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $this->withToken(ApiToken::issue('Provisioner', ['sites:write'], $site->organization_id)['secret']);
-        $this->postJson("/api/v1/sites/{$site->id}/environment-seeds", [
-            'name' => 'staging', 'worker_connection_id' => $worker->id, 'resource_disk_mb' => 0,
-        ])->assertUnprocessable()->assertJsonValidationErrors('public_url');
-        $this->assertSame(1, $site->environments()->count());
-        $this->assertFalse(SiteRecovery::where('site_id', $site->id)->exists());
-        Http::assertNothingSent();
-    }
-
-    /**
-     * Stage a remote theme without placing credentials in the operation journal.
-     *
-     * @return void
-     */
-    public function test_remote_theme_seed_is_fenced_verified_and_staged(): void
-    {
-        $this->mockManagedRouting(false);
-        [$site, $user] = $this->site(true);
-        $worker = $this->worker('Destination');
-        $site->organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $bundle = 'theme seed bytes';
-        $createTransactionLevel = null;
-        $createPhase = null;
-        $revokeBeforeCreate = false;
-        $unsupportedWorker = null;
-        Http::fake(function ($request, $options) use ($bundle, $site, $user, &$createTransactionLevel, &$createPhase, &$revokeBeforeCreate, &$unsupportedWorker) {
-            if (str_ends_with($request->url(), '/v1/worker')) {
-                return Http::response(['service' => 'aeris-worker', 'api_version' => '1',
-                    'distributed_sync_supported' => true, 'theme_seed_supported' => ! str_contains($request->url(), $unsupportedWorker ?? 'never-matches'),
-                    'resources' => array_replace($this->workerCapacity(), ['size_presets' => 'recommended'])]);
-            }
-
-            if (str_ends_with($request->url(), '/fence')) {
-                return Http::response(['operation_id' => $request['operation_id'], 'state' => 'held',
-                    'safety_backup_id' => '', 'safety_backup_missing' => false]);
-            }
-            if (str_ends_with($request->url(), '/release')) {
-                return Http::response(['operation_id' => $request['fence']['operation_id'], 'state' => 'released',
-                    'safety_backup_id' => '', 'safety_backup_missing' => false]);
-            }
-            if (str_ends_with($request->url(), '/seed-export') || str_ends_with($request->url(), '/status')) {
-                if ($revokeBeforeCreate && str_ends_with($request->url(), '/status')) {
-                    $user->update(['role' => PortalRole::ViewOnly]);
-                    $revokeBeforeCreate = false;
-                }
-
-                return Http::response(['operation_id' => $request['operation_id'], 'state' => 'running',
-                    'phase' => 'exported', 'size' => strlen($bundle), 'sha256' => hash('sha256', $bundle),
-                    'error' => null, 'cancel_requested' => false, 'resolved' => false]);
-            }
-            if ($request->method() === 'GET' && str_ends_with($request->url(), '/bundle')) {
-                fwrite($options['sink'], $bundle);
-
-                return Http::response('', 200);
-            }
-            if ($request->method() === 'PUT' && str_ends_with($request->url(), '/bundle')) {
-                return Http::response(['operation_id' => basename(dirname($request->url())), 'size' => strlen($bundle),
-                    'sha256' => hash('sha256', $bundle)]);
-            }
-            if ($request->method() === 'DELETE' && str_ends_with($request->url(), '/bundle')) {
-                return Http::response('', 204);
-            }
-            if ($request->method() === 'POST' && str_ends_with($request->url(), '/v1/sites')) {
-                $createTransactionLevel = DB::transactionLevel();
-                $createPhase = SiteRecovery::where('site_id', $site->id)->where('kind', 'fresh')->firstOrFail()->phase;
-
-                return Http::response(['application' => 'meros', 'slug' => $request['slug'], 'theme_slug' => $request['theme_slug'],
-                    'environment' => $request['environment'], 'title' => $request['title'], 'port' => 18090,
-                    'url' => $request['public_url'], 'status' => 'provisioning', 'resources' => $request['resources']], 202);
-            }
-
-            return Http::response([], 404);
-        });
-        $this->actingAs($user, 'web')->get("/organizations/{$site->organization_id}/sites/{$site->id}/environments/create")
-            ->assertOk()->assertSee('Destination')->assertSee('The theme will be prepared first');
-        $this->withToken(ApiToken::issue('Provisioner', ['sites:write'], $site->organization_id)['secret']);
-        $base = "/api/v1/sites/{$site->id}";
-        foreach (['source.example.test', 'destination.example.test'] as $unsupportedWorker) {
-            $this->getJson("$base/environments/capacity?name=staging&worker_connection_id={$worker->id}")
-                ->assertUnprocessable()->assertJsonValidationErrors('worker');
-        }
-        $unsupportedWorker = null;
-        $this->getJson("$base/environments/capacity?name=staging&worker_connection_id={$worker->id}")
-            ->assertOk()->assertJsonMissingPath('new_site')->assertJsonMissingPath('profiles')
-            ->assertJsonPath('sizes.0.id', 'basic')->assertJsonPath('sizes.0.available', true);
-        $unassigned = $this->worker('Unassigned');
-        $this->postJson("$base/environment-seeds", ['name' => 'staging', 'worker_connection_id' => $unassigned->id, 'resource_disk_mb' => 0])->assertNotFound();
-        $seedId = $this->postJson("$base/environments", ['name' => 'staging', 'worker_connection_id' => $worker->id,
-            'size_id' => 'basic', 'uptime_enabled' => true])
-            ->assertAccepted()->assertJsonPath('data.kind', 'fresh')->json('data.id');
-        $this->assertSame('Basic', $site->environments()->where('name', 'staging')->firstOrFail()->size_snapshot['name']);
-        $this->assertSame('basic', $site->environments()->where('name', 'staging')->firstOrFail()->size_snapshot['id']);
-        $this->assertTrue($site->environments()->where('name', 'staging')->firstOrFail()->uptime_enabled);
-        $seed = SiteRecovery::findOrFail($seedId);
-        $result = app(SiteRecoveries::class)->reconcile($seed->fresh());
-        $this->assertSame('awaiting_credentials', $result->phase);
-        $this->assertSame('running', $result->state);
-        $this->assertSame(['size' => strlen($bundle), 'sha256' => hash('sha256', $bundle)], $result->routing['receipt']);
-        $this->assertSame('recovery:'.$result->id, $site->rootEnvironment->fresh()->worker_action_pending);
-        $this->assertSame('recovery:'.$result->id, $site->environments()->where('name', 'staging')->firstOrFail()->worker_action_pending);
-        $this->assertStringNotContainsString('password', json_encode($result->toArray(), JSON_THROW_ON_ERROR));
-        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/seed-export') && $request['selection']['theme'] === true);
-        Http::assertSent(fn ($request) => $request->method() === 'PUT' && str_contains($request->url(), '/v1/restores/'.$result->id.'/bundle'));
-        $this->actingAs($user, 'web')->get("/organizations/{$site->organization_id}/sites/{$site->id}")
-            ->assertOk()->assertSee('The theme is ready')->assertSee('data-seed-credentials', false);
-        $this->postJson("$base/environment-seeds/{$result->id}/pause")->assertOk()->assertJsonPath('data.state', 'unknown');
-        $this->postJson("$base/environment-seeds/{$result->id}/resume", ['confirmation' => 'inspect'])->assertOk()->assertJsonPath('data.state', 'running');
-        $password = 'private-password-123';
-        $createUrl = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/remote-seeds/{$result->id}/create";
-        $revokeBeforeCreate = true;
-        $this->actingAs($user, 'web')->post($createUrl, ['admin_user' => 'admin', 'admin_email' => 'admin@example.test',
-            'password' => $password, 'password_confirmation' => $password])->assertForbidden();
-        $this->assertSame('awaiting_credentials', $result->fresh()->phase);
-        $this->assertNull($createTransactionLevel);
-        $user->update(['role' => PortalRole::OrganizationManager]);
-        $user->organizationAssignments()->create(['organization_id' => $site->organization_id]);
-        $baselineTransactionLevel = DB::transactionLevel();
-        $this->actingAs($user, 'web')->post($createUrl, ['admin_user' => 'admin',
-            'admin_email' => 'admin@example.test', 'password' => $password, 'password_confirmation' => $password])
-            ->assertRedirect()->assertSessionHasNoErrors()->assertDontSee($password);
-        $this->assertSame($baselineTransactionLevel, $createTransactionLevel);
-        $this->assertSame('creating', $createPhase);
-        $target = $site->environments()->where('name', 'staging')->firstOrFail();
-        $this->assertTrue($target->worker_claim_confirmed);
-        $this->assertSame('cleanup', $result->fresh()->phase);
-        $this->assertStringNotContainsString('private-password-123', json_encode($result->fresh()->toArray(), JSON_THROW_ON_ERROR));
-        Http::assertSent(fn ($request) => $request->method() === 'POST' && str_ends_with($request->url(), '/v1/sites')
-            && $request['source'] === 'seed' && $request['admin_password'] === 'private-password-123');
-        $entries = $result->fresh()->environments;
-        $entries[0]['create']['managed_ingress'] = true;
-        $entries[0]['create']['public_url'] = $target->url;
-        $result->update(['environments' => $entries]);
-        try {
-            app(SiteRecoveries::class)->reconcile($result->fresh());
-            $this->fail('A missing managed route must not be reported as published.');
-        } catch (HttpException $exception) {
-            $this->assertSame(409, $exception->getStatusCode());
-        }
-        $this->assertSame('cleanup', $result->fresh()->phase);
-        $this->assertNotNull($target->fresh()->worker_action_pending);
-        $deployment = CloudflareDeployment::create([
-            'worker_key' => 'destination', 'worker_connection_id' => $worker->id,
-            'account_id' => str_repeat('a', 32), 'zone_id' => str_repeat('b', 32), 'name' => 'Destination',
-        ]);
-        $deployment->routes()->create(['site_environment_id' => $target->id, 'kind' => 'site',
-            'hostname' => parse_url($target->url, PHP_URL_HOST), 'origin' => 'http://localhost:'.$target->port, 'state' => 'configured',
-            'dns_id' => str_repeat('c', 32)]);
-        $completed = app(SiteRecoveries::class)->reconcile($result->fresh());
-        $this->assertSame('complete', $completed->phase);
-        $this->assertSame('ready', $completed->state);
-        $this->assertNull($target->fresh()->worker_action_pending);
-    }
-
-    /**
-     * Fresh remote creation can attach to an existing verified worker-local group.
-     *
-     * @return void
-     */
-    public function test_remote_theme_seed_joins_existing_worker_group_without_another_site_slot(): void
-    {
-        $this->mockManagedRouting();
-        [$site, $user] = $this->site(true);
-        $worker = $this->worker('Destination');
-        $site->organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $stage = $site->environments()->create(['name' => 'staging', 'worker_connection_id' => $worker->id,
-            'worker_site_slug' => 'remote-stage', 'worker_claim_confirmed' => true, 'status' => 'ready',
-            'port' => 18083, 'url' => 'http://localhost:18083', 'resource_allocation' => ResourceAllocations::defaults('staging')]);
-        $bundle = 'theme seed bytes';
-        Http::fake(function ($request, $options) use ($site, $stage, $bundle) {
-            $url = $request->url();
-            if (str_ends_with($url, '/v1/worker')) {
-                return Http::response(['service' => 'aeris-worker', 'api_version' => '1',
-                    'distributed_sync_supported' => true, 'theme_seed_supported' => true, 'theme_seed_group_supported' => true,
-                    'resources' => array_replace($this->workerCapacity(), ['size_presets' => 'recommended',
-                        'site_limit' => 1, 'sites_reserved' => 1, 'sites_remaining' => 0])]);
-            }
-            if (str_ends_with($url, '/v1/sites/'.$stage->worker_site_slug)) {
-                return Http::response(['application' => 'meros', 'slug' => $stage->worker_site_slug, 'title' => 'Example', 'port' => $stage->port,
-                    'url' => $stage->url, 'status' => 'ready', 'theme_slug' => $site->slug, 'environment' => $stage->name]);
-            }
-            if (str_ends_with($url, '/fence') || str_ends_with($url, '/release')) {
-                return Http::response(['operation_id' => $request['operation_id'] ?? $request['fence']['operation_id'],
-                    'state' => str_ends_with($url, '/release') ? 'released' : 'held', 'safety_backup_id' => '', 'safety_backup_missing' => false]);
-            }
-            if (str_ends_with($url, '/seed-export') || str_ends_with($url, '/status')) {
-                return Http::response(['operation_id' => $request['operation_id'], 'state' => 'running',
-                    'phase' => 'exported', 'size' => strlen($bundle), 'sha256' => hash('sha256', $bundle),
-                    'error' => null, 'cancel_requested' => false, 'resolved' => false]);
-            }
-            if ($request->method() === 'GET' && str_ends_with($url, '/bundle')) {
-                fwrite($options['sink'], $bundle);
-
-                return Http::response('');
-            }
-            if ($request->method() === 'PUT' && str_ends_with($url, '/bundle')) {
-                return Http::response(['operation_id' => basename(dirname($url)), 'size' => strlen($bundle), 'sha256' => hash('sha256', $bundle)]);
-            }
-            if ($request->method() === 'DELETE' && str_ends_with($url, '/bundle')) {
-                return Http::response('', 204);
-            }
-            if ($request->method() === 'POST' && str_ends_with($url, '/v1/sites')) {
-                return Http::response(['application' => 'meros', 'slug' => $request['slug'], 'theme_slug' => $request['theme_slug'],
-                    'source_site_slug' => $request['source_site_slug'], 'environment' => $request['environment'],
-                    'title' => $request['title'], 'port' => 18090, 'url' => $request['public_url'],
-                    'status' => 'provisioning', 'resources' => $request['resources']], 202);
-            }
-
-            return Http::response([], 404);
-        });
-        $this->actingAs($user, 'web')->get("/organizations/{$site->organization_id}/sites/{$site->id}/environments/create")
-            ->assertOk()->assertSee('Destination');
-        $this->withToken(ApiToken::issue('Provisioner', ['sites:write'], $site->organization_id)['secret']);
-        $base = "/api/v1/sites/{$site->id}";
-        $this->getJson("$base/environments/capacity?name=production&worker_connection_id={$worker->id}")
-            ->assertOk()->assertJsonMissingPath('new_site');
-        $seedId = $this->postJson("$base/environment-seeds", ['name' => 'production', 'worker_connection_id' => $worker->id, 'resource_disk_mb' => 0])
-            ->assertAccepted()->json('data.id');
-        $seed = app(SiteRecoveries::class)->reconcile(SiteRecovery::findOrFail($seedId));
-        $this->assertSame('awaiting_credentials', $seed->phase);
-        $this->postJson("$base/environment-seeds/$seedId/create", ['admin_user' => 'admin', 'admin_email' => 'admin@example.test',
-            'password' => 'private-password-123', 'password_confirmation' => 'private-password-123'])->assertAccepted();
-        Http::assertSent(fn ($request) => $request->method() === 'POST' && str_ends_with($request->url(), '/v1/sites')
-            && $request['source_site_slug'] === $stage->worker_site_slug && $request['source'] === 'seed');
-        $this->assertSame('ready', app(SiteRecoveries::class)->reconcile($seed->fresh())->state);
-    }
-
-    /**
-     * Do not release a seed while an interrupted upload may still publish.
-     *
-     * @return void
-     */
-    public function test_remote_seed_release_waits_for_upload_drain_and_fences_late_uploads(): void
-    {
-        [$site] = $this->site(true);
-        $source = $site->rootEnvironment;
-        $worker = $this->worker('Destination');
-        $site->organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $allocation = ResourceAllocations::defaults('staging');
-        $target = $site->environments()->create(['name' => 'staging', 'worker_connection_id' => $worker->id,
-            'worker_site_slug' => 'example-stage', 'worker_claim_confirmed' => false, 'status' => 'provisioning', 'resource_allocation' => $allocation]);
-        $members = $site->environments()->orderBy('id')->get();
-        $seed = SiteRecovery::create(['site_id' => $site->id, 'kind' => 'fresh', 'state' => 'unknown', 'phase' => 'transferring',
-            'destination_worker_id' => $worker->id, 'operation_generation' => 0,
-            'environments' => [['environment_id' => $target->id, 'name' => 'staging', 'slug' => 'example-stage',
-                'worker_id' => $worker->id, 'source_environment_id' => $source->id,
-                'external_source' => ['site_slug' => $source->worker_site_slug, 'environment' => $source->name,
-                    'worker_connection_id' => $source->worker_connection_id],
-                'create' => ['application' => 'meros', 'theme_slug' => $site->slug, 'resources' => $allocation]]],
-            'routing' => ['organization_id' => $site->organization_id,
-                'placement' => $members->map(fn ($member) => $member->only(['id', 'name', 'worker_connection_id', 'worker_site_slug']))->all(),
-                'receipt' => ['size' => 12, 'sha256' => str_repeat('a', 64)]]]);
-        $site->environments()->update(['worker_action_pending' => 'recovery:'.$seed->id]);
-        $draining = true;
-        Http::fake(function ($request) use (&$draining, $seed, $source) {
-            if (str_ends_with($request->url(), '/seed-cancel')) {
-                return Http::response(['operation_id' => $seed->id, 'active' => $draining]);
-            }
-            if (str_ends_with($request->url(), '/cancel') || str_ends_with($request->url(), '/release')) {
-                return Http::response(['operation_id' => $seed->id,
-                    'state' => str_ends_with($request->url(), '/release') ? 'released' : 'held',
-                    'safety_backup_id' => '', 'safety_backup_missing' => false]);
-            }
-            if (str_contains($request->url(), 'destination.example.test')) {
-                return Http::response([], 404);
-            }
-
-            return Http::response(['application' => 'meros', 'slug' => $source->worker_site_slug, 'title' => 'Example', 'port' => $source->port,
-                'url' => $source->url, 'status' => 'ready']);
-        });
-        $this->withToken(ApiToken::issue('Provisioner', ['sites:write'], $site->organization_id)['secret']);
-        $url = "/api/v1/sites/{$site->id}/environment-seeds/{$seed->id}/release";
-        $this->postJson($url, ['confirmation' => 'release', 'inspected' => true])->assertConflict();
-        $this->assertSame('unknown', $seed->fresh()->state);
-        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/distributed-sync/release'));
-        $draining = false;
-        $deployment = CloudflareDeployment::create([
-            'worker_key' => 'destination', 'worker_connection_id' => $worker->id,
-            'account_id' => str_repeat('a', 32), 'zone_id' => str_repeat('b', 32), 'name' => 'Destination',
-        ]);
-        $route = $deployment->routes()->create(['site_environment_id' => $target->id, 'kind' => 'site',
-            'hostname' => 'staging.example.test', 'origin' => 'http://localhost:18090', 'state' => 'error']);
-        $this->postJson($url, ['confirmation' => 'release', 'inspected' => true])->assertConflict();
-        $this->assertModelExists($route);
-        $this->assertModelExists($target);
-        $route->delete();
-        $source->update(['status' => 'stopped']);
-        $this->postJson($url, ['confirmation' => 'release', 'inspected' => true])->assertOk()->assertJsonPath('data.state', 'cancelled');
-        $this->assertModelMissing($target);
-        $this->assertNull($source->fresh()->worker_action_pending);
-        $this->assertSame('ready', $source->fresh()->status);
-    }
-
-    /**
-     * An unconfirmed fresh creation is never replayed with new credentials; resuming asks the worker
-     * and returns to the credentials step only once the worker confirms no site was created.
-     *
-     * @return void
-     */
-    public function test_uncertain_remote_creation_resumes_only_after_the_worker_confirms_no_site(): void
-    {
-        $siteStatus = 500;
-        [$site, $seed, $target] = $this->stagedSeed();
-        Http::fake(function ($request) use ($seed, &$siteStatus) {
-            if ($request->method() === 'GET' && str_ends_with($request->url(), '/v1/sites/example-stage')) {
-                return Http::response([], $siteStatus);
-            }
-            if (str_ends_with($request->url(), '/v1/worker')) {
-                return Http::response(['service' => 'aeris-worker', 'api_version' => '1',
-                    'resources' => array_replace($this->workerCapacity(), ['size_presets' => 'recommended'])]);
-            }
-            if (str_ends_with($request->url(), '/status')) {
-                return Http::response(['operation_id' => $seed->id, 'state' => 'running', 'phase' => 'exported',
-                    'size' => 12, 'sha256' => str_repeat('a', 64), 'error' => null, 'cancel_requested' => false, 'resolved' => false]);
-            }
-
-            return Http::response([], 500);
-        });
-        $this->withToken(ApiToken::issue('Provisioner', ['sites:write'], $site->organization_id)['secret']);
-        $url = "/api/v1/sites/{$site->id}/environment-seeds/{$seed->id}";
-        $credentials = ['admin_user' => 'admin', 'admin_email' => 'admin@example.test',
-            'password' => 'private-password-123', 'password_confirmation' => 'private-password-123'];
-        $this->postJson($url.'/create', $credentials)->assertConflict();
-        $this->assertSame('unknown', $seed->fresh()->state);
-        $this->assertSame('creating', $seed->fresh()->phase);
-        $this->postJson($url.'/create', $credentials)->assertConflict();
-        $this->postJson($url.'/resume', ['confirmation' => 'inspect'])->assertConflict();
-        $this->assertSame('unknown', $seed->fresh()->state);
-        $this->assertStringNotContainsString($credentials['password'], json_encode($seed->fresh()->toArray(), JSON_THROW_ON_ERROR));
-        $siteStatus = 404;
-        $this->postJson($url.'/resume', ['confirmation' => 'inspect'])->assertOk();
-        $this->assertSame('running', $seed->fresh()->state);
-        $this->assertSame('awaiting_credentials', $seed->fresh()->phase);
-        $this->assertFalse($target->fresh()->worker_claim_confirmed);
-        Http::assertSentCount(5);
-    }
-
-    /**
      * Adopt the worker's site when a resumed creation finds it was created after all.
      *
      * @return void
@@ -508,12 +161,9 @@ class SiteRecoveriesTest extends TestCase
     /**
      * Report an open development editor without reserving a remote environment.
      *
-     * @param  bool  $api  Exercise the API instead of the browser form.
      * @return void
      */
-    #[TestWith([false])]
-    #[TestWith([true])]
-    public function test_remote_seed_reports_open_theme_editor_without_reserving_an_environment(bool $api): void
+    public function test_remote_seed_reports_open_theme_editor_without_reserving_an_environment(): void
     {
         $this->mockManagedRouting();
         [$site, $user] = $this->site(true);
@@ -535,53 +185,18 @@ class SiteRecoveriesTest extends TestCase
         });
         $input = ['name' => 'staging', 'worker_connection_id' => $worker->id, 'resource_disk_mb' => 0];
         $message = config('aeris-copy.messages.workers.transport.close-theme-editing-in-the-development-environment');
-        if ($api) {
-            $this->withToken(ApiToken::issue('Provisioner', ['sites:write'], $site->organization_id)['secret']);
-            $this->postJson("/api/v1/sites/{$site->id}/environment-seeds", $input)
-                ->assertConflict()->assertJsonPath('message', $message)->assertJsonPath('errors.worker.0', $message);
-        } else {
-            $form = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/create";
-            $this->actingAs($user, 'web')->from($form)->post(
-                "/organizations/{$site->organization_id}/sites/{$site->id}/environments/remote-seeds", $input,
-            )->assertRedirect($form)->assertSessionHasErrors(['worker' => $message])
-                ->assertSessionHasInput('name', 'staging')->assertSessionHasInput('worker_connection_id', $worker->id);
-            $this->get($form)->assertOk()->assertSee($message)->assertSee("worker: '{$worker->id}'", false);
-        }
+        $form = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/create";
+        $this->actingAs($user, 'web')->from($form)->post(
+            "/organizations/{$site->organization_id}/sites/{$site->id}/environments/remote-seeds", $input,
+        )->assertRedirect($form)->assertSessionHasErrors(['worker' => $message])
+            ->assertSessionHasInput('name', 'staging')->assertSessionHasInput('worker_connection_id', $worker->id);
+        $this->get($form)->assertOk()->assertSee($message)->assertSee("worker: '{$worker->id}'", false);
 
         $this->assertSame(1, $site->environments()->count());
         $this->assertNull($site->rootEnvironment->fresh()->worker_action_pending);
         $this->assertFalse(SiteRecovery::where('site_id', $site->id)->exists());
         Queue::assertNothingPushed();
         Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
-    }
-
-    /**
-     * A queue outage must leave an inspectable reservation and report failure.
-     *
-     * @return void
-     */
-    public function test_remote_seed_queue_failure_is_reported_and_reserved(): void
-    {
-        $this->mockManagedRouting();
-        [$site, $user] = $this->site(true);
-        $worker = $this->worker('Destination');
-        $site->organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        Http::fake(fn () => Http::response(['service' => 'aeris-worker', 'api_version' => '1',
-            'distributed_sync_supported' => true, 'theme_seed_supported' => true,
-            'resources' => array_replace($this->workerCapacity(), ['size_presets' => 'recommended'])]));
-        Queue::shouldReceive('push')->andThrow(new RuntimeException('Queue unavailable'));
-        $this->withToken(ApiToken::issue('Provisioner', ['sites:write'], $site->organization_id)['secret']);
-        $this->postJson("/api/v1/sites/{$site->id}/environment-seeds", [
-            'name' => 'staging', 'worker_connection_id' => $worker->id, 'resource_disk_mb' => 0,
-        ])->assertConflict()->assertSee('could not be queued');
-        $seed = SiteRecovery::where('site_id', $site->id)->where('kind', 'fresh')->firstOrFail();
-        $this->assertSame('unknown', $seed->state);
-        $this->assertSame('recovery:'.$seed->id, $site->rootEnvironment->fresh()->worker_action_pending);
-        $this->postJson("/api/v1/sites/{$site->id}/environment-seeds/{$seed->id}/resume", ['confirmation' => 'inspect'])
-            ->assertConflict()->assertJsonPath('data.state', 'unknown');
-        $this->actingAs($user, 'web')->post("/organizations/{$site->organization_id}/sites/{$site->id}/recoveries/{$seed->id}/resume",
-            ['confirmation' => 'inspect'])->assertRedirect()->assertSessionHasErrors('recovery')->assertSessionMissing('status');
-        $this->assertSame('unknown', $seed->fresh()->state);
     }
 
     /**
@@ -1102,28 +717,6 @@ class SiteRecoveriesTest extends TestCase
     }
 
     /**
-     * Require an assigned worker for a new remote clone through the API.
-     *
-     * @return void
-     */
-    public function test_remote_clone_api_enforces_worker_scope_and_reserves_the_selected_worker(): void
-    {
-        [$site] = $this->site(true);
-        $worker = $this->worker('Destination');
-        $this->fakeWorkers($site);
-        $this->withToken(ApiToken::issue('Organization', ['sites:write'], $site->organization_id)['secret']);
-        $input = ['source' => 'development', 'destination' => 'staging', 'confirmation' => 'overwrite',
-            'worker_connection_id' => $worker->id, 'size_id' => 'basic'];
-        $url = "/api/v1/sites/{$site->id}/clone";
-        $this->postJson($url, $input)->assertNotFound();
-        $site->organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $this->postJson($url, $input)->assertAccepted();
-        $staging = $site->environments()->where('name', 'staging')->firstOrFail();
-        $this->assertSame($worker->id, $staging->worker_connection_id);
-        $this->assertSame('basic', $staging->size_snapshot['id']);
-    }
-
-    /**
      * The browser offers assigned workers and submits the selected new placement.
      *
      * @return void
@@ -1209,28 +802,6 @@ class SiteRecoveriesTest extends TestCase
     }
 
     /**
-     * An explicit worker must not relocate an existing destination.
-     *
-     * @return void
-     */
-    public function test_clone_rejects_a_mismatched_worker_for_an_existing_destination(): void
-    {
-        [$site] = $this->site(true);
-        $worker = $this->worker('Destination');
-        $site->organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
-        $site->environments()->create(['name' => 'staging', 'worker_site_slug' => 'example-stage',
-            'worker_connection_id' => $site->rootEnvironment->worker_connection_id, 'worker_claim_confirmed' => true,
-            'port' => 18083, 'url' => 'http://localhost:18083', 'status' => 'ready',
-            'resource_allocation' => ResourceAllocations::defaults('staging')]);
-        $this->fakeWorkers($site->fresh());
-        $this->withToken(ApiToken::issue('Organization', ['sites:write'], $site->organization_id)['secret']);
-        $this->postJson("/api/v1/sites/{$site->id}/clone", ['source' => 'development', 'destination' => 'staging',
-            'confirmation' => 'overwrite', 'worker_connection_id' => $worker->id])->assertUnprocessable();
-        $this->assertDatabaseCount('site_recoveries', 0);
-        Http::assertNothingSent();
-    }
-
-    /**
      * Managed routing for a new remote destination uses its worker, not the source worker.
      *
      * @return void
@@ -1241,7 +812,7 @@ class SiteRecoveriesTest extends TestCase
         $worker = $this->worker('Destination');
         $site->organization->workerAssignments()->create(['worker_connection_id' => $worker->id]);
         $routing = Mockery::mock(CloudflareRouting::class, [app(CloudflareApi::class)])->makePartial();
-        $routing->shouldReceive('siteUrl')->once()->with('example', 'staging', $worker->id)->andReturn('https://stage.example.test');
+        $routing->shouldReceive('siteUrl')->once()->with('example', 'staging', $worker->id, null)->andReturn('https://stage.example.test');
         $routing->shouldReceive('ensureWorkerTunnel')->once()->with($worker->id);
         $routing->shouldReceive('publishSite')->once()->andReturnUsing(function ($environment) use ($worker): void {
             $this->assertSame($worker->id, $environment->worker_connection_id);

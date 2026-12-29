@@ -7,6 +7,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use MM\Aeris\Alerts\AlertType;
+use MM\Aeris\Alerts\Services\AlertEvents;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Integrations\GitHub\Services\InfrastructureIdentity;
 use MM\Aeris\Workers\Jobs\BuildProvisioningWorkerBundle;
@@ -156,6 +158,7 @@ class InfrastructureEventController extends Controller
                 report($exception);
                 DB::table('infrastructure_runs')->where('id', $identity->id)->where('bundle_state', 'queued')
                     ->update(['bundle_state' => 'failed', 'bundle_error' => 'Worker bundle job could not be queued.', 'updated_at' => now()]);
+                app(AlertEvents::class)->infrastructure($identity->id, AlertType::InfrastructureFailed);
 
                 return response()->json(['message' => 'The worker bundle could not be queued.'], 503)
                     ->header('Cache-Control', 'no-store');

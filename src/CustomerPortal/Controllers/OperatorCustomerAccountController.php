@@ -2,7 +2,6 @@
 
 namespace MM\Aeris\CustomerPortal\Controllers;
 
-use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -13,6 +12,7 @@ use Illuminate\View\View;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\CustomerPortal\Services\CustomerAccess;
+use MM\Aeris\CustomerPortal\Services\CustomerAccounts;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Organizations\Services\BillingContact;
@@ -82,39 +82,16 @@ class OperatorCustomerAccountController extends Controller
      *
      * @param  Request  $request  Validated account details.
      * @param  int  $customer  Customer identifier.
+     * @param  CustomerAccounts  $accounts  Shared account updates.
      * @return RedirectResponse
      */
-    public function update(Request $request, int $customer): RedirectResponse
+    public function update(Request $request, int $customer, CustomerAccounts $accounts): RedirectResponse
     {
         $request->merge(['email' => mb_strtolower(trim((string) $request->input('email')))]);
-        $data = $request->validate([
+        $accounts->updateDetails($customer, $request->validate([
             'name' => ['required', 'string', 'max:80'],
             'email' => ['required', 'email:rfc', 'max:254'],
-        ]);
-
-        try {
-            DB::transaction(function () use ($data, $customer): void {
-                $record = PortalUser::query()->lockForUpdate()->findOrFail($customer);
-                $email = mb_strtolower($data['email']);
-                if (PortalUser::query()->whereKeyNot($record->id)->whereRaw('LOWER(email) = ?', [$email])->exists()) {
-                    throw ValidationException::withMessages([
-                        'email' => Copy::text('messages.customers.email-already-in-use'),
-                    ]);
-                }
-                if (mb_strtolower($record->email) !== $email) {
-                    Password::broker('customers')->deleteToken($record);
-                    $record->email_verified_at = null;
-                }
-                $record->name = $data['name'];
-                $record->email = $email;
-                $record->saveOrFail();
-            });
-        } catch (UniqueConstraintViolationException $exception) {
-            if (! PortalUser::query()->whereRaw('LOWER(email) = ?', [$data['email']])->exists()) {
-                throw $exception;
-            }
-            throw ValidationException::withMessages(['email' => Copy::text('messages.customers.email-already-in-use')]);
-        }
+        ]));
 
         return back()->with('status', Copy::text('messages.customers.account-updated'));
     }
@@ -182,36 +159,17 @@ class OperatorCustomerAccountController extends Controller
      * @param  Request  $request  Membership details.
      * @param  int  $customer  Customer identifier.
      * @param  int  $membership  Membership identifier.
-     * @param  CustomerAccess  $access  Shared membership boundary.
-     * @param  CustomerSsh  $ssh  Access revocation service.
+     * @param  CustomerAccounts  $accounts  Shared membership updates.
      * @return RedirectResponse
      */
-    public function updateMembership(Request $request, int $customer, int $membership, CustomerAccess $access, CustomerSsh $ssh): RedirectResponse
+    public function updateMembership(Request $request, int $customer, int $membership, CustomerAccounts $accounts): RedirectResponse
     {
         $data = $request->validate([
             'role' => ['required', Rule::in(['owner', 'reader', 'site_admin'])],
             'site_ids' => ['sometimes', 'array'],
             'site_ids.*' => ['required', 'ulid', 'distinct'],
         ]);
-        $environmentIds = DB::transaction(function () use ($customer, $membership, $data, $access, $ssh): array {
-            PortalUser::query()->lockForUpdate()->findOrFail($customer);
-            $snapshot = PortalMembership::query()->where('portal_user_id', $customer)->findOrFail($membership);
-            $organization = Models::organization()::query()->lockForUpdate()->findOrFail($snapshot->organization_id);
-            $member = PortalMembership::query()->where('portal_user_id', $customer)->lockForUpdate()->findOrFail($membership);
-            $siteIds = $access->validateSites($organization, $data['role'], $data['site_ids'] ?? []);
-            $access->assertOwnerRemains($member, $data['role']);
-            $environmentIds = $ssh->markOrganization($organization->id);
-            $ssh->pruneMember($member, $data['role'], $siteIds);
-            $member->update(['role' => $data['role']]);
-            $member->sites()->sync($siteIds);
-
-            return $environmentIds;
-        });
-        $failed = false;
-        foreach ($environmentIds as $environmentId) {
-            $failed = ! $ssh->reconcile($environmentId) || $failed;
-        }
-        if ($failed) {
+        if (! $accounts->updateMembership($customer, $membership, $data['role'], $data['site_ids'] ?? [])) {
             return back()->withErrors(['ssh' => Copy::text('messages.customers.ssh-revocation-pending')]);
         }
 

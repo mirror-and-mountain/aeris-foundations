@@ -2,12 +2,10 @@
 
 namespace MM\Aeris\Organizations\Controllers;
 
-use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
-use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Organizations\Services\OrganizationAccess;
@@ -23,12 +21,10 @@ class OrganizationWorkerController extends Controller
      * @param  Request  $request
      * @param  Organization  $organization
      * @param  OrganizationAccess  $access
-     * @return RedirectResponse|JsonResponse
+     * @return RedirectResponse
      */
-    public function store(Request $request, Organization $organization, OrganizationAccess $access): RedirectResponse|JsonResponse
+    public function store(Request $request, Organization $organization, OrganizationAccess $access): RedirectResponse
     {
-        $token = $request->attributes->get(ApiToken::class);
-        abort_if($token instanceof ApiToken && $token->organization_id !== null, 403);
         $data = $request->validate(['worker_connection_id' => ['required', 'integer', 'min:1']]);
         $workerId = (int) $data['worker_connection_id'];
         DB::connection()->transaction(function () use ($organization, $access, $workerId): void {
@@ -53,12 +49,10 @@ class OrganizationWorkerController extends Controller
      * @param  int  $worker
      * @param  OrganizationAccess  $access
      * @param  WorkerUsage  $usage
-     * @return RedirectResponse|JsonResponse
+     * @return RedirectResponse
      */
-    public function destroy(Request $request, Organization $organization, int $worker, OrganizationAccess $access, WorkerUsage $usage): RedirectResponse|JsonResponse
+    public function destroy(Request $request, Organization $organization, int $worker, OrganizationAccess $access, WorkerUsage $usage): RedirectResponse
     {
-        $token = $request->attributes->get(ApiToken::class);
-        abort_if($token instanceof ApiToken && $token->organization_id !== null, 403);
         DB::connection()->transaction(function () use ($request, $organization, $worker, $access, $usage): void {
             WorkerConnection::query()->lockForUpdate()->find($worker);
             DB::transaction(function () use ($request, $organization, $worker, $access, $usage): void {

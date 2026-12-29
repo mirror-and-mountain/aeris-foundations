@@ -26,7 +26,7 @@ class AuthorizePortalUser
     public function handle(Request $request, Closure $next): Response
     {
         $settingsRoute = $request->routeIs('integrations.cloudflare.save', 'integrations.cloudflare.connection.store',
-            'integrations.cloudflare.connection.destroy', 'integrations.cloudflare.workers.save');
+            'integrations.cloudflare.connection.destroy', 'integrations.cloudflare.workers.save', 'integrations.cloudflare.zones.update');
         if ($request->routeIs('organizations.sites.store', 'organizations.sites.backup-location.update', 'settings.backups.location',
             'settings.mail.update', 'integrations.cloudflare.email.check')
             || $settingsRoute) {
@@ -34,6 +34,7 @@ class AuthorizePortalUser
                 $request->routeIs('integrations.cloudflare.workers.save') => ['worker', 'pages.workers.routing.errors.settings-busy'],
                 $request->routeIs('integrations.cloudflare.connection.store', 'integrations.cloudflare.connection.destroy') => ['connection', 'messages.integrations.management.cloudflare-settings-are-being-updated-refresh-this'],
                 $request->routeIs('integrations.cloudflare.save') => ['integration', 'messages.integrations.management.another-administrator-is-updating-cloudflare-please-refresh'],
+                $request->routeIs('integrations.cloudflare.zones.update') => ['zone_id', 'messages.integrations.management.another-administrator-is-updating-cloudflare-please-refresh'],
                 $request->routeIs('settings.mail.update') => ['mailer', 'messages.integrations.management.cloudflare-settings-are-being-updated-refresh-this'],
                 $request->routeIs('integrations.cloudflare.email.check') => ['cloudflare_email', 'messages.integrations.management.cloudflare-settings-are-being-updated-refresh-this'],
                 $request->routeIs('settings.backups.location') => ['default_backup_location', 'forms.sites.backup-location.settings-busy'],
@@ -58,7 +59,7 @@ class AuthorizePortalUser
         $id = $request->user('web')?->id;
         abort_if($id === null, 401);
 
-        $durableSeedCreate = $request->routeIs('organizations.sites.environments.remote-seeds.create', 'settings.demo.tests.store', 'customer-orders.cancel', 'customer-orders.resume',
+        $durableSeedCreate = $request->routeIs('organizations.sites.environments.remote-seeds.create', 'customer-orders.cancel', 'customer-orders.resume',
             'infrastructure.runs.store',
             'customer-services.web-hosting.store',
             'organizations.sites.environments.runtime.start', 'organizations.sites.environments.runtime.submit',
@@ -114,7 +115,6 @@ class AuthorizePortalUser
                 'organizations.customer-billing-contact.update', 'organizations.customer-alerts.update', 'organizations.operator-alerts.update',
                 'organizations.users', 'organizations.users.customer', 'organizations.users.store', 'organizations.users.invitations.resend', 'organizations.users.invitations.cancel',
                 'organizations.domains.destroy',
-                'organizations.api', 'organizations.api.*',
                 'organizations.extensions.settings', 'organizations.extensions.update', 'organizations.extensions.show',
                 'organizations.domains', 'organizations.domains.store', 'organizations.domains.verify',
                 'organizations.domains.prepare', 'organizations.domains.validation',

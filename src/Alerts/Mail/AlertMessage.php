@@ -40,7 +40,7 @@ class AlertMessage extends Mailable
     public function content(): Content
     {
         $context = $this->delivery->context;
-        foreach (['account', 'account_email', 'organization', 'site', 'environment', 'occurred_at', 'ends_at'] as $field) {
+        foreach (['account', 'account_email', 'organization', 'site', 'environment', 'pool', 'address', 'occurred_at', 'ends_at'] as $field) {
             if (isset($context[$field])) {
                 $context[$field] = addcslashes(str_replace(["\r", "\n"], ' ', $context[$field]), '\\`*_{}[]()#+-.!|~');
             }
@@ -59,6 +59,7 @@ class AlertMessage extends Mailable
             'billing' => $type->billing(),
             'required' => $required,
             'portalUrl' => match (true) {
+                ! $customer && isset($context['pool_id']) => route('infrastructure.runs.index', $context['pool_id']),
                 ! $customer && $organizationId !== null && $type->billing() => route('organizations.settings', ['organization' => $organizationId, 'section' => 'billing']),
                 ! $customer && $organizationId !== null && $siteId === null => route('organizations.show', $organizationId),
                 ! $customer => route('sites.index'),

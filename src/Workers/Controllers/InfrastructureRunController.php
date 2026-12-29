@@ -8,6 +8,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use MM\Aeris\Alerts\AlertType;
+use MM\Aeris\Alerts\Services\AlertEvents;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Integrations\GitHub\Services\InfrastructureActions;
 use MM\Aeris\Support\Copy;
@@ -89,6 +91,9 @@ class InfrastructureRunController extends Controller
         DB::table('infrastructure_runs')->where('id', $run)->update(['status' => $remote['status'], 'updated_at' => now()]
             + ($remote['commit'] !== null && Schema::hasColumn('infrastructure_runs', 'commit_sha')
                 && ($record->commit_sha ?? null) === null ? ['commit_sha' => $remote['commit']] : []));
+        if (in_array($remote['status'], ['failure', 'cancelled', 'timed_out', 'startup_failure'], true)) {
+            app(AlertEvents::class)->infrastructure($run, AlertType::InfrastructureFailed);
+        }
 
         return to_route('infrastructure.runs.index', $pool);
     }
@@ -123,6 +128,7 @@ class InfrastructureRunController extends Controller
                 'updated_at' => now(),
             ]);
         });
+        app(AlertEvents::class)->infrastructure($run, AlertType::InfrastructureFailed);
 
         return to_route('infrastructure.runs.index', $pool)->with('status', Copy::text('messages.infrastructure-runs.failure-recorded'));
     }

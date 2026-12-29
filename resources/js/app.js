@@ -9,6 +9,7 @@ import './site-address.js';
 import './resource-plans.js';
 import './worker-usage.js';
 import './api-tokens.js';
+import './webhooks.js';
 import './customer-plan-form.js';
 import './hosting-plan-sizing.js';
 import './provider-sizes.js';

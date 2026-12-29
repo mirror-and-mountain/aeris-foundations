@@ -8,8 +8,8 @@
     <p>Webhook URL: <code>{{ route('stripe.webhook') }}</code></p>
     <form class="card" method="post" action="{{ route('settings.integrations.stripe.update') }}">
         @csrf @method('PUT')
-        <label for="secret_key">Secret key</label><input id="secret_key" name="secret_key" type="password" autocomplete="off">
-        <label for="webhook_secret">Webhook signing secret</label><input id="webhook_secret" name="webhook_secret" type="password" autocomplete="off">
+        <label for="secret_key">Secret key</label><input id="secret_key" name="secret_key" type="password" autocomplete="new-password" @if (filled($integration?->credentials['secret_key'] ?? null)) placeholder="@copy('pages.integrations.cloudflare.token-stored')" @endif>
+        <label for="webhook_secret">Webhook signing secret</label><input id="webhook_secret" name="webhook_secret" type="password" autocomplete="new-password" @if (filled($integration?->credentials['webhook_secret'] ?? null)) placeholder="@copy('pages.integrations.cloudflare.token-stored')" @endif>
         <p>Leave a field blank to retain its current value. Key rotation requires access to an existing billing customer; switching Stripe accounts or test/live modes is blocked once billing accounts exist.</p>
         <button type="submit">Save Stripe settings</button>
     </form>

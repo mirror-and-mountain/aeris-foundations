@@ -289,8 +289,8 @@ class ContextualHelpTest extends TestCase
         $document = new \DOMDocument;
         $this->assertTrue($document->loadHTML($markup, LIBXML_NOERROR | LIBXML_NOWARNING));
         $xpath = new \DOMXPath($document);
-        $this->assertSame(1, $xpath->query('//fieldset[@disabled]/legend//button[@data-aeris-guide]')->length);
-        $this->assertSame(1, $xpath->query('//form[input[@name="service" and @value="domains"]]/fieldset[@disabled]/legend//button[@data-aeris-guide]')->length);
+        $this->assertSame(1, $xpath->query('//h2[contains(., "Domains and tunnels")]/button[@data-aeris-guide]')->length);
+        $this->assertSame(0, $xpath->query('//form[@action="'.route('integrations.cloudflare.zones.update').'"]')->length);
         $this->assertSame(0, $xpath->query('//button[@data-aeris-guide][not(@type="button")]')->length);
         $this->assertSame(1, $xpath->query('//dialog[@id="aeris-guide-drawer"]')->length);
         $help = 'Enter your account credentials, test access to both services, then connect.';

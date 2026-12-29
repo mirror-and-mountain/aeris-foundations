@@ -15,6 +15,7 @@ use MM\Aeris\Integrations\Cloudflare\Services\CloudflareApi;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareSettingsLock;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerSetup;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareZones;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Support\Copy;
@@ -57,6 +58,9 @@ class OrganizationSiteProvisioner
             ->when($resourceHoldId !== null, fn ($query) => $query->where('hold_id', '!=', $resourceHoldId))->exists()) {
             throw ValidationException::withMessages(['site' => Copy::text('messages.users.site-creation.the-site-slug-or-domain-is-already')]);
         }
+        $zones = app(CloudflareZones::class);
+        $requestedZone = $data['cloudflare_zone_id'] ?? null;
+        $zoneId = $resourceHoldId !== null && $requestedZone !== null ? $requestedZone : $zones->select($requestedZone);
         $allocation = $plan[$environmentName];
         $worker = AerisWorker::forConnection(WorkerConnection::findOrFail($workerId));
         $workerSizeId = null;
@@ -82,11 +86,11 @@ class OrganizationSiteProvisioner
         }
         $routing = app(CloudflareRouting::class);
         try {
-            $publicUrl = $routing->siteUrl($data['slug'], $environmentName, $workerId);
+            $publicUrl = $routing->siteUrl($data['slug'], $environmentName, $workerId, $zoneId);
             if ($publicUrl === null && app(CloudflareApi::class)->automaticDomains()) {
-                $routing->automaticSiteUrl($data['slug'], $environmentName);
+                $routing->automaticSiteUrl($data['slug'], $environmentName, $zoneId);
                 app(CloudflareWorkerSetup::class)->prepare(WorkerConnection::findOrFail($workerId));
-                $publicUrl = $routing->siteUrl($data['slug'], $environmentName, $workerId);
+                $publicUrl = $routing->siteUrl($data['slug'], $environmentName, $workerId, $zoneId);
             }
             if ($publicUrl === null) {
                 throw ValidationException::withMessages(['worker_connection_id' => Copy::text('messages.users.site-creation.cloudflare-required')]);
@@ -97,15 +101,17 @@ class OrganizationSiteProvisioner
             throw ValidationException::withMessages(['domain_id' => $exception->getMessage()]);
         }
         try {
-            [$connection, $site] = app(CloudflareSettingsLock::class)->transaction(function () use ($organization, $data, $workerId, $environmentName, $routing, $publicUrl, $plan, $allocation, $size, $extensions, $reserved, $resourceHoldId): array {
+            [$connection, $site] = app(CloudflareSettingsLock::class)->transaction(function () use ($organization, $data, $workerId, $environmentName, $routing, $publicUrl, $plan, $allocation, $size, $extensions, $reserved, $resourceHoldId, $zones, $requestedZone, $zoneId): array {
                 $backupLocation = app(SiteBackupLocation::class)->forPersistence($data);
                 $connection = WorkerConnection::query()->lockForUpdate()->findOrFail($workerId);
-                if ($routing->siteUrl($data['slug'], $environmentName, $workerId) !== $publicUrl) {
+                if (($resourceHoldId === null && $zones->select($requestedZone) !== $zoneId)
+                    || $routing->siteUrl($data['slug'], $environmentName, $workerId, $zoneId) !== $publicUrl) {
                     throw ValidationException::withMessages(['worker_connection_id' => Copy::text('pages.workers.routing.errors.policy-changed')]);
                 }
                 $org = Models::organization()::query()->lockForUpdate()->findOrFail($organization->id);
                 abort_unless($org->workerAssignments()->where('worker_connection_id', $workerId)->exists(), 404);
-                $site = new Site(['slug' => $data['slug'], 'application' => $data['application'], 'title' => $data['title'], 'resource_plan' => $plan, 'backup_location' => $backupLocation]);
+                $site = new Site(['slug' => $data['slug'], 'application' => $data['application'], 'title' => $data['title'], 'resource_plan' => $plan,
+                    'backup_location' => $backupLocation, 'cloudflare_zone_id' => $zoneId]);
                 $org->sites()->save($site);
                 if ($extensions !== []) {
                     app(FormFields::class)->save($site, $extensions);

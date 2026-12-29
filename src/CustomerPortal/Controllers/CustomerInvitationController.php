@@ -123,6 +123,7 @@ class CustomerInvitationController extends Controller
                 'operator' => $operator !== null && $operator->id === $current->operator_invited_by
                     && ($operator->role === PortalRole::SuperAdmin || ($operator->role === PortalRole::OrganizationManager
                         && $operator->organizationAssignments()->where('organization_id', $org->id)->exists())),
+                'api' => true,
                 default => false,
             };
             abort_unless($authorized, 409, 'The invitation is no longer authorized.');
@@ -132,9 +133,9 @@ class CustomerInvitationController extends Controller
             if (PortalMembership::where('organization_id', $org->id)->where('portal_user_id', $customer->id)->exists()) {
                 throw ValidationException::withMessages(['email' => 'This account is already a member.']);
             }
+            $customer->forceFill(['email_verified_at' => $customer->email_verified_at ?? now()])->saveOrFail();
             $member = PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $customer->id, 'role' => $current->role]);
             $member->sites()->sync($ids);
-            $customer->forceFill(['email_verified_at' => $customer->email_verified_at ?? now()])->saveOrFail();
             $current->update(['accepted_at' => now()]);
 
             return ['action' => 'accepted', 'user' => $customer];

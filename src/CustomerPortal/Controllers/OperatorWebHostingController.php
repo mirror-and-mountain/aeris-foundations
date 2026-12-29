@@ -71,6 +71,7 @@ class OperatorWebHostingController extends Controller
             'location' => ['nullable', 'integer', 'min:1'],
             'title' => ['required', 'string', 'max:160', 'not_regex:/[\r\n]/'],
             'slug' => ['required', 'string', 'regex:/\A[a-z0-9][a-z0-9_-]{0,40}\z/'],
+            'cloudflare_zone_id' => ['nullable', 'string', 'regex:/\A[a-f0-9]{32}\z/'],
             'billing' => ['required', 'string', Rule::in(array_keys($this->billingMethods()))],
         ] + ($application === null ? [] : app(ApplicationRegistry::class)->administratorRules($application)))->validate();
         foreach (['title' => 160, 'admin_user' => 60, 'admin_email' => 254, 'password' => 256] as $field => $limit) {
@@ -91,7 +92,8 @@ class OperatorWebHostingController extends Controller
             $purchase = $checkout->place($organization->id, $owner,
                 fn () => Models::organization()::query()->lockForUpdate()->findOrFail($organization->id),
                 ['plan' => $plan->id, 'period' => $data['period'], 'location' => $data['location'] ?? null, 'slug' => $data['slug'], 'title' => $data['title'],
-                    'application' => $data['application'] ?? null, 'payment_method' => 'invoice', 'operator' => true]);
+                    'application' => $data['application'] ?? null, 'payment_method' => 'invoice', 'operator' => true,
+                    'cloudflare_zone_id' => $data['cloudflare_zone_id'] ?? null]);
         } catch (RuntimeException) {
             throw ValidationException::withMessages(['checkout' => Copy::text('pages.customer-portals.order-unavailable')]);
         }

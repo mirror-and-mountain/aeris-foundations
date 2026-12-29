@@ -151,7 +151,7 @@ class PortalUserAccessTest extends TestCase
     public function test_setup_guide_is_optional_persistent_and_only_available_to_super_admins(): void
     {
         $super = $this->signInManager();
-        $this->get('/')->assertOk()->assertSee('Welcome to Aeris')->assertSee('Start setup');
+        $this->get('/')->assertOk()->assertDontSee('Welcome to Aeris')->assertDontSee('Start setup');
         $this->get('/setup')->assertOk()->assertSee('No worker has been added yet');
         $this->get('/setup?step=domains')->assertOk()->assertSee('Cloudflare is required to create sites')->assertSee('Configure Cloudflare');
         $this->post('/setup/finish')->assertRedirect('/');

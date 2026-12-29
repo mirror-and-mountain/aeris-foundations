@@ -14,6 +14,7 @@ use MM\Aeris\CustomerPortal\Models\PortalUser;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareWorkerSetup;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareZones;
 use MM\Aeris\Portal\Services\InstanceCurrency;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Services\ResourcePlans;
@@ -105,6 +106,8 @@ class CustomerCheckout
                 $terms['application'] = $application;
                 $terms['period'] = $data['period'];
                 $terms['price'] = $price;
+                $terms['cloudflare_zone_id'] = app(CloudflareZones::class)->select(($data['operator'] ?? false) === true
+                    ? ($data['cloudflare_zone_id'] ?? null) : null);
                 $description = implode(', ', array_map(
                     fn ($name, $size) => ucfirst($name).': '.$size['name'],
                     array_keys($terms['environments']), array_values($terms['environments'])
@@ -282,12 +285,13 @@ class CustomerCheckout
         if (! is_string($root)) {
             throw new RuntimeException(Copy::text('messages.users.site-creation.cloudflare-required'));
         }
-        if ($routing->siteUrl($slug, $root, $workerId) === null) {
-            if ($routing->automaticSiteUrl($slug, $root) === null) {
+        $zoneId = $purchase->siteRequest->plan_snapshot['cloudflare_zone_id'] ?? null;
+        if ($routing->siteUrl($slug, $root, $workerId, $zoneId) === null) {
+            if ($routing->automaticSiteUrl($slug, $root, $zoneId) === null) {
                 throw new RuntimeException(Copy::text('messages.users.site-creation.cloudflare-required'));
             }
             app(CloudflareWorkerSetup::class)->prepare(WorkerConnection::findOrFail($workerId));
-            if ($routing->siteUrl($slug, $root, $workerId) === null) {
+            if ($routing->siteUrl($slug, $root, $workerId, $zoneId) === null) {
                 throw new RuntimeException(Copy::text('messages.users.site-creation.cloudflare-required'));
             }
         }

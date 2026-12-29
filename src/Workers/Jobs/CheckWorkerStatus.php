@@ -6,6 +6,7 @@ use Exception;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\DB;
+use MM\Aeris\Alerts\Services\AlertEvents;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\WorkerStatusMonitor;
 use MM\Aeris\Workers\Services\WorkerUpdates;
@@ -70,6 +71,7 @@ class CheckWorkerStatus implements ShouldQueue
             });
             if ($saved !== null) {
                 PrepareProvisionedWorker::dispatchIfNeeded($saved);
+                app(AlertEvents::class)->workerProvisioned($saved);
             }
         } catch (Exception $exception) {
             $this->failed($exception);

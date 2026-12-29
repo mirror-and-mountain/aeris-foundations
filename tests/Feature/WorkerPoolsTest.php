@@ -10,6 +10,8 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use MM\Aeris\Alerts\Models\AlertDelivery;
+use MM\Aeris\Alerts\Services\AlertEvents;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
@@ -229,6 +231,8 @@ class WorkerPoolsTest extends TestCase
             json_decode($run->release_snapshot, true, flags: JSON_THROW_ON_ERROR));
         $snapshot = app(InfrastructureInstallationPolicy::class)->forRun($run);
         $this->assertEquals($snapshot['releases'], $snapshot['profile']->releases);
+        $this->assertSame(1, AlertDelivery::where('type', 'infrastructure.queued')->count());
+        $this->assertSame('10.42.0.20', AlertDelivery::where('type', 'infrastructure.queued')->value('context')['address']);
     }
 
     /**
@@ -450,6 +454,7 @@ class WorkerPoolsTest extends TestCase
         $this->assertSame('Installer exceeded memory', $record->operator_failure_reason);
         $this->assertSame((string) auth('web')->id(), $record->operator_failure_by);
         $this->assertNotNull($record->operator_failed_at);
+        $this->assertSame(1, AlertDelivery::where('type', 'infrastructure.failed')->count());
         $this->get(route('infrastructure.runs.index', $pool))->assertOk()
             ->assertSee('Provisioning marked failed by an operator')->assertSee('Installer exceeded memory')
             ->assertDontSee($url);
@@ -461,6 +466,33 @@ class WorkerPoolsTest extends TestCase
         $this->post(route('infrastructure.runs.refresh', [$pool, $run]))->assertRedirect();
         $this->assertDatabaseHas('infrastructure_runs', ['id' => $run, 'status' => 'success',
             'operator_failure_reason' => 'Installer exceeded memory']);
+    }
+
+    /**
+     * Failed workflows and ready provisioned workers each email the operator recipients once.
+     *
+     * @return void
+     */
+    public function test_infrastructure_alerts_report_failed_workflows_and_ready_workers_once(): void
+    {
+        $this->enableHosting();
+        $pool = $this->pool();
+        $failed = $this->recordRun($pool, 'in_progress');
+        $actions = $this->mock(InfrastructureActions::class);
+        $actions->shouldReceive('target')->twice()->andReturn([]);
+        $actions->shouldReceive('run')->twice()->andReturn(['status' => 'failure', 'commit' => null]);
+        $this->post(route('infrastructure.runs.refresh', [$pool, $failed]))->assertRedirect();
+        $this->post(route('infrastructure.runs.refresh', [$pool, $failed]))->assertRedirect();
+        $this->assertSame(1, AlertDelivery::where('type', 'infrastructure.failed')->count());
+
+        $worker = $this->worker($pool);
+        $run = $this->recordRun($pool);
+        DB::table('infrastructure_runs')->where('id', $run)->update(['worker_connection_id' => $worker->id, 'bundle_state' => 'consumed']);
+        app(AlertEvents::class)->workerProvisioned($worker);
+        app(AlertEvents::class)->workerProvisioned($worker);
+        $delivery = AlertDelivery::where('type', 'infrastructure.succeeded')->sole();
+        $this->assertSame($pool->name, $delivery->context['pool']);
+        $this->get(route('settings.mail'))->assertOk()->assertSee('Site Infrastructure')->assertSee('Machine provisioned and ready');
     }
 
     /**

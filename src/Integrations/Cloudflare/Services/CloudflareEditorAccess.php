@@ -117,7 +117,7 @@ class CloudflareEditorAccess
             throw new CloudflareOperationException(Copy::text('pages.sites.environments.theme-editor.route-conflict'));
         }
         if ($route === null) {
-            $route = $this->routing->reserve($site->deployment, $hostname, $target, 'editor', $environment->id);
+            $route = $this->routing->reserve($site->deployment, $hostname, $target, 'editor', $environment->id, zoneId: $site->zone_id);
         }
         $this->routing->reconcile($route);
 
@@ -163,7 +163,7 @@ class CloudflareEditorAccess
                 throw new CloudflareOperationException(Copy::text('pages.sites.environments.theme-editor.route-conflict'));
             }
             $record = CloudflareSSHHostname::where('site_environment_id', $current->id)->lockForUpdate()->first();
-            if ($record !== null && ($record->zone_id !== $site->deployment->zone_id || $record->hostname !== $hostname
+            if ($record !== null && ($record->zone_id !== $site->dnsZoneId() || $record->hostname !== $hostname
                 || $record->state === 'deleting'
                 || ($record->pending_target !== null && ($record->pending_target !== $target || $record->pending_record_type !== $type)))) {
                 throw new CloudflareOperationException(Copy::text('pages.sites.environments.theme-editor.route-conflict'));
@@ -173,7 +173,7 @@ class CloudflareEditorAccess
             }
 
             return $record ?? CloudflareSSHHostname::create(['site_environment_id' => $current->id,
-                'zone_id' => $site->deployment->zone_id, 'hostname' => $hostname, 'record_type' => $type,
+                'zone_id' => $site->dnsZoneId(), 'hostname' => $hostname, 'record_type' => $type,
                 'target' => $target, 'state' => 'pending']);
         });
         try {
@@ -205,7 +205,7 @@ class CloudflareEditorAccess
             if (CloudflareSSHHostname::where('hostname', $hostname)->exists() || CloudflareRoute::where('hostname', $hostname)->exists()) {
                 continue;
             }
-            $records = $this->api->request('GET', "/zones/{$site->deployment->zone_id}/dns_records", ['name' => $hostname]);
+            $records = $this->api->request('GET', '/zones/'.$site->dnsZoneId().'/dns_records', ['name' => $hostname]);
             if (! array_is_list($records)) {
                 throw new CloudflareOperationException(Copy::text('pages.sites.environments.theme-editor.dns-conflict'));
             }

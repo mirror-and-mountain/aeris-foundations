@@ -2,72 +2,64 @@
 
 namespace MM\Aeris\Api\Models;
 
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
-use MM\Aeris\Organizations\Models\Organization;
-use MM\Aeris\Organizations\Models\OrganizationWorkerAssignment;
-use MM\Aeris\Sites\Models\Site;
-use MM\Aeris\Support\Models;
-use MM\Aeris\Workers\Models\WorkerConnection;
 
 class ApiToken extends Model
 {
-    protected $fillable = ['organization_id', 'label', 'abilities'];
+    public const CATEGORIES = ['organizations', 'users'];
+
+    protected $fillable = ['label', 'abilities'];
 
     protected $hidden = ['token_hash'];
 
     /**
-     * Cast ownership, permissions and usage metadata.
+     * Cast permissions and usage metadata.
      *
      * @return array<string, string>
      */
     protected function casts(): array
     {
-        return ['organization_id' => 'string', 'abilities' => 'array', 'last_used_at' => 'datetime', 'rotated_at' => 'datetime'];
+        return ['abilities' => 'array', 'last_used_at' => 'datetime', 'rotated_at' => 'datetime'];
     }
 
     /**
-     * List supported permissions for one ownership boundary.
+     * List supported permissions.
      *
-     * @param  bool  $organization  Whether the credential belongs to one organization.
      * @return array<string>
      */
-    public static function supportedAbilities(bool $organization): array
+    public static function supportedAbilities(): array
     {
-        return [...($organization ? [] : ['users:read', 'users:write', 'workers:write', 'demos:read', 'demos:write']), 'workers:read',
-            'organizations:read', 'organizations:write', 'sites:read', 'sites:write',
-            'domains:read', 'domains:write', 'webhooks:read', 'webhooks:write'];
+        return ['organizations:read', 'organizations:write', 'users:read', 'users:write'];
     }
 
     /**
-     * Issue a credential whose plaintext exists only in this return value.
+     * Issue a portal-wide credential, returning its secret only once.
      *
-     * @param  string  $label  The editable display label.
-     * @param  array<string>  $abilities  Explicitly selected resource permissions.
-     * @param  string|null  $organizationId  Null for a portal-wide credential.
-     * @return array{token: ApiToken, secret: string}
+     * @param  string  $label  Operator-facing label.
+     * @param  array<string>  $abilities  Granted permissions.
+     * @return array{token: static, secret: string}
      */
-    public static function issue(string $label, array $abilities, ?string $organizationId = null): array
+    public static function issue(string $label, array $abilities): array
     {
         Validator::make(compact('label', 'abilities'), [
             'label' => ['required', 'string', 'max:100'],
             'abilities' => ['required', 'array', 'min:1'],
-            'abilities.*' => ['required', 'string', 'distinct', Rule::in(static::supportedAbilities($organizationId !== null))],
+            'abilities.*' => ['required', 'string', 'distinct', Rule::in(static::supportedAbilities())],
         ])->validate();
         $secret = 'aeris_'.bin2hex(random_bytes(32));
-        $token = new static(['label' => $label, 'organization_id' => $organizationId, 'abilities' => $abilities]);
+        $token = new static(['label' => $label, 'abilities' => $abilities]);
         $token->forceFill(['token_hash' => hash('sha256', $secret), 'prefix' => substr($secret, 0, 14)])->saveOrFail();
 
         return ['token' => $token, 'secret' => $secret];
     }
 
     /**
-     * Replace the credential atomically without changing its ownership or permissions.
+     * Replace the secret, invalidating the previous one immediately.
      *
-     * @return string The replacement plaintext, never stored for later retrieval.
+     * @return string The new secret, shown once.
      */
     public function rotate(): string
     {
@@ -85,51 +77,18 @@ class ApiToken extends Model
     }
 
     /**
-     * Check resource permissions; write includes read but never user access for org keys.
+     * Whether the token grants a permission; write access includes read access.
      *
-     * @param  string  $ability  The endpoint's required permission.
+     * @param  string  $ability  Required permission.
      * @return bool
      */
     public function allows(string $ability): bool
     {
-        if (! in_array($ability, static::supportedAbilities($this->organization_id !== null), true)) {
+        if (! in_array($ability, static::supportedAbilities(), true)) {
             return false;
         }
 
         return in_array($ability, $this->abilities, true)
             || (str_ends_with($ability, ':read') && in_array(substr($ability, 0, -5).':write', $this->abilities, true));
-    }
-
-    /**
-     * Restrict site lookups, including nested environments, to this principal's owner.
-     *
-     * @return Builder<Site>
-     */
-    public function sitesQuery(): Builder
-    {
-        return Site::query()->when($this->organization_id !== null,
-            fn (Builder $query) => $query->where('organization_id', $this->organization_id));
-    }
-
-    /**
-     * Restrict organization inventories without relying on a browser account.
-     *
-     * @return Builder<Organization>
-     */
-    public function organizationsQuery(): Builder
-    {
-        return Models::organization()::query()->when($this->organization_id !== null,
-            fn (Builder $query) => $query->whereKey($this->organization_id));
-    }
-
-    /**
-     * Expose only workers currently assigned to an organization-owned credential.
-     *
-     * @return Builder<WorkerConnection>
-     */
-    public function workersQuery(): Builder
-    {
-        return WorkerConnection::query()->when($this->organization_id !== null, fn (Builder $query) => $query->whereIn('id',
-            OrganizationWorkerAssignment::query()->select('worker_connection_id')->where('organization_id', $this->organization_id)));
     }
 }

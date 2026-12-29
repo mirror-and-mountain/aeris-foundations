@@ -25,6 +25,7 @@ use MM\Aeris\Analytics\Controllers\AnalyticsController;
 use MM\Aeris\Analytics\Jobs\ReconcileAnalytics;
 use MM\Aeris\Analytics\Services\AnalyticsEvents;
 use MM\Aeris\Api\Middleware\AuthenticatePortalApi;
+use MM\Aeris\Api\Services\WebhookEvents;
 use MM\Aeris\Applications\ApplicationRegistry;
 use MM\Aeris\Auth\OperatorSessionGuard;
 use MM\Aeris\CustomerPortal\Controllers\StripeWebhookController;
@@ -36,8 +37,6 @@ use MM\Aeris\CustomerPortal\Services\CustomerPlanEnvironments;
 use MM\Aeris\CustomerPortal\Services\CustomerRequestBilling;
 use MM\Aeris\CustomerPortal\Services\CustomerSiteLifecycle;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
-use MM\Aeris\Demos\Services\DemoCleanup;
-use MM\Aeris\Demos\Services\DemoCredentials;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Features\NativeFeatures;
 use MM\Aeris\Organizations\Livewire\OrganizationManager;
@@ -146,6 +145,7 @@ class AerisServiceProvider extends ServiceProvider
     {
         OperationTelemetry::observe();
         AlertEvents::observe();
+        WebhookEvents::observe();
         MailLog::observe();
         AnalyticsEvents::observe();
         $this->app->singleton(QueueWorkerHealth::class);
@@ -268,10 +268,6 @@ class AerisServiceProvider extends ServiceProvider
                 ->name('aeris-customer-plan-changes')->everyMinute()->withoutOverlapping(15);
             $schedule->call(fn () => ReplenishWorkerPool::checkAll())
                 ->name('aeris-worker-pools-replenish')->everyFiveMinutes()->withoutOverlapping(5);
-            $schedule->call(fn () => app(DemoCredentials::class)->purgeExpired())
-                ->name('aeris-demo-credentials-purge')->everyMinute()->withoutOverlapping(1);
-            $schedule->call(fn () => app(DemoCleanup::class)->dispatchDue())
-                ->name('aeris-demo-cleanup')->everyMinute()->withoutOverlapping(1);
             $schedule->job(new ReconcileAnalytics)->name('aeris-analytics-reconcile')->everyFiveMinutes();
             $schedule->call(fn () => app(OperationAttempts::class)->prune())
                 ->name('aeris-operation-attempts-prune')->daily()->withoutOverlapping(30);

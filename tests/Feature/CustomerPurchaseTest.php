@@ -645,6 +645,7 @@ class CustomerPurchaseTest extends TestCase
     public function test_paid_checkout_provisions_production_and_retains_optional_environment_entitlements(): void
     {
         [$org, $plan] = $this->setupPurchase();
+        [$default, $other] = $this->configureHostingZones();
         $plan->update(['environments' => ['development' => 'basic', 'production' => 'basic']]);
         $held = null;
         $sites = [];
@@ -695,16 +696,19 @@ class CustomerPurchaseTest extends TestCase
             }
             $this->fail('Unexpected HTTP request: '.$url);
         });
-        $this->post("/customer/organizations/{$org->id}/checkout", $this->input($plan))->assertRedirect();
+        $this->post("/customer/organizations/{$org->id}/checkout", $this->input($plan) + ['cloudflare_zone_id' => $other])->assertRedirect();
         $purchase = PortalPurchase::firstOrFail();
+        $this->assertSame($default, $purchase->siteRequest->plan_snapshot['cloudflare_zone_id']);
         $this->webhook($this->event($purchase))->assertOk();
         $this->post(route('customer.checkout.setup.store', [$org->id, $purchase->id]), $this->credentials())->assertRedirect();
         $this->assertSame('ready', $purchase->fresh()->state);
         $this->assertCount(1, $sites);
         $this->assertSame(['development', 'production'], array_keys($held['environments']));
         $this->assertSame(['production'], array_keys($purchase->fresh()->hold_environments));
-        $this->assertSame(['development', 'production'], array_keys($purchase->siteRequest->plan_snapshot['environments']));
-        $site = $purchase->siteRequest->site;
+        $siteRequest = $purchase->siteRequest()->firstOrFail();
+        $this->assertSame(['development', 'production'], array_keys($siteRequest->plan_snapshot['environments']));
+        $site = $siteRequest->site;
+        $this->assertSame($default, $site->cloudflare_zone_id);
         $this->assertTrue($site->allowsEnvironment('development'));
         $this->assertFalse($site->environments()->where('name', 'development')->exists());
         $this->assertSame('basic', $site->environments()->where('name', 'production')->firstOrFail()->size_snapshot['id']);
@@ -861,6 +865,7 @@ class CustomerPurchaseTest extends TestCase
     public function test_operator_provisions_web_hosting_on_invoice_billing(): void
     {
         [$org, $plan] = $this->setupPurchase();
+        [$default, $chosen] = $this->configureHostingZones();
         $this->allowPaymentMethods(['allow_pay_by_subscription' => false, 'allow_pay_by_invoice' => true]);
         $sites = $this->fakeInvoiceOrderWorker();
         $this->signInManager();
@@ -871,14 +876,15 @@ class CustomerPurchaseTest extends TestCase
         $this->get($create.'?organization='.$org->id)->assertOk()->assertSee(Copy::text('pages.customer-portals.provision.title'))
             ->assertSee('<nav class="breadcrumb" aria-label="Breadcrumb"><a href="'.route('customer-orders.index').'">Orders</a> / <span aria-current="page">'.Copy::text('pages.customer-portals.provision.title').'</span></nav>', false)
             ->assertSeeInOrder(['Web Hosting plan', 'id="period"', '<h2>Site Information</h2>', 'id="title"', 'id="slug"', '<legend class="mb-0"><h2 class="m-0">Billing</h2></legend>', 'WordPress administrator', '<div class="form-actions">'], false)
-            ->assertSee('Pay by invoice')->assertDontSee('Complimentary')->assertDontSee('Email a checkout link');
+            ->assertSee('value="'.$default.'" selected', false)->assertSee('Pay by invoice')->assertDontSee('Complimentary')->assertDontSee('Email a checkout link');
         $this->post(route('customer-services.web-hosting.store'), ['organization' => $org->id, 'billing' => 'checkout_link']
             + $this->input($plan))->assertSessionHasErrors('billing');
 
-        $this->post(route('customer-services.web-hosting.store'), ['organization' => $org->id, 'billing' => 'invoice']
+        $this->post(route('customer-services.web-hosting.store'), ['organization' => $org->id, 'billing' => 'invoice', 'cloudflare_zone_id' => $chosen]
             + $this->input($plan) + $this->credentials())->assertSessionHasNoErrors();
         $invoice = PortalPurchase::firstOrFail();
         $this->assertSame('ready', $invoice->state);
+        $this->assertSame($chosen, $invoice->siteRequest->site->cloudflare_zone_id);
         $this->assertSame('invoice', $invoice->siteRequest->subscription->payment_method);
         $this->assertSame('setup_pending', $invoice->siteRequest->subscription->billing_status);
         $this->assertSame(PortalMembership::firstOrFail()->portal_user_id, $invoice->siteRequest->portal_user_id);
@@ -2608,6 +2614,22 @@ class CustomerPurchaseTest extends TestCase
     private function input(PortalPlan $plan): array
     {
         return ['plan' => $plan->id, 'period' => 'monthly', 'slug' => 'example', 'title' => 'Example'];
+    }
+
+    private function configureHostingZones(): array
+    {
+        $default = str_repeat('b', 32);
+        $other = str_repeat('c', 32);
+        $integration = Integration::where('provider', 'cloudflare')->firstOrFail();
+        $integration->update(['settings' => $integration->settings + [
+            'default_hosting_zone_id' => $default,
+            'hosting_zones' => [
+                $default => ['name' => 'example.test', 'active' => true, 'verified' => true],
+                $other => ['name' => 'other.test', 'active' => true, 'verified' => true],
+            ],
+        ]]);
+
+        return [$default, $other];
     }
 
     /**

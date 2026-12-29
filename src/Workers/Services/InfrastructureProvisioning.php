@@ -7,6 +7,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use MM\Aeris\Alerts\AlertType;
+use MM\Aeris\Alerts\Services\AlertEvents;
 use MM\Aeris\Integrations\GitHub\Services\InfrastructureActions;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Models\WorkerPool;
@@ -205,6 +207,7 @@ class InfrastructureProvisioning
         [$inputs, $target] = $prepared;
         $run = $github->dispatch($inputs, $target);
         DB::table('infrastructure_runs')->where('id', $id)->update(['run_id' => $run, 'status' => 'queued', 'updated_at' => now()]);
+        app(AlertEvents::class)->infrastructure($id, AlertType::InfrastructureQueued);
         try {
             $commit = $github->run($run, $target)['commit'];
         } catch (ValidationException) {

@@ -59,26 +59,7 @@
         @endif
         </section>
         @if (! $connected)<p class="notice">@copy('pages.integrations.cloudflare.p-connect-your-cloudflare-account-above-before-configuring')</p>@endif
-        <form class="card cloudflare-settings-card" method="post" action="{{ route('integrations.cloudflare.save') }}" x-data="{busy:false,dirty:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
-        @csrf @method('PUT')
-        <input type="hidden" name="service" value="domains">
-        <input type="hidden" name="operation" value="test">
-        <fieldset class="mt-0" @disabled(! $connected)>
-        <legend><h2>@copy('pages.integrations.cloudflare.text-domains-and-tunnels') @include('aeris::guides.trigger', ['guide' => 'integrations.cloudflare.domains', 'title' => \MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.text-domains-and-tunnels')])</h2></legend>
-        <div class="cloudflare-configuration-fields" x-on:input="dirty=true">
-        <label for="zone_id">@copy('pages.integrations.cloudflare.label-zone-id')</label>
-        <input id="zone_id" name="zone_id" value="{{ $zoneLocked ? ($integration?->settings['zone_id'] ?? '') : old('zone_id', $integration?->settings['zone_id'] ?? '') }}" maxlength="32" required @readonly($zoneLocked) @if($zoneLocked) aria-describedby="cloudflare-zone-lock" @endif>
-        </div>
-        @if ($zoneLocked)<p class="configuration-notice" id="cloudflare-zone-lock">@copy('pages.integrations.cloudflare.zone-locked')</p>@endif
-        <div class="form-actions"><button type="submit" value="test" :disabled="busy" x-text="busy ? @js(\MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.action-working')) : @js(\MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.action-test-and-save-configuration'))">@copy('pages.integrations.cloudflare.action-test-and-save-configuration')</button></div>
-        <p x-cloak x-show="dirty" class="configuration-notice">@copy('pages.integrations.cloudflare.p-configuration-changed-test-and-save-it-again')</p>
-        @if ($zoneReady)
-        <div class="cloudflare-service-settings" x-show="!dirty">
-            <p class="configuration-notice">@copy('pages.integrations.cloudflare.p-zone-access-verified-tunnel-and-dns-write')</p>
-        </div>
-        @endif
-        </fieldset>
-        </form>
+        @include('aeris::integrations.cloudflare.zones')
         <div class="card cloudflare-settings-card" x-data="{busy:false}">
         <div class="card-header">
             <h2>@copy('pages.integrations.cloudflare.text-backup-storage') @include('aeris::guides.trigger', ['guide' => 'integrations.cloudflare.storage', 'title' => \MM\Aeris\Support\Copy::text('pages.integrations.cloudflare.text-backup-storage')])</h2>

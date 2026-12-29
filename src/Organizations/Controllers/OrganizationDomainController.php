@@ -3,12 +3,9 @@
 namespace MM\Aeris\Organizations\Controllers;
 
 use Illuminate\Database\Eloquent\ModelNotFoundException;
-use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
-use MM\Aeris\Api\Models\ApiToken;
-use MM\Aeris\Api\Support\ApiResources;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareApi;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareHostnameManager;
@@ -50,9 +47,9 @@ class OrganizationDomainController extends Controller
      * @param  int  $domain  The verified domain identifier.
      * @param  OrganizationAccess  $access  The organization authorization service.
      * @param  CloudflareHostnameManager  $manager  The custom hostname manager.
-     * @return RedirectResponse|JsonResponse The preparation result.
+     * @return RedirectResponse The preparation result.
      */
-    public function prepareCloudflare(Request $request, string $organization, int $domain, OrganizationAccess $access, CloudflareHostnameManager $manager): RedirectResponse|JsonResponse
+    public function prepareCloudflare(Request $request, string $organization, int $domain, OrganizationAccess $access, CloudflareHostnameManager $manager): RedirectResponse
     {
         $data = $request->validate(['site_environment_id' => ['required', 'integer', 'min:1']]);
         try {
@@ -65,13 +62,7 @@ class OrganizationDomainController extends Controller
             return $this->mutationError($request, ['domain' => $exception->getMessage().' Any unresolved reservation was retained.']);
         }
 
-        if ($request->attributes->get(ApiToken::class) instanceof ApiToken) {
-            return $this->checkCloudflare($request, $organization, $domain, $access, $manager);
-        }
-        $owner = $access->lockForManagement($organization, $access->actor($request));
-
-        return $this->mutationSuccess($request, Copy::text('messages.domains.management.cloudflare-hostname-requested-check-its-validation-records'),
-            data: ApiResources::domain($owner->domains()->findOrFail($domain)));
+        return $this->mutationSuccess($request, Copy::text('messages.domains.management.cloudflare-hostname-requested-check-its-validation-records'));
     }
 
     /**
@@ -82,9 +73,9 @@ class OrganizationDomainController extends Controller
      * @param  int  $domain  The domain identifier.
      * @param  OrganizationAccess  $access  The organization authorization service.
      * @param  CloudflareHostnameManager  $manager  The DNS and certificate checker.
-     * @return RedirectResponse|JsonResponse The current validation instructions.
+     * @return RedirectResponse The current validation instructions.
      */
-    public function checkCloudflare(Request $request, string $organization, int $domain, OrganizationAccess $access, CloudflareHostnameManager $manager): RedirectResponse|JsonResponse
+    public function checkCloudflare(Request $request, string $organization, int $domain, OrganizationAccess $access, CloudflareHostnameManager $manager): RedirectResponse
     {
         $organization = $access->lockForManagement($organization, $access->actor($request));
         $claim = $organization->domains()->findOrFail($domain);
@@ -94,12 +85,6 @@ class OrganizationDomainController extends Controller
             report($exception);
 
             return $this->mutationError($request, ['domain' => $exception->getMessage()]);
-        }
-
-        if ($request->attributes->get(ApiToken::class) instanceof ApiToken) {
-            $data = ApiResources::domain($claim->fresh());
-
-            return $this->mutationSuccess($request, $data['message'], data: $data);
         }
 
         return back()->with('cloudflare_validation', ['domain_id' => $claim->id, 'result' => $record->validation])
@@ -114,16 +99,16 @@ class OrganizationDomainController extends Controller
      * @param  string  $organization
      * @param  OrganizationAccess  $access
      * @param  OrganizationDomainClaims  $claims
-     * @return RedirectResponse|JsonResponse
+     * @return RedirectResponse
      */
-    public function store(Request $request, string $organization, OrganizationAccess $access, OrganizationDomainClaims $claims): RedirectResponse|JsonResponse
+    public function store(Request $request, string $organization, OrganizationAccess $access, OrganizationDomainClaims $claims): RedirectResponse
     {
         $access->lockForManagement($organization, $access->actor($request));
         $data = $request->validate(['hostname' => ['required', 'string', 'max:233']]);
         $claim = $claims->create($data['hostname'], fn () => $access->lockForManagement($organization, $access->actor($request)));
 
         return $this->mutationSuccess($request, Copy::text('messages.domains.management.domain-added-publish-its-txt-challenge-to'),
-            route('organizations.domains', $organization), ApiResources::domain($claim), 201);
+            route('organizations.domains', $organization));
     }
 
     /**
@@ -135,9 +120,9 @@ class OrganizationDomainController extends Controller
      * @param  OrganizationAccess  $access
      * @param  DomainDns  $dns
      * @param  OrganizationDomainClaims  $claims
-     * @return RedirectResponse|JsonResponse
+     * @return RedirectResponse
      */
-    public function verify(Request $request, string $organization, int $domain, OrganizationAccess $access, DomainDns $dns, OrganizationDomainClaims $claims): RedirectResponse|JsonResponse
+    public function verify(Request $request, string $organization, int $domain, OrganizationAccess $access, DomainDns $dns, OrganizationDomainClaims $claims): RedirectResponse
     {
         try {
             $result = $claims->verify($domain, fn () => $access->lockForManagement($organization, $access->actor($request)), $dns);
@@ -153,22 +138,11 @@ class OrganizationDomainController extends Controller
         $claim = $result['claim'];
         if (! $result['matched']) {
             $message = Copy::text('pages.organizations.domains.ownership-check-pending', ['name' => '_aeris-verification.'.$claim->hostname]);
-            if ($request->attributes->get(ApiToken::class) instanceof ApiToken) {
-                if ($claim->verified_at !== null) {
-                    return $this->mutationError($request, ['domain' => $message]);
-                }
-
-                return $this->mutationSuccess($request, $message, data: ApiResources::domain($claim));
-            }
 
             return back()->withErrors(['domain' => $message]);
         }
-        if ($request->attributes->get(ApiToken::class) instanceof ApiToken && $claim->cloudflareHostname?->state === 'recorded') {
-            return $this->checkCloudflare($request, $organization, $domain, $access, app(CloudflareHostnameManager::class));
-        }
 
-        return $this->mutationSuccess($request, Copy::text('messages.domains.management.domain-ownership-verified-dns-routing-and-tls'),
-            data: ApiResources::domain($claim));
+        return $this->mutationSuccess($request, Copy::text('messages.domains.management.domain-ownership-verified-dns-routing-and-tls'));
     }
 
     /**
@@ -179,13 +153,13 @@ class OrganizationDomainController extends Controller
      * @param  int  $domain
      * @param  RemoveOrganizationDomain  $remover
      * @param  OrganizationAccess  $access
-     * @return RedirectResponse|JsonResponse
+     * @return RedirectResponse
      */
-    public function destroy(Request $request, string $organization, int $domain, RemoveOrganizationDomain $remover, OrganizationAccess $access): RedirectResponse|JsonResponse
+    public function destroy(Request $request, string $organization, int $domain, RemoveOrganizationDomain $remover, OrganizationAccess $access): RedirectResponse
     {
         $data = $request->validate(['confirmation' => ['nullable', 'string']]);
         $remover->remove($organization, $domain, $access->actor($request), $data['confirmation'] ?? null);
 
-        return $this->mutationSuccess($request, Copy::text('pages.organizations.domains.removed'), data: ['deleted' => true]);
+        return $this->mutationSuccess($request, Copy::text('pages.organizations.domains.removed'));
     }
 }

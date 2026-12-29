@@ -109,7 +109,7 @@ class SiteThemeSeeds
                         $operations->workerForIndividual($member);
                     }
                     $operations->assertThemeEditingClosed($current);
-                    $expectedUrl = app(CloudflareRouting::class)->siteUrl($current->slug, $name, $workerId);
+                    $expectedUrl = app(CloudflareRouting::class)->siteUrl($current->slug, $name, $workerId, $current->cloudflare_zone_id);
                     abort_unless(! $automatic || $expectedUrl === $url, 409);
                     $target = $current->environments()->create([
                         'name' => $name, 'worker_connection_id' => $workerId,

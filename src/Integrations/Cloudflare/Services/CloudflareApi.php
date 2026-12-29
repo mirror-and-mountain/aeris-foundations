@@ -124,7 +124,11 @@ class CloudflareApi
      */
     public function request(string $method, string $path, array $data = [], bool $write = false, ?string $readToken = null): array
     {
-        $response = $this->send($method, $path, $data, $write, $readToken);
+        return $this->result($this->send($method, $path, $data, $write, $readToken), $method, $path, $write);
+    }
+
+    private function result(Response $response, string $method, string $path, bool $write): array
+    {
         $body = $response->json();
         if ($method === 'DELETE' && $response->successful() && is_array($body)
             && ! array_key_exists('success', $body) && is_string($body['id'] ?? null)) {
@@ -143,6 +147,31 @@ class CloudflareApi
         }
 
         return $response->json('result');
+    }
+
+    public function probeDnsWrite(string $zone, string $hostname, #[\SensitiveParameter] string $token): void
+    {
+        $zone = $this->identifier($zone, '/\A[a-f0-9]{32}\z/i');
+        $path = "/zones/$zone/dns_records";
+        $record = $this->result($this->send('POST', $path, [
+            'name' => $hostname, 'type' => 'TXT', 'content' => 'aeris-zone-check', 'ttl' => 60,
+        ], true, probeToken: $token), 'POST', $path, true);
+
+        if (($record['name'] ?? null) !== $hostname || ($record['type'] ?? null) !== 'TXT'
+            || ! is_string($record['content'] ?? null) || trim($record['content'], '"') !== 'aeris-zone-check') {
+            throw new CloudflareOperationException(Copy::text('pages.integrations.cloudflare.hosting-zones.probe-cleanup', ['hostname' => $hostname]));
+        }
+        try {
+            $id = $this->identifier($record['id'] ?? null, '/\A[a-f0-9]{32}\z/i');
+            $deleted = $this->result($this->send('DELETE', "$path/$id", [], true, probeToken: $token), 'DELETE', "$path/$id", true);
+            if (($deleted['id'] ?? null) === $id) {
+                return;
+            }
+        } catch (CloudflareOperationException $exception) {
+            throw new CloudflareOperationException(Copy::text('pages.integrations.cloudflare.hosting-zones.probe-cleanup', ['hostname' => $hostname]), previous: $exception);
+        }
+
+        throw new CloudflareOperationException(Copy::text('pages.integrations.cloudflare.hosting-zones.probe-cleanup', ['hostname' => $hostname]));
     }
 
     /**
@@ -207,7 +236,7 @@ class CloudflareApi
      * @param  string|null  $readToken  An unsaved read credential, if supplied.
      * @return string The validated zone hostname.
      */
-    public function zoneName(string $account, string $zone, ?string $readToken = null): string
+    public function zoneName(string $account, string $zone, #[\SensitiveParameter] ?string $readToken = null, bool $requireActive = false): string
     {
         $account = $this->identifier($account, '/\A[a-f0-9]{32}\z/i');
         $zone = $this->identifier($zone, '/\A[a-f0-9]{32}\z/i');
@@ -216,6 +245,9 @@ class CloudflareApi
         if (($result['id'] ?? null) !== $zone || ($result['account']['id'] ?? null) !== $account
             || ! is_string($name) || ! app(EnvironmentHostnames::class)->validBaseDomain($name)) {
             throw new CloudflareOperationException(Copy::text('messages.cloudflare.api.the-zone-and-account-do-not-match'));
+        }
+        if ($requireActive && ($result['status'] ?? null) !== 'active') {
+            throw new CloudflareOperationException(Copy::text('pages.integrations.cloudflare.hosting-zones.provider-inactive'));
         }
 
         return $name;
@@ -409,9 +441,10 @@ class CloudflareApi
      * @param  string|null  $readToken  Unsaved credential for a read-only request.
      * @return Response The provider response.
      */
-    private function send(string $method, string $path, array $data, bool $write, ?string $readToken = null): Response
+    private function send(string $method, string $path, array $data, bool $write, #[\SensitiveParameter] ?string $readToken = null, #[\SensitiveParameter] ?string $probeToken = null): Response
     {
-        if ((Integration::where('provider', 'cloudflare')->first()?->settings['cleanup_pending'] ?? false)
+        $integration = Integration::where('provider', 'cloudflare')->first();
+        if (($integration?->settings['cleanup_pending'] ?? false)
             && ! in_array($method, ['GET', 'DELETE'], true)
             && ! ($method === 'PUT' && preg_match('~\A/accounts/[a-f0-9]{32}/cfd_tunnel/[a-f0-9-]{36}/configurations\z~', $path))) {
             throw new CloudflareOperationException(Copy::text('pages.integrations.cloudflare.cleanup-pending'));
@@ -419,7 +452,19 @@ class CloudflareApi
         if ($readToken !== null && ($method !== 'GET' || $write || $readToken === '' || preg_match('/[\x00-\x20\x7f]/', $readToken))) {
             throw new CloudflareOperationException(Copy::text('messages.cloudflare.api.a-valid-read-credential-is-required-for'));
         }
-        $token = $readToken ?? $this->token($write);
+        $zoneToken = null;
+        if ($probeToken === null && $readToken === null && preg_match('#\A/zones/([a-f0-9]{32})(?:/dns_records(?:/[a-f0-9]{32})?)?\z#i', $path, $match)) {
+            $id = strtolower($match[1]);
+            $zoneToken = $integration?->credentials['zone_tokens'][$id]
+                ?? (($integration?->settings['hosting_zones'][$id]['dns_verified'] ?? false) ? ($integration->credentials['token'] ?? null) : null);
+            if ($zoneToken !== null) {
+                $this->setting('account_id');
+                if ($write && ! $this->provisioningEnabled()) {
+                    throw new CloudflareOperationException(Copy::text('messages.cloudflare.api.enable-the-cloudflare-integration-before-performing-provider'));
+                }
+            }
+        }
+        $token = $probeToken ?? $readToken ?? $zoneToken ?? $this->token($write);
         try {
             $request = Http::acceptJson()->withToken($token)->timeout(10)->withoutRedirecting();
             $url = 'https://api.cloudflare.com/client/v4'.$path;

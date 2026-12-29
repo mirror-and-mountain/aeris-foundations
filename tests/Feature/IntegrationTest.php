@@ -18,6 +18,7 @@ use MM\Aeris\Integrations\Cloudflare\Services\CloudflareEmail;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareSmtpCheck;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareZones;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
@@ -791,13 +792,9 @@ class IntegrationTest extends TestCase
             ])->assertSessionHasErrors('zone_id');
             $this->assertSame($attributes, $record->fresh()->getAttributes());
         }
-        $page = $this->get('/integrations/cloudflare')->assertOk()
-            ->assertSee('The Zone ID cannot be changed while sites')
-            ->assertSee('<p class="configuration-notice" id="cloudflare-zone-lock">', false)
-            ->assertSee('<p class="configuration-notice">Zone access verified', false)
-            ->assertSee('class="notice error page-notice"', false)
-            ->assertSee('class="notice success page-notice"', false)
-            ->assertSee('value="'.str_repeat('b', 32).'" maxlength="32" required readonly', false)
+        $this->get('/integrations/cloudflare')->assertOk()
+            ->assertSee('Domains and tunnels')
+            ->assertSee('name="zone_id" value="'.str_repeat('b', 32).'"', false)
             ->assertDontSee('value="'.str_repeat('c', 32).'"', false);
         Http::assertNothingSent();
     }
@@ -989,6 +986,114 @@ class IntegrationTest extends TestCase
         Http::assertSent(fn ($request) => $request->method() === 'PUT' && $request['config']['ingress'] === [
             ['hostname' => $route->hostname, 'service' => $route->origin], ['service' => 'http_status:404'],
         ]);
+    }
+
+    public function test_secondary_zone_is_verified_and_routes_keep_it_after_deactivation(): void
+    {
+        $this->integration();
+        $deployment = $this->deployment();
+        $integration = Integration::firstOrFail();
+        $secondary = str_repeat('c', 32);
+        $dnsId = str_repeat('d', 32);
+        $endpoint = route('integrations.cloudflare.zones.update');
+        $token = 'secondary-zone-token';
+        Http::fake(function ($request) use ($secondary, $dnsId, $deployment, $token) {
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            if (str_starts_with($path, "/client/v4/zones/$secondary")) {
+                $this->assertTrue($request->hasHeader('Authorization', 'Bearer '.$token));
+                $result = match ([$request->method(), $path]) {
+                    ['GET', "/client/v4/zones/$secondary"] => [
+                        'id' => $secondary, 'name' => 'secondary.test', 'status' => 'active', 'account' => ['id' => $deployment->account_id],
+                    ],
+                    ['GET', "/client/v4/zones/$secondary/dns_records"] => [],
+                    ['POST', "/client/v4/zones/$secondary/dns_records"] => $request->data() + ['id' => $dnsId],
+                    ['DELETE', "/client/v4/zones/$secondary/dns_records/$dnsId"] => ['id' => $dnsId],
+                };
+            } else {
+                $this->assertStringContainsString('/cfd_tunnel/'.$deployment->tunnel_id.'/configurations', $path);
+                $this->assertFalse($request->hasHeader('Authorization', 'Bearer '.$token));
+                $result = $request->method() === 'GET' ? ['config' => ['ingress' => [['service' => 'http_status:404']]]] : [];
+            }
+
+            return Http::response(['success' => true, 'result' => $result]);
+        });
+
+        $this->post($endpoint, ['action' => 'activate', 'zone_id' => $secondary])->assertSessionHasErrors('zone_id');
+        $this->post($endpoint, ['action' => 'test', 'zone_id' => $secondary, 'zone_token' => $token])->assertSessionHasNoErrors();
+        Http::assertSent(fn ($request) => $request->method() === 'POST' && $request['type'] === 'TXT'
+            && str_ends_with($request['name'], '.secondary.test'));
+        Http::assertSent(fn ($request) => $request->method() === 'DELETE' && str_ends_with($request->url(), "/dns_records/$dnsId"));
+        $zones = app(CloudflareZones::class);
+        $this->assertArrayNotHasKey($secondary, $zones->options());
+        $page = $this->get('/settings/integrations/cloudflare')->assertOk()->assertSee('secondary.test')
+            ->assertSee('DNS write access verified')->assertDontSee($token)
+            ->assertSee('<input type="hidden" name="action" value="activate">', false);
+        $this->assertMatchesRegularExpression('/type="checkbox" aria-label="Use secondary\.test for new sites"\s+x-on:change/', $page->getContent());
+        $this->assertStringNotContainsString($token, $integration->fresh()->getRawOriginal('credentials'));
+
+        $this->post($endpoint, ['action' => 'activate', 'zone_id' => $secondary])->assertSessionHasNoErrors();
+        $this->post($endpoint, ['action' => 'default', 'zone_id' => $secondary])->assertSessionHasNoErrors();
+        $this->assertSame($secondary, $zones->select(null));
+        $this->assertSame($deployment->zone_id, $integration->fresh()->settings['zone_id']);
+
+        $routing = app(CloudflareRouting::class);
+        $route = $routing->reserve($deployment, 'example.secondary.test', 'http://localhost:18082', 'site', zoneId: $secondary);
+        $this->post($endpoint, ['action' => 'deactivate', 'zone_id' => $secondary])->assertSessionHasNoErrors();
+        $this->assertArrayNotHasKey($secondary, $zones->options());
+        $this->assertNull($zones->defaultId());
+        $this->assertSame('https://example-stage.secondary.test', $routing->automaticSiteUrl('example', 'staging', $secondary));
+        $routing->reconcile($route);
+        $this->assertSame('configured', $route->fresh()->state);
+        $this->assertSame($secondary, $route->fresh()->dnsZoneId());
+    }
+
+    public function test_zone_with_read_only_main_token_cannot_be_activated(): void
+    {
+        $this->integration();
+        $zone = str_repeat('c', 32);
+        Http::fake(function ($request) use ($zone) {
+            $this->assertTrue($request->hasHeader('Authorization', 'Bearer '.str_repeat('r', 32)));
+            if ($request->method() === 'POST') {
+                return Http::response(['success' => false], 403);
+            }
+
+            return Http::response(['success' => true, 'result' => [
+                'id' => $zone, 'name' => 'readonly.test', 'status' => 'active', 'account' => ['id' => str_repeat('a', 32)],
+            ]]);
+        });
+
+        $this->post(route('integrations.cloudflare.zones.update'), ['action' => 'test', 'zone_id' => $zone])->assertSessionHasErrors('zone_id');
+        $this->assertArrayNotHasKey($zone, app(CloudflareZones::class)->records(Integration::firstOrFail()));
+        Http::assertSentCount(2);
+    }
+
+    public function test_hosting_zone_can_be_removed_only_when_unused(): void
+    {
+        $this->integration();
+        $primary = str_repeat('b', 32);
+        $unused = str_repeat('c', 32);
+        $integration = Integration::firstOrFail();
+        $integration->update([
+            'credentials' => $integration->credentials + ['zone_tokens' => [$unused => str_repeat('z', 32)]],
+            'settings' => $integration->settings + ['default_hosting_zone_id' => $unused, 'hosting_zones' => [
+                $primary => ['name' => 'example.com', 'verified' => true, 'active' => true, 'dns_verified' => true],
+                $unused => ['name' => 'unused.test', 'verified' => true, 'active' => true, 'dns_verified' => true],
+            ]],
+        ]);
+        Site::create(['application' => 'meros', 'slug' => 'legacy', 'title' => 'Legacy']);
+        $endpoint = route('integrations.cloudflare.zones.update');
+
+        $this->get('/settings/integrations/cloudflare')->assertOk()
+            ->assertSee('aria-label="Remove unused.test" x-on:click', false)
+            ->assertSee('aria-label="Remove example.com" aria-description', false);
+        $this->post($endpoint, ['action' => 'remove', 'zone_id' => $primary])->assertSessionHasErrors('zone_id');
+        $this->post($endpoint, ['action' => 'remove', 'zone_id' => $unused])->assertSessionHasNoErrors();
+
+        $integration->refresh();
+        $this->assertSame([$primary], array_keys($integration->settings['hosting_zones']));
+        $this->assertNull($integration->settings['default_hosting_zone_id']);
+        $this->assertArrayNotHasKey($unused, $integration->credentials['zone_tokens']);
+        $this->assertSame($primary, $integration->settings['zone_id']);
     }
 
     #[DataProvider('routeKinds')]

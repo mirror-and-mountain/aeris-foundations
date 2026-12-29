@@ -74,7 +74,7 @@ class CloudflareRouting
             }
             if ($snapshot['kind'] === 'site') {
                 $id = $this->api->identifier($snapshot['dns_id'], '/\A[a-f0-9]{32}\z/i');
-                $dns = $this->api->request('GET', "/zones/{$deployment->zone_id}/dns_records/$id");
+                $dns = $this->api->request('GET', '/zones/'.$route->dnsZoneId()."/dns_records/$id");
                 if (($dns['id'] ?? null) !== $id || ($dns['name'] ?? null) !== $snapshot['hostname']
                     || ($dns['type'] ?? null) !== 'CNAME' || ($dns['proxied'] ?? null) !== true
                     || ($dns['content'] ?? null) !== $deployment->tunnel_id.'.cfargotunnel.com'
@@ -126,7 +126,7 @@ class CloudflareRouting
                 }
                 if ($snapshot['kind'] === 'site') {
                     $id = $this->api->identifier($snapshot['dns_id'], '/\A[a-f0-9]{32}\z/i');
-                    $remote = $this->api->request('GET', "/zones/{$source->zone_id}/dns_records/$id");
+                    $remote = $this->api->request('GET', '/zones/'.$route->dnsZoneId()."/dns_records/$id");
                     $marker = 'aeris:'.$this->api->setting('instance_id').':route:'.$route->id;
                     if (($remote['id'] ?? null) !== $id || ($remote['name'] ?? null) !== $snapshot['hostname']
                         || ($remote['type'] ?? null) !== 'CNAME' || ($remote['comment'] ?? null) !== $marker
@@ -141,13 +141,13 @@ class CloudflareRouting
             $targetConfig = $this->migrationIngress($target, $snapshots, $ports, true);
             $this->writeMigrationIngress($target, $targetConfig);
             foreach ($dns as $routeId => $remote) {
+                $route = $routes->firstWhere('id', $routeId);
                 $expected = $target->tunnel_id.'.cfargotunnel.com';
                 if ($remote['content'] !== $expected) {
                     $data = array_intersect_key($remote, array_flip(['type', 'name', 'content', 'proxied', 'ttl', 'comment', 'tags', 'settings']));
                     $data['content'] = $expected;
-                    $remote = $this->api->request('PUT', "/zones/{$source->zone_id}/dns_records/{$remote['id']}", $data, true);
+                    $remote = $this->api->request('PUT', '/zones/'.$route->dnsZoneId()."/dns_records/{$remote['id']}", $data, true);
                 }
-                $route = $routes->firstWhere('id', $routeId);
                 if (($remote['id'] ?? null) !== $route->dns_id || ($remote['name'] ?? null) !== $route->hostname
                     || ($remote['content'] ?? null) !== $expected || ($remote['type'] ?? null) !== 'CNAME'
                     || ($remote['proxied'] ?? null) !== true || ($remote['comment'] ?? null) !== 'aeris:'.$this->api->setting('instance_id').':route:'.$route->id) {
@@ -403,14 +403,15 @@ class CloudflareRouting
     {
         $marker = 'aeris:'.$this->api->setting('instance_id').':route:'.$route->id;
         $target = $deployment->tunnel_id.'.cfargotunnel.com';
-        foreach ($this->api->request('GET', "/zones/{$deployment->zone_id}/dns_records", ['name' => $route->hostname]) as $record) {
+        $dnsPath = '/zones/'.$route->dnsZoneId().'/dns_records';
+        foreach ($this->api->request('GET', $dnsPath, ['name' => $route->hostname]) as $record) {
             if (! is_array($record) || ($record['name'] ?? null) !== $route->hostname || ($record['comment'] ?? null) !== $marker
                 || ($record['type'] ?? null) !== 'CNAME' || ! is_string($record['content'] ?? null)
                 || $record['content'] === $target || ! str_ends_with($record['content'], '.cfargotunnel.com')) {
                 continue;
             }
             $id = $this->api->identifier($record['id'] ?? null, '/\A[a-f0-9]{32}\z/i');
-            $this->api->request('PATCH', "/zones/{$deployment->zone_id}/dns_records/$id", ['content' => $target], true);
+            $this->api->request('PATCH', "$dnsPath/$id", ['content' => $target], true);
         }
     }
 
@@ -555,7 +556,7 @@ class CloudflareRouting
      * @param  int|null  $workerId  The site's fixed worker.
      * @return string|null The HTTPS origin, when automatic routing is enabled.
      */
-    public function siteUrl(string $slug, string $environment, ?int $workerId): ?string
+    public function siteUrl(string $slug, string $environment, ?int $workerId, ?string $zoneId = null): ?string
     {
         if (! $this->api->automaticDomains()) {
             return null;
@@ -567,7 +568,7 @@ class CloudflareRouting
             return null;
         }
 
-        return $this->automaticSiteUrl($slug, $environment);
+        return $this->automaticSiteUrl($slug, $environment, $zoneId);
     }
 
     /**
@@ -577,12 +578,12 @@ class CloudflareRouting
      * @param  string  $environment  The environment name.
      * @return string|null The HTTPS origin when automatic routing is enabled.
      */
-    public function automaticSiteUrl(string $slug, string $environment): ?string
+    public function automaticSiteUrl(string $slug, string $environment, ?string $zoneId = null): ?string
     {
         if (! $this->api->automaticDomains()) {
             return null;
         }
-        $zone = $this->api->setting('zone_name');
+        $zone = $zoneId === null ? $this->api->setting('zone_name') : app(CloudflareZones::class)->name($zoneId);
         if (! is_string($zone) || $zone === '') {
             throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.test-and-save-the-cloudflare-zone-id'));
         }
@@ -606,7 +607,8 @@ class CloudflareRouting
         if (! $this->api->automaticDomains()) {
             return;
         }
-        $expected = $this->siteUrl($environment->site->slug, $environment->name, $environment->worker_connection_id);
+        $zoneId = $environment->site->cloudflare_zone_id;
+        $expected = $this->siteUrl($environment->site->slug, $environment->name, $environment->worker_connection_id, $zoneId);
         if ($expected === null) {
             return;
         }
@@ -614,7 +616,7 @@ class CloudflareRouting
             throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.the-confirmed-worker-url-does-not-match'));
         }
         $deployment = $this->deployment($environment->worker_connection_id);
-        $route = $this->reserve($deployment, parse_url($expected, PHP_URL_HOST), 'http://localhost:'.$environment->port, 'site', $environment->id);
+        $route = $this->reserve($deployment, parse_url($expected, PHP_URL_HOST), 'http://localhost:'.$environment->port, 'site', $environment->id, zoneId: $zoneId);
         $this->reconcile($route);
         app(CloudflareEditorAccess::class)->provisionSSH($environment, AerisWorker::forConnection(WorkerConnection::findOrFail($environment->worker_connection_id)));
     }
@@ -630,19 +632,20 @@ class CloudflareRouting
      * @param  array<string, string>  $originRequest  Verified TLS options.
      * @return CloudflareRoute The pending route.
      */
-    public function reserve(CloudflareDeployment $deployment, string $hostname, string $origin, string $kind, ?int $environmentId = null, array $originRequest = []): CloudflareRoute
+    public function reserve(CloudflareDeployment $deployment, string $hostname, string $origin, string $kind, ?int $environmentId = null, array $originRequest = [], ?string $zoneId = null): CloudflareRoute
     {
         if (! app(EnvironmentHostnames::class)->validBaseDomain($hostname) || $deployment->tunnel_id === null) {
             throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.a-valid-hostname-and-configured-tunnel-are'));
         }
-        $zone = $this->api->request('GET', "/zones/{$deployment->zone_id}");
-        if (($zone['id'] ?? null) !== $deployment->zone_id || ($zone['account']['id'] ?? null) !== $deployment->account_id
+        $dnsZone = $zoneId ?? $deployment->zone_id;
+        $zone = $this->api->request('GET', "/zones/$dnsZone");
+        if (($zone['id'] ?? null) !== $dnsZone || ($zone['account']['id'] ?? null) !== $deployment->account_id
             || ! is_string($zone['name'] ?? null)
             || ($hostname !== $zone['name'] && ! str_ends_with($hostname, '.'.$zone['name']))) {
             throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.the-hostname-must-belong-to-the-configured'));
         }
 
-        return $this->reserveRoute($deployment, $hostname, $origin, $kind, $environmentId, $originRequest);
+        return $this->reserveRoute($deployment, $hostname, $origin, $kind, $environmentId, $originRequest, $zoneId);
     }
 
     /**
@@ -708,9 +711,9 @@ class CloudflareRouting
      * @param  array<string, string>  $originRequest  Verified TLS options.
      * @return CloudflareRoute The reserved route.
      */
-    private function reserveRoute(CloudflareDeployment $deployment, string $hostname, string $origin, string $kind, ?int $environmentId, array $originRequest): CloudflareRoute
+    private function reserveRoute(CloudflareDeployment $deployment, string $hostname, string $origin, string $kind, ?int $environmentId, array $originRequest, ?string $zoneId = null): CloudflareRoute
     {
-        return DB::connection()->transaction(function () use ($deployment, $hostname, $origin, $kind, $environmentId, $originRequest): CloudflareRoute {
+        return DB::connection()->transaction(function () use ($deployment, $hostname, $origin, $kind, $environmentId, $originRequest, $zoneId): CloudflareRoute {
             if ($environmentId !== null) {
                 $environment = SiteEnvironment::lockForUpdate()->findOrFail($environmentId);
                 if ($environment->worker_deletion_pending || str_starts_with($environment->worker_action_pending ?? '', 'cleanup:')
@@ -725,7 +728,8 @@ class CloudflareRouting
             $existing = CloudflareRoute::where('hostname', $hostname)->lockForUpdate()->first();
             if ($existing !== null) {
                 if ($existing->cloudflare_deployment_id !== $deployment->id || $existing->site_environment_id !== $environmentId
-                    || $existing->kind !== $kind || $existing->origin !== $origin) {
+                    || $existing->kind !== $kind || $existing->origin !== $origin
+                    || $existing->dnsZoneId() !== ($zoneId ?? $deployment->zone_id)) {
                     throw new CloudflareHostnameConflict(Copy::text('messages.cloudflare.routing.service.this-hostname-is-already-reserved-for-a'));
                 }
 
@@ -734,7 +738,7 @@ class CloudflareRouting
 
             return $deployment->routes()->create([
                 'site_environment_id' => $environmentId, 'kind' => $kind, 'hostname' => $hostname,
-                'origin' => $origin, 'origin_request' => $originRequest, 'state' => 'pending',
+                'origin' => $origin, 'origin_request' => $originRequest, 'state' => 'pending', 'zone_id' => $zoneId,
             ]);
         });
     }
@@ -764,7 +768,8 @@ class CloudflareRouting
                 if (in_array($route->state, ['deleting', 'cleanup_deleting'], true)) {
                     throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.finish-deleting-this-route-rather-than-recreating'));
                 }
-                $records = $this->api->request('GET', "/zones/{$deployment->zone_id}/dns_records", ['name' => $route->hostname]);
+                $dnsPath = '/zones/'.$route->dnsZoneId().'/dns_records';
+                $records = $this->api->request('GET', $dnsPath, ['name' => $route->hostname]);
                 $marker = 'aeris:'.$this->api->setting('instance_id').':route:'.$route->id;
                 $owned = null;
                 foreach ($records as $record) {
@@ -780,7 +785,7 @@ class CloudflareRouting
                 }
                 $this->ingress($deployment);
                 if ($owned === null) {
-                    $owned = $this->api->request('POST', "/zones/{$deployment->zone_id}/dns_records", [
+                    $owned = $this->api->request('POST', $dnsPath, [
                         'type' => 'CNAME', 'name' => $route->hostname,
                         'content' => $deployment->tunnel_id.'.cfargotunnel.com', 'proxied' => true, 'ttl' => 1,
                         'comment' => $marker,
@@ -887,7 +892,8 @@ class CloudflareRouting
             return $current;
         });
         $deployment = $route->deployment;
-        $records = $this->api->request('GET', "/zones/{$deployment->zone_id}/dns_records", ['name' => $route->hostname]);
+        $dnsPath = '/zones/'.$route->dnsZoneId().'/dns_records';
+        $records = $this->api->request('GET', $dnsPath, ['name' => $route->hostname]);
         $marker = 'aeris:'.$this->api->setting('instance_id').':route:'.$route->id;
         if (! array_is_list($records) || count($records) > 1) {
             throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.multiple-dns-records-require-inspection-before-removing'));
@@ -902,7 +908,7 @@ class CloudflareRouting
             }
             $id = $this->api->identifier($remote['id'] ?? null, '/\A[a-f0-9]{32}\z/i');
             $route->update(['dns_id' => $id]);
-            $deleted = $this->api->request('DELETE', "/zones/{$deployment->zone_id}/dns_records/$id", write: true);
+            $deleted = $this->api->request('DELETE', "$dnsPath/$id", write: true);
             if (($deleted['id'] ?? null) !== $id) {
                 throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.dns-deletion-was-not-confirmed-inspect-the'));
             }

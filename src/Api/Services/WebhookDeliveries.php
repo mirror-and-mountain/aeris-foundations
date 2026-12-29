@@ -94,12 +94,11 @@ class WebhookDeliveries
         $endpoint = WebhookEndpoint::find($delivery->webhook_endpoint_id);
         $event = WebhookEvent::find($delivery->webhook_event_id);
         if (! $endpoint || ! $event) {
-            return; // Cascading subscription/organization deletion cancels queued deliveries.
+            return; // Deleting an endpoint cancels its queued deliveries.
         }
-        if (! $endpoint->enabled || ! in_array($event->type, $endpoint->events, true)
-            || ($endpoint->organization_id !== null && $endpoint->organization_id !== $event->organization_id)) {
+        if (! $endpoint->enabled || ! in_array($event->type, $endpoint->events, true)) {
             WebhookDelivery::whereKey($id)->where('lease', $lease)->update(['state' => 'cancelled',
-                'error' => 'Subscription disabled, event deselected or organization scope unavailable.', 'lease' => null, 'leased_until' => null]);
+                'error' => 'Endpoint disabled or event no longer selected.', 'lease' => null, 'leased_until' => null]);
 
             return;
         }

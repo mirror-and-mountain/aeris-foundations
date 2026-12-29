@@ -388,7 +388,7 @@ class SiteRecoveries
             $url = null;
             if ($public) {
                 $url = $vanity === null
-                    ? app(CloudflareRouting::class)->siteUrl($site->slug, $environment->name, $workerId)
+                    ? app(CloudflareRouting::class)->siteUrl($site->slug, $environment->name, $workerId, $site->cloudflare_zone_id)
                     : ($owned->contains(fn ($route) => 'https://'.$route['hostname'] === $environment->url)
                         ? $environment->url : 'https://'.$vanity['hostname']);
             }
@@ -640,7 +640,7 @@ class SiteRecoveries
                                 $payload['source_site_slug'] = $localRoot->worker_site_slug;
                             }
                             $url = $kind === 'migration' ? $plan['urls'][$target->id]
-                                : app(CloudflareRouting::class)->siteUrl($current->slug, $target->name, $workerId);
+                                : app(CloudflareRouting::class)->siteUrl($current->slug, $target->name, $workerId, $current->cloudflare_zone_id);
                             if ($url !== null && str_starts_with($url, 'https://')) {
                                 $payload['public_url'] = $url;
                                 if ($kind === 'clone') {

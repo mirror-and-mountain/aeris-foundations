@@ -4,6 +4,8 @@ namespace MM\Aeris\Workers\Services;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use MM\Aeris\Alerts\AlertType;
+use MM\Aeris\Alerts\Services\AlertEvents;
 use RuntimeException;
 use stdClass;
 
@@ -54,7 +56,7 @@ class InfrastructureEvents
         ksort($event);
         $payload = json_encode($event, JSON_THROW_ON_ERROR);
 
-        return DB::transaction(function () use ($identity, $event, $payload): string {
+        $recorded = DB::transaction(function () use ($identity, $event, $payload): string {
             $run = DB::table('infrastructure_runs')->where('id', $identity->id)->lockForUpdate()->first();
             if (! $run || $run->operation !== 'provision' || $run->run_id !== $identity->run_id
                 || $run->ref !== $identity->ref || $run->commit_sha !== $identity->commit_sha
@@ -106,5 +108,10 @@ class InfrastructureEvents
 
             return $event['event_id'];
         });
+        if (in_array($event['phase'], ['failed', 'uncertain'], true)) {
+            app(AlertEvents::class)->infrastructure($identity->id, AlertType::InfrastructureFailed);
+        }
+
+        return $recorded;
     }
 }

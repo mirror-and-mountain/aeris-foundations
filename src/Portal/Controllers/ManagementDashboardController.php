@@ -4,11 +4,10 @@ namespace MM\Aeris\Portal\Controllers;
 
 use Illuminate\View\View;
 use MM\Aeris\CustomerPortal\Services\Stripe;
-use MM\Aeris\Features\Features;
 use MM\Aeris\Http\Controllers\Controller;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareZones;
 use MM\Aeris\Integrations\Models\Integration;
-use MM\Aeris\Portal\Models\PortalSetting;
-use MM\Aeris\Workers\Models\WorkerConnection;
+use MM\Aeris\Integrations\Umami\Services\Umami;
 
 class ManagementDashboardController extends Controller
 {
@@ -19,21 +18,18 @@ class ManagementDashboardController extends Controller
      */
     public function show(): View
     {
-        $settings = PortalSetting::current();
-        $showSetup = $settings->setup_completed_at === null && ! WorkerConnection::query()->exists();
-        $cloudflare = Integration::where('provider', 'cloudflare')->first();
-        $cloudflareSettings = $cloudflare?->settings ?? [];
+        $providers = ['cloudflare', 'stripe', 'github', 'umami'];
+        $connections = Integration::whereIn('provider', $providers)->get()->keyBy('provider');
 
         return view('aeris::dashboard.index', [
-            'cloudflareConnected' => $cloudflare?->connected() === true,
-            'cloudflareZoneVerified' => filled($cloudflareSettings['zone_id'] ?? null)
-                && ($cloudflareSettings['zone_verified'] ?? ($cloudflareSettings['domains_enabled'] ?? $cloudflare?->enabled ?? false)) === true,
-            'cloudflareDomainsEnabled' => $cloudflare?->enabled === true && ($cloudflareSettings['domains_enabled'] ?? true) === true
-                && ! ($cloudflareSettings['cleanup_pending'] ?? false),
-            'customerServicesEnabled' => (bool) $settings->customer_portals_enabled,
-            'showSetup' => $showSetup,
-            'stripeConfigured' => $settings->customer_portals_enabled && app(Stripe::class)->configured(),
-            'webHostingEnabled' => app(Features::class)->enabled('aeris.web-hosting'),
+            'hostingZoneReady' => app(CloudflareZones::class)->ready(),
+            'integrations' => collect($providers)->mapWithKeys(fn (string $provider): array => [
+                $provider => match ($provider) {
+                    'stripe' => app(Stripe::class)->configured(),
+                    'umami' => app(Umami::class)->configured(),
+                    default => $connections->get($provider)?->connected() === true,
+                },
+            ]),
         ]);
     }
 }

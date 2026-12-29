@@ -10,8 +10,6 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
-use MM\Aeris\Api\Models\ApiToken;
-use MM\Aeris\Api\Support\ApiResources;
 use MM\Aeris\Applications\ApplicationRegistry;
 use MM\Aeris\CustomerPortal\Models\PortalMembership;
 use MM\Aeris\CustomerPortal\Services\CustomerBillingGate;
@@ -200,9 +198,9 @@ class OrganizationSiteController extends Controller
      * @param  string  $organization
      * @param  string  $site
      * @param  OrganizationAccess  $access
-     * @return RedirectResponse|JsonResponse
+     * @return RedirectResponse
      */
-    public function destroy(Request $request, string $organization, string $site, OrganizationAccess $access): RedirectResponse|JsonResponse
+    public function destroy(Request $request, string $organization, string $site, OrganizationAccess $access): RedirectResponse
     {
         $data = $request->validate(['confirmation' => ['required', 'string']]);
         $org = $access->lockForManagement($organization, $access->actor($request));
@@ -320,6 +318,7 @@ class OrganizationSiteController extends Controller
             'application' => ['sometimes', 'required', 'string', Rule::in(app(ApplicationRegistry::class)->ids())],
             'title' => ['required', 'string', 'max:160', 'not_regex:/[\r\n]/'],
             'domain_id' => ['prohibited'],
+            'cloudflare_zone_id' => ['nullable', 'string', 'regex:/\A[a-f0-9]{32}\z/'],
             'environment' => ['sometimes', 'required', 'in:development,staging,production'],
             'reserve_all_environments' => ['prohibited'],
             'uptime_enabled' => ['sometimes', 'boolean'],
@@ -358,9 +357,6 @@ class OrganizationSiteController extends Controller
         $message = Copy::text('messages.shared.runtime.site-provision-routed');
         $siteUrl = route('organizations.sites.show', [$organization, $site->id]);
         if ($request->expectsJson()) {
-            if ($request->attributes->get(ApiToken::class) instanceof ApiToken) {
-                return response()->json(['data' => ApiResources::site($site->fresh()), 'message' => $message], 202);
-            }
             $request->session()->flash('status', $message);
 
             return response()->json(['message' => $message, 'redirect_url' => $siteUrl], 202);

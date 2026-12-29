@@ -13,8 +13,8 @@ use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
 use MM\Aeris\CustomerPortal\Services\Stripe;
-use MM\Aeris\Demos\Services\DemoFeature;
 use MM\Aeris\Http\Controllers\Controller;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareZones;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Portal\Services\InstanceCurrency;
 use MM\Aeris\Support\Copy;
@@ -65,6 +65,8 @@ class PortalSettingsController extends Controller
         return view('aeris::settings.edit', [
             'settings' => PortalSetting::current(),
             'activeTab' => 'features',
+            'stripeConfigured' => app(Stripe::class)->configured(),
+            'cloudflareConfigured' => app(CloudflareZones::class)->ready(),
         ]);
     }
 
@@ -158,32 +160,21 @@ class PortalSettingsController extends Controller
     {
         try {
             $data = $request->validate([
-                'demo_site_enabled' => ['sometimes', 'required', Rule::in(['enabled', 'disabled'])],
                 'customer_portals_enabled' => ['sometimes', 'required', Rule::in(['enabled', 'disabled'])],
                 'web_hosting_enabled' => ['sometimes', 'required', Rule::in(['enabled', 'disabled'])],
             ]);
-            $hostingEnabled = isset($data['web_hosting_enabled'])
-                ? $data['web_hosting_enabled'] === 'enabled' : (PortalSetting::current()->web_hosting_enabled ?? true);
-            $demoEnabled = isset($data['demo_site_enabled'])
-                ? $data['demo_site_enabled'] === 'enabled' : (bool) PortalSetting::current()->demo_site_enabled;
-            if (! $hostingEnabled && $demoEnabled) {
-                throw ValidationException::withMessages(['web_hosting_enabled' => Copy::text('pages.services.web-hosting.demo-requires-hosting')]);
-            }
-            if (($data['demo_site_enabled'] ?? null) === 'enabled') {
-                app(DemoFeature::class)->assertCloudflareReady();
-            }
-            if (($data['customer_portals_enabled'] ?? null) === 'enabled' && ! PortalSetting::current()->customer_portals_enabled
-                && ! app(Stripe::class)->configured()) {
+            if (($data['customer_portals_enabled'] ?? null) === 'enabled' && ! app(Stripe::class)->configured()) {
                 throw ValidationException::withMessages(['customer_portals_enabled' => Copy::text('messages.customer-portals.stripe-required')]);
+            }
+            if (($data['web_hosting_enabled'] ?? null) === 'enabled'
+                && ! app(CloudflareZones::class)->ready()) {
+                throw ValidationException::withMessages(['web_hosting_enabled' => Copy::text('pages.services.web-hosting.cloudflare-required')]);
             }
         } catch (ValidationException $exception) {
             throw $exception->redirectTo(route('settings.features'));
         }
         $settings = PortalSetting::current();
         $settings->id = 1;
-        if (array_key_exists('demo_site_enabled', $data)) {
-            $settings->demo_site_enabled = $data['demo_site_enabled'] === 'enabled';
-        }
         if (array_key_exists('customer_portals_enabled', $data)) {
             $settings->customer_portals_enabled = $data['customer_portals_enabled'] === 'enabled';
         }

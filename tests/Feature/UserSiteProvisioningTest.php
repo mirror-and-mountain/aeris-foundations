@@ -485,14 +485,27 @@ class UserSiteProvisioningTest extends TestCase
     public function test_operator_can_create_organization_sites(): void
     {
         [$user, $org, $domain, $worker] = $this->fixture();
+        $default = str_repeat('b', 32);
+        $chosen = str_repeat('c', 32);
+        $integration = Integration::where('provider', 'cloudflare')->firstOrFail();
+        $integration->update(['settings' => $integration->settings + [
+            'default_hosting_zone_id' => $default,
+            'hosting_zones' => [
+                $default => ['name' => 'default.test', 'active' => true, 'verified' => true],
+                $chosen => ['name' => 'example.test', 'active' => true, 'verified' => true],
+            ],
+        ]]);
         Http::fake(['worker.example/*' => Http::response($this->workerSite(), 202)]);
         $this->signInManager();
         $this->withSession(['auth.password_confirmed_at' => time()]);
         $this->get("/organizations/{$org->id}")->assertOk()->assertSee('Create a site');
-        $this->get("/organizations/{$org->id}/sites/create")->assertOk();
+        $this->get("/organizations/{$org->id}/sites/create")->assertOk()
+            ->assertSee('value="'.$default.'" selected', false)->assertSee('example.test');
         $this->post("/organizations/{$org->id}/sites",
-            $this->input() + ['worker_connection_id' => $worker->id])->assertRedirect()->assertSessionHasNoErrors();
-        $this->assertSame($worker->id, $org->sites()->firstOrFail()->developmentEnvironment->worker_connection_id);
+            $this->input() + ['worker_connection_id' => $worker->id, 'cloudflare_zone_id' => $chosen])->assertRedirect()->assertSessionHasNoErrors();
+        $site = $org->sites()->firstOrFail();
+        $this->assertSame($worker->id, $site->developmentEnvironment->worker_connection_id);
+        $this->assertSame($chosen, $site->cloudflare_zone_id);
         $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()])
             ->get("/organizations/{$org->id}/sites/create")->assertOk();
     }

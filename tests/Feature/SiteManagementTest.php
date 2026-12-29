@@ -7,15 +7,12 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use LogicException;
-use MM\Aeris\Demos\Services\DemoFeature;
-use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareSettingsLock;
 use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Sites\Models\Site;
-use MM\Aeris\Support\Copy;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use Mockery;
 use Tests\Concerns\UsesPortalAuthentication;
@@ -198,55 +195,6 @@ class SiteManagementTest extends TestCase
         $this->postJson(route('default-livewire.update'), $payload)->assertNotFound();
         $this->withServerVariables(['REMOTE_ADDR' => '127.0.0.1'])->post('/logout')->assertRedirect();
         $this->postJson(route('livewire.update'), $payload)->assertUnauthorized();
-    }
-
-    /**
-     * Select a ready, routed organization site as the single demo source.
-     *
-     * @return void
-     */
-    public function test_demo_source_selects_a_ready_routed_organization_site_once(): void
-    {
-        PortalSetting::current()->fill(['demo_site_enabled' => true])->saveOrFail();
-        $feature = Mockery::mock(DemoFeature::class);
-        $feature->shouldReceive('assertCloudflareReady');
-        $this->app->instance(DemoFeature::class, $feature);
-        $source = $this->registeredSite(['slug' => 'example', 'title' => 'Example', 'port' => 8082,
-            'url' => 'https://example.example.test', 'status' => 'ready']);
-        $pending = $this->registeredSite(['slug' => 'pending', 'title' => 'Pending', 'port' => 8083,
-            'url' => 'https://pending.example.test', 'status' => 'provisioning']);
-        Http::fake();
-
-        $this->get('/settings/demo')->assertOk()->assertSee('<option value="'.$source->id.'"', false)
-            ->assertDontSee('<option value="'.$pending->id.'"', false);
-        $this->post('/settings/demo/source', ['site_id' => $pending->id])
-            ->assertSessionHasErrors(['site_id' => Copy::text('pages.settings.demo.source-invalid')]);
-        $this->assertNull(PortalSetting::current()->demo_source_site_id);
-        $this->post('/settings/demo/source', ['site_id' => $source->id])->assertRedirect(route('settings.demo'))
-            ->assertSessionHasNoErrors()->assertSessionHas('status', Copy::text('pages.settings.demo.source-selected'));
-        $this->assertSame($source->id, PortalSetting::current()->demo_source_site_id);
-        $this->get('/settings/demo')->assertOk()
-            ->assertSee(route('organizations.sites.show', [$source->organization_id, $source->id]), false);
-        $this->post('/settings/demo/source', ['site_id' => $source->id])
-            ->assertSessionHasErrors(['site_id' => Copy::text('pages.settings.demo.source-exists')]);
-        Http::assertNothingSent();
-    }
-
-    /**
-     * Only portal super administrators may select the source.
-     *
-     * @return void
-     */
-    public function test_demo_source_selection_is_restricted_to_super_administrators(): void
-    {
-        PortalSetting::current()->fill(['demo_site_enabled' => true])->saveOrFail();
-        $site = $this->registeredSite(['slug' => 'example', 'title' => 'Example', 'port' => 8082,
-            'url' => 'https://example.example.test', 'status' => 'ready']);
-        $user = auth('web')->user();
-        $user->role = PortalRole::ViewOnly;
-        $user->saveOrFail();
-        $this->post('/settings/demo/source', ['site_id' => $site->id])->assertForbidden();
-        $this->assertNull(PortalSetting::current()->demo_source_site_id);
     }
 
     /**

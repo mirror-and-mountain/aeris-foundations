@@ -15,8 +15,6 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\Alerts\Services\AlertEvents;
-use MM\Aeris\Api\Models\ApiToken;
-use MM\Aeris\Api\Support\ApiResources;
 use MM\Aeris\Applications\ApplicationRegistry;
 use MM\Aeris\Applications\Capability;
 use MM\Aeris\Applications\Meros\Exceptions\ThemeEditingOpen;
@@ -28,7 +26,6 @@ use MM\Aeris\CustomerPortal\Services\CustomerAccess;
 use MM\Aeris\CustomerPortal\Services\CustomerBillingGate;
 use MM\Aeris\CustomerPortal\Services\CustomerDomainEntitlements;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
-use MM\Aeris\Demos\Models\DemoRequest;
 use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Features\Features;
 use MM\Aeris\Http\Controllers\Controller;
@@ -57,11 +54,9 @@ use MM\Aeris\Sites\Services\ResourceAllocations;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Sites\Services\SiteEnvironmentSync;
-use MM\Aeris\Sites\Services\SiteRecoveries;
 use MM\Aeris\Sites\Support\SiteUrl;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
-use MM\Aeris\Support\Problems\OperationProblems;
 use MM\Aeris\Workers\Exceptions\WorkerCapacityRejected;
 use MM\Aeris\Workers\Exceptions\WorkerRejected;
 use MM\Aeris\Workers\Models\WorkerConnection;
@@ -76,9 +71,9 @@ class SiteEnvironmentController extends Controller
      * Save a fenced monitoring preference for reconciliation by the status scheduler.
      *
      * @param  Request  $request  Authorized environment preference form.
-     * @return RedirectResponse|JsonResponse Saved preference awaiting worker reconciliation.
+     * @return RedirectResponse Saved preference awaiting worker reconciliation.
      */
-    public function uptime(Request $request): RedirectResponse|JsonResponse
+    public function uptime(Request $request): RedirectResponse
     {
         $data = $request->validate(['enabled' => ['required', 'boolean']]);
         $environment = DB::transaction(function () use ($request, $data): SiteEnvironment {
@@ -91,10 +86,6 @@ class SiteEnvironmentController extends Controller
 
             return $environment;
         });
-
-        if ($request->expectsJson()) {
-            return response()->json(['data' => ApiResources::environment($environment)]);
-        }
 
         return back()->with('status', Copy::text('messages.alerts.uptime-saved'));
     }
@@ -495,7 +486,7 @@ class SiteEnvironmentController extends Controller
         foreach ($workers as $worker) {
             foreach (ResourcePlans::ENVIRONMENTS as $name) {
                 try {
-                    $workerAddresses[$worker->id][$name] = app(CloudflareRouting::class)->siteUrl($site->slug, $name, $worker->id);
+                    $workerAddresses[$worker->id][$name] = app(CloudflareRouting::class)->siteUrl($site->slug, $name, $worker->id, $site->cloudflare_zone_id);
                 } catch (RuntimeException $exception) {
                     report($exception);
                     $addressError = $exception->getMessage();
@@ -614,17 +605,10 @@ class SiteEnvironmentController extends Controller
         abort_unless(app(Features::class)->enabled('aeris.web-hosting'), 404);
         $site = $this->site($request);
         $operations->assertSyncIdle($site);
-        $api = $request->attributes->get(ApiToken::class) instanceof ApiToken;
-        if ($api && $request->has('worker_connection_id')) {
-            $selection = $request->validate(['worker_connection_id' => ['required', 'integer', 'min:1']]);
-            if ($site->rootEnvironment && (int) $selection['worker_connection_id'] !== (int) $site->rootEnvironment->worker_connection_id) {
-                return $this->prepareRemote($request, $seeds, $operations, $routing);
-            }
-        }
         $administrator = app(ApplicationRegistry::class)->requiresAdministrator($site->application);
         $data = $request->validate([
             'name' => ['required', 'in:development,staging,production'],
-            'worker_connection_id' => [$api ? 'sometimes' : 'prohibited', 'integer', 'min:1'],
+            'worker_connection_id' => ['prohibited'],
             'uptime_enabled' => ['sometimes', 'boolean'],
             'public_url' => ['nullable', 'string', 'max:261'],
         ] + app(ApplicationRegistry::class)->administratorRules($site->application));
@@ -682,7 +666,7 @@ class SiteEnvironmentController extends Controller
                     throw ValidationException::withMessages(['name' => Copy::text('messages.sites.environments.plan.not-included')]);
                 }
                 WorkerConnection::lockForUpdate()->findOrFail($root->worker_connection_id);
-                $currentDefault = $routing->siteUrl($site->slug, $data['name'], $root->worker_connection_id);
+                $currentDefault = $routing->siteUrl($site->slug, $data['name'], $root->worker_connection_id, $site->cloudflare_zone_id);
                 if (($automatic && $currentDefault !== $url) || (! $automatic && $currentDefault === null)) {
                     throw ValidationException::withMessages(['public_url' => Copy::text('pages.workers.routing.errors.policy-changed')]);
                 }
@@ -756,7 +740,7 @@ class SiteEnvironmentController extends Controller
             }
         }
 
-        return $this->mutationSuccess($request, Copy::text('messages.sites.environments.actions.environment-provisioning-started-on-the-site-worker'), $this->pageData($request, $site)['recordUrl'], ApiResources::environment($environment->fresh()), 202);
+        return $this->mutationSuccess($request, Copy::text('messages.sites.environments.actions.environment-provisioning-started-on-the-site-worker'), $this->pageData($request, $site)['recordUrl']);
     }
 
     /**
@@ -793,8 +777,8 @@ class SiteEnvironmentController extends Controller
         if (! $automatic && ! $addresses['custom']->contains(fn ($domain) => 'https://'.$domain->hostname === $data['public_url'])) {
             throw ValidationException::withMessages(['public_url' => Copy::text('messages.sites.environments.actions.choose-one-of-the-available-site-addresses')]);
         }
-        $url = $automatic ? $routing->siteUrl($site->slug, $data['name'], $workerId) : $this->address($site, $data['public_url']);
-        if ($url === null || (! $automatic && $routing->siteUrl($site->slug, $data['name'], $workerId) === null)) {
+        $url = $automatic ? $routing->siteUrl($site->slug, $data['name'], $workerId, $site->cloudflare_zone_id) : $this->address($site, $data['public_url']);
+        if ($url === null || (! $automatic && $routing->siteUrl($site->slug, $data['name'], $workerId, $site->cloudflare_zone_id) === null)) {
             throw ValidationException::withMessages(['public_url' => Copy::text('messages.users.site-creation.cloudflare-required')]);
         }
         $routing->ensureWorkerTunnel($workerId);
@@ -809,7 +793,7 @@ class SiteEnvironmentController extends Controller
                 : $response;
         }
         $response = $this->mutationSuccess($request, Copy::text('messages.sites.environments.actions.seed-preparation-started'),
-            $this->pageData($request, $site)['recordUrl'], ApiResources::recovery($recovery->fresh()), 202);
+            $this->pageData($request, $site)['recordUrl']);
 
         return $this->reportSeedQueueFailure($request, $recovery, $response);
     }
@@ -833,19 +817,16 @@ class SiteEnvironmentController extends Controller
             throw ValidationException::withMessages(['password' => Copy::text('messages.sites.environments.actions.administrator-details-exceed-the-worker-byte-limits')]);
         }
         $recovery = SiteRecovery::where('site_id', $site->id)->where('kind', 'fresh')->findOrFail($request->route('recovery'));
-        $authorize = null;
-        if (! $request->attributes->get(ApiToken::class) instanceof ApiToken) {
-            $userId = $request->user('web')->id;
-            $organizationId = $site->organization_id;
-            $authorize = function () use ($userId, $organizationId): void {
-                $user = Models::user()::query()->lockForUpdate()->findOrFail($userId);
-                if ($user->role !== PortalRole::SuperAdmin) {
-                    abort_unless($user->role === PortalRole::OrganizationManager, 403);
-                    abort_unless($user->organizationAssignments()->where('organization_id', $organizationId)->lockForUpdate()->first() !== null, 404);
-                }
-                app(OrganizationAccess::class)->lockForManagement($organizationId, null);
-            };
-        }
+        $userId = $request->user('web')->id;
+        $organizationId = $site->organization_id;
+        $authorize = function () use ($userId, $organizationId): void {
+            $user = Models::user()::query()->lockForUpdate()->findOrFail($userId);
+            if ($user->role !== PortalRole::SuperAdmin) {
+                abort_unless($user->role === PortalRole::OrganizationManager, 403);
+                abort_unless($user->organizationAssignments()->where('organization_id', $organizationId)->lockForUpdate()->first() !== null, 404);
+            }
+            app(OrganizationAccess::class)->lockForManagement($organizationId, null);
+        };
         try {
             $environment = $seeds->create($recovery, $data['admin_user'], $data['admin_email'], $data['password'], $authorize);
         } catch (HttpException $exception) {
@@ -857,7 +838,7 @@ class SiteEnvironmentController extends Controller
                 $this->pageData($request, $site)['recordUrl']);
         }
         $response = $this->mutationSuccess($request, Copy::text('messages.sites.environments.actions.seed-provisioning-started'),
-            $this->pageData($request, $site)['recordUrl'], ApiResources::environment($environment), 202);
+            $this->pageData($request, $site)['recordUrl']);
 
         return $this->reportSeedQueueFailure($request, $recovery, $response);
     }
@@ -865,76 +846,23 @@ class SiteEnvironmentController extends Controller
     /**
      * Surface dispatch failures even when an authorization transaction commits after the controller returns.
      *
-     * @param  Request  $request  Current browser or API request.
+     * @param  Request  $request  Current browser request.
      * @param  SiteRecovery  $recovery  Prepared operation.
-     * @param  RedirectResponse|JsonResponse  $response  Response to amend on queue failure.
-     * @return RedirectResponse|JsonResponse The original response.
+     * @param  RedirectResponse  $response  Response to amend on queue failure.
+     * @return RedirectResponse The original response.
      */
-    private function reportSeedQueueFailure(Request $request, SiteRecovery $recovery, RedirectResponse|JsonResponse $response): RedirectResponse|JsonResponse
+    private function reportSeedQueueFailure(Request $request, SiteRecovery $recovery, RedirectResponse $response): RedirectResponse
     {
         DB::afterCommit(function () use ($request, $recovery, $response): void {
             $current = $recovery->fresh();
             if ($current->state !== 'unknown') {
                 return;
             }
-            if ($response instanceof JsonResponse) {
-                $response->setStatusCode(409)->setData(['message' => $current->error,
-                    'errors' => ['worker' => [$current->error]], 'data' => ApiResources::recovery($current)]);
-            } else {
-                $request->session()->forget('status');
-                $response->withErrors(['worker' => $current->error]);
-            }
+            $request->session()->forget('status');
+            $response->withErrors(['worker' => $current->error]);
         });
 
         return $response;
-    }
-
-    /**
-     * Pause, resume or release a remote seed through the authorized API.
-     *
-     * @param  Request  $request  Site-scoped operator confirmation.
-     * @param  SiteRecoveries  $recoveries  Recovery safety coordinator.
-     * @return JsonResponse Current seed operation.
-     */
-    public function manageRemoteSeed(Request $request, SiteRecoveries $recoveries): JsonResponse
-    {
-        $site = $this->site($request);
-        $action = $request->route('action');
-        abort_unless(in_array($action, ['pause', 'resume', 'release'], true), 404);
-        $recovery = SiteRecovery::where('site_id', $site->id)->where('kind', 'fresh')->findOrFail($request->route('recovery'));
-        if ($action === 'pause') {
-            $recoveries->pause($recovery);
-        } elseif ($action === 'release') {
-            $request->validate(['confirmation' => ['required', 'in:release'], 'inspected' => ['accepted']]);
-            $recoveries->release($recovery);
-        } else {
-            $request->validate(['confirmation' => ['required', 'in:inspect']]);
-            if ($recovery->state === 'unknown' && $recovery->phase === 'creating') {
-                try {
-                    app(SiteThemeSeeds::class)->resumeCreating($recovery);
-                } catch (RuntimeException $exception) {
-                    report($exception);
-
-                    return response()->json(['message' => $exception->getMessage(), 'data' => ApiResources::recovery($recovery->fresh())], 409);
-                }
-
-                return response()->json(['data' => ApiResources::recovery($recovery->fresh())]);
-            }
-            DB::transaction(function () use ($site, $recovery): void {
-                $currentSite = Site::lockForUpdate()->findOrFail($site->id);
-                $current = SiteRecovery::lockForUpdate()->findOrFail($recovery->id);
-                abort_unless($currentSite->emergency_stop_requested_at === null && $current->state === 'unknown'
-                    && $current->phase !== 'creating', 409);
-                $current->update(['state' => 'running', ...OperationProblems::CLEARED]);
-                app(SiteThemeSeeds::class)->queue($current);
-            });
-            if ($recovery->fresh()->state === 'unknown') {
-                return response()->json(['message' => Copy::text('messages.sites.environments.actions.seed-queue-failed'),
-                    'data' => ApiResources::recovery($recovery->fresh())], 409);
-            }
-        }
-
-        return response()->json(['data' => ApiResources::recovery($recovery->fresh())]);
     }
 
     /**
@@ -1089,7 +1017,7 @@ class SiteEnvironmentController extends Controller
         });
         OperationTelemetry::lifecycle('succeeded', $data['action'], $environment->site_id, $environment->id, $environment->worker_connection_id);
 
-        return $this->mutationSuccess($request, Copy::text('messages.sites.environments.actions.worker-lifecycle-operation-confirmed-public-routing-was'), data: ApiResources::environment($environment->fresh()));
+        return $this->mutationSuccess($request, Copy::text('messages.sites.environments.actions.worker-lifecycle-operation-confirmed-public-routing-was'));
     }
 
     /**
@@ -1165,12 +1093,6 @@ class SiteEnvironmentController extends Controller
             $worker = $operations->workerFor($root);
         }
         $status = ResourcePlans::status($worker, $site->id);
-        if ($request->attributes->get(ApiToken::class) instanceof ApiToken) {
-            return response()->json([
-                'capacity' => ResourcePlans::publicStatus($status),
-                'sizes' => EnvironmentSizes::withCapacity($data['name'], $status),
-            ])->header('Cache-Control', 'no-store');
-        }
         $profiles = [];
         foreach (ResourcePlans::profiles() as $name => $plan) {
             $profiles[$name] = $plan[$data['name']];
@@ -1342,8 +1264,6 @@ class SiteEnvironmentController extends Controller
     public function recover(Request $request, EnvironmentIssues $issues): RedirectResponse
     {
         $environment = $this->environment($request);
-        abort_if(DemoRequest::where('site_id', $environment->site_id)->exists(), 409,
-            Copy::text('messages.shared.guards.use-the-site-operation-controls-this-operation'));
         abort_if(EnvironmentIssues::managed($environment->worker_action_pending), 409,
             Copy::text('messages.shared.guards.use-the-site-operation-controls-this-operation'));
         $force = $request->boolean('force');
@@ -1435,15 +1355,10 @@ class SiteEnvironmentController extends Controller
         } catch (RuntimeException $exception) {
             report($exception);
 
-            if ($request->attributes->get(ApiToken::class) instanceof ApiToken) {
-                return $this->mutationError($request, ['sync' => $exception->getMessage()]);
-            }
-
             return back()->withInput()->withErrors(['sync' => $exception->getMessage()]);
         }
 
-        return $this->mutationSuccess($request, Copy::text('messages.sites.environments.actions.synchronization-queued-we-will-save-a-destination'),
-            data: ApiResources::sync($run), status: 202);
+        return $this->mutationSuccess($request, Copy::text('messages.sites.environments.actions.synchronization-queued-we-will-save-a-destination'));
     }
 
     /**
@@ -1520,8 +1435,7 @@ class SiteEnvironmentController extends Controller
 
         return $this->mutationSuccess($request, $resume
             ? Copy::text('messages.sites.environments.actions.monitoring-resumed-for-the-original-synchronization-request')
-            : Copy::text('messages.sites.environments.actions.worker-operation-reconciled-without-repeating-synchronization'),
-            data: ApiResources::sync($run->fresh()));
+            : Copy::text('messages.sites.environments.actions.worker-operation-reconciled-without-repeating-synchronization'));
     }
 
     /**
@@ -1800,7 +1714,7 @@ class SiteEnvironmentController extends Controller
             $operations->releaseUnusedDomainAssociation($current);
         });
 
-        return $this->mutationSuccess($request, Copy::text('messages.sites.environments.actions.wordpress-address-and-stored-content-references-updated'), data: ApiResources::environment($environment->fresh()));
+        return $this->mutationSuccess($request, Copy::text('messages.sites.environments.actions.wordpress-address-and-stored-content-references-updated'));
     }
 
     /**
@@ -1848,10 +1762,6 @@ class SiteEnvironmentController extends Controller
      */
     private function site(Request $request): Site
     {
-        $token = $request->attributes->get(ApiToken::class);
-        if ($token instanceof ApiToken) {
-            return $token->sitesQuery()->with('environments', 'rootEnvironment')->findOrFail($request->route('site'));
-        }
         $organization = (string) $request->route('organization');
         if ($request->routeIs('customer.*')) {
             return app(CustomerAccess::class)->managedSite($request, $organization, $request->route('site'))
