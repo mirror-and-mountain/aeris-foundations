@@ -427,7 +427,7 @@ class SiteEnvironmentOperations
     {
         foreach (self::accessCheckedEnvironments($site->environments()->where('worker_claim_confirmed', true)->get()) as $environment) {
             $this->workerForIndividual($environment)->assertThemeEditingClosed(
-                $environment->worker_site_slug, $site->hostedApplication(), $environment->name === 'development');
+                $environment->worker_site_slug, $site->hostedApplication(), $site->slug, $environment->name === 'development');
         }
     }
 

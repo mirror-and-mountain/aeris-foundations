@@ -1047,7 +1047,7 @@ class SiteEnvironmentsTest extends TestCase
             '*/development-ssh' => Http::response($this->nativeSSHStatus(true))]);
         $this->expectException(ThemeEditingOpen::class);
         $this->expectExceptionMessage('Turn off SSH access on every environment');
-        AerisWorker::forConnection(WorkerConnection::firstOrFail())->assertThemeEditingClosed('example', new MerosApplication);
+        AerisWorker::forConnection(WorkerConnection::firstOrFail())->assertThemeEditingClosed('example', new MerosApplication, 'example');
     }
 
     /**
@@ -1107,13 +1107,39 @@ class SiteEnvironmentsTest extends TestCase
         $site = $this->site();
         $environment = $site->developmentEnvironment;
         $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/theme";
-        Http::fake(['*/theme-editor' => Http::response(array_replace($this->themeEditorStatus(), ['theme_path' => "/tmp/theme\nHost unsafe"]))]);
+        $themePath = "/tmp/theme\nHost unsafe";
+        Http::fake(['*/theme-editor' => function () use (&$themePath) {
+            return Http::response(array_replace($this->themeEditorStatus(), ['theme_path' => $themePath]));
+        }]);
         $this->get($path)->assertOk()->assertSee('invalid theme editor details')->assertDontSee('Open browser editor');
+        foreach (['/var/www/html', '/var/www/html/public/wp-content/themes/other'] as $themePath) {
+            $this->get($path)->assertOk()->assertSee('invalid theme editor details');
+        }
         Http::fake([
             '*/theme-editor/browser' => Http::response(['url' => 'http://remote.example/session', 'ticket' => str_repeat('t', 48)]),
             '*/theme-editor' => Http::response($this->themeEditorStatus('ready')),
         ]);
         $this->post($path.'/browser')->assertRedirect($path)->assertSessionHasErrors('theme_editor');
+    }
+
+    /**
+     * Accept only the editor folder the site's application defines.
+     *
+     * @return void
+     */
+    public function test_theme_editor_expects_the_applications_workspace(): void
+    {
+        $this->editorCloudflare();
+        $site = $this->site('laravel');
+        $environment = $site->developmentEnvironment;
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/theme";
+        $themePath = '/var/www/html/public/wp-content/themes/example';
+        Http::fake(['*/theme-editor' => function () use (&$themePath) {
+            return Http::response(array_replace($this->themeEditorStatus(), ['theme_path' => $themePath]));
+        }]);
+        $this->get($path)->assertOk()->assertSee('invalid theme editor details');
+        $themePath = '/var/www/html';
+        $this->get($path)->assertOk()->assertDontSee('invalid theme editor details')->assertSee('Open browser editor');
     }
 
     /**

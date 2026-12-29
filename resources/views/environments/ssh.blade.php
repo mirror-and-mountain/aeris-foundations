@@ -56,8 +56,8 @@
             <div class="mt-5" x-show="status.state === 'ready'">
                 <p><code>ssh -p {{ $ssh['port'] }} {{ $ssh['username'].'@'.$sshHostname }}</code></p>
                 <p><code>cd {{ $ssh['path'] }}</code> (@copy($site->supports(\MM\Aeris\Applications\Capability::WORDPRESS_CLI) ? 'pages.sites.environments.ssh.wordpress-root' : 'pages.sites.environments.ssh.application-root'))</p>
-                @if ($site->supports(\MM\Aeris\Applications\Capability::THEME_SEED))
-                    <p><code>cd {{ $ssh['path'] }}/wp-content/themes/{{ $site->slug }}</code> (@copy('pages.sites.environments.ssh.theme-root'))</p>
+                @if ($site->editorWorkspacePath() !== $ssh['path'])
+                    <p><code>cd {{ $site->editorWorkspacePath() }}</code> (@copy('pages.applications.'.$site->application.'.editor.code-root'))</p>
                 @endif
                 <p>@copy('pages.sites.environments.ssh.idle')</p>
                 <p class="muted">@copy('pages.sites.environments.ssh.public-dns')</p>

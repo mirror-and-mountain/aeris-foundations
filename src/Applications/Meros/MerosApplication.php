@@ -33,6 +33,17 @@ class MerosApplication extends Application
     }
 
     /**
+     * The editor opens the site's Meros theme.
+     *
+     * @param  string  $themeSlug  The site's theme slug.
+     * @return string
+     */
+    public function editorWorkspacePath(string $themeSlug): string
+    {
+        return '/var/www/html/public/wp-content/themes/'.$themeSlug;
+    }
+
+    /**
      * WordPress-specific operations available to Meros sites.
      *
      * @return array<int, string>

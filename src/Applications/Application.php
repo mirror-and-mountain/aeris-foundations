@@ -51,6 +51,17 @@ abstract class Application implements HostedApplication
     }
 
     /**
+     * The editor opens the whole project by default.
+     *
+     * @param  string  $themeSlug  The site's theme slug.
+     * @return string
+     */
+    public function editorWorkspacePath(string $themeSlug): string
+    {
+        return '/var/www/html';
+    }
+
+    /**
      * No optional capabilities by default.
      *
      * @return array<int, string>

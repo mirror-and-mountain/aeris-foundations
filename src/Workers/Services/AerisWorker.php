@@ -1221,11 +1221,12 @@ class AerisWorker
      * Read or manage an isolated development theme workspace.
      *
      * @param  string  $slug  Confirmed worker environment identifier.
+     * @param  string  $workspacePath  Code folder the site's application expects the editor to open.
      * @param  string  $action  Status, start, stop or desktop enrollment.
      * @param  string|null  $publicKey  A developer's public key, never a private key.
      * @return array<string, mixed> Validated workspace and public connection metadata.
      */
-    public function themeEditor(string $slug, string $action = 'status', ?string $publicKey = null): array
+    public function themeEditor(string $slug, string $workspacePath, string $action = 'status', ?string $publicKey = null): array
     {
         $this->validSlug($slug);
         [$method, $suffix] = match ($action) {
@@ -1236,8 +1237,7 @@ class AerisWorker
         $data = $this->request($method, '/v1/sites/'.$slug.'/theme-editor'.$suffix,
             $publicKey === null ? [] : ['public_key' => $publicKey], $action === 'status' ? 10 : 150)->json();
         if (! is_array($data) || ! in_array($data['state'] ?? null, ['stopped', 'starting', 'ready', 'failed'], true)
-            || ! is_string($data['theme_path'] ?? null)
-            || ! preg_match('#\A/var/www/html/public/wp-content/themes/[a-z0-9][a-z0-9_-]{0,40}\z#', $data['theme_path'])
+            || ($data['theme_path'] ?? null) !== $workspacePath
             || ! is_bool($data['browser_available'] ?? null) || ! is_bool($data['desktop_available'] ?? null)
             || ! is_string($data['ssh_host'] ?? null)
             || (! filter_var($data['ssh_host'], FILTER_VALIDATE_IP)
@@ -1275,18 +1275,20 @@ class AerisWorker
      * Reject queued data operations while a supported workspace or SSH access is open.
      *
      * @param  string  $slug  Confirmed environment identifier.
-     * @param  HostedApplication  $application  Hosted application that defines the SSH workspace.
+     * @param  HostedApplication  $application  Hosted application that defines the SSH and editor workspaces.
+     * @param  string  $themeSlug  The site's theme slug, used for the editor workspace.
      * @param  bool  $development  Whether the environment can also host the theme editor.
      * @return void
      */
-    public function assertThemeEditingClosed(string $slug, HostedApplication $application, bool $development = true): void
+    public function assertThemeEditingClosed(string $slug, HostedApplication $application, string $themeSlug, bool $development = true): void
     {
         $this->validSlug($slug);
         $data = $this->request('GET', '/v1/worker', timeout: 5)->json();
         if (! is_array($data) || ($data['service'] ?? null) !== 'aeris-worker' || ($data['api_version'] ?? null) !== '1') {
             throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-returned-an-unexpected-response-while'));
         }
-        if ($development && ($data['theme_editor_supported'] ?? false) === true && $this->themeEditor($slug)['state'] !== 'stopped') {
+        if ($development && ($data['theme_editor_supported'] ?? false) === true
+            && $this->themeEditor($slug, $application->editorWorkspacePath($themeSlug))['state'] !== 'stopped') {
             throw new ThemeEditingOpen(Copy::text('messages.workers.transport.close-theme-editing-in-the-development-environment'));
         }
         $ssh = $development ? 'development_ssh_supported' : 'environment_ssh_supported';

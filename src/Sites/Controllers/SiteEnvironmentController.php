@@ -112,7 +112,7 @@ class SiteEnvironmentController extends Controller
         $editorError = null;
         $cloudflareEnabled = app(CloudflareEditorAccess::class)->enabled($environment);
         try {
-            $status = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->themeEditor($environment->worker_site_slug);
+            $status = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->themeEditor($environment->worker_site_slug, $environment->site->editorWorkspacePath());
         } catch (RuntimeException $exception) {
             report($exception);
             $editorError = $exception->getMessage();
@@ -135,7 +135,7 @@ class SiteEnvironmentController extends Controller
     {
         $environment = $this->themeEnvironment($request, false);
         try {
-            $status = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->themeEditor($environment->worker_site_slug);
+            $status = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->themeEditor($environment->worker_site_slug, $environment->site->editorWorkspacePath());
 
             return response()->json([
                 'state' => $status['state'],
@@ -163,12 +163,12 @@ class SiteEnvironmentController extends Controller
         try {
             $worker = app(SiteEnvironmentOperations::class)->workerForIndividual($environment);
             $origin = app(CloudflareEditorAccess::class)->browser($environment, $worker);
-            $status = $worker->themeEditor($environment->worker_site_slug);
+            $status = $worker->themeEditor($environment->worker_site_slug, $environment->site->editorWorkspacePath());
             if (! $status['browser_available']) {
                 throw new RuntimeException(Copy::text('messages.sites.environments.actions.browser-editing-is-not-configured-on-this'));
             }
             if (in_array($status['state'], ['stopped', 'ready'], true)) {
-                $status = $worker->themeEditor($environment->worker_site_slug, 'start');
+                $status = $worker->themeEditor($environment->worker_site_slug, $environment->site->editorWorkspacePath(), 'start');
             }
             if ($status['state'] === 'failed') {
                 throw new RuntimeException(Copy::text('messages.sites.environments.actions.theme-editing-could-not-be-prepared-close-the-editor-before-trying-again'));
@@ -381,7 +381,7 @@ class SiteEnvironmentController extends Controller
     {
         $environment = $this->themeEnvironment($request, false);
         try {
-            $status = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->themeEditor($environment->worker_site_slug, 'stop');
+            $status = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->themeEditor($environment->worker_site_slug, $environment->site->editorWorkspacePath(), 'stop');
             if ($status['state'] !== 'stopped') {
                 throw new RuntimeException(Copy::text('messages.sites.environments.actions.the-worker-has-not-confirmed-that-theme'));
             }

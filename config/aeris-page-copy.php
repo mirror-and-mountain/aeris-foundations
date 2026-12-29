@@ -29,6 +29,7 @@ return [
                 'ready' => 'Your theme is ready. Taking you to the editor...',
                 'preparing' => 'Getting your theme ready. The first launch may take a few minutes. Please keep this tab open.',
                 'back' => 'Back to theme editing',
+                'code-root' => 'Theme Root',
             ],
             'ssh' => [
                 'description' => 'Connect with any SSH client using your private key to run WP-CLI, Composer and Git and inspect this environment’s WordPress files. Access closes after inactivity.',
@@ -48,6 +49,7 @@ return [
                 'ready' => 'Your code is ready. Taking you to the editor...',
                 'preparing' => 'Getting your code ready. The first launch may take a few minutes. Please keep this tab open.',
                 'back' => 'Back to code editing',
+                'code-root' => 'Application Root',
             ],
             'ssh' => [
                 'description' => 'Connect with any SSH client using your private key to run Artisan, Composer and Git in this environment’s Laravel project. Access closes after inactivity.',
@@ -2134,7 +2136,6 @@ return [
                 'public-dns' => 'The SSH hostname is DNS-only and connects directly to the worker; it does not use a Cloudflare tunnel.',
                 'wordpress-root' => 'WordPress Root',
                 'application-root' => 'Application Root',
-                'theme-root' => 'Theme Root',
                 'download-connection-settings' => 'Download connection settings',
                 'download-trusted-server-key' => 'Download trusted server key',
                 'open' => 'SSH access',

@@ -45,6 +45,16 @@ interface HostedApplication
     public function sshWorkspacePath(): string;
 
     /**
+     * The code folder the worker opens in the development editor.
+     *
+     * Must match the worker's app definition, which owns the same layout.
+     *
+     * @param  string  $themeSlug  The site's theme slug, which is its site slug.
+     * @return string
+     */
+    public function editorWorkspacePath(string $themeSlug): string;
+
+    /**
      * Optional behaviour the application supports, such as wordpress-cli or theme-seed.
      *
      * @return array<int, string>

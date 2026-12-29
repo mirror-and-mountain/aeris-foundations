@@ -598,7 +598,7 @@ class SiteRecoveries
                     if ($distributedRecovery) {
                         foreach (SiteEnvironmentOperations::accessCheckedEnvironments($environments) as $checked) {
                             $this->recoveryWorkerFor($current, $root, $checked)->assertThemeEditingClosed(
-                                $checked->worker_site_slug, $current->hostedApplication(), $checked->name === 'development');
+                                $checked->worker_site_slug, $current->hostedApplication(), $current->slug, $checked->name === 'development');
                         }
                     } else {
                         $operations->assertThemeEditingClosed($current);

@@ -49,6 +49,16 @@ class Site extends Model
     }
 
     /**
+     * The code folder the development editor opens for this site.
+     *
+     * @return string
+     */
+    public function editorWorkspacePath(): string
+    {
+        return $this->hostedApplication()->editorWorkspacePath($this->slug);
+    }
+
+    /**
      * Check whether this site's application supports an optional operation.
      *
      * @param  string  $capability  Capability ID from {@see Capability}.
