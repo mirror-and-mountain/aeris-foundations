@@ -17,9 +17,11 @@ use MM\Aeris\Portal\Services\OperationTelemetry;
 use MM\Aeris\Sites\Jobs\RunSiteRecovery;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteRecovery;
+use MM\Aeris\Sites\Services\IssueActions;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Sites\Services\SiteRecoveries;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Support\Problems\OperationProblems;
 use RuntimeException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
@@ -37,6 +39,7 @@ class SiteRecoveryController extends Controller
 
         return $this->operate($request, function (Site $site) use ($request, $recoveries): void {
             $recovery = SiteRecovery::where('site_id', $site->id)->findOrFail($request->route('recovery'));
+            IssueActions::forRequest($request)->authorize('recovery.pause', $site, $recovery);
             $recoveries->pause($recovery);
         }, Copy::text('pages.sites.show.recovery-status.retries-paused'));
     }
@@ -54,6 +57,7 @@ class SiteRecoveryController extends Controller
 
         return $this->operate($request, function (Site $site) use ($request, $recoveries): void {
             $recovery = SiteRecovery::where('site_id', $site->id)->findOrFail($request->route('recovery'));
+            IssueActions::forRequest($request)->authorize('recovery.release', $site, $recovery);
             $recoveries->release($recovery);
         });
     }
@@ -177,9 +181,8 @@ class SiteRecoveryController extends Controller
         $request->validate(['confirmation' => ['required', 'in:routing']]);
 
         return $this->operate($request, function (Site $site) use ($request): void {
-            abort_if($site->emergency_stop_requested_at !== null, 409);
             $recovery = SiteRecovery::where('site_id', $site->id)->lockForUpdate()->findOrFail($request->route('recovery'));
-            abort_unless($recovery->kind === 'migration' && $recovery->state === 'running' && $recovery->phase === 'awaiting_routing', 409);
+            IssueActions::forRequest($request)->authorize('recovery.routing', $site, $recovery);
             $recovery->update(['manual_routing_confirmed' => true, 'phase' => 'routing']);
             RunSiteRecovery::dispatch($recovery->id, $recovery->operation_generation)->afterCommit();
             OperationTelemetry::model($recovery, 'queued');
@@ -197,11 +200,14 @@ class SiteRecoveryController extends Controller
         $request->validate(['confirmation' => ['required', 'in:inspect']]);
 
         $response = $this->operate($request, function (Site $site) use ($request): void {
-            abort_if($site->emergency_stop_requested_at !== null, 409);
             $recovery = SiteRecovery::where('site_id', $site->id)->lockForUpdate()->findOrFail($request->route('recovery'));
-            abort_unless($recovery->state === 'unknown', 409);
-            abort_if($recovery->kind === 'fresh' && $recovery->phase === 'creating', 409);
-            $recovery->update(['state' => 'running', 'error' => null]);
+            IssueActions::forRequest($request)->authorize('recovery.resume', $site, $recovery);
+            if ($recovery->kind === 'fresh' && $recovery->phase === 'creating') {
+                app(SiteThemeSeeds::class)->resumeCreating($recovery);
+
+                return;
+            }
+            $recovery->update(['state' => 'running', ...OperationProblems::CLEARED]);
             if ($recovery->kind === 'fresh') {
                 app(SiteThemeSeeds::class)->queue($recovery);
             } else {

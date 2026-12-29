@@ -3,14 +3,17 @@
 namespace MM\Aeris\Sites\Jobs;
 
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\DB;
 use MM\Aeris\Alerts\Services\AlertEvents;
+use MM\Aeris\Portal\Jobs\RecordsOperationAttempt;
 use MM\Aeris\Portal\Services\OperationTelemetry;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Sites\Services\SiteRecoveries;
 use MM\Aeris\Support\Copy;
-use RuntimeException;
+use MM\Aeris\Support\Problems\OperationProblems;
+use MM\Aeris\Support\Problems\Problem;
 use Throwable;
 
 class RunSiteRecovery implements ShouldQueue
@@ -32,6 +35,16 @@ class RunSiteRecovery implements ShouldQueue
     public function __construct(public string $recoveryId, public int $generation = 0) {}
 
     /**
+     * Record which queue consumer runs each attempt so emergency release can prove it has finished.
+     *
+     * @return array<int, object> Job middleware.
+     */
+    public function middleware(): array
+    {
+        return [new RecordsOperationAttempt('recovery', $this->recoveryId)];
+    }
+
+    /**
      * Advance one bounded transfer or worker operation per queue attempt.
      *
      * @param  SiteRecoveries  $recoveries  Recovery gateway.
@@ -47,17 +60,14 @@ class RunSiteRecovery implements ShouldQueue
         try {
             $recovery = $recoveries->reconcile($recovery);
         } catch (Throwable $exception) {
-            $changed = SiteRecovery::whereKey($recovery->id)->where('operation_generation', $recovery->operation_generation)
-                ->whereIn('state', ['queued', 'running'])->update(['error' => $exception instanceof RuntimeException ? $exception->getMessage()
-                : Copy::text('messages.sites.recovery.jobs.the-operation-could-not-continue-we-will')]);
-            if ($changed) {
-                OperationTelemetry::model($recovery, 'monitoring_failed');
+            if (OperationProblems::attempt($this->guarded($recovery), $recovery, $exception)) {
+                throw $exception;
             }
-            throw $exception;
+
+            return;
         }
         if (in_array($recovery->state, ['queued', 'running'], true)) {
-            SiteRecovery::whereKey($recovery->id)->where('operation_generation', $recovery->operation_generation)
-                ->whereIn('state', ['queued', 'running'])->update(['error' => null]);
+            OperationProblems::clear($this->guarded($recovery));
         }
         if (in_array($recovery->state, ['queued', 'running'], true) && ! in_array($recovery->phase, ['awaiting_routing', 'awaiting_credentials'], true)) {
             $this->release(10);
@@ -74,11 +84,24 @@ class RunSiteRecovery implements ShouldQueue
     {
         DB::transaction(function (): void {
             $changed = SiteRecovery::whereKey($this->recoveryId)->where('operation_generation', $this->generation ?? 0)->whereIn('state', ['queued', 'running'])
-                ->update(['state' => 'unknown', 'error' => Copy::text('messages.sites.recovery.jobs.we-could-not-confirm-the-outcome-contact')]);
+                ->update(['state' => 'unknown', 'error' => Copy::text('messages.sites.recovery.jobs.we-could-not-confirm-the-outcome-contact'),
+                    'error_code' => Problem::OutcomeUnconfirmed->value]);
             if ($changed && ($recovery = SiteRecovery::find($this->recoveryId))) {
                 OperationTelemetry::model($recovery, 'monitoring_failed');
                 app(AlertEvents::class)->operation($recovery);
             }
         });
+    }
+
+    /**
+     * Scope a query to this job's still-active recovery generation.
+     *
+     * @param  SiteRecovery  $recovery  Recovery being advanced.
+     * @return Builder Guarded query.
+     */
+    private function guarded(SiteRecovery $recovery): Builder
+    {
+        return SiteRecovery::whereKey($recovery->id)->where('operation_generation', $recovery->operation_generation)
+            ->whereIn('state', ['queued', 'running']);
     }
 }

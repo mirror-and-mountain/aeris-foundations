@@ -16,6 +16,7 @@ use Illuminate\Testing\TestResponse;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\Applications\Meros\Exceptions\ThemeEditingOpen;
+use MM\Aeris\Applications\Meros\MerosApplication;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Backups\Services\SiteBackups;
 use MM\Aeris\Demos\Models\DemoRequest;
@@ -687,14 +688,19 @@ class SiteEnvironmentsTest extends TestCase
         $this->registerTestApplication('laravel');
         $site = $this->site('laravel');
         $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$site->developmentEnvironment->id}";
+        $ssh = $this->nativeSSHStatus();
         Http::fake(['*/theme-editor' => Http::response($this->themeEditorStatus()),
-            '*/development-ssh' => Http::response($this->nativeSSHStatus())]);
+            '*/development-ssh' => Http::sequence()
+                ->push(['path' => '/var/www/html'] + $ssh)
+                ->push($ssh)]);
         $editor = $this->get("$path/theme")->assertOk()->assertSee('Edit your development code')
             ->assertSee('Need a terminal, Artisan or Composer?')->assertSee('Commit and push your changes with Git')
             ->assertDontSee('Edit your development theme')->assertDontSee('Environment sync');
         $this->assertSiteSubpageBreadcrumb($editor, $site, 'Edit code');
         $this->get("$path/ssh")->assertOk()->assertSee('run Artisan, Composer and Git')
-            ->assertSee('Laravel project root')->assertDontSee('WordPress document root')->assertDontSee('WP-CLI');
+            ->assertSee('Laravel project root')->assertDontSee('WordPress document root')->assertDontSee('WP-CLI')
+            ->assertDontSee('The worker returned invalid SSH connection details.');
+        $this->get("$path/ssh/status")->assertStatus(502);
     }
 
     /**
@@ -1041,7 +1047,7 @@ class SiteEnvironmentsTest extends TestCase
             '*/development-ssh' => Http::response($this->nativeSSHStatus(true))]);
         $this->expectException(ThemeEditingOpen::class);
         $this->expectExceptionMessage('Turn off SSH access on every environment');
-        AerisWorker::forConnection(WorkerConnection::firstOrFail())->assertThemeEditingClosed('example');
+        AerisWorker::forConnection(WorkerConnection::firstOrFail())->assertThemeEditingClosed('example', new MerosApplication);
     }
 
     /**
@@ -3294,6 +3300,70 @@ class SiteEnvironmentsTest extends TestCase
         $this->post($path, ['force' => '1', 'confirmation' => 'example', 'inspected' => '1'])->assertRedirect()->assertSessionHasNoErrors();
         $this->assertNull($environment->fresh()->worker_action_pending);
         $this->assertNotNull($environment->fresh()->status_check_error);
+    }
+
+    /**
+     * Check and fix adopts an unconfirmed claim when the worker reports the expected, idle site.
+     *
+     * @return void
+     */
+    public function test_check_and_fix_adopts_an_unconfirmed_claim_the_worker_proves_idle(): void
+    {
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $environment->update(['worker_claim_confirmed' => false, 'worker_action_pending' => 'start', 'status' => 'stopped']);
+        Http::fake(['*' => Http::response([$this->workerSite()])]);
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/recover")
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertTrue($environment->fresh()->worker_claim_confirmed);
+        $this->assertNull($environment->fresh()->worker_action_pending);
+        $this->assertSame('ready', $environment->fresh()->status);
+    }
+
+    /**
+     * A pending deletion whose worker cannot be reached can be removed after the operator confirms they inspected it.
+     *
+     * @return void
+     */
+    public function test_check_and_fix_offers_forced_removal_of_a_pending_deletion_when_the_worker_is_unreachable(): void
+    {
+        $site = $this->site();
+        $environment = $site->developmentEnvironment;
+        $environment->update(['worker_deletion_pending' => true]);
+        Http::fake(fn () => throw new ConnectionException('Worker offline'));
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/environments/{$environment->id}/recover";
+        $this->post($path)->assertRedirect()->assertSessionHasErrors('recovery')->assertSessionHas('issue_force', $environment->id);
+        $this->assertModelExists($environment);
+        $this->travel(5)->minutes();
+        $page = $this->withSession(['issue_force' => $environment->id])->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk();
+        $page->assertSee('Remove without worker confirmation')->assertSee('Remove record');
+        $this->post($path, ['force' => '1', 'confirmation' => 'example', 'inspected' => '1'])
+            ->assertRedirect("/organizations/{$site->organization_id}")->assertSessionHasNoErrors();
+        $this->assertModelMissing($environment);
+        $this->assertModelMissing($site);
+    }
+
+    /**
+     * Controllers enforce the same role and readiness rules the issue panel uses to offer actions.
+     *
+     * @return void
+     */
+    public function test_issue_action_routes_enforce_registry_roles_and_readiness(): void
+    {
+        $site = $this->site();
+        $base = "/organizations/{$site->organization_id}/sites/{$site->id}";
+        $run = SiteSyncRun::create(['site_id' => $site->id, 'source' => 'development', 'destination' => 'staging']);
+        $run->update(['state' => 'completed', 'phase' => 'complete', 'selection' => ['database' => true], 'finished_at' => now()]);
+        $this->post("{$base}/environments/sync/{$run->id}/release", ['confirmation' => 'example', 'inspected' => '1'])->assertStatus(409);
+
+        $backup = SiteBackup::create(['site_id' => $site->id, 'organization_id' => $site->organization_id, 'worker_site_slug' => 'example',
+            'site_slug' => 'example', 'environment' => 'development']);
+        $manager = User::create(['name' => 'Scoped manager', 'email' => 'scoped@example.test', 'role' => PortalRole::OrganizationManager,
+            'password' => 'example-password']);
+        $manager->organizationAssignments()->create(['organization_id' => $site->organization_id]);
+        $this->actingAs($manager, 'web')->withSession(['auth.password_confirmed_at' => time()]);
+        $this->post("{$base}/emergency-stop/release", ['confirmation' => 'example', 'inspected' => '1'])->assertForbidden();
+        $this->post("{$base}/backups/{$backup->id}/cancel-transfer", ['confirmation' => 'example'])->assertForbidden();
     }
 
     public function test_managed_jobs_reject_visibility_timeouts_that_could_duplicate_long_worker_operations(): void

@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
+use MM\Aeris\Applications\Contracts\HostedApplication;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareHostnameConflict;
 use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
@@ -126,12 +127,30 @@ class CloudflareEditorAccessTest extends TestCase
         $environment = $this->environment();
         $worker = Mockery::mock(AerisWorker::class);
         $worker->shouldReceive('identity')->once()->andReturn(['development_ssh_supported' => true]);
-        $worker->shouldReceive('developmentSSH')->once()->with('example')->andReturn(['enabled' => false, 'available' => true, 'hostname' => '203.0.113.5']);
+        $worker->shouldReceive('developmentSSH')->once()->with('example', Mockery::type(HostedApplication::class))->andReturn(['enabled' => false, 'available' => true, 'hostname' => '203.0.113.5']);
         Http::fake(fn ($request) => Http::response(['success' => true, 'result' => $request->method() === 'POST'
             ? $request->data() + ['id' => str_repeat('c', 32)] : []]));
         app(CloudflareEditorAccess::class)->provisionSSH($environment, $worker);
         $this->assertDatabaseHas('cloudflare_ssh_hostnames', ['site_environment_id' => $environment->id,
             'hostname' => 'ssh.dev-example.example.com', 'state' => 'configured']);
+    }
+
+    /**
+     * Defer the alias while an unsaved recovery placement is still reserved in the database.
+     *
+     * @return void
+     */
+    public function test_site_publication_skips_ssh_while_the_persisted_environment_is_still_reserved(): void
+    {
+        $environment = $this->environment();
+        $environment->forceFill(['worker_action_pending' => 'recovery:example', 'worker_claim_confirmed' => false])->saveOrFail();
+        $environment->forceFill(['worker_action_pending' => null, 'worker_claim_confirmed' => true]);
+        $worker = Mockery::mock(AerisWorker::class);
+        $worker->shouldNotReceive('identity');
+        $worker->shouldNotReceive('developmentSSH');
+        app(CloudflareEditorAccess::class)->provisionSSH($environment, $worker);
+        Http::assertNothingSent();
+        $this->assertDatabaseCount('cloudflare_ssh_hostnames', 0);
     }
 
     /**
@@ -144,7 +163,7 @@ class CloudflareEditorAccessTest extends TestCase
         $environment = $this->environment();
         $worker = Mockery::mock(AerisWorker::class);
         $worker->shouldReceive('identity')->once()->andReturn(['development_ssh_supported' => true]);
-        $worker->shouldReceive('developmentSSH')->once()->with('example')
+        $worker->shouldReceive('developmentSSH')->once()->with('example', Mockery::type(HostedApplication::class))
             ->andReturn(['enabled' => false, 'available' => false, 'hostname' => 'localhost']);
         app(CloudflareEditorAccess::class)->provisionSSH($environment, $worker);
         Http::assertNothingSent();

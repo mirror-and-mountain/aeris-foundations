@@ -2,13 +2,14 @@
 
 namespace MM\Aeris\Workers\Exceptions;
 
-use RuntimeException;
+use MM\Aeris\Support\Problems\OperationFailure;
+use MM\Aeris\Support\Problems\Problem;
 use Throwable;
 
 /**
  * A worker definitively refused a request, so it made no change.
  */
-class WorkerRejected extends RuntimeException
+class WorkerRejected extends OperationFailure
 {
     private const PREFIXES = [
         'site operation conflicts with its current state',
@@ -28,7 +29,7 @@ class WorkerRejected extends RuntimeException
      */
     public function __construct(string $message = '', int $code = 0, private readonly ?string $reason = null, ?Throwable $previous = null)
     {
-        parent::__construct($message, $code, $previous);
+        parent::__construct($message, $code, $previous, Problem::RejectedByWorker, $reason);
     }
 
     /**

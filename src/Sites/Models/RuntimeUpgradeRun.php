@@ -11,7 +11,7 @@ class RuntimeUpgradeRun extends Model
 
     protected $fillable = ['site_id', 'organization_id', 'site_environment_id', 'worker_connection_id', 'worker_site_slug',
         'version', 'reference', 'previous_version', 'previous_reference', 'placement', 'state', 'phase',
-        'outcome', 'recovery_id', 'error'];
+        'outcome', 'recovery_id', 'error', 'error_code', 'error_detail', 'failure_count', 'failing_since'];
 
     /**
      * Decode the exact reserved environment placement.
@@ -20,6 +20,6 @@ class RuntimeUpgradeRun extends Model
      */
     protected function casts(): array
     {
-        return ['organization_id' => 'string', 'worker_connection_id' => 'integer', 'placement' => 'array'];
+        return ['failure_count' => 'integer', 'failing_since' => 'datetime', 'organization_id' => 'string', 'worker_connection_id' => 'integer', 'placement' => 'array'];
     }
 }

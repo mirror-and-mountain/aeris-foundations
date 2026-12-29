@@ -11,6 +11,7 @@ use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Sites\Models\RuntimeUpgradeRun;
 use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteEnvironment;
+use MM\Aeris\Sites\Services\IssueActions;
 use MM\Aeris\Sites\Services\RuntimeUpgrades;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Support\Copy;
@@ -122,8 +123,7 @@ class RuntimeUpgradeController extends Controller
     public function submit(Request $request, RuntimeUpgrades $upgrades): RedirectResponse
     {
         $environment = $this->environment($request);
-        $run = $this->run($request, $environment);
-        abort_unless($run->state === 'reserved' && $environment->site->emergency_stop_requested_at === null, 409);
+        $run = $this->guarded($request, $environment, 'runtime.submit');
         $upgrades->queue($run, $request->user('web')->id);
 
         return $this->site($request, $environment);
@@ -139,7 +139,7 @@ class RuntimeUpgradeController extends Controller
     public function check(Request $request, RuntimeUpgrades $upgrades): RedirectResponse
     {
         $environment = $this->environment($request);
-        $upgrades->reconcile($this->run($request, $environment), $this->authorize($request, $environment->site->organization_id));
+        $upgrades->reconcile($this->guarded($request, $environment, 'runtime.check'), $this->authorize($request, $environment->site->organization_id));
 
         return $this->site($request, $environment);
     }
@@ -154,7 +154,7 @@ class RuntimeUpgradeController extends Controller
     public function retry(Request $request, RuntimeUpgrades $upgrades): RedirectResponse
     {
         $environment = $this->environment($request);
-        $run = $upgrades->retry($this->run($request, $environment), $this->authorize($request, $environment->site->organization_id));
+        $run = $upgrades->retry($this->guarded($request, $environment, 'runtime.retry'), $this->authorize($request, $environment->site->organization_id));
         if (in_array($run->state, ['submitted', 'queued', 'running', 'unknown'], true)) {
             $upgrades->queue($run, $request->user('web')->id);
         }
@@ -173,7 +173,7 @@ class RuntimeUpgradeController extends Controller
     {
         $environment = $this->environment($request);
         $request->validate(['confirmation' => ['required', 'string', Rule::in([$environment->worker_site_slug])], 'confirmed' => ['accepted']]);
-        $run = $upgrades->recover($this->run($request, $environment), $this->authorize($request, $environment->site->organization_id));
+        $run = $upgrades->recover($this->guarded($request, $environment, 'runtime.recover'), $this->authorize($request, $environment->site->organization_id));
         if (in_array($run->state, ['submitted', 'queued', 'running', 'unknown'], true)) {
             $upgrades->queue($run, $request->user('web')->id);
         }
@@ -191,9 +191,27 @@ class RuntimeUpgradeController extends Controller
     public function cancel(Request $request, RuntimeUpgrades $upgrades): RedirectResponse
     {
         $environment = $this->environment($request);
-        $upgrades->cancel($this->run($request, $environment), $this->authorize($request, $environment->site->organization_id));
+        $upgrades->cancel($this->guarded($request, $environment, 'runtime.cancel'), $this->authorize($request, $environment->site->organization_id));
 
         return $this->site($request, $environment);
+    }
+
+    /**
+     * Load the route's operation and reject actions the site's Needs attention panel would not offer.
+     *
+     * The coordinator re-checks state under its own lock before acting.
+     *
+     * @param  Request  $request  Scoped route.
+     * @param  SiteEnvironment  $environment  Authorized environment.
+     * @param  string  $action  IssueActions key.
+     * @return RuntimeUpgradeRun Operation the action targets.
+     */
+    private function guarded(Request $request, SiteEnvironment $environment, string $action): RuntimeUpgradeRun
+    {
+        $run = $this->run($request, $environment);
+        IssueActions::forRequest($request)->authorize($action, $environment->site, $run);
+
+        return $run;
     }
 
     /**

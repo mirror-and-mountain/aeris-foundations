@@ -430,10 +430,11 @@ class IntegrationTest extends TestCase
             ->assertSee('manual tunnel creation is not required')
             ->assertSee('theme-dev.example.com')->assertSee('theme-stage.example.com')->assertSee('theme.example.com')
             ->assertDontSee('dev-theme.sites.example.com')
-            ->assertSee('Do not create another tunnel')->assertSee('pending.example.com')
+            ->assertSee('Tunnel creation could not be confirmed. Use Check and fix')->assertSee('pending.example.com')
             ->assertDontSee('Check for created tunnel')
             ->assertDontSee('Advanced tunnel and route controls')
-            ->assertDontSee('/integrations/cloudflare/tunnels', false)
+            ->assertSee(route('integrations.cloudflare.tunnels.repair', $deployment), false)
+            ->assertSee(Copy::text('pages.integrations.cloudflare.tunnel-fix-help.uncertain'))
             ->assertDontSee('/integrations/cloudflare/routes', false)
             ->assertSee('Customer domains need not be within the selected zone');
         $deployment->update(['state' => 'configured', 'tunnel_id' => '11111111-1111-4111-8111-111111111111']);
@@ -1180,6 +1181,69 @@ class IntegrationTest extends TestCase
         $this->assertSame(1, $providerAttempts);
     }
 
+    #[DataProvider('uncertainCreationCases')]
+    public function test_check_and_fix_settles_an_uncertain_tunnel_by_its_unique_name(bool $exists, bool $cleanup, ?string $outcome): void
+    {
+        $this->integration();
+        $integration = Integration::firstOrFail();
+        $integration->update(['settings' => $integration->settings + ['cleanup_pending' => $cleanup]]);
+        $deployment = $this->deployment();
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
+        $tunnel = '11111111-2222-3333-4444-555555555555';
+        $deployment->update(['worker_connection_id' => $worker->id, 'tunnel_id' => null, 'state' => 'uncertain', 'error' => 'timeout']);
+        $creates = 0;
+        Http::fake(function ($request) use ($deployment, $exists, $tunnel, &$creates) {
+            if ($request->method() === 'GET' && str_ends_with((string) parse_url($request->url(), PHP_URL_PATH), '/cfd_tunnel')) {
+                return Http::response(['success' => true, 'result' => $exists ? [['name' => $deployment->name, 'id' => $tunnel]] : []]);
+            }
+            if ($request->method() === 'POST' && str_ends_with($request->url(), '/cfd_tunnel')) {
+                $creates++;
+
+                return Http::response(['success' => true, 'result' => ['name' => $deployment->name, 'id' => $tunnel]]);
+            }
+
+            throw new ConnectionException('stop after settling');
+        });
+        $response = $this->post("/integrations/cloudflare/tunnels/{$deployment->id}/repair");
+        $this->assertSame($exists || $cleanup ? 0 : 1, $creates);
+        if ($outcome === 'forgotten') {
+            $response->assertSessionHasNoErrors()->assertSessionHas('status', Copy::text('messages.cloudflare.routing.actions.fix.forgotten'));
+            $this->assertNull($deployment->fresh());
+
+            return;
+        }
+        $this->assertSame($tunnel, $deployment->fresh()->tunnel_id);
+        $this->assertSame('configured', $deployment->fresh()->state);
+        $response->assertSessionHasErrors('integration');
+    }
+
+    public static function uncertainCreationCases(): array
+    {
+        return [
+            'adopts the existing tunnel' => [true, false, 'adopted'],
+            'creates a missing tunnel' => [false, false, 'created'],
+            'forgets a missing tunnel during cleanup' => [false, true, 'forgotten'],
+        ];
+    }
+
+    public function test_check_and_fix_waits_for_a_tunnel_operation_that_may_still_be_running(): void
+    {
+        $this->integration();
+        $deployment = $this->deployment();
+        $deployment->update(['tunnel_id' => null, 'state' => 'creating', 'error' => null]);
+        Http::fake();
+        $this->get('/integrations/cloudflare')->assertOk()
+            ->assertSee(Copy::text('pages.integrations.cloudflare.tunnel-fix-wait'))
+            ->assertDontSee(route('integrations.cloudflare.tunnels.repair', $deployment), false);
+        $this->post("/integrations/cloudflare/tunnels/{$deployment->id}/repair")
+            ->assertSessionHasErrors(['integration' => Copy::text('messages.cloudflare.routing.service.tunnel-operation-in-progress')]);
+        Http::assertNothingSent();
+        $this->travel(3)->minutes();
+        $this->get('/integrations/cloudflare')->assertOk()
+            ->assertSee(Copy::text('pages.integrations.cloudflare.tunnel-fix-help.creating'))
+            ->assertSee(route('integrations.cloudflare.tunnels.repair', $deployment), false);
+    }
+
     public function test_connector_start_fences_concurrent_stop_and_retains_uncertain_worker_outcome(): void
     {
         $this->integration();
@@ -1209,10 +1273,8 @@ class IntegrationTest extends TestCase
             $this->assertNotSame('', $exception->getMessage());
         }
         $this->assertSame('starting', $deployment->fresh()->state);
-        $path = "/integrations/cloudflare/tunnels/{$deployment->id}/recover-connector";
-        $this->post($path, ['confirmation' => $deployment->name])->assertSessionHasErrors('inspected');
-        Http::assertSentCount(1);
-        $this->post($path, ['confirmation' => $deployment->name, 'inspected' => '1'])->assertSessionHasNoErrors();
+        $this->post("/integrations/cloudflare/tunnels/{$deployment->id}/repair")->assertSessionHasNoErrors()
+            ->assertSessionHas('status', Copy::text('messages.cloudflare.routing.actions.fix.connector'));
         $this->assertSame('running', $deployment->fresh()->state);
         Http::assertSentCount(2);
     }
@@ -1272,7 +1334,7 @@ class IntegrationTest extends TestCase
     }
 
     #[DataProvider('deletionRecoveryCases')]
-    public function test_inspected_deletion_recovery_never_repeats_a_mutation(bool $exists): void
+    public function test_interrupted_deletion_is_fixed_without_repeating_a_mutation(bool $exists): void
     {
         $this->integration();
         $deployment = $this->deployment();
@@ -1287,10 +1349,11 @@ class IntegrationTest extends TestCase
                 ? Http::response(['success' => true, 'result' => $exists ? [['name' => $deployment->name, 'id' => $deployment->tunnel_id]] : []])
                 : Http::response(['available' => true, 'running' => false, 'enabled' => false, 'tunnel_id' => $deployment->tunnel_id]);
         });
-        $path = "/integrations/cloudflare/tunnels/{$deployment->id}/recover-deletion";
-        $this->post($path, ['confirmation' => $deployment->name])->assertSessionHasErrors('inspected');
+        $this->post("/integrations/cloudflare/tunnels/{$deployment->id}/repair")->assertSessionHasErrors('integration');
         Http::assertNothingSent();
-        $this->post($path, ['confirmation' => $deployment->name, 'inspected' => '1'])->assertSessionHasNoErrors();
+        $deployment->update(['error' => 'Tunnel deletion could not be confirmed.']);
+        $this->post("/integrations/cloudflare/tunnels/{$deployment->id}/repair")->assertSessionHasNoErrors()
+            ->assertSessionHas('status', Copy::text('messages.cloudflare.routing.actions.fix.'.($exists ? 'kept' : 'deleted')));
         if ($exists) {
             $this->assertSame('configured', $deployment->fresh()->state);
         } else {
@@ -1372,6 +1435,25 @@ class IntegrationTest extends TestCase
             ->assertSee(Copy::text('pages.integrations.cloudflare.action-replace-tunnel'));
     }
 
+    public function test_failed_route_offers_retry_in_needs_attention(): void
+    {
+        $this->integration();
+        $deployment = $this->deployment();
+        $organization = Organization::create(['name' => 'Example', 'slug' => 'example']);
+        $site = $organization->sites()->create(['application' => 'meros', 'title' => 'Theme', 'slug' => 'theme']);
+        $environment = $site->environments()->create(['name' => 'development', 'url' => 'http://localhost:18082', 'port' => 18082, 'status' => 'ready']);
+        $route = $deployment->routes()->create(['kind' => 'site', 'hostname' => 'theme.example.com', 'site_environment_id' => $environment->id,
+            'origin' => 'http://localhost:18082', 'state' => 'error', 'error' => 'DNS update failed']);
+        Http::fake();
+        $this->get(route('organizations.sites.show', [$organization, $site]))->assertOk()
+            ->assertSee('DNS update failed')
+            ->assertSee(route('integrations.cloudflare.routes.retry', $route), false);
+        $route->update(['state' => 'configured', 'error' => null]);
+        $this->post(route('integrations.cloudflare.routes.retry', $route))
+            ->assertSessionHasErrors(['integration' => Copy::text('pages.shared.issues.outcomes.changed')]);
+        Http::assertNothingSent();
+    }
+
     public function test_missing_tunnel_is_replaced_and_routes_repointed(): void
     {
         $this->integration();
@@ -1433,7 +1515,7 @@ class IntegrationTest extends TestCase
         });
 
         $this->post("/integrations/cloudflare/tunnels/{$deployment->id}/repair")->assertRedirect()->assertSessionHasNoErrors()
-            ->assertSessionHas('status', Copy::text('messages.cloudflare.routing.actions.tunnel-replaced', ['restored' => 1]));
+            ->assertSessionHas('status', Copy::text('messages.cloudflare.routing.actions.fix.replaced', ['restored' => 1]));
 
         $deployment->refresh();
         $this->assertSame($new, $deployment->tunnel_id);

@@ -1,6 +1,6 @@
 <div id="site-recovery-status" data-recovery-status>
     @foreach ($siteRecoveries as $recovery)
-        @if ($canRecover && in_array($recovery->state, ['queued', 'running'], true) && ($recovery->error || $recovery->kind === 'fresh'))
+        @if ($canRecover && \MM\Aeris\Sites\Services\IssueActions::ready('recovery.pause', $site, $recovery))
             <form class="form-actions" method="post" action="{{ route($siteRoutePrefix.'.recoveries.pause', $routeParameters + ['recovery' => $recovery->id]) }}" x-data="{ busy: false }" x-on:submit="if (busy) $event.preventDefault(); else busy = true">
                 @csrf<button type="submit" class="button-secondary" :disabled="busy">{{ $recovery->kind === 'fresh' ? \MM\Aeris\Support\Copy::text('pages.sites.show.recovery-status.pause-preparation') : \MM\Aeris\Support\Copy::text('pages.sites.show.recovery-status.pause-retries') }}</button>
             </form>
@@ -20,9 +20,10 @@
                         <button type="submit" :disabled="busy">@copy('pages.sites.environments.create.create-environment-2')</button>
                     </form>
                 @endif
-                @if ($canRecover && in_array($recovery->state, ['unknown', 'failed'], true)
-                    && ! ($recovery->routing['local_cleanup_complete'] ?? false)
-                    && ! (isset($recovery->routing['address_mode']) && $recovery->routing['complete']))
+                @if ($site->emergency_stop_requested_at && in_array($recovery->state, ['unknown', 'failed'], true))
+                    <p>@copy('pages.sites.show.recovery-status.emergency-stop-active')</p>
+                @endif
+                @if ($canRecover && \MM\Aeris\Sites\Services\IssueActions::ready('recovery.release', $site, $recovery))
                     <div x-data="{ busy: false }">
                         <button type="button" class="button-secondary" x-cloak x-on:click="$refs.confirmRelease.showModal()">@copy('pages.sites.show.recovery-status.release-after-inspection')</button>
                         <x-aeris::modal class="dialog-sm" x-ref="confirmRelease" aria-labelledby="release-heading-{{ $recovery->id }}" x-on:keydown.escape.capture.stop.prevent="$refs.confirmRelease.close()">
@@ -36,7 +37,7 @@
                         </x-aeris::modal>
                     </div>
                 @endif
-                @if ($canRecover && ($recovery->phase === 'awaiting_routing' || ($recovery->state === 'unknown' && ! ($recovery->kind === 'fresh' && $recovery->phase === 'creating'))))
+                @if ($canRecover && (\MM\Aeris\Sites\Services\IssueActions::ready('recovery.routing', $site, $recovery) || \MM\Aeris\Sites\Services\IssueActions::ready('recovery.resume', $site, $recovery)))
                     <div class="form-actions" x-data="{ busy: false }">
                         <button type="button" x-cloak x-on:click="$refs.confirmRecovery.showModal()">{{ $recovery->phase === 'awaiting_routing' ? \MM\Aeris\Support\Copy::text('pages.sites.show.recovery-status.confirm-routing') : \MM\Aeris\Support\Copy::text('pages.sites.show.recovery-status.resume-after-inspection') }}</button>
                         <x-aeris::modal class="dialog-sm" x-ref="confirmRecovery" aria-labelledby="recovery-heading-{{ $recovery->id }}" x-on:keydown.escape.capture.stop.prevent="$refs.confirmRecovery.close()">

@@ -44,6 +44,7 @@ use MM\Aeris\Portal\Controllers\ManagementDashboardController;
 use MM\Aeris\Portal\Controllers\PortalLogsController;
 use MM\Aeris\Portal\Controllers\PortalSettingsController;
 use MM\Aeris\Portal\Controllers\PortalSetupController;
+use MM\Aeris\Portal\Controllers\QueueWorkerController;
 use MM\Aeris\Portal\Middleware\AuthorizePortalUser;
 use MM\Aeris\Portal\Middleware\PortalAccess;
 use MM\Aeris\Sites\Controllers\RuntimeUpgradeController;
@@ -187,10 +188,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                     Route::post('/cloudflare/tunnels', [CloudflareRoutingController::class, 'store'])->name('cloudflare.tunnels.store');
                     Route::post('/cloudflare/tunnels/{deployment}/connector', [CloudflareRoutingController::class, 'start'])->name('cloudflare.tunnels.connector');
                     Route::post('/cloudflare/tunnels/{deployment}/stop', [CloudflareRoutingController::class, 'stop'])->name('cloudflare.tunnels.stop');
-                    Route::post('/cloudflare/tunnels/{deployment}/recover', [CloudflareRoutingController::class, 'recover'])->name('cloudflare.tunnels.recover');
-                    Route::post('/cloudflare/tunnels/{deployment}/recover-connector', [CloudflareRoutingController::class, 'recoverConnector'])->name('cloudflare.tunnels.recover-connector');
                     Route::post('/cloudflare/tunnels/{deployment}/repair', [CloudflareRoutingController::class, 'repair'])->middleware('throttle:10,1')->name('cloudflare.tunnels.repair');
-                    Route::post('/cloudflare/tunnels/{deployment}/recover-deletion', [CloudflareRoutingController::class, 'recoverDeletion'])->name('cloudflare.tunnels.recover-deletion');
                     Route::delete('/cloudflare/tunnels/{deployment}', [CloudflareRoutingController::class, 'destroy'])->name('cloudflare.tunnels.destroy');
                     Route::post('/cloudflare/tunnels/{deployment}/routes', [CloudflareRoutingController::class, 'route'])->name('cloudflare.routes.store');
                     Route::post('/cloudflare/routes/{route}/retry', [CloudflareRoutingController::class, 'retry'])->name('cloudflare.routes.retry');
@@ -225,6 +223,7 @@ Route::middleware(PortalAccess::class)->group(function (): void {
                 Route::post('/organizations/{organization}/sites/{site}/recoveries/{recovery}/pause', [SiteRecoveryController::class, 'pause'])->name('organizations.sites.recoveries.pause');
                 Route::post('/organizations/{organization}/sites/{site}/recoveries/{recovery}/release', [SiteRecoveryController::class, 'release'])->name('organizations.sites.recoveries.release');
                 Route::post('/organizations/{organization}/sites/{site}/backups/{backup}/cancel-transfer', SiteTransferCancellationController::class)->name('organizations.sites.backups.cancel-transfer');
+                Route::post('/queue-workers/restart', [QueueWorkerController::class, 'restart'])->middleware('throttle:6,1')->name('queue-workers.restart');
                 Route::post('/organizations/{organization}/sites/{site}/emergency-stop', SiteEmergencyStopController::class)->name('organizations.sites.emergency-stop');
                 Route::post('/organizations/{organization}/sites/{site}/emergency-stop/check', [SiteEmergencyStopController::class, 'check'])->name('organizations.sites.emergency-stop.check');
                 Route::post('/organizations/{organization}/sites/{site}/emergency-stop/retry', [SiteEmergencyStopController::class, 'retry'])->name('organizations.sites.emergency-stop.retry');

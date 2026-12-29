@@ -121,8 +121,11 @@ class CloudflareRoutingController extends Controller
      */
     public function retry(CloudflareRoute $route, CloudflareRouting $routing): RedirectResponse
     {
+        if ($route->state !== 'error') {
+            return back()->withErrors(['integration' => Copy::text('pages.shared.issues.outcomes.changed')]);
+        }
         try {
-            $routing->reconcile($route);
+            $route->kind === 'custom' ? $routing->reconcileCustomHost($route) : $routing->reconcile($route);
         } catch (RuntimeException $exception) {
             report($exception);
 
@@ -177,92 +180,26 @@ class CloudflareRoutingController extends Controller
     }
 
     /**
-     * Resolve an uncertain creation without issuing another create.
-     *
-     * @param  CloudflareDeployment  $deployment  The unique reservation.
-     * @param  CloudflareRouting  $routing  The resource manager.
-     * @return RedirectResponse The result notice.
-     */
-    public function recover(CloudflareDeployment $deployment, CloudflareRouting $routing): RedirectResponse
-    {
-        try {
-            $routing->recover($deployment);
-        } catch (RuntimeException $exception) {
-            report($exception);
-
-            return back()->withErrors(['integration' => $exception->getMessage()]);
-        }
-
-        return back()->with('status', Copy::text('messages.cloudflare.routing.actions.tunnel-reservation-resolved-by-its-unique-name'));
-    }
-
-    /**
-     * Replace a tunnel deleted outside Aeris, or finish an interrupted replacement, and reconnect its routes.
+     * Check and fix a worker tunnel: settle an interrupted operation, then reconnect its connector, ingress and routes.
      *
      * @param  CloudflareDeployment  $deployment  The worker's recorded tunnel.
      * @param  CloudflareRouting  $routing  The resource manager.
-     * @return RedirectResponse The repair result.
+     * @return RedirectResponse The result.
      */
     public function repair(CloudflareDeployment $deployment, CloudflareRouting $routing): RedirectResponse
     {
         try {
-            $result = $routing->repair($deployment);
+            $result = $routing->fix($deployment);
         } catch (RuntimeException $exception) {
             report($exception);
 
             return back()->withErrors(['integration' => $exception->getMessage()]);
         }
-        $status = Copy::text('messages.cloudflare.routing.actions.'.($result['replaced'] ? 'tunnel-replaced' : 'tunnel-repaired'), ['restored' => $result['restored']]);
+        $status = Copy::text('messages.cloudflare.routing.actions.fix.'.$result['outcome'], ['restored' => $result['restored']]);
         if ($result['failed'] > 0) {
             return back()->with('status', $status)->withErrors(['integration' => Copy::text('messages.cloudflare.routing.actions.tunnel-repair-partial', ['failed' => $result['failed']])]);
         }
 
         return back()->with('status', $status);
-    }
-
-    /**
-     * Reconcile an inspected connector operation without repeating the mutation.
-     *
-     * @param  Request  $request  The operator's inspection confirmation.
-     * @param  CloudflareDeployment  $deployment  The unresolved tunnel.
-     * @param  CloudflareRouting  $routing  The resource manager.
-     * @return RedirectResponse The recovery result.
-     */
-    public function recoverConnector(Request $request, CloudflareDeployment $deployment, CloudflareRouting $routing): RedirectResponse
-    {
-        $data = $request->validate(['confirmation' => ['required', 'string'], 'inspected' => ['accepted']]);
-        try {
-            $routing->recoverConnector($deployment, $data['confirmation']);
-        } catch (RuntimeException $exception) {
-            report($exception);
-
-            return back()->withErrors(['integration' => $exception->getMessage()]);
-        }
-
-        return back()->with('status', Copy::text('messages.cloudflare.routing.actions.connector-state-reconciled-from-the-worker-without'));
-    }
-
-    /**
-     * Reconcile an inspected tunnel deletion without repeating it.
-     *
-     * @param  Request  $request  The operator's inspection confirmation.
-     * @param  CloudflareDeployment  $deployment  The unresolved tunnel.
-     * @param  CloudflareRouting  $routing  The resource manager.
-     * @return RedirectResponse The recovery result.
-     */
-    public function recoverDeletion(Request $request, CloudflareDeployment $deployment, CloudflareRouting $routing): RedirectResponse
-    {
-        $data = $request->validate(['confirmation' => ['required', 'string'], 'inspected' => ['accepted']]);
-        try {
-            $absent = $routing->recoverDeletion($deployment, $data['confirmation']);
-        } catch (RuntimeException $exception) {
-            report($exception);
-
-            return back()->withErrors(['integration' => $exception->getMessage()]);
-        }
-
-        return back()->with('status', $absent
-            ? Copy::text('messages.cloudflare.routing.actions.cloudflare-confirmed-the-tunnel-is-absent-and')
-            : Copy::text('messages.cloudflare.routing.actions.the-tunnel-still-exists-its-connector-state'));
     }
 }

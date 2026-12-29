@@ -16,6 +16,7 @@ use MM\Aeris\CustomerPortal\Services\CustomerPlanChanges;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareHostname;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareApi;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareEditorAccess;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Portal\Services\OperationTelemetry;
 use MM\Aeris\Sites\Jobs\RunSiteRecovery;
@@ -24,6 +25,8 @@ use MM\Aeris\Sites\Models\SiteAddressClaim;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Support\Problems\OperationFailure;
+use MM\Aeris\Support\Problems\Problem;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\AerisWorker;
 use MM\Aeris\Workers\Services\WorkerPools;
@@ -595,7 +598,7 @@ class SiteRecoveries
                     if ($distributedRecovery) {
                         foreach (SiteEnvironmentOperations::accessCheckedEnvironments($environments) as $checked) {
                             $this->recoveryWorkerFor($current, $root, $checked)->assertThemeEditingClosed(
-                                $checked->worker_site_slug, $checked->name === 'development');
+                                $checked->worker_site_slug, $current->hostedApplication(), $checked->name === 'development');
                         }
                     } else {
                         $operations->assertThemeEditingClosed($current);
@@ -748,7 +751,7 @@ class SiteRecoveries
             || $site->organization_id !== $recovery->routing['recovery_organization_id']
             || $members->map(fn ($member) => $member->only(['id', 'name', 'worker_connection_id', 'worker_site_slug']))->all()
                 !== $recovery->routing['recovery_placement']) {
-            throw new RuntimeException(Copy::text('messages.sites.recovery.service.recovery-placement-changed'));
+            throw OperationFailure::because(Problem::DestinationChanged, Copy::text('messages.sites.recovery.service.recovery-placement-changed'));
         }
         $root = $members->first();
         abort_unless($root !== null, 409);
@@ -804,7 +807,7 @@ class SiteRecoveries
         }
         $observed = $worker->resourceHold($hold['id']);
         if ($observed != $hold['confirmed']) {
-            throw new RuntimeException('The destination capacity hold changed. Inspect the migration before retrying.');
+            throw OperationFailure::because(Problem::CapacityUncertain, 'The destination capacity hold changed. Inspect the migration before retrying.');
         }
         if (CarbonImmutable::parse($observed['expires_at'])->lessThanOrEqualTo(now()->addMinutes(30))) {
             $routing['capacity_hold']['renewal'] = now()->utc()->addMinutes(50)->format('Y-m-d\TH:i:s\Z');
@@ -856,7 +859,7 @@ class SiteRecoveries
                     if ($recovery->kind === 'migration') {
                         $hold = $recovery->routing['capacity_hold'] ?? null;
                         if ($hold !== null && ! $destinationWorker->supportsRestoreResourceHolds()) {
-                            throw new RuntimeException('The destination no longer supports renewable restore capacity holds.');
+                            throw OperationFailure::because(Problem::CapacityUncertain, 'The destination no longer supports renewable restore capacity holds.');
                         }
                         AerisWorker::forConnection(WorkerConnection::findOrFail($entries[0]['worker_id']))->checkRecoverySupport(true);
                         $occupied = collect($destinationWorker->sites())->pluck('slug');
@@ -873,7 +876,7 @@ class SiteRecoveries
                         }
                         if (($hold['state'] ?? null) === 'creating') {
                             if (now()->greaterThanOrEqualTo(CarbonImmutable::parse($hold['retry_before']))) {
-                                throw new RuntimeException('The destination capacity hold creation outcome is uncertain. Inspect the migration before retrying.');
+                                throw OperationFailure::because(Problem::CapacityUncertain, 'The destination capacity hold creation outcome is uncertain. Inspect the migration before retrying.');
                             }
                             $confirmed = $destinationWorker->createResourceHold($hold['id'], $hold['root_slug'], $hold['environments']);
                             $routing = $recovery->routing;
@@ -984,17 +987,17 @@ class SiteRecoveries
                         } elseif ($status['state'] === 'succeeded') {
                             $result = $worker->getSite($entry['slug']);
                             if (isset($entry['create']['resources']) && ($result['resources'] ?? null) != $entry['create']['resources']) {
-                                throw new RuntimeException('The destination did not confirm the approved environment resource limits.');
+                                throw OperationFailure::because(Problem::DestinationChanged, 'The destination did not confirm the approved environment resource limits.');
                             }
                             if (isset($entry['create']['size_id']) && ($result['size_id'] ?? null) !== $entry['create']['size_id']) {
-                                throw new RuntimeException('The destination did not confirm the approved hosting size.');
+                                throw OperationFailure::because(Problem::DestinationChanged, 'The destination did not confirm the approved hosting size.');
                             }
                             if ($result['status'] !== ($entry['restore_status'] ?? 'ready') || ($entry['create'] === null && ($result['port'] !== $entry['port'] || $result['url'] !== $entry['url']))
                                 || ($entry['create'] !== null && (($result['theme_slug'] ?? null) !== $site->slug
                                     || ($result['environment'] ?? null) !== $entry['name']
                                     || ($result['source_site_slug'] ?? null) !== ($entry['create']['source_site_slug'] ?? null)
                                     || (isset($entry['create']['public_url']) && $result['url'] !== $entry['create']['public_url'])))) {
-                                throw new RuntimeException(Copy::text('messages.sites.recovery.service.the-restored-environment-does-not-match-its'));
+                                throw OperationFailure::because(Problem::DestinationChanged, Copy::text('messages.sites.recovery.service.the-restored-environment-does-not-match-its'));
                             }
                             $entry['result'] = $result;
                             $this->advanceActive($recovery, ['environments' => $entries]);
@@ -1014,13 +1017,13 @@ class SiteRecoveries
                 foreach ($entries as $entry) {
                     $current = $worker->getSite($entry['slug']);
                     if (isset($entry['create']['resources']) && ($current['resources'] ?? null) != $entry['create']['resources']) {
-                        throw new RuntimeException('Destination resource settings changed before completion. Inspect the worker before retrying.');
+                        throw OperationFailure::because(Problem::DestinationChanged, 'Destination resource settings changed before completion. Inspect the worker before retrying.');
                     }
                     if (isset($entry['create']['size_id']) && ($current['size_id'] ?? null) !== $entry['create']['size_id']) {
-                        throw new RuntimeException('Destination hosting size changed before completion. Inspect the worker before retrying.');
+                        throw OperationFailure::because(Problem::DestinationChanged, 'Destination hosting size changed before completion. Inspect the worker before retrying.');
                     }
                     if ($current['status'] !== ($entry['restore_status'] ?? 'ready') || $current['url'] !== $entry['result']['url'] || $current['port'] !== $entry['result']['port']) {
-                        throw new RuntimeException(Copy::text('messages.sites.recovery.service.a-restored-environment-changed-before-completion-inspect'));
+                        throw OperationFailure::because(Problem::DestinationChanged, Copy::text('messages.sites.recovery.service.a-restored-environment-changed-before-completion-inspect'));
                     }
                 }
                 if ($recovery->kind === 'migration') {
@@ -1036,7 +1039,7 @@ class SiteRecoveries
                             $current = $recovery->fresh();
                             if (! $current || $current->state !== 'running'
                                 || $current->operation_generation !== $recovery->operation_generation) {
-                                throw new RuntimeException('This operation was stopped or released while it was being processed. Inspect its outcome before continuing.');
+                                throw OperationFailure::because(Problem::Interrupted, 'This operation was stopped or released while it was being processed. Inspect its outcome before continuing.');
                             }
                             $recovery = $current;
                         } else {
@@ -1090,7 +1093,7 @@ class SiteRecoveries
         DB::transaction(function () use ($recovery, $attributes): void {
             $site = Site::lockForUpdate()->findOrFail($recovery->site_id);
             if ($site->emergency_stop_requested_at !== null) {
-                throw new RuntimeException('This operation was stopped or released while it was being processed. Inspect its outcome before continuing.');
+                throw OperationFailure::because(Problem::Interrupted, 'This operation was stopped or released while it was being processed. Inspect its outcome before continuing.');
             }
             $current = SiteRecovery::lockForUpdate()->findOrFail($recovery->id);
             if (! in_array($current->state, ['queued', 'running'], true)
@@ -1099,7 +1102,7 @@ class SiteRecoveries
                 || $current->destination_worker_id !== $recovery->destination_worker_id
                 || $current->environments !== $recovery->environments
                 || $current->routing !== $recovery->routing) {
-                throw new RuntimeException('This operation was stopped or released while it was being processed. Inspect its outcome before continuing.');
+                throw OperationFailure::because(Problem::Interrupted, 'This operation was stopped or released while it was being processed. Inspect its outcome before continuing.');
             }
             $this->assertDistributedRecoveryPlacement($site, $current);
             $current->update($attributes);
@@ -1160,9 +1163,35 @@ class SiteRecoveries
                 ->update(['worker_action_pending' => null, 'status_revision' => DB::raw('status_revision + 1')]);
             $site->saveOrFail();
             $current->update(['state' => 'ready', 'phase' => 'complete', 'finished_at' => now(), 'error' => null]);
+            DB::afterCommit(fn () => $this->provisionDevelopmentSSH($recovery));
             if ($planChange !== null) {
                 DB::afterCommit(fn () => CustomerPlanChanges::advanceLater((int) $planChange['id']));
             }
         });
+    }
+
+    /**
+     * Publish SSH aliases for development environments once their recovered placement is committed.
+     *
+     * Routing runs before the placement is saved, so the alias is deferred until now. Failures are reported
+     * rather than reopening a completed operation; operators can enable SSH again from the environment.
+     *
+     * @param  SiteRecovery  $recovery  Completed recovery.
+     * @return void
+     */
+    private function provisionDevelopmentSSH(SiteRecovery $recovery): void
+    {
+        foreach ($recovery->environments as $entry) {
+            $environment = SiteEnvironment::find($entry['environment_id']);
+            if ($environment?->name !== 'development' || $environment->worker_connection_id === null) {
+                continue;
+            }
+            try {
+                app(CloudflareEditorAccess::class)->provisionSSH($environment,
+                    AerisWorker::forConnection(WorkerConnection::findOrFail($environment->worker_connection_id)));
+            } catch (Throwable $exception) {
+                report($exception);
+            }
+        }
     }
 }

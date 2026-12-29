@@ -52,6 +52,7 @@ use MM\Aeris\Sites\Services\EnvironmentDeletionCleanup;
 use MM\Aeris\Sites\Services\EnvironmentIssues;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Sites\Services\EnvironmentUptime;
+use MM\Aeris\Sites\Services\IssueActions;
 use MM\Aeris\Sites\Services\ResourceAllocations;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
@@ -60,6 +61,7 @@ use MM\Aeris\Sites\Services\SiteRecoveries;
 use MM\Aeris\Sites\Support\SiteUrl;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
+use MM\Aeris\Support\Problems\OperationProblems;
 use MM\Aeris\Workers\Exceptions\WorkerCapacityRejected;
 use MM\Aeris\Workers\Exceptions\WorkerRejected;
 use MM\Aeris\Workers\Models\WorkerConnection;
@@ -203,7 +205,8 @@ class SiteEnvironmentController extends Controller
         $ssh = null;
         $sshError = null;
         try {
-            $ssh = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->developmentSSH($environment->worker_site_slug);
+            $ssh = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)
+                ->developmentSSH($environment->worker_site_slug, $environment->site->hostedApplication());
         } catch (RuntimeException $exception) {
             report($exception);
             $sshError = $exception->getMessage();
@@ -260,7 +263,8 @@ class SiteEnvironmentController extends Controller
     {
         $environment = $this->sshEnvironment($request, false);
         try {
-            $status = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->developmentSSH($environment->worker_site_slug);
+            $status = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)
+                ->developmentSSH($environment->worker_site_slug, $environment->site->hostedApplication());
 
             return response()->json(['state' => $status['enabled'] && ! $status['interrupted'] ? 'ready' : 'stopped', 'error' => null]
                 + array_intersect_key($status, array_flip(['idle_timeout_seconds', 'idle_warning_seconds', 'idle_expires_at'])))
@@ -298,7 +302,8 @@ class SiteEnvironmentController extends Controller
     {
         $environment = $this->sshEnvironment($request, false);
         try {
-            $ssh = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)->developmentSSH($environment->worker_site_slug);
+            $ssh = app(SiteEnvironmentOperations::class)->workerForIndividual($environment)
+                ->developmentSSH($environment->worker_site_slug, $environment->site->hostedApplication());
         } catch (RuntimeException $exception) {
             report($exception);
 
@@ -904,12 +909,23 @@ class SiteEnvironmentController extends Controller
             $recoveries->release($recovery);
         } else {
             $request->validate(['confirmation' => ['required', 'in:inspect']]);
+            if ($recovery->state === 'unknown' && $recovery->phase === 'creating') {
+                try {
+                    app(SiteThemeSeeds::class)->resumeCreating($recovery);
+                } catch (RuntimeException $exception) {
+                    report($exception);
+
+                    return response()->json(['message' => $exception->getMessage(), 'data' => ApiResources::recovery($recovery->fresh())], 409);
+                }
+
+                return response()->json(['data' => ApiResources::recovery($recovery->fresh())]);
+            }
             DB::transaction(function () use ($site, $recovery): void {
                 $currentSite = Site::lockForUpdate()->findOrFail($site->id);
                 $current = SiteRecovery::lockForUpdate()->findOrFail($recovery->id);
                 abort_unless($currentSite->emergency_stop_requested_at === null && $current->state === 'unknown'
                     && $current->phase !== 'creating', 409);
-                $current->update(['state' => 'running', 'error' => null]);
+                $current->update(['state' => 'running', ...OperationProblems::CLEARED]);
                 app(SiteThemeSeeds::class)->queue($current);
             });
             if ($recovery->fresh()->state === 'unknown') {
@@ -982,7 +998,7 @@ class SiteEnvironmentController extends Controller
         $instance = $record->environments()->findOrFail($environment);
         $issue = app(EnvironmentIssues::class)->forSite($record, customer: true)
             ->first(fn (array $issue) => $issue['environment']?->id === $instance->id && $issue['retry'] !== null);
-        if ($issue === null) {
+        if ($issue === null || ! IssueActions::forCustomer(true)->allows($issue['retry'] === 'ssh' ? 'environment.ssh' : 'environment.retry', $record, $instance)) {
             return back()->withErrors(['environment' => Copy::text('pages.shared.issues.retry-unavailable')]);
         }
         if ($issue['retry'] === 'ssh') {
@@ -1331,6 +1347,7 @@ class SiteEnvironmentController extends Controller
         abort_if(EnvironmentIssues::managed($environment->worker_action_pending), 409,
             Copy::text('messages.shared.guards.use-the-site-operation-controls-this-operation'));
         $force = $request->boolean('force');
+        IssueActions::forRequest($request)->authorize($force ? 'environment.force' : 'environment.check', $environment->site, $environment);
         if ($force) {
             $data = $request->validate(['confirmation' => ['required', 'string'], 'inspected' => ['accepted']]);
             abort_unless($data['confirmation'] === $environment->worker_site_slug, 422);
@@ -1488,6 +1505,7 @@ class SiteEnvironmentController extends Controller
         $run = SiteSyncRun::where('site_id', $site->id)->findOrFail($request->route('run'));
         $request->validate(['resume_monitoring' => ['sometimes', 'accepted']]);
         $resume = $run->selection !== null && $request->boolean('resume_monitoring');
+        IssueActions::forRequest($request)->authorize($resume ? 'sync.resume' : 'sync.check', $site, $run);
         try {
             if ($resume) {
                 $sync->resume($run);
@@ -1518,6 +1536,7 @@ class SiteEnvironmentController extends Controller
         $site = $this->site($request);
         $request->validate(['inspected' => ['accepted'], 'confirmation' => ['required', 'in:'.$site->slug]]);
         $run = SiteSyncRun::where('site_id', $site->id)->findOrFail($request->route('run'));
+        IssueActions::forRequest($request)->authorize('sync.release', $site, $run);
         try {
             $sync->release($run);
         } catch (RuntimeException $exception) {

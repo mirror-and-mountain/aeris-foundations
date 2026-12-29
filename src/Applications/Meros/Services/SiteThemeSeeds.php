@@ -24,6 +24,9 @@ use MM\Aeris\Sites\Services\ResourceAllocations;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Support\Problems\OperationFailure;
+use MM\Aeris\Support\Problems\OperationProblems;
+use MM\Aeris\Support\Problems\Problem;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use MM\Aeris\Workers\Services\AerisWorker;
 use RuntimeException;
@@ -317,6 +320,63 @@ class SiteThemeSeeds
                     });
                     throw $exception;
                 }
+            });
+        } catch (LockTimeoutException $exception) {
+            throw new RuntimeException(Copy::text('messages.sites.environments.actions.seed-processing'), previous: $exception);
+        }
+    }
+
+    /**
+     * Resume a seed whose create request went unanswered by asking the destination worker what happened.
+     *
+     * A matching site on the worker is adopted and cleanup continues; a missing site returns the
+     * operation to the credentials step so the operator can submit them again.
+     *
+     * @param  SiteRecovery  $recovery  Seed left uncertain while creating its environment.
+     * @return bool Whether the worker's site was adopted, rather than credentials being requested again.
+     */
+    public function resumeCreating(SiteRecovery $recovery): bool
+    {
+        try {
+            return Cache::lock('site-recovery:'.$recovery->id, 1100)->block(5, function () use ($recovery): bool {
+                $recovery = $recovery->fresh();
+                abort_unless($recovery->kind === 'fresh' && $recovery->state === 'unknown' && $recovery->phase === 'creating', 409);
+                $this->assertPlacement($recovery, requireReady: false);
+                $entry = $recovery->environments[0];
+                $destination = AerisWorker::forConnection(WorkerConnection::findOrFail($entry['worker_id']));
+                try {
+                    $observed = $destination->getSite($entry['slug']);
+                } catch (RuntimeException $exception) {
+                    if ($exception->getCode() !== 404) {
+                        throw $exception;
+                    }
+                    $observed = null;
+                }
+                if ($observed !== null && (($observed['theme_slug'] ?? null) !== $entry['create']['theme_slug']
+                    || ($observed['environment'] ?? null) !== $entry['name']
+                    || ($observed['source_site_slug'] ?? '') !== ($entry['create']['source_site_slug'] ?? ''))) {
+                    throw OperationFailure::because(Problem::DestinationChanged, Copy::text('messages.sites.environments.actions.seed-create-identity'));
+                }
+
+                return DB::transaction(function () use ($recovery, $entry, $observed): bool {
+                    $site = Site::lockForUpdate()->findOrFail($recovery->site_id);
+                    $current = SiteRecovery::lockForUpdate()->findOrFail($recovery->id);
+                    abort_unless($current->state === 'unknown' && $current->phase === 'creating'
+                        && $current->operation_generation === $recovery->operation_generation && $site->emergency_stop_requested_at === null, 409);
+                    $target = $site->environments()->lockForUpdate()->findOrFail($entry['environment_id']);
+                    abort_unless(! $target->worker_claim_confirmed && $target->worker_action_pending === 'recovery:'.$recovery->id, 409);
+                    if ($observed === null) {
+                        $current->update(['state' => 'running', 'phase' => 'awaiting_credentials', ...OperationProblems::CLEARED]);
+
+                        return false;
+                    }
+                    $target->update(['worker_claim_confirmed' => true, 'port' => $observed['port'], 'url' => $observed['url'],
+                        'status' => $observed['status'], 'title' => $observed['title'] ?? $target->title, 'error' => $observed['error'] ?? null, 'pending_url' => null]);
+                    $current->update(['state' => 'running', 'phase' => 'cleanup', ...OperationProblems::CLEARED]);
+                    $this->queue($current);
+
+                    return true;
+                });
             });
         } catch (LockTimeoutException $exception) {
             throw new RuntimeException(Copy::text('messages.sites.environments.actions.seed-processing'), previous: $exception);

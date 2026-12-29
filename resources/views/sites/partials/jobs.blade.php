@@ -8,20 +8,21 @@
         ->concat($activeRuntimeRuns->map(fn ($run) => 'runtime:'.$run->id));
     foreach ($activeRuntimeRuns as $operation) {
         $jobs->push(['title' => \MM\Aeris\Support\Copy::text('pages.shared.jobs.runtime', ['version' => $operation->version]),
-            'phase' => $operation->phase, 'attention' => (bool) $operation->error || in_array($operation->state, ['unknown', 'failed', 'settled', 'cancelled'], true)]);
+            'phase' => \MM\Aeris\Support\Problems\OperationProblems::quiet($operation) ? 'retrying' : $operation->phase,
+            'attention' => ((bool) $operation->error && ! \MM\Aeris\Support\Problems\OperationProblems::quiet($operation)) || in_array($operation->state, ['unknown', 'failed', 'settled', 'cancelled'], true)]);
     }
     foreach ($activeRecoveries as $operation) {
         $jobs->push([
             'title' => \MM\Aeris\Support\Copy::text('pages.shared.jobs.'.match ($operation->kind) { 'migration' => 'migration', 'clone' => 'clone', 'fresh' => 'fresh', default => 'restore' }),
-            'phase' => $operation->kind === 'fresh' && in_array($operation->phase, ['exporting', 'transferring', 'creating'], true) ? 'seed_'.$operation->phase : $operation->phase,
-            'attention' => (bool) $operation->error || in_array($operation->state, ['unknown', 'failed'], true),
+            'phase' => \MM\Aeris\Support\Problems\OperationProblems::quiet($operation) ? 'retrying' : ($operation->kind === 'fresh' && in_array($operation->phase, ['exporting', 'transferring', 'creating'], true) ? 'seed_'.$operation->phase : $operation->phase),
+            'attention' => ((bool) $operation->error && ! \MM\Aeris\Support\Problems\OperationProblems::quiet($operation)) || in_array($operation->state, ['unknown', 'failed'], true),
         ]);
     }
     foreach ($syncRuns as $operation) {
         if (! in_array($operation->state, ['queued', 'running', 'unknown'], true)
             && ! ($operation->state === 'failed' && $site->environments->contains('worker_action_pending', 'sync:'.$operation->id))) continue;
-        $jobs->push(['title' => \MM\Aeris\Support\Copy::text('pages.shared.jobs.sync'), 'phase' => $operation->phase,
-            'attention' => (bool) $operation->error || in_array($operation->state, ['unknown', 'failed'], true)]);
+        $jobs->push(['title' => \MM\Aeris\Support\Copy::text('pages.shared.jobs.sync'), 'phase' => \MM\Aeris\Support\Problems\OperationProblems::quiet($operation) ? 'retrying' : $operation->phase,
+            'attention' => ((bool) $operation->error && ! \MM\Aeris\Support\Problems\OperationProblems::quiet($operation)) || in_array($operation->state, ['unknown', 'failed'], true)]);
     }
     $activeBackups = $siteBackups->filter(fn ($backup) => in_array($backup->state, ['queued', 'running', 'transferring', 'unknown'], true) || $backup->worker_cleanup_pending);
     foreach ($activeBackups as $operation) {
@@ -29,8 +30,8 @@
         if ($operation->site_recovery_id && $activeRecoveries->contains('id', $operation->site_recovery_id)) continue;
         $jobs->push([
             'title' => \MM\Aeris\Support\Copy::text('pages.shared.jobs.backup', ['environment' => \MM\Aeris\Support\Copy::text('pages.backups.filters.environments.'.$operation->environment)]),
-            'phase' => $operation->phase,
-            'attention' => (bool) $operation->error || $operation->state === 'unknown'
+            'phase' => \MM\Aeris\Support\Problems\OperationProblems::quiet($operation) ? 'retrying' : $operation->phase,
+            'attention' => ((bool) $operation->error && ! \MM\Aeris\Support\Problems\OperationProblems::quiet($operation)) || $operation->state === 'unknown'
                 || ($operation->worker_cleanup_pending && ! $activeReservations->contains($operation->reservation_action)),
         ]);
     }

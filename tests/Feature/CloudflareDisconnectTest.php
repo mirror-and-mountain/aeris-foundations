@@ -155,7 +155,7 @@ class CloudflareDisconnectTest extends TestCase
     }
 
     /**
-     * Preserve partial progress and refuse blind retries after an ownership mismatch.
+     * Preserve partial progress; a retry re-reads the mismatched record and changes nothing.
      *
      * @return void
      */
@@ -171,10 +171,13 @@ class CloudflareDisconnectTest extends TestCase
         $this->assertDatabaseCount('cloudflare_hostnames', 0);
         $this->assertDatabaseHas('cloudflare_routes', ['id' => $fixture['route']->id, 'state' => 'deleting']);
         $this->assertFalse(app(CloudflareApi::class)->automaticDomains());
+        $this->get('/integrations/cloudflare')->assertOk()->assertSee('Use Check and fix on any tunnel below that needs it');
         $count = count(Http::recorded());
         $this->delete('/integrations/cloudflare/connection', $this->confirmation())
             ->assertSessionHasErrors('connection');
-        $this->assertCount($count, Http::recorded());
+        $this->assertSame(['GET'], collect(Http::recorded())->skip($count)->map(fn ($pair) => $pair[0]->method())->unique()->values()->all());
+        $this->assertDatabaseHas('cloudflare_routes', ['id' => $fixture['route']->id, 'state' => 'deleting']);
+        $count = count(Http::recorded());
         try {
             app(CloudflareApi::class)->request('POST', '/zones/'.str_repeat('b', 32).'/custom_hostnames', [], true);
             $this->fail('Provisioning was allowed during incomplete cleanup.');
@@ -189,7 +192,7 @@ class CloudflareDisconnectTest extends TestCase
     }
 
     /**
-     * Retain an ambiguous tunnel deletion rather than clearing credentials or repeating it.
+     * Retain an ambiguous tunnel deletion, then resume cleanup by confirming its outcome instead of repeating it.
      *
      * @return void
      */
@@ -203,10 +206,14 @@ class CloudflareDisconnectTest extends TestCase
         $this->assertTrue($fixture['integration']->fresh()->settings['cleanup_pending']);
         $this->assertDatabaseHas('cloudflare_deployments', ['id' => $fixture['deployment']->id, 'state' => 'deleting']);
         $this->assertDatabaseCount('cloudflare_routes', 0);
-        $count = count(Http::recorded());
+        $tunnelDeletes = fn () => count(Http::recorded(fn ($request) => $request->method() === 'DELETE'
+            && str_ends_with($request->url(), '/cfd_tunnel/'.$fixture['deployment']->tunnel_id)));
+        $this->assertSame(1, $tunnelDeletes());
         $this->delete('/integrations/cloudflare/connection', $this->confirmation())
-            ->assertSessionHasErrors('connection');
-        $this->assertCount($count, Http::recorded());
+            ->assertSessionHasNoErrors();
+        $this->assertSame(1, $tunnelDeletes());
+        $this->assertDatabaseCount('cloudflare_deployments', 0);
+        $this->assertFalse($fixture['integration']->fresh()->connected());
         Http::assertNotSent(fn ($request) => str_contains($request->url(), '/r2/'));
     }
 
@@ -298,13 +305,16 @@ class CloudflareDisconnectTest extends TestCase
 
                 return Http::response(['success' => true, 'result' => ['id' => basename($request->url())]]);
             }
+            if ($request->method() === 'GET' && str_ends_with((string) parse_url($request->url(), PHP_URL_PATH), '/cfd_tunnel')) {
+                return Http::response(['success' => true, 'result' => []]);
+            }
             if (str_ends_with($request->url(), '/v1/sites/theme/ingress')) {
                 return Http::response(['status' => 'released']);
             }
             if (str_ends_with($request->url(), '/v1/cloudflare/connector')) {
                 return Http::response($request->method() === 'DELETE'
                     ? ['running' => false, 'tunnel_id' => $fixture['deployment']->tunnel_id]
-                    : ['running' => false, 'enabled' => false]);
+                    : ['available' => true, 'running' => false, 'enabled' => false]);
             }
             throw new RuntimeException('Unexpected cleanup request: '.$request->method().' '.$request->url());
         });

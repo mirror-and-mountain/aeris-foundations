@@ -45,6 +45,7 @@ use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Middleware\PortalAccess;
 use MM\Aeris\Portal\Middleware\TrustPortalProxies;
 use MM\Aeris\Portal\Services\MailLog;
+use MM\Aeris\Portal\Services\OperationAttempts;
 use MM\Aeris\Portal\Services\OperationTelemetry;
 use MM\Aeris\Portal\Services\PortalLogRetention;
 use MM\Aeris\Portal\Services\QueueWorkerHealth;
@@ -272,6 +273,8 @@ class AerisServiceProvider extends ServiceProvider
             $schedule->call(fn () => app(DemoCleanup::class)->dispatchDue())
                 ->name('aeris-demo-cleanup')->everyMinute()->withoutOverlapping(1);
             $schedule->job(new ReconcileAnalytics)->name('aeris-analytics-reconcile')->everyFiveMinutes();
+            $schedule->call(fn () => app(OperationAttempts::class)->prune())
+                ->name('aeris-operation-attempts-prune')->daily()->withoutOverlapping(30);
         });
     }
 }

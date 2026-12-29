@@ -49,6 +49,14 @@
         @apply mb-0 mt-1 text-fg-muted [overflow-wrap:anywhere];
     }
 
+    .site-issue-owner {
+        @apply mb-0 mt-2 text-sm font-semibold text-warning;
+    }
+
+    .site-issue-owner-customer {
+        @apply text-danger;
+    }
+
     .site-issue-detail {
         @apply mt-2 text-sm;
     }

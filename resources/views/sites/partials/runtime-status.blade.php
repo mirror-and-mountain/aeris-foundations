@@ -13,7 +13,8 @@
                 <dt>@copy('pages.environment-runtime.phase')</dt><dd>{{ $runtimeRun->phase }}</dd>
                 @if ($runtimeRun->outcome)<dt>@copy('pages.environment-runtime.outcome')</dt><dd>{{ $runtimeRun->outcome }}</dd>@endif
             </dl>
-            @if ($runtimeRun->error)<p class="notice" role="alert">{{ $runtimeRun->error }}</p>@endif
+            @if (\MM\Aeris\Support\Problems\OperationProblems::quiet($runtimeRun))<p class="muted">@copy('pages.shared.jobs.phases.retrying')</p>
+            @elseif ($runtimeRun->error)<p class="notice" role="alert">{{ $runtimeRun->error }}</p>@endif
             <p>@copy('pages.environment-runtime.fenced')</p>
             <div class="dialog-actions">
                 @if ($runtimeRun->state === 'reserved' && ! $runtimeBlocked)

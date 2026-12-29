@@ -62,7 +62,9 @@ class CloudflareCleanup
         }
         foreach (CloudflareDeployment::orderBy('id')->get() as $deployment) {
             $this->assertSafe($integration->fresh());
-            $this->routing->delete($deployment, $deployment->name);
+            if ($deployment->state !== 'deleting' || ! $this->routing->recoverDeletion($deployment)) {
+                $this->routing->delete($deployment->fresh(), $deployment->name);
+            }
             WorkerConnection::whereKey($deployment->worker_connection_id)->update([
                 'cloudflare_checked_at' => null, 'cloudflare_connector_status' => null,
             ]);
@@ -130,9 +132,12 @@ class CloudflareCleanup
             || SiteRecovery::whereIn('state', ['queued', 'running', 'unknown', 'failed'])->exists()) {
             throw ValidationException::withMessages(['connection' => Copy::text('pages.integrations.cloudflare.cleanup-in-use')]);
         }
-        if ($deployments->contains(fn ($deployment): bool => ! in_array($deployment->state, ['configured', 'running'], true)
+        // Deletions this cleanup started are resumed by run(); any other unfinished operation needs Check and fix first.
+        if ($deployments->contains(fn ($deployment): bool => ! in_array($deployment->state, ['configured', 'running', 'deleting'], true)
             || $deployment->tunnel_id === null || $deployment->worker_connection_id === null)
-            || $routes->contains(fn ($route): bool => $route->state !== 'configured' || $route->kind === 'custom' && ! $hostnames->contains('site_environment_id', $route->site_environment_id))
+            || $routes->contains(fn ($route): bool => $route->kind === 'custom'
+                ? $route->state !== 'configured' || ! $hostnames->contains('site_environment_id', $route->site_environment_id)
+                : ! in_array($route->state, ['configured', 'deleting'], true))
             || $hostnames->contains(fn ($hostname): bool => $hostname->state !== 'recorded' || $hostname->remote_id === null || $hostname->domain === null)
             || $tunnels->contains(fn ($tunnel): bool => $tunnel->state !== 'recorded' || $tunnel->remote_id === null)) {
             throw ValidationException::withMessages(['connection' => Copy::text('pages.integrations.cloudflare.cleanup-unresolved')]);

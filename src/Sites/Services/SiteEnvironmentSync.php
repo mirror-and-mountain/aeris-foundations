@@ -17,6 +17,7 @@ use MM\Aeris\Sites\Models\Site;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Models\SiteSyncRun;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Support\Problems\OperationProblems;
 use MM\Aeris\Workers\Services\AerisWorker;
 use RuntimeException;
 use Throwable;
@@ -157,7 +158,7 @@ class SiteEnvironmentSync
                     $current = SiteSyncRun::lockForUpdate()->findOrFail($run->id);
                     abort_if($site->emergency_stop_requested_at !== null, 409);
                     abort_unless($current->selection !== null && $current->state === 'unknown', 409);
-                    $current->update(['state' => 'queued', 'error' => null, 'finished_at' => null]);
+                    $current->update(['state' => 'queued', ...OperationProblems::CLEARED, 'finished_at' => null]);
 
                     return $current;
                 });
@@ -364,7 +365,7 @@ class SiteEnvironmentSync
                     return $run;
                 }
                 if (! $inspectOnly && $run->state === 'unknown') {
-                    $this->advanceSync($run, ['state' => 'queued', 'error' => null]);
+                    $this->advanceSync($run, ['state' => 'queued', ...OperationProblems::CLEARED]);
                 }
                 $members = SiteEnvironment::where('site_id', $run->site_id)->orderBy('id')->get();
                 abort_unless($members->map(fn ($member) => $member->only(['id', 'name', 'worker_connection_id', 'worker_site_slug']))->all() === $run->placement

@@ -158,6 +158,15 @@ return new class extends Migration
             $table->primary(['worker_id', 'connection', 'queue']);
             $table->index(['connection', 'queue', 'last_seen_at']);
         });
+        Schema::create('operation_attempts', function (Blueprint $table): void {
+            $table->id();
+            $table->string('operation_type', 32);
+            $table->string('operation_id', 64);
+            $table->uuid('worker_id')->nullable();
+            $table->timestamp('started_at');
+            $table->timestamp('finished_at')->nullable();
+            $table->index(['operation_type', 'operation_id', 'finished_at']);
+        });
     }
 
     /**
@@ -167,7 +176,7 @@ return new class extends Migration
      */
     public function down(): void
     {
-        foreach (['queue_worker_heartbeats', 'webhook_deliveries', 'webhook_events', 'webhook_endpoints', 'api_tokens',
+        foreach (['operation_attempts', 'queue_worker_heartbeats', 'webhook_deliveries', 'webhook_events', 'webhook_endpoints', 'api_tokens',
             'instance_currency', 'feature_configurations', 'portal_organization_assignments', 'organization_domains',
             'organizations', 'integrations', 'sessions', 'password_reset_tokens', 'users'] as $table) {
             Schema::dropIfExists($table);

@@ -188,6 +188,10 @@
             @endif
             <p><span class="status status-{{ $cloudflareReadiness['operational'] ? 'ready' : 'stopped' }}">@copy('pages.workers.routing.states.'.($cloudflareReadiness['operational'] ? 'operational' : 'not-operational'))</span>@unless ($cloudflareReadiness['operational']) {{ $cloudflareReadiness['message'] }} @endunless</p>
             <p>{{ $cloudflareReadiness['routing_message'] }}</p>
+            @php($workerTunnel = \MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment::with('routes')->where('worker_connection_id', $worker->id)->first())
+            @if ($workerTunnel)
+                @include('aeris::integrations.cloudflare.partials.tunnel-fix', ['deployment' => $workerTunnel, 'health' => null])
+            @endif
             <div class="action-bar">
                 <form method="post" action="{{ route('integrations.cloudflare.workers.check', $worker) }}">
                     @csrf

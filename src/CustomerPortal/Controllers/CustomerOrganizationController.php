@@ -24,6 +24,7 @@ use MM\Aeris\Features\Features;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Organizations\Services\BillingContact;
 use MM\Aeris\Sites\Services\EnvironmentIssues;
+use MM\Aeris\Sites\Services\IssueActions;
 use MM\Aeris\Sites\Services\SiteEnvironmentOperations;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
@@ -198,7 +199,11 @@ class CustomerOrganizationController extends Controller
         $membership = $access->membership($request, $organization);
         abort_unless(in_array($membership->role, ['owner', 'site_admin'], true), 403);
         $record = $access->sites($membership)->findOrFail($site);
-        $outcome = $issues->resolve($record->environments()->findOrFail($environment));
+        $instance = $record->environments()->findOrFail($environment);
+        if (! IssueActions::forCustomer(true)->allows('environment.check', $record, $instance)) {
+            return back()->withErrors(['environment' => Copy::text('pages.shared.issues.outcomes.changed')]);
+        }
+        $outcome = $issues->resolve($instance);
         if (! $outcome['resolved']) {
             return back()->withErrors(['environment' => Copy::text('pages.shared.issues.customer-outcome')]);
         }

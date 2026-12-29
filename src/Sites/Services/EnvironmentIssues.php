@@ -2,10 +2,10 @@
 
 namespace MM\Aeris\Sites\Services;
 
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
 use MM\Aeris\Sites\Models\RuntimeUpgradeRun;
@@ -14,6 +14,9 @@ use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Sites\Models\SiteSyncRun;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Support\Problems\OperationProblems;
+use MM\Aeris\Workers\Models\WorkerConnection;
+use MM\Aeris\Workers\Services\AerisWorker;
 use Throwable;
 
 /**
@@ -92,30 +95,6 @@ class EnvironmentIssues
         return $state['port'] === $environment->port && $state['url'] === $environment->url
             && in_array($state['status'], ['ready', 'stopped', 'removed', 'failed', 'purge_failed'], true)
             && ($environment->worker_action_pending !== 'resources' || ResourceAllocations::valid($state['resources'] ?? null, $environment->name));
-    }
-
-    /**
-     * Report whether the database supports cancelling backup transfers.
-     *
-     * @return bool Whether transfer cancellation columns exist.
-     */
-    public static function transferCancellationAvailable(): bool
-    {
-        return Schema::hasColumn('site_backups', 'transfer_cancel_requested_at')
-            && Schema::hasColumn('site_recoveries', 'operation_generation');
-    }
-
-    /**
-     * Report whether the database supports stopping every operation on a site.
-     *
-     * @return bool Whether emergency stop columns exist.
-     */
-    public static function hardStopAvailable(): bool
-    {
-        return self::transferCancellationAvailable()
-            && Schema::hasColumn('sites', 'emergency_stop_requested_at')
-            && Schema::hasColumn('sites', 'emergency_stop_results')
-            && Schema::hasColumn('site_sync_runs', 'operation_generation');
     }
 
     /**
@@ -224,64 +203,91 @@ class EnvironmentIssues
                 $issues->push($issue);
             }
         }
-        if ($customer) {
-            foreach ($recoveries as $recovery) {
-                if (in_array($recovery->state, ['unknown', 'failed'], true)) {
-                    $ids = array_column($recovery->environments ?? [], 'environment_id');
-                    $issues->push($this->issue('recovery-'.$recovery->id, count($ids) === 1 ? $site->environments->firstWhere('id', $ids[0]) : null,
-                        'recovery', Copy::text('pages.shared.issues.titles.recovery'), Copy::text('pages.shared.issues.reasons.customer-operation'),
-                        null, $recovery->updated_at, null));
-                }
-            }
-            foreach ($syncRuns as $run) {
-                if ($run->state === 'unknown' || ($run->state === 'failed' && $site->environments->contains('worker_action_pending', 'sync:'.$run->id))) {
-                    $issues->push($this->issue('sync-'.$run->id, null, 'sync', Copy::text('pages.shared.issues.titles.sync'),
-                        Copy::text('pages.shared.issues.reasons.customer-operation'), null, $run->updated_at, null));
-                }
-            }
-
-            return $issues->values();
-        }
         foreach ($recoveries as $recovery) {
-            if ($recovery->error || in_array($recovery->state, ['unknown', 'failed'], true)) {
-                $issues->push($this->issue('recovery-'.$recovery->id, null, 'recovery', Copy::text('pages.shared.issues.titles.recovery'),
-                    $recovery->error ?: Copy::text('pages.shared.issues.reasons.linked'), null, $recovery->updated_at, 'link', '#site-recovery-status'));
+            if (! OperationProblems::quiet($recovery) && ($recovery->error || in_array($recovery->state, ['unknown', 'failed'], true))) {
+                $ids = array_column($recovery->environments ?? [], 'environment_id');
+                $issues->push($this->operationIssue('recovery-'.$recovery->id, $customer && count($ids) === 1 ? $site->environments->firstWhere('id', $ids[0]) : null,
+                    'recovery', Copy::text('pages.shared.issues.titles.recovery'), $recovery, 'link', '#site-recovery-status', $customer));
             }
         }
         foreach ($syncRuns as $run) {
-            if (($run->error && in_array($run->state, ['queued', 'running', 'unknown'], true)) || $run->state === 'unknown'
-                || ($run->state === 'failed' && $site->environments->contains('worker_action_pending', 'sync:'.$run->id))) {
-                $issues->push($this->issue('sync-'.$run->id, null, 'sync', Copy::text('pages.shared.issues.titles.sync'),
-                    $run->error ?: Copy::text('pages.shared.issues.reasons.linked'), null, $run->updated_at, 'link', '#environment-sync'));
+            if (! OperationProblems::quiet($run) && (($run->error && in_array($run->state, ['queued', 'running', 'unknown'], true)) || $run->state === 'unknown'
+                || ($run->state === 'failed' && $site->environments->contains('worker_action_pending', 'sync:'.$run->id)))) {
+                $issues->push($this->operationIssue('sync-'.$run->id, null, 'sync', Copy::text('pages.shared.issues.titles.sync'),
+                    $run, 'link', '#environment-sync', $customer));
             }
         }
         foreach ($runtimeRuns as $run) {
-            if ($run->error || in_array($run->state, ['unknown', 'failed', 'settled', 'cancelled'], true)) {
+            if (! OperationProblems::quiet($run) && ($run->error || in_array($run->state, ['unknown', 'failed', 'settled', 'cancelled'], true))) {
                 $environment = $site->environments->firstWhere('worker_action_pending', 'runtime:'.$run->id);
-                $issues->push($this->issue('runtime-'.$run->id, $environment, 'runtime', Copy::text('pages.shared.issues.titles.runtime'),
-                    $run->error ?: Copy::text('pages.shared.issues.reasons.linked'), null, $run->updated_at, 'link', '#runtime-'.$run->id));
+                $issues->push($this->operationIssue('runtime-'.$run->id, $environment, 'runtime', Copy::text('pages.shared.issues.titles.runtime'),
+                    $run, 'link', '#runtime-'.$run->id, $customer));
             }
         }
         foreach ($backups as $backup) {
             $environment = $site->environments->firstWhere('id', $backup->site_environment_id);
             $active = in_array($backup->state, ['queued', 'running', 'transferring', 'unknown'], true);
-            if (($backup->error && ($backup->state !== 'ready' || $backup->worker_cleanup_pending) && ($active || $backup->worker_cleanup_pending))
+            if ((! OperationProblems::quiet($backup) && $backup->error && ($backup->state !== 'ready' || $backup->worker_cleanup_pending) && ($active || $backup->worker_cleanup_pending))
                 || $backup->state === 'unknown' || $backup->transfer_cancel_requested_at) {
-                $issues->push($this->issue('backup-'.$backup->id, $environment, 'backup', Copy::text('pages.shared.issues.titles.backup-run'),
-                    $backup->error ?: Copy::text('pages.shared.issues.reasons.linked'), null, $backup->updated_at,
-                    $active && ! $backup->transfer_cancel_requested_at ? 'cancel-transfer' : 'link', $active ? (string) $backup->id : '#backups'));
+                $issues->push($this->operationIssue('backup-'.$backup->id, $environment, 'backup', Copy::text('pages.shared.issues.titles.backup-run'),
+                    $backup, $active && ! $backup->transfer_cancel_requested_at ? 'cancel-transfer' : 'link', $active ? (string) $backup->id : '#backups', $customer));
             }
         }
         foreach ($routes as $route) {
             if ($route->error) {
                 $environment = $site->environments->firstWhere('id', $route->site_environment_id);
                 $issues->push($this->issue('route-'.$route->id, $environment, 'route', Copy::text('pages.shared.issues.titles.route',
-                    ['environment' => $this->name($environment?->name)]), $route->error, null, $route->updated_at, 'link',
-                    $environment ? '#environment-'.$environment->id : null));
+                    ['environment' => $this->name($environment?->name)]), $customer ? Copy::text('pages.shared.issues.reasons.customer-team') : $route->error,
+                    null, $route->updated_at, $customer ? null : 'route', $environment ? '#environment-'.$environment->id : null, subject: $route));
             }
         }
 
-        return $issues->values();
+        return $issues->map(fn (array $issue) => $issue + ['owner' => $this->owner($issue)])->values();
+    }
+
+    /**
+     * Build the issue for a recovery, sync, runtime change or backup, hiding operator detail from customers.
+     *
+     * @param  string  $key  Stable identifier.
+     * @param  SiteEnvironment|null  $environment  Affected environment.
+     * @param  string  $kind  Issue category.
+     * @param  string  $title  What went wrong.
+     * @param  Model  $operation  Operation with the problem.
+     * @param  string  $action  Operator action.
+     * @param  string|null  $target  Operator action target.
+     * @param  bool  $customer  Whether to use customer-safe wording.
+     * @return array<string, mixed> Issue.
+     */
+    private function operationIssue(string $key, ?SiteEnvironment $environment, string $kind, string $title, Model $operation,
+        string $action, ?string $target, bool $customer): array
+    {
+        $at = $operation->getAttribute('failing_since') ?? $operation->updated_at;
+        if ($customer) {
+            $reason = OperationProblems::problem($operation)?->retrying() ? 'customer-retrying' : 'customer-team';
+
+            return $this->issue($key, $environment, $kind, $title, Copy::text('pages.shared.issues.reasons.'.$reason), null, $at, null, subject: $operation);
+        }
+
+        return $this->issue($key, $environment, $kind, $title, $operation->error ?: Copy::text('pages.shared.issues.reasons.linked'),
+            $operation->error_detail, $at, $action, $target, subject: $operation);
+    }
+
+    /**
+     * Report who will resolve an issue: Aeris retrying on its own, the site's own managers, or the operator team.
+     *
+     * @param  array<string, mixed>  $issue  Issue entry.
+     * @return string 'retrying', 'customer' or 'team'.
+     */
+    private function owner(array $issue): string
+    {
+        if ($issue['problem'] !== null) {
+            return $issue['problem']->retrying() ? 'retrying' : 'team';
+        }
+        if (in_array($issue['kind'], ['emergency', 'placement', 'route'], true)) {
+            return 'team';
+        }
+
+        return $issue['action'] === 'check' || $issue['retry'] !== null ? 'customer' : 'team';
     }
 
     /**
@@ -442,11 +448,21 @@ class EnvironmentIssues
         }
         $operations = app(SiteEnvironmentOperations::class);
         try {
-            $worker = $root->worker_connection_id === $environment->worker_connection_id
-                ? $operations->workerFor($root) : $operations->workerForIndividual($environment);
+            $worker = match (true) {
+                ! $environment->worker_claim_confirmed && $environment->worker_connection_id !== null => AerisWorker::forConnection(WorkerConnection::findOrFail($environment->worker_connection_id)),
+                $root->worker_connection_id === $environment->worker_connection_id => $operations->workerFor($root),
+                default => $operations->workerForIndividual($environment),
+            };
             $result = collect($worker->sites())->firstWhere('slug', $environment->worker_site_slug);
         } catch (Throwable $exception) {
             report($exception);
+            if ($environment->worker_deletion_pending && $this->removable($site, $environment)) {
+                if ($force) {
+                    return $this->remove($environment, $environment->id === $root->id);
+                }
+
+                return $this->outcome(false, Copy::text('pages.shared.issues.outcomes.unreachable'), true);
+            }
             $forceable = $this->forceable($environment);
             if ($force && $forceable) {
                 return $this->release($environment, null);
@@ -455,10 +471,7 @@ class EnvironmentIssues
             return $this->outcome(false, Copy::text('pages.shared.issues.outcomes.unreachable'), $forceable);
         }
         if ($result === null) {
-            $removable = ! (($environment->id === $root->id && (! $environment->worker_deletion_pending || $site->environments()->count() !== 1))
-                || CloudflareRoute::where('site_environment_id', $environment->id)->exists()
-                || ($environment->id === $root->id && $site->organizationDomain?->cloudflareHostname()->exists()));
-            if (! $removable) {
+            if (! $this->removable($site, $environment)) {
                 return $this->outcome(false, Copy::text('pages.shared.issues.outcomes.missing-blocked'));
             }
             if (! $force && ! $environment->worker_deletion_pending) {
@@ -468,6 +481,10 @@ class EnvironmentIssues
             return $this->remove($environment, $environment->id === $root->id);
         }
         if (! $environment->worker_claim_confirmed) {
+            if (! $environment->worker_deletion_pending && self::provesIdle($environment, $result)) {
+                return $this->release($environment, $result, adopt: true);
+            }
+
             return $this->outcome(false, Copy::text('pages.shared.issues.outcomes.disagrees'));
         }
         if (in_array($result['status'], ['provisioning', 'operating', 'purging', 'starting', 'stopping'], true)) {
@@ -502,11 +519,12 @@ class EnvironmentIssues
      *
      * @param  SiteEnvironment  $environment  Snapshot taken before the worker check.
      * @param  array<string, mixed>|null  $result  Worker observation, or null for a forced release.
+     * @param  bool  $adopt  Confirm an unconfirmed claim because the worker's site matches this environment exactly.
      * @return array{resolved: bool, message: string, force: bool, site_deleted: bool} Outcome.
      */
-    private function release(SiteEnvironment $environment, ?array $result): array
+    private function release(SiteEnvironment $environment, ?array $result, bool $adopt = false): array
     {
-        DB::transaction(function () use ($environment, $result): void {
+        DB::transaction(function () use ($environment, $result, $adopt): void {
             $site = Site::lockForUpdate()->findOrFail($environment->site_id);
             abort_if($site->emergency_stop_requested_at !== null, 409);
             $current = SiteEnvironment::lockForUpdate()->findOrFail($environment->id);
@@ -515,6 +533,9 @@ class EnvironmentIssues
                 'status_revision' => $current->status_revision + 1, ...self::CLEARED];
             if ($result !== null) {
                 $attributes += ['worker_deletion_pending' => false, 'status' => $result['status'], 'error' => $result['error']];
+                if ($adopt) {
+                    $attributes['worker_claim_confirmed'] = true;
+                }
                 if ($current->worker_action_pending === 'resources') {
                     $attributes['resource_allocation'] = $result['resources'];
                     $attributes['size_snapshot'] = EnvironmentSizes::snapshotFromWorker($current->name, $result);
@@ -554,6 +575,22 @@ class EnvironmentIssues
         });
 
         return $this->outcome(true, Copy::text('pages.shared.issues.outcomes.removed'), siteDeleted: $root);
+    }
+
+    /**
+     * Report whether an environment record can be removed without leaving routes or the site's address behind.
+     *
+     * @param  Site  $site  Owning site.
+     * @param  SiteEnvironment  $environment  Environment to remove.
+     * @return bool Whether removal is safe.
+     */
+    private function removable(Site $site, SiteEnvironment $environment): bool
+    {
+        $root = $environment->id === $site->rootEnvironment?->id;
+
+        return ! (($root && (! $environment->worker_deletion_pending || $site->environments()->count() !== 1))
+            || CloudflareRoute::where('site_environment_id', $environment->id)->exists()
+            || ($root && $site->organizationDomain?->cloudflareHostname()->exists()));
     }
 
     /**
@@ -602,12 +639,14 @@ class EnvironmentIssues
      * @param  string|null  $action  Primary action.
      * @param  string|null  $target  Action target such as an anchor.
      * @param  string|null  $retry  Safe repeat action offered alongside the primary action.
+     * @param  Model|null  $subject  Operation the issue belongs to, used to offer its resolution actions.
      * @return array<string, mixed> Issue.
      */
     private function issue(string $key, ?SiteEnvironment $environment, string $kind, string $title, string $reason,
-        ?string $detail, ?Carbon $at, ?string $action, ?string $target = null, ?string $retry = null): array
+        ?string $detail, ?Carbon $at, ?string $action, ?string $target = null, ?string $retry = null, ?Model $subject = null): array
     {
-        return ['key' => $key, 'environment' => $environment,
+        return ['key' => $key, 'environment' => $environment, 'subject' => $subject ?? $environment,
+            'problem' => $subject !== null ? OperationProblems::problem($subject) : null,
             'scope' => $environment ? $this->name($environment->name) : Copy::text('pages.shared.issues.site-wide'),
             'kind' => $kind, 'title' => $title, 'reason' => $reason, 'detail' => $detail !== $reason ? $detail : null,
             'at' => $at, 'action' => $action, 'target' => $target, 'retry' => $retry];

@@ -44,14 +44,24 @@ class CloudflareEditorAccess
      */
     public function provisionSSH(SiteEnvironment $environment, AerisWorker $worker): void
     {
-        if ($environment->name !== 'development' || $environment->worker_action_pending !== null
-            || $environment->worker_deletion_pending || ! $environment->worker_claim_confirmed) {
+        // Recoveries publish routes from unsaved placements, so only the persisted row proves the environment is settled.
+        $persisted = SiteEnvironment::find($environment->id);
+        if ($environment->name !== 'development' || $persisted === null) {
+            return;
+        }
+        foreach ([$environment, $persisted] as $state) {
+            if ($state->worker_action_pending !== null || $state->worker_deletion_pending || ! $state->worker_claim_confirmed
+                || $state->worker_connection_id !== $environment->worker_connection_id) {
+                return;
+            }
+        }
+        if ($environment->worker_site_slug !== $persisted->worker_site_slug) {
             return;
         }
         if (! $worker->identity()['development_ssh_supported']) {
             return;
         }
-        $status = $worker->developmentSSH($environment->worker_site_slug);
+        $status = $worker->developmentSSH($environment->worker_site_slug, $environment->site->hostedApplication());
         if ($status['available'] && $status['hostname'] !== '') {
             $this->ssh($environment, $status['hostname']);
         }

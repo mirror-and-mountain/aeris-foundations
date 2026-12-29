@@ -16,8 +16,11 @@ use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Features\Models\FeatureConfiguration;
 use MM\Aeris\Organizations\Models\Organization;
 use MM\Aeris\Portal\Models\PortalSetting;
+use MM\Aeris\Sites\Models\SiteRecovery;
+use MM\Aeris\Sites\Models\SiteSyncRun;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Support\Problems\Problem;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
@@ -748,6 +751,45 @@ class CustomerOrganizationTabsTest extends TestCase
         $this->get(route('customer.sites.show', [$org->id, $site->id]))->assertOk()->assertDontSee($retry);
         $this->post($retry)->assertRedirect()->assertSessionHasErrors('environment');
         Http::assertSentCount(1);
+    }
+
+    /**
+     * Customers see who is resolving each operation problem without operator detail, and cannot check reserved environments.
+     *
+     * @return void
+     */
+    public function test_customer_operation_problems_show_their_owner_without_operator_detail(): void
+    {
+        $org = Organization::create(['name' => 'Alpha', 'slug' => 'alpha']);
+        $worker = WorkerConnection::create(['name' => 'Worker', 'url' => 'https://worker.example', 'token' => str_repeat('w', 32)]);
+        $site = $org->sites()->create(['application' => 'meros', 'title' => 'Site', 'slug' => 'site']);
+        $environment = $site->environments()->create(['name' => 'production', 'worker_site_slug' => 'site',
+            'worker_connection_id' => $worker->id, 'worker_claim_confirmed' => true, 'status' => 'ready']);
+        $recovery = SiteRecovery::create(['site_id' => $site->id, 'kind' => 'restore', 'environments' => [], 'routing' => []]);
+        $recovery->forceFill(['state' => 'unknown', 'error' => 'private recovery diagnostic', 'error_code' => Problem::DestinationChanged->value])->saveOrFail();
+        $environment->forceFill(['worker_action_pending' => 'recovery:'.$recovery->id])->saveOrFail();
+        $sync = SiteSyncRun::create(['site_id' => $site->id, 'source' => 'development', 'destination' => 'staging']);
+        $sync->forceFill(['state' => 'running', 'error' => 'private sync diagnostic', 'error_code' => Problem::WorkerUnreachable->value,
+            'failure_count' => 1, 'failing_since' => now()])->saveOrFail();
+        $owner = $this->customer('owner@example.test');
+        PortalMembership::create(['organization_id' => $org->id, 'portal_user_id' => $owner->id, 'role' => 'owner']);
+        $this->signIn($owner);
+        $show = route('customer.sites.show', [$org->id, $site->id]);
+        $owners = fn (string $html) => collect(iterator_to_array((new \DOMXPath(tap(new \DOMDocument, fn ($dom) => @$dom->loadHTML($html)))
+            ->query('//tr[@data-issue-owner]'))))->mapWithKeys(fn ($row) => [$row->getAttribute('data-issue') => $row->getAttribute('data-issue-owner')])->all();
+
+        $page = $this->get($show)->assertOk()->assertSee(Copy::text('pages.shared.issues.reasons.customer-team'))
+            ->assertSee(Copy::text('pages.shared.issues.owners.team'))->assertDontSee('private recovery diagnostic');
+        $this->assertSame(['recovery-'.$recovery->id => 'team'], $owners($page->getContent()), 'Quiet retries stay out of Needs attention.');
+
+        $this->travel(Problem::QUIET_SECONDS + 1)->seconds();
+        $page = $this->get($show)->assertOk()->assertSee(Copy::text('pages.shared.issues.owners.retrying'))->assertDontSee('private sync diagnostic');
+        $this->assertSame('retrying', $owners($page->getContent())['sync-'.$sync->id]);
+
+        Http::fake();
+        $this->post(route('customer.sites.environments.check', [$org->id, $site->id, $environment->id]))
+            ->assertRedirect()->assertSessionHasErrors(['environment' => Copy::text('pages.shared.issues.outcomes.changed')]);
+        Http::assertNothingSent();
     }
 
     /**

@@ -4,76 +4,97 @@ namespace MM\Aeris\Sites\Controllers;
 
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
-use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Sites\Models\Site;
+use MM\Aeris\Sites\Services\IssueActions;
 use MM\Aeris\Sites\Services\SiteEmergencyStop;
+use MM\Aeris\Support\Copy;
 
 class SiteEmergencyStopController extends Controller
 {
+    /**
+     * Stop every operation on a site after the operator types its slug.
+     *
+     * @param  Request  $request  Authorized site confirmation.
+     * @param  SiteEmergencyStop  $stop  Emergency coordinator.
+     * @return RedirectResponse Stop outcome.
+     */
     public function __invoke(Request $request, SiteEmergencyStop $stop): RedirectResponse
     {
         $site = $this->site($request);
         $request->validate(['confirmation' => ['required', 'string', Rule::in([$site->slug])]]);
-        if (! Schema::hasColumn('sites', 'emergency_stop_requested_at')
-            || ! Schema::hasColumn('sites', 'emergency_stop_results')
-            || ! Schema::hasColumn('site_sync_runs', 'operation_generation')
-            || ! Schema::hasColumn('site_recoveries', 'operation_generation')
-            || ! Schema::hasColumn('site_backups', 'transfer_cancel_requested_at')) {
-            return back()->withErrors(['emergency_stop' => 'Emergency stop is unavailable until the portal database update has completed. Nothing was stopped.']);
-        }
         $results = $stop->stop($site);
-        $confirmed = $results !== [] && collect($results)->every(fn ($result) => $result['state'] === 'confirmed');
+        $confirmed = collect($results)->every(fn ($result) => $result['state'] === 'confirmed');
 
-        return back()->with('status_type', 'warning')->with('status', $confirmed
-            ? 'Workers confirmed their containers stopped. Portal transfers and interrupted data still require inspection.'
-            : 'Stop was requested, but one or more placements remain unconfirmed. Inspect the results below.');
-    }
-
-    public function check(Request $request, SiteEmergencyStop $stop): RedirectResponse
-    {
-        $site = $this->site($request);
-        $results = $stop->check($site);
-
-        return back()->with('status_type', 'warning')->with('status', $results === []
-            ? 'No worker placements are recorded. Inspect this site manually; nothing was confirmed.'
-            : 'Worker observations were refreshed. This does not release the site or confirm portal transfers have stopped.');
+        return back()->with('status_type', 'warning')->with('status', Copy::text($confirmed
+            ? 'pages.shared.issues.emergency.stopped'
+            : 'pages.shared.issues.emergency.stop-unconfirmed'));
     }
 
     /**
-     * Retry stops using current worker inspection rather than historical confirmation.
+     * Refresh each placement's stop confirmation from the worker.
      *
-     * @param  Request  $request  Authorized site confirmation.
+     * @param  Request  $request  Authorized request.
+     * @param  SiteEmergencyStop  $stop  Emergency coordinator.
+     * @return RedirectResponse Refreshed observations.
+     */
+    public function check(Request $request, SiteEmergencyStop $stop): RedirectResponse
+    {
+        $results = $stop->check($this->site($request));
+        $confirmed = collect($results)->every(fn ($result) => $result['state'] === 'confirmed');
+
+        return back()->with('status_type', $confirmed ? 'success' : 'warning')->with('status', Copy::text($confirmed
+            ? 'pages.shared.issues.emergency.inspected'
+            : 'pages.shared.issues.emergency.stop-unconfirmed'));
+    }
+
+    /**
+     * Resend stop requests to placements that have not confirmed.
+     *
+     * @param  Request  $request  Authorized request.
      * @param  SiteEmergencyStop  $stop  Emergency coordinator.
      * @return RedirectResponse Current stop guidance.
      */
     public function retry(Request $request, SiteEmergencyStop $stop): RedirectResponse
     {
-        $site = $this->site($request);
-        $request->validate(['confirmation' => ['required', 'string', Rule::in([$site->slug])]]);
-        $results = $stop->retry($site);
+        $results = $stop->retry($this->site($request));
+        $confirmed = collect($results)->every(fn ($result) => $result['state'] === 'confirmed');
 
-        return back()->with('status_type', 'warning')->with('status', $results === []
-            ? 'No worker placements are recorded. No stop requests were sent.'
-            : 'Stop status was rechecked and stop requests sent where needed. Review each placement, then use Inspect and release after inspecting data and portal requests.');
+        return back()->with('status_type', 'warning')->with('status', Copy::text($confirmed
+            ? 'pages.shared.issues.emergency.stopped'
+            : 'pages.shared.issues.emergency.stop-unconfirmed'));
     }
 
+    /**
+     * Confirm the workers stopped and release the site, pausing interrupted operations.
+     *
+     * @param  Request  $request  Authorized request with optional queue restart attestation.
+     * @param  SiteEmergencyStop  $stop  Emergency coordinator.
+     * @return RedirectResponse Release outcome, flagging when attestation is needed.
+     */
     public function release(Request $request, SiteEmergencyStop $stop): RedirectResponse
     {
         $site = $this->site($request);
-        $result = $stop->checkAndRelease($site);
+        $request->validate(['attested' => ['sometimes', 'accepted']]);
+        $result = $stop->checkAndRelease($site, $request->boolean('attested'));
         if (! $result['released']) {
-            return back()->withErrors(['emergency_stop' => $result['message']]);
+            return back()->with('emergency_unproven', $result['unproven'])
+                ->withErrors(['emergency_stop' => $result['message']]);
         }
 
-        return back()->with('status_type', 'warning')->with('status', $result['message']);
+        return back()->with('status_type', 'success')->with('status', $result['message']);
     }
 
+    /**
+     * Resolve the route site for a SuperAdmin.
+     *
+     * @param  Request  $request  Routed request.
+     * @return Site Site in the routed organization.
+     */
     private function site(Request $request): Site
     {
-        abort_unless($request->user('web')?->role === PortalRole::SuperAdmin, 403);
+        abort_unless(IssueActions::forRequest($request)->permitted('emergency.release'), 403);
         $site = Site::findOrFail($request->route('site'));
         abort_unless($site->organization_id === (string) $request->route('organization'), 404);
 

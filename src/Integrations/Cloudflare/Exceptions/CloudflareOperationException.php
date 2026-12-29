@@ -2,6 +2,18 @@
 
 namespace MM\Aeris\Integrations\Cloudflare\Exceptions;
 
-use RuntimeException;
+use MM\Aeris\Support\Problems\OperationFailure;
+use MM\Aeris\Support\Problems\Problem;
 
-class CloudflareOperationException extends RuntimeException {}
+class CloudflareOperationException extends OperationFailure
+{
+    /**
+     * Treat Cloudflare failures as routing problems that Aeris retries.
+     *
+     * @return Problem Default problem.
+     */
+    protected function defaultProblem(): Problem
+    {
+        return Problem::RouteFailed;
+    }
+}

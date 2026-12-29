@@ -3,14 +3,17 @@
 namespace MM\Aeris\Backups\Jobs;
 
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\DB;
 use MM\Aeris\Alerts\Services\AlertEvents;
 use MM\Aeris\Backups\Models\SiteBackup;
 use MM\Aeris\Backups\Services\SiteBackups;
+use MM\Aeris\Portal\Jobs\RecordsOperationAttempt;
 use MM\Aeris\Portal\Services\OperationTelemetry;
 use MM\Aeris\Support\Copy;
-use RuntimeException;
+use MM\Aeris\Support\Problems\OperationProblems;
+use MM\Aeris\Support\Problems\Problem;
 use Throwable;
 
 class RunSiteBackup implements ShouldQueue
@@ -32,6 +35,16 @@ class RunSiteBackup implements ShouldQueue
     public function __construct(public string $backupId) {}
 
     /**
+     * Record which queue consumer runs each attempt so emergency release can prove it has finished.
+     *
+     * @return array<int, object> Job middleware.
+     */
+    public function middleware(): array
+    {
+        return [new RecordsOperationAttempt('backup', $this->backupId)];
+    }
+
+    /**
      * Poll until the worker and portal have completed the backup.
      *
      * @param  SiteBackups  $backups  Backup gateway.
@@ -46,15 +59,14 @@ class RunSiteBackup implements ShouldQueue
         try {
             $backup = $backups->reconcile($backup);
         } catch (Throwable $exception) {
-            $changed = SiteBackup::whereKey($backup->id)->whereIn('state', ['queued', 'running', 'transferring'])->update(['error' => $exception instanceof RuntimeException ? $exception->getMessage()
-                : Copy::text('messages.sites.backups.jobs.the-backup-could-not-continue-we-will')]);
-            if ($changed) {
-                OperationTelemetry::model($backup, 'monitoring_failed');
+            if (OperationProblems::attempt($this->guarded($backup), $backup, $exception)) {
+                throw $exception;
             }
-            throw $exception;
+
+            return;
         }
         if (in_array($backup->state, ['queued', 'running', 'transferring'], true)) {
-            SiteBackup::whereKey($backup->id)->whereIn('state', ['queued', 'running', 'transferring'])->update(['error' => null]);
+            OperationProblems::clear($this->guarded($backup));
             $this->release(10);
         }
     }
@@ -69,11 +81,23 @@ class RunSiteBackup implements ShouldQueue
     {
         DB::transaction(function (): void {
             $changed = SiteBackup::whereKey($this->backupId)->whereIn('state', ['queued', 'running', 'transferring'])
-                ->update(['state' => 'unknown', 'error' => Copy::text('messages.sites.backups.jobs.backup-monitoring-could-not-confirm-the-worker')]);
+                ->update(['state' => 'unknown', 'error' => Copy::text('messages.sites.backups.jobs.backup-monitoring-could-not-confirm-the-worker'),
+                    'error_code' => Problem::OutcomeUnconfirmed->value]);
             if ($changed && ($backup = SiteBackup::find($this->backupId))) {
                 OperationTelemetry::model($backup, 'monitoring_failed');
                 app(AlertEvents::class)->operation($backup);
             }
         });
+    }
+
+    /**
+     * Scope a query to this job's still-active backup.
+     *
+     * @param  SiteBackup  $backup  Backup being advanced.
+     * @return Builder Guarded query.
+     */
+    private function guarded(SiteBackup $backup): Builder
+    {
+        return SiteBackup::whereKey($backup->id)->whereIn('state', ['queued', 'running', 'transferring']);
     }
 }

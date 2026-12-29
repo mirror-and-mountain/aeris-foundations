@@ -14,7 +14,12 @@
             <p>{{ \MM\Aeris\Support\Copy::text('pages.sites.show.queue-health.'.($queueHealth['state'] === 'busy' ? 'busy-action' : 'action')) }}</p>
             <p class="muted">@copy('pages.sites.show.queue-health.queue', ['connection' => $queueHealth['connection'], 'queue' => $queueHealth['queue']])</p>
             @if (auth('web')->user()?->role === \MM\Aeris\Enums\PortalRole::SuperAdmin)
-                <a href="{{ route('logs.index') }}">@copy('pages.sites.show.queue-health.logs')</a>
+                <div class="action-bar" x-data="{ busy: false }">
+                    <form method="post" action="{{ route('queue-workers.restart') }}" x-on:submit="if (busy) $event.preventDefault(); else busy = true">
+                        @csrf<button type="submit" class="button-secondary" title="{{ \MM\Aeris\Support\Copy::text('pages.shared.issues.queue.restart-body') }}" :disabled="busy">@copy('pages.shared.issues.queue.restart')</button>
+                    </form>
+                    <a href="{{ route('logs.index') }}">@copy('pages.sites.show.queue-health.logs')</a>
+                </div>
             @endif
         </section>
     @endif

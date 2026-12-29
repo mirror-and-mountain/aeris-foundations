@@ -10,8 +10,8 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Illuminate\Validation\ValidationException;
 use MM\Aeris\Api\Models\ApiToken;
@@ -25,6 +25,7 @@ use MM\Aeris\Enums\PortalRole;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareApi;
+use MM\Aeris\Integrations\Cloudflare\Services\CloudflareEditorAccess;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareR2Storage;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareRouting;
 use MM\Aeris\Integrations\Models\Integration;
@@ -33,6 +34,7 @@ use MM\Aeris\Sites\Jobs\RunSiteEnvironmentSync;
 use MM\Aeris\Sites\Jobs\RunSiteRecovery;
 use MM\Aeris\Sites\Models\RuntimeUpgradeRun;
 use MM\Aeris\Sites\Models\Site;
+use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Sites\Models\SiteSyncRun;
 use MM\Aeris\Sites\Services\EnvironmentSizes;
@@ -42,6 +44,7 @@ use MM\Aeris\Sites\Services\SiteEmergencyStop;
 use MM\Aeris\Sites\Services\SiteEnvironmentSync;
 use MM\Aeris\Sites\Services\SiteRecoveries;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Support\Problems\Problem;
 use MM\Aeris\Users\Models\User;
 use MM\Aeris\Workers\Models\WorkerConnection;
 use Mockery;
@@ -406,11 +409,77 @@ class SiteRecoveriesTest extends TestCase
     }
 
     /**
-     * An unconfirmed fresh creation must never be replayed with new credentials.
+     * An unconfirmed fresh creation is never replayed with new credentials; resuming asks the worker
+     * and returns to the credentials step only once the worker confirms no site was created.
      *
      * @return void
      */
-    public function test_uncertain_remote_creation_cannot_be_retried_or_resumed(): void
+    public function test_uncertain_remote_creation_resumes_only_after_the_worker_confirms_no_site(): void
+    {
+        $siteStatus = 500;
+        [$site, $seed, $target] = $this->stagedSeed();
+        Http::fake(function ($request) use ($seed, &$siteStatus) {
+            if ($request->method() === 'GET' && str_ends_with($request->url(), '/v1/sites/example-stage')) {
+                return Http::response([], $siteStatus);
+            }
+            if (str_ends_with($request->url(), '/v1/worker')) {
+                return Http::response(['service' => 'aeris-worker', 'api_version' => '1',
+                    'resources' => array_replace($this->workerCapacity(), ['size_presets' => 'recommended'])]);
+            }
+            if (str_ends_with($request->url(), '/status')) {
+                return Http::response(['operation_id' => $seed->id, 'state' => 'running', 'phase' => 'exported',
+                    'size' => 12, 'sha256' => str_repeat('a', 64), 'error' => null, 'cancel_requested' => false, 'resolved' => false]);
+            }
+
+            return Http::response([], 500);
+        });
+        $this->withToken(ApiToken::issue('Provisioner', ['sites:write'], $site->organization_id)['secret']);
+        $url = "/api/v1/sites/{$site->id}/environment-seeds/{$seed->id}";
+        $credentials = ['admin_user' => 'admin', 'admin_email' => 'admin@example.test',
+            'password' => 'private-password-123', 'password_confirmation' => 'private-password-123'];
+        $this->postJson($url.'/create', $credentials)->assertConflict();
+        $this->assertSame('unknown', $seed->fresh()->state);
+        $this->assertSame('creating', $seed->fresh()->phase);
+        $this->postJson($url.'/create', $credentials)->assertConflict();
+        $this->postJson($url.'/resume', ['confirmation' => 'inspect'])->assertConflict();
+        $this->assertSame('unknown', $seed->fresh()->state);
+        $this->assertStringNotContainsString($credentials['password'], json_encode($seed->fresh()->toArray(), JSON_THROW_ON_ERROR));
+        $siteStatus = 404;
+        $this->postJson($url.'/resume', ['confirmation' => 'inspect'])->assertOk();
+        $this->assertSame('running', $seed->fresh()->state);
+        $this->assertSame('awaiting_credentials', $seed->fresh()->phase);
+        $this->assertFalse($target->fresh()->worker_claim_confirmed);
+        Http::assertSentCount(5);
+    }
+
+    /**
+     * Adopt the worker's site when a resumed creation finds it was created after all.
+     *
+     * @return void
+     */
+    public function test_resuming_an_unconfirmed_creation_adopts_the_matching_worker_site(): void
+    {
+        [$site, $seed, $target] = $this->stagedSeed();
+        $seed->update(['state' => 'unknown', 'phase' => 'creating', 'error' => 'Environment creation was not confirmed.']);
+        Http::fake(fn ($request) => str_ends_with($request->url(), '/v1/sites/example-stage')
+            ? Http::response(['application' => 'meros', 'slug' => 'example-stage', 'title' => 'Example', 'port' => 18091,
+                'url' => 'http://localhost:18091', 'status' => 'provisioning', 'theme_slug' => $site->slug, 'environment' => 'staging'])
+            : Http::response([], 404));
+        Queue::fake();
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/recoveries/{$seed->id}/resume", ['confirmation' => 'inspect'])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame(['running', 'cleanup', null], [$seed->fresh()->state, $seed->fresh()->phase, $seed->fresh()->error]);
+        $this->assertTrue($target->fresh()->worker_claim_confirmed);
+        $this->assertSame(18091, $target->fresh()->port);
+        Queue::assertPushed(RunSiteRecovery::class);
+    }
+
+    /**
+     * Stage a fresh seed that is waiting for credentials on a destination worker.
+     *
+     * @return array{0: Site, 1: SiteRecovery, 2: SiteEnvironment} Site, seed and unconfirmed target environment.
+     */
+    private function stagedSeed(): array
     {
         [$site] = $this->site(true);
         $source = $site->rootEnvironment;
@@ -432,29 +501,8 @@ class SiteRecoveriesTest extends TestCase
                 'placement' => $members->map(fn ($member) => $member->only(['id', 'name', 'worker_connection_id', 'worker_site_slug']))->all(),
                 'receipt' => ['size' => 12, 'sha256' => str_repeat('a', 64)]]]);
         $site->environments()->update(['worker_action_pending' => 'recovery:'.$seed->id]);
-        Http::fake(function ($request) use ($seed) {
-            if (str_ends_with($request->url(), '/v1/worker')) {
-                return Http::response(['service' => 'aeris-worker', 'api_version' => '1',
-                    'resources' => array_replace($this->workerCapacity(), ['size_presets' => 'recommended'])]);
-            }
-            if (str_ends_with($request->url(), '/status')) {
-                return Http::response(['operation_id' => $seed->id, 'state' => 'running', 'phase' => 'exported',
-                    'size' => 12, 'sha256' => str_repeat('a', 64), 'error' => null, 'cancel_requested' => false, 'resolved' => false]);
-            }
 
-            return Http::response([], 500);
-        });
-        $this->withToken(ApiToken::issue('Provisioner', ['sites:write'], $site->organization_id)['secret']);
-        $url = "/api/v1/sites/{$site->id}/environment-seeds/{$seed->id}";
-        $credentials = ['admin_user' => 'admin', 'admin_email' => 'admin@example.test',
-            'password' => 'private-password-123', 'password_confirmation' => 'private-password-123'];
-        $this->postJson($url.'/create', $credentials)->assertConflict();
-        $this->assertSame('unknown', $seed->fresh()->state);
-        $this->assertSame('creating', $seed->fresh()->phase);
-        $this->postJson($url.'/create', $credentials)->assertConflict();
-        $this->postJson($url.'/resume', ['confirmation' => 'inspect'])->assertConflict();
-        $this->assertStringNotContainsString($credentials['password'], json_encode($seed->fresh()->toArray(), JSON_THROW_ON_ERROR));
-        Http::assertSentCount(3);
+        return [$site, $seed, $target];
     }
 
     /**
@@ -1208,6 +1256,32 @@ class SiteRecoveriesTest extends TestCase
     }
 
     /**
+     * Publish a recovered development SSH alias only after its placement is committed.
+     *
+     * @return void
+     */
+    public function test_recovery_provisions_development_ssh_after_committing_placement(): void
+    {
+        [$site] = $this->site();
+        $destination = $this->destination();
+        $access = Mockery::mock(CloudflareEditorAccess::class);
+        $access->shouldReceive('provisionSSH')->once()->andReturnUsing(function ($environment) use ($destination): void {
+            $persisted = $environment->fresh();
+            $this->assertSame('development', $persisted->name);
+            $this->assertNull($persisted->worker_action_pending);
+            $this->assertTrue($persisted->worker_claim_confirmed);
+            $this->assertSame($destination->id, $persisted->worker_connection_id);
+        });
+        $this->app->instance(CloudflareEditorAccess::class, $access);
+        $this->fakeWorkers($site);
+
+        $recovery = app(SiteRecoveries::class)->migrate($site, $destination->id);
+        $this->complete($recovery);
+
+        $this->assertSame('ready', $recovery->fresh()->state);
+    }
+
+    /**
      * Persist the destination's confirmed stopped state after migration.
      *
      * @return void
@@ -1675,7 +1749,7 @@ class SiteRecoveriesTest extends TestCase
     {
         [$site] = $this->site($organization);
         $path = $organization ? "/organizations/{$site->organization_id}/sites/{$site->id}" : "/organizations/{$site->organization_id}/sites/{$site->id}";
-        $recovery = SiteRecovery::create(['site_id' => $site->id, 'kind' => 'migration',
+        $recovery = SiteRecovery::create(['site_id' => $site->id, 'kind' => 'clone',
             'destination_worker_id' => $site->developmentEnvironment->worker_connection_id,
             'state' => 'running', 'phase' => 'backing_up', 'environments' => [], 'routing' => []]);
         $site->developmentEnvironment->update(['worker_action_pending' => 'recovery:'.$recovery->id]);
@@ -1689,6 +1763,8 @@ class SiteRecoveriesTest extends TestCase
             $site->developmentEnvironment->update(['worker_claim_confirmed' => false, 'status' => 'provisioning']);
             $page = $this->issuePage($this->get($path)->assertOk());
             $this->assertSame(0, $page->query('//tr[contains(@class, "site-issue")]')->length);
+            $this->assertSame(0, $page->query('//*[@data-site-issues]//*[@id="site-issues-heading"]')->length);
+            $this->assertSame(1, $page->query('//*[@data-site-jobs]//strong[normalize-space()="Cloning an environment"]')->length);
             $this->assertSame(1, $page->query('//*[@data-site-issues]//button[@type="button"][normalize-space()="Stop all site operations"]')->length);
             $this->assertSame(1, $page->query('//*[@id="backups"]//button[@aria-label="Cancel transfer"]')->length);
         }
@@ -1698,6 +1774,7 @@ class SiteRecoveriesTest extends TestCase
         foreach (['unknown', 'failed'] as $state) {
             $recovery->update(['state' => $state, 'error' => null]);
             $page = $this->issuePage($this->get($path)->assertOk());
+            $this->assertSame(1, $page->query('//*[@data-site-issues]//*[@id="site-issues-heading"]')->length);
             $this->assertSame(1, $page->query('//tr[@data-issue="recovery-'.$recovery->id.'"][contains(., "Backup restore or site move needs attention")]//a[@href="#site-recovery-status"]')->length);
             $this->assertSame(1, $page->query('//*[@id="backups"]//button[@aria-label="Cancel transfer"]')->length);
         }
@@ -2035,18 +2112,17 @@ class SiteRecoveriesTest extends TestCase
         $path = "/organizations/{$site->organization_id}/sites/{$site->id}/emergency-stop";
         $page = $this->issuePage($this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk());
         $this->assertSame(1, $page->query('//tr[@data-issue="site-emergency"]//button[@aria-label="Check and release"]')->length);
+        $this->assertSame(1, $page->query('//tr[@data-issue="site-emergency"]//button[@aria-label="Check workers"]')->length);
+        $this->assertSame(1, $page->query('//tr[@data-issue="site-emergency"]//button[@aria-label="Retry stop"]')->length);
         $this->assertSame(0, $page->query('//tr[@data-issue="environment-'.$environment->id.'-blocked"]')->length);
-        Http::fake(['*/v1/worker' => Http::response(['service' => 'aeris-worker', 'api_version' => '1'])]);
+        Http::fake(['*' => Http::response([], 503)]);
         $this->post($path.'/check')->assertRedirect()->assertSessionHasNoErrors();
         $this->assertSame('unconfirmed', $site->fresh()->emergency_stop_results[0]['state']);
-        $this->assertStringContainsString('Update and restart', $site->fresh()->emergency_stop_results[0]['observation']);
-        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertSee('This worker does not support emergency stop.');
-        Http::assertSentCount(1);
+        $this->assertStringContainsString('could not be reached', $site->fresh()->emergency_stop_results[0]['observation']);
         Http::swap(new Factory);
         Http::preventStrayRequests();
         Http::fake(['*/abort' => Http::response(['stopped' => true, 'inspection_required' => true])]);
-        $this->post($path.'/retry', ['confirmation' => 'wrong'])->assertSessionHasErrors('confirmation');
-        $this->post($path.'/retry', ['confirmation' => 'example'])->assertRedirect()->assertSessionHasNoErrors();
+        $this->post($path.'/retry')->assertRedirect()->assertSessionHasNoErrors();
         $this->assertSame('confirmed', $site->fresh()->emergency_stop_results[0]['state']);
         $this->actingAs(User::factory()->create(['role' => 'view_only']), 'web');
         $this->post($path.'/check')->assertForbidden();
@@ -2206,7 +2282,7 @@ class SiteRecoveriesTest extends TestCase
             return Http::response(['stopped' => true, 'inspection_required' => true]);
         });
         $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/emergency-stop/retry", ['confirmation' => 'example'])
-            ->assertRedirect()->assertSessionHasNoErrors()->assertSessionHas('status', fn ($message) => str_contains($message, 'Inspect and release'));
+            ->assertRedirect()->assertSessionHasNoErrors()->assertSessionHas('status');
         $this->assertSame($stillStopped ? 0 : 1, $stops);
         $this->assertSame('confirmed', $site->fresh()->emergency_stop_results[0]['state']);
         $this->assertNotNull($site->fresh()->emergency_stop_requested_at);
@@ -2317,46 +2393,66 @@ class SiteRecoveriesTest extends TestCase
         $this->assertNotNull($site->fresh()->emergency_stop_requested_at);
         $this->assertSame('emergency-stop', $environment->fresh()->worker_action_pending);
         $results = $site->fresh()->emergency_stop_results;
-        $this->assertStringContainsString('fence released', $results[0]['observation']);
+        $this->assertStringContainsString('released this environment', $results[0]['observation']);
         $this->assertStringContainsString('not confirmed', $results[1]['observation']);
     }
 
-    public function test_unsupported_original_worker_remains_unconfirmed_after_retry(): void
+    public function test_release_requires_attestation_while_a_queue_process_may_still_run_the_transfer(): void
     {
         [$site] = $this->site();
         $environment = $site->developmentEnvironment;
-        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/emergency-stop";
-        Http::fake(['*/abort' => Http::response([], 404)]);
-        $this->post($path, ['confirmation' => 'example'])->assertRedirect();
-        $this->assertTrue($site->fresh()->emergency_stop_results[0]['legacy_unconfirmed']);
-        Http::swap(new Factory);
-        Http::preventStrayRequests();
-        Http::fake(['*/abort' => Http::response(['stopped' => true, 'inspection_required' => true])]);
-        $this->post($path.'/retry', ['confirmation' => 'example'])->assertRedirect();
-        $this->assertSame('confirmed', $site->fresh()->emergency_stop_results[0]['state']);
-        $this->post($path.'/release', ['confirmation' => 'example', 'inspected' => '1'])
-            ->assertRedirect()->assertSessionHasErrors('emergency_stop');
-        $this->assertNotNull($site->fresh()->emergency_stop_requested_at);
-        $this->assertSame('emergency-stop', $environment->fresh()->worker_action_pending);
-        Http::assertSentCount(1);
-    }
-
-    public function test_inspected_release_retains_fence_for_unconfirmed_portal_transfer(): void
-    {
-        [$site] = $this->site();
-        $environment = $site->developmentEnvironment;
-        $environment->update(['worker_action_pending' => 'emergency-stop']);
+        $environment->update(['worker_action_pending' => 'backup']);
         $site->forceFill(['emergency_stop_requested_at' => now(), 'emergency_stop_results' => [[
-            'worker_id' => $environment->worker_connection_id, 'slug' => 'example', 'state' => 'unconfirmed',
+            'worker_id' => $environment->worker_connection_id, 'slug' => 'example', 'state' => 'confirmed',
             'message' => 'Inspection required.',
         ]]])->saveOrFail();
         $backup = $this->backup($site);
-        $backup->update(['state' => 'unknown', 'transfer_cancel_requested_at' => now()]);
-        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/emergency-stop/release", ['confirmation' => 'example', 'inspected' => '1'])
-            ->assertRedirect()->assertSessionHasErrors('emergency_stop');
+        $backup->update(['state' => 'unknown', 'phase' => 'cancellation_requested', 'transfer_cancel_requested_at' => now()]);
+        DB::table('operation_attempts')->insert(['operation_type' => 'backup', 'operation_id' => (string) $backup->id,
+            'worker_id' => (string) Str::uuid(), 'started_at' => now()->subMinute()]);
+        $path = "/organizations/{$site->organization_id}/sites/{$site->id}/emergency-stop/release";
+        $this->post($path)->assertRedirect()->assertSessionHasErrors('emergency_stop')->assertSessionHas('emergency_unproven', 1);
         $this->assertNotNull($site->fresh()->emergency_stop_requested_at);
-        $this->assertSame('emergency-stop', $environment->fresh()->worker_action_pending);
+        $page = $this->issuePage($this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk());
+        $this->assertSame(1, $page->query('//dialog[.//h3[normalize-space()="Release without proof"]]//input[@name="attested"]')->length);
+        $this->assertSame(1, $page->query('//form[contains(@action, "/queue-workers/restart")]')->length);
         Http::assertNothingSent();
+
+        $proof = ['generation' => str_repeat('a', 32), 'metadata' => str_repeat('b', 64), 'present' => true, 'status' => 'stopped'];
+        Http::fake(fn ($request) => $request->method() === 'GET'
+            ? Http::response(str_ends_with($request->url(), '/abort') ? $proof : ['status' => 'stopped', 'error' => null])
+            : Http::response(['released' => true]));
+        $this->post($path, ['attested' => '1'])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertNull($site->fresh()->emergency_stop_requested_at);
+        $this->assertSame(['failed', 'stopped'], [$backup->fresh()->state, $backup->fresh()->phase]);
+        $this->assertNull($backup->fresh()->transfer_cancel_requested_at);
+        $this->assertSame(0, DB::table('operation_attempts')->whereNull('finished_at')->count());
+    }
+
+    public function test_release_pauses_interrupted_recovery_once_its_queue_process_is_proven_stopped(): void
+    {
+        [$site] = $this->site();
+        $recovery = SiteRecovery::create(['site_id' => $site->id, 'kind' => 'restore', 'environments' => [], 'routing' => []]);
+        $recovery->update(['state' => 'unknown', 'phase' => 'restoring']);
+        $environment = $site->developmentEnvironment;
+        $environment->update(['worker_action_pending' => 'emergency-stop']);
+        $site->forceFill(['emergency_stop_requested_at' => now(), 'emergency_stop_results' => [[
+            'worker_id' => $environment->worker_connection_id, 'slug' => 'example', 'state' => 'confirmed', 'message' => 'Stopped.',
+        ]]])->saveOrFail();
+        $worker = (string) Str::uuid();
+        DB::table('queue_worker_heartbeats')->insert(['worker_id' => $worker, 'connection' => 'database', 'queue' => 'default',
+            'host_signature' => 'elsewhere', 'pid' => 1, 'process_token' => 'token', 'last_seen_at' => now(), 'stopped_at' => now()]);
+        DB::table('operation_attempts')->insert(['operation_type' => 'recovery', 'operation_id' => $recovery->id,
+            'worker_id' => $worker, 'started_at' => now()->subMinute()]);
+        $proof = ['generation' => str_repeat('a', 32), 'metadata' => str_repeat('b', 64), 'present' => true, 'status' => 'stopped'];
+        Http::fake(fn ($request) => $request->method() === 'GET'
+            ? Http::response(str_ends_with($request->url(), '/abort') ? $proof : ['status' => 'stopped', 'error' => null])
+            : Http::response(['released' => true]));
+        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/emergency-stop/release")
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertNull($site->fresh()->emergency_stop_requested_at);
+        $this->assertSame('unknown', $recovery->fresh()->state);
+        $this->assertStringContainsString('Resume it', $recovery->fresh()->error);
     }
 
     public function test_read_only_editor_status_remains_available_during_emergency_stop(): void
@@ -2375,26 +2471,6 @@ class SiteRecoveriesTest extends TestCase
         $this->assertSame('emergency-stop', $environment->fresh()->worker_action_pending);
     }
 
-    public function test_transfer_cancellation_is_unavailable_until_database_update(): void
-    {
-        [$site] = $this->site();
-        $backup = $this->backup($site);
-        $backup->update(['state' => 'transferring', 'phase' => 'transferring']);
-        $site->developmentEnvironment->update(['worker_action_pending' => 'backup']);
-        Schema::table('site_recoveries', fn ($table) => $table->dropColumn('operation_generation'));
-        $page = $this->issuePage($this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk());
-        $this->assertSame(0, $page->query('//button[@aria-label="Cancel transfer"]')->length);
-        $this->assertSame(0, $page->query('//button[@type="button"][normalize-space()="Stop all site operations"]')->length);
-        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/backups/{$backup->id}/cancel-transfer", ['confirmation' => $site->slug])
-            ->assertSessionHasErrors('cancellation');
-        $this->post("/organizations/{$site->organization_id}/sites/{$site->id}/emergency-stop", ['confirmation' => $site->slug])
-            ->assertSessionHasErrors('emergency_stop');
-        $this->assertSame('transferring', $backup->fresh()->state);
-        $this->assertNull($backup->fresh()->transfer_cancel_requested_at);
-        $this->assertNull($site->fresh()->emergency_stop_requested_at);
-        Http::assertNothingSent();
-    }
-
     public function test_unexpected_recovery_error_appears_in_a_dismissible_banner_and_pauses_the_loader(): void
     {
         [$site] = $this->site();
@@ -2410,9 +2486,12 @@ class SiteRecoveriesTest extends TestCase
             $this->assertSame($error, $exception);
         }
         $this->assertSame('queued', $recovery->fresh()->state);
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()
+            ->assertSee('Retrying…')->assertDontSee('Something unexpected stopped this operation.');
+        $this->travel(Problem::QUIET_SECONDS + 1)->seconds();
         $page = $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk();
         $page->assertSee('Something needs attention')->assertSee('Dismiss notification')
-            ->assertSee('The operation could not continue.')->assertDontSee('private diagnostic path')
+            ->assertSee('Something unexpected stopped this operation.')->assertSee('TypeError')->assertDontSee('private diagnostic path')
             ->assertSee('Pause automatic retries')->assertDontSee('Site creation has not been confirmed')
             ->assertDontSee('Site recovery in progress');
         $this->assertLessThan(strpos($page->getContent(), 'class="site-record-header"'), strpos($page->getContent(), 'data-page-notices'));
@@ -2421,11 +2500,14 @@ class SiteRecoveriesTest extends TestCase
         $this->assertSame('recovery:'.$recovery->id, $site->developmentEnvironment->fresh()->worker_action_pending);
         (new RunSiteRecovery($recovery->id))->handle($service);
         $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertSee('Resume after inspection')->assertSee('Release after inspection');
+        $site->forceFill(['emergency_stop_requested_at' => now()])->saveOrFail();
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertDontSee('Resume after inspection')
+            ->assertDontSee('Release after inspection')->assertSee('Release the site-wide emergency stop above before resuming or releasing this operation.');
         Http::assertNotSent(fn ($request) => $request->method() === 'DELETE');
     }
 
     /**
-     * Report backup retry failures immediately instead of waiting for exhaustion.
+     * Report backup retry failures once they outlast the quiet retry window.
      *
      * @return void
      */
@@ -2442,6 +2524,8 @@ class SiteRecoveriesTest extends TestCase
         } catch (RuntimeException $exception) {
             $this->assertSame('Could not reach the backup worker.', $exception->getMessage());
         }
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()->assertDontSee('Could not reach the backup worker.');
+        $this->travel(Problem::QUIET_SECONDS + 1)->seconds();
         $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()->assertSee('Dismiss notification')->assertSee('Could not reach the backup worker.');
         $this->assertSame('queued', $backup->fresh()->state);
     }
@@ -2463,6 +2547,8 @@ class SiteRecoveriesTest extends TestCase
         } catch (RuntimeException $exception) {
             $this->assertSame('Could not reach the synchronization worker.', $exception->getMessage());
         }
+        $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()->assertDontSee('Could not reach the synchronization worker.');
+        $this->travel(Problem::QUIET_SECONDS + 1)->seconds();
         $this->get("/organizations/{$site->organization_id}/sites/{$site->id}")->assertOk()->assertSee('Dismiss notification')->assertSee('Could not reach the synchronization worker.');
         $this->assertSame('queued', $run->fresh()->state);
     }

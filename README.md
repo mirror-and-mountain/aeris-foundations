@@ -716,9 +716,10 @@ records are never adopted or overwritten. The DNS-only name exposes the worker
 address and connects directly, not through the Cloudflare tunnel. Strict host-key
 verification is available through downloadable connection and known-host files.
 
-Native SSH mounts only the WordPress document root at `/var/www/html/public`,
-including `wp-content`, and its private SSH home; it does not expose the Composer
-project root. This is not a full chroot. SSH and browser editing each expire after
+Native SSH mounts the application's workspace and a private SSH home. For Meros,
+the workspace is the WordPress document root (`/var/www/html/public`), not the
+Composer project root. For Laravel, it is the project root (`/var/www/html`).
+This is not a full chroot. SSH and browser editing each expire after
 30 idle minutes with a five-minute warning. Terminal or VS Code activity extends
 SSH access; keepalives and SFTP traffic alone do not. Close browser editing and
 disable SSH separately before backups, synchronization or other data operations.
@@ -1113,32 +1114,78 @@ before resuming or releasing reservations; cancellation remains unconfirmed
 until that inspection. No site data or volumes are deleted by the request.
 
 The site record also offers a super-administrator emergency stop. It first
-records a site inspection block, pauses tracked transfers and advances recovery
-and sync generations, then requests worker stops for the current environments
-and any affected migration placements. Results are recorded per placement;
-unsupported, unreachable or timed-out workers are unconfirmed. Already-running
-portal requests and daemon-side work may continue, particularly on older
-versions. Inspect processes, worker state and data; manual cleanup may be
-required. The site record can check worker observations and retry unconfirmed
-placements after an unsupported worker is updated and restarted. Retry rechecks
-previously confirmed placements as well: a historical stop does not suppress a
-new request if current worker inspection fails. A failed fresh check marks the
-placement unconfirmed again. These checks
-do not prove portal requests or daemon-side work have stopped. The site remains
-blocked until manual cleanup is acknowledged and all recorded worker placements
-pass generation-bound inspection and release. An unconfirmed portal transfer,
-move, restore or sync remains blocked: this version cannot prove that its
-original queue process exited. A worker that did not support the original
-stop also remains unconfirmed after an upgrade. For a runtime request that was
-never accepted, an inspected release can ask a supporting worker to durably
-cancel the original UUID before releasing the stop. The worker must confirm
-there is no runtime journal, active runtime reservation or safety backup.
-Delayed submissions of that UUID remain rejected after release or restart.
-The portal clears that runtime reservation and leaves the environment stopped;
-accepted runtime changes still require normal settlement or recovery.
-Apply migrations
-023000, 024000 and 025000 before deploying these controls or their associated
-job changes.
+records a site block, pauses tracked transfers and advances recovery and sync
+generations so in-flight jobs stop at their next check, then requests worker
+stops for the current environments and any affected migration placements.
+Results are recorded per placement; unreachable or timed-out workers are
+unconfirmed. From **Needs attention**, a super-administrator can check the
+workers, retry unconfirmed stops and release the site.
+
+Release requires every recorded worker placement to pass generation-bound
+inspection and release. It also requires proof that no portal queue process is
+still running an interrupted move, restore, sync, backup or runtime change.
+Each attempt of those jobs records the queue consumer that ran it; the attempt
+is proven finished when the job returns, or when that consumer later reports
+idle, stops or is found dead on the same host. When proof is missing, release
+shows the queue consumers and offers **Restart queue workers**
+(`queue:restart`, which needs a database or Redis queue and a process manager
+that restarts consumers). The operator can then confirm the restart to release
+without proof. After release, moves, restores and syncs are paused and can be
+resumed from their own controls; their safety backups return to the owning
+operation; standalone backups are marked stopped so a new one can be taken.
+Finished attempt history is pruned daily.
+
+For a runtime request that was never accepted, release asks the worker to
+durably cancel the original UUID first. The worker must confirm there is no
+runtime journal, active runtime reservation or safety backup. Delayed
+submissions of that UUID remain rejected after release or restart. The portal
+clears that runtime reservation and leaves the environment stopped; accepted
+runtime changes still require normal settlement or recovery.
+
+## Operation problems
+
+Moves, restores, clones, syncs, backups and runtime changes record a fixed
+problem code (`error_code`), a readable explanation, optional technical detail
+and a failure count. Errors from unexpected exceptions only record the class
+name, so private paths never reach the page.
+
+Problems Aeris can retry (an unreachable worker, a temporary worker or route
+failure, a reservation conflict) show as **Retrying…** until three attempts
+fail or two minutes pass; only then do they appear in **Needs attention**.
+Problems that need a decision, such as a changed destination or an unconfirmed
+outcome, stop retries immediately and hold the operation as unconfirmed.
+
+Every action in **Needs attention**, the recovery and sync panels and the
+runtime controls comes from one registry (`IssueActions`). It decides which role
+may take an action and whether the operation's current state allows it, and the
+controllers enforce the same rules: a forbidden role gets 403 and a state that
+has moved on gets 409. **Check and fix** adopts an unconfirmed environment when
+its worker reports the expected idle site. When an environment is pending
+deletion and its worker cannot be reached, a super-administrator can remove the
+record after confirming they inspected the worker. A clone or restore
+interrupted while creating its worker site can be resumed: Aeris adopts a
+matching worker site, or asks for credentials again when the worker has none.
+
+Customers see the same problems without operator detail. Each one says who is
+handling it: **Retrying automatically**, **Our team is resolving this**, or
+**You can fix this**, which only appears when the customer has a safe
+**Try again** or **Check status** action from the same registry. Quiet retries
+stay hidden from customers too.
+
+Worker tunnels have one recovery action. **Check and fix** on the Cloudflare
+integration page (and on the worker's routing card) appears when a tunnel's
+creation, connector start or stop, or deletion was interrupted, or when a
+recorded tunnel is missing, down or has failed routes. It settles the
+interrupted step by reading Cloudflare and the worker instead of repeating it:
+an unconfirmed creation adopts the tunnel with the same unique name or creates
+it if none exists, and an unconfirmed deletion removes the reservation only
+when Cloudflare and the worker both confirm the tunnel is gone. It then
+reconnects the connector, ingress and routes, except after a connector stop,
+which it never restarts. An operation still within its first two minutes is
+left alone. A failed route shows **Try again** in **Needs attention** for
+super-administrators. **Disconnect and clean up** resumes routes and tunnels it
+was deleting when it stopped; other unfinished tunnels need **Check and fix**
+first.
 
 ## Site analytics
 

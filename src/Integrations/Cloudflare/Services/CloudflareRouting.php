@@ -10,6 +10,7 @@ use MM\Aeris\Integrations\Cloudflare\Exceptions\CloudflareOperationException;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareDeployment;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareHostname;
 use MM\Aeris\Integrations\Cloudflare\Models\CloudflareRoute;
+use MM\Aeris\Integrations\Models\Integration;
 use MM\Aeris\Sites\Models\SiteEnvironment;
 use MM\Aeris\Sites\Models\SiteRecovery;
 use MM\Aeris\Sites\Services\EnvironmentDeletionCleanup;
@@ -1059,42 +1060,121 @@ class CloudflareRouting
     }
 
     /**
-     * Recover an uncertain create by its unique recorded name without creating a duplicate.
+     * Report whether a worker tunnel needs Check and fix: an interrupted operation, or a recorded tunnel with a known problem.
      *
-     * @param  CloudflareDeployment  $deployment  The unresolved reservation.
-     * @return void
+     * @param  CloudflareDeployment  $deployment  The worker tunnel.
+     * @param  string|null  $health  Provider health from the integration page, when read.
+     * @return bool Whether the fix action applies now.
      */
-    public function recover(CloudflareDeployment $deployment): void
+    public static function needsFix(CloudflareDeployment $deployment, ?string $health = null): bool
     {
-        if ($deployment->tunnel_id !== null || $deployment->state !== 'uncertain') {
-            throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.only-an-uncertain-tunnel-creation-can-be'));
-        }
-        $matches = $this->api->request('GET', "/accounts/{$deployment->account_id}/cfd_tunnel", ['name' => $deployment->name, 'is_deleted' => 'false']);
-        if (count($matches) !== 1 || ($matches[0]['name'] ?? null) !== $deployment->name) {
-            throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.cloudflare-did-not-return-exactly-one-matching'));
-        }
-        $id = $this->api->identifier($matches[0]['id'] ?? null, '/\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/i');
-        $updated = CloudflareDeployment::whereKey($deployment->id)->whereNull('tunnel_id')->where('state', 'uncertain')
-            ->update(['tunnel_id' => $id, 'state' => 'configured', 'error' => null]);
-        if ($updated !== 1) {
-            throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.the-tunnel-reservation-changed-during-recovery-inspect'));
-        }
+        return match ($deployment->state) {
+            'uncertain' => true,
+            'creating', 'starting', 'stopping', 'deleting' => self::interrupted($deployment),
+            'configured', 'running' => $deployment->error !== null || in_array($health, ['missing', 'down'], true)
+                || $deployment->routes()->where('state', 'error')->exists(),
+            default => false,
+        };
     }
 
     /**
-     * Reconcile a connector operation only after the operator stops and inspects it.
+     * Report whether a pending tunnel operation has finished without an outcome, so reading its state cannot race it.
+     *
+     * Operations run inside one web request; one that recorded a failure, or has not moved for two minutes, has ended.
+     *
+     * @param  CloudflareDeployment  $deployment  The worker tunnel.
+     * @return bool Whether the operation was interrupted.
+     */
+    private static function interrupted(CloudflareDeployment $deployment): bool
+    {
+        return $deployment->error !== null || $deployment->updated_at === null || $deployment->updated_at->lte(now()->subMinutes(2));
+    }
+
+    /**
+     * Bring a worker tunnel back to a known state with one action, then repair its connector, ingress and routes.
+     *
+     * Interrupted operations are settled by reading Cloudflare and the worker, never by repeating the original mutation.
+     * A settled connector start or stop, a deletion and a paused disconnect cleanup are not followed by a repair,
+     * so the fix never restarts a connector the operator stopped or recreates what cleanup is removing.
+     *
+     * @param  CloudflareDeployment  $deployment  The worker tunnel.
+     * @return array{outcome: string, restored: int, failed: int} What changed, and how many routes were reconnected or still fail.
+     */
+    public function fix(CloudflareDeployment $deployment): array
+    {
+        $deployment = CloudflareDeployment::findOrFail($deployment->id);
+        if (! in_array($deployment->state, ['configured', 'running'], true) && ! self::needsFix($deployment)) {
+            throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.tunnel-operation-in-progress'));
+        }
+        $cleanup = (bool) (Integration::where('provider', 'cloudflare')->first()?->settings['cleanup_pending'] ?? false);
+        $outcome = match ($deployment->state) {
+            'uncertain', 'creating' => $this->recover($deployment, $cleanup),
+            'starting', 'stopping' => $this->recoverConnector($deployment),
+            'deleting' => $this->recoverDeletion($deployment) ? 'deleted' : 'kept',
+            default => null,
+        };
+        if ($cleanup || in_array($outcome, ['connector', 'deleted', 'forgotten', 'kept'], true)) {
+            return ['outcome' => $outcome ?? 'settled', 'restored' => 0, 'failed' => 0];
+        }
+        $result = $this->repair($deployment);
+
+        return ['outcome' => $outcome ?? ($result['replaced'] ? 'replaced' : 'repaired'), 'restored' => $result['restored'], 'failed' => $result['failed']];
+    }
+
+    /**
+     * Settle an interrupted create by its unique name: adopt the tunnel Cloudflare has, or create it when none exists.
+     *
+     * Cloudflare rejects duplicate tunnel names, so creating again after an empty lookup cannot leave two tunnels.
+     *
+     * @param  CloudflareDeployment  $deployment  The unresolved reservation.
+     * @param  bool  $cleanup  Whether a disconnect cleanup is paused, in which case a missing tunnel is forgotten instead.
+     * @return string Outcome: adopted, created or forgotten.
+     */
+    private function recover(CloudflareDeployment $deployment, bool $cleanup): string
+    {
+        if ($deployment->tunnel_id !== null || ! in_array($deployment->state, ['uncertain', 'creating'], true)) {
+            throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.only-an-uncertain-tunnel-creation-can-be'));
+        }
+        $matches = $this->api->request('GET', "/accounts/{$deployment->account_id}/cfd_tunnel", ['name' => $deployment->name, 'is_deleted' => 'false']);
+        if (! array_is_list($matches) || count($matches) > 1 || ($matches !== [] && ($matches[0]['name'] ?? null) !== $deployment->name)) {
+            throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.cloudflare-did-not-return-exactly-one-matching'));
+        }
+        $current = CloudflareDeployment::whereKey($deployment->id)->whereNull('tunnel_id')->where('state', $deployment->state);
+        if ($matches === [] && $cleanup) {
+            if ($current->delete() !== 1) {
+                throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.the-tunnel-reservation-changed-during-recovery-inspect'));
+            }
+
+            return 'forgotten';
+        }
+        if ($matches === []) {
+            if ($current->update(['state' => 'creating', 'error' => null]) !== 1) {
+                throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.the-tunnel-reservation-changed-during-recovery-inspect'));
+            }
+            $this->createRemote($deployment->fresh());
+
+            return 'created';
+        }
+        $id = $this->api->identifier($matches[0]['id'] ?? null, '/\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/i');
+        if ($current->update(['tunnel_id' => $id, 'state' => 'configured', 'error' => null]) !== 1) {
+            throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.the-tunnel-reservation-changed-during-recovery-inspect'));
+        }
+
+        return 'adopted';
+    }
+
+    /**
+     * Settle an interrupted connector start or stop from the worker's report without repeating it.
      *
      * @param  CloudflareDeployment  $deployment  The unresolved tunnel.
-     * @param  string  $confirmation  Its exact recorded name.
-     * @return void
+     * @return string Outcome: connector.
      */
-    public function recoverConnector(CloudflareDeployment $deployment, string $confirmation): void
+    private function recoverConnector(CloudflareDeployment $deployment): string
     {
-        DB::transaction(function () use ($deployment, $confirmation): void {
+        DB::transaction(function () use ($deployment): void {
             $current = CloudflareDeployment::lockForUpdate()->findOrFail($deployment->id);
-            if ($current->name !== $confirmation || $current->tunnel_id === null
-                || ! in_array($current->state, ['starting', 'stopping'], true)) {
-                throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.confirm-the-tunnel-name-and-inspect-the'));
+            if ($current->tunnel_id === null || ! in_array($current->state, ['starting', 'stopping'], true)) {
+                throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.the-tunnel-reservation-changed-during-recovery-inspect'));
             }
             $status = $this->worker($current)->connectorStatus();
             if (($status['tunnel_id'] !== null && $status['tunnel_id'] !== $current->tunnel_id)
@@ -1103,22 +1183,22 @@ class CloudflareRouting
             }
             $current->update(['state' => $status['running'] ? 'running' : 'configured', 'error' => null]);
         });
+
+        return 'connector';
     }
 
     /**
-     * Reconcile an inspected deletion using the provider and worker without repeating it.
+     * Settle an interrupted deletion from Cloudflare and the worker without repeating it.
      *
      * @param  CloudflareDeployment  $deployment  The unresolved tunnel.
-     * @param  string  $confirmation  Its exact recorded name.
-     * @return bool Whether the provider tunnel was confirmed absent.
+     * @return bool Whether the provider tunnel was confirmed absent and the record removed.
      */
-    public function recoverDeletion(CloudflareDeployment $deployment, string $confirmation): bool
+    public function recoverDeletion(CloudflareDeployment $deployment): bool
     {
-        return DB::transaction(function () use ($deployment, $confirmation): bool {
+        return DB::transaction(function () use ($deployment): bool {
             $current = CloudflareDeployment::lockForUpdate()->findOrFail($deployment->id);
-            if ($current->name !== $confirmation || $current->state !== 'deleting'
-                || $current->tunnel_id === null || $current->routes()->exists()) {
-                throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.confirm-the-empty-tunnel-name-and-inspect'));
+            if ($current->state !== 'deleting' || $current->tunnel_id === null || $current->routes()->exists()) {
+                throw new CloudflareOperationException(Copy::text('messages.cloudflare.routing.service.the-tunnel-reservation-changed-during-recovery-inspect'));
             }
             $matches = $this->api->request('GET', "/accounts/{$current->account_id}/cfd_tunnel",
                 ['name' => $current->name, 'is_deleted' => 'false']);

@@ -7,6 +7,7 @@ use ErrorException;
 use Illuminate\Contracts\Queue\Job;
 use Illuminate\Database\QueryException;
 use Illuminate\Queue\Events\Looping;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -68,6 +69,60 @@ class QueueWorkerHealth
             return;
         }
         $this->record($connection, $this->subscriptions[$connection] ?? $job->getQueue() ?? 'default');
+    }
+
+    /**
+     * Return this consumer's identity once it has recorded a heartbeat.
+     *
+     * @return string|null Consumer UUID, or null outside a database or Redis queue consumer.
+     */
+    public function workerId(): ?string
+    {
+        return $this->workerId;
+    }
+
+    /**
+     * Report whether a consumer can no longer be running code it started earlier.
+     *
+     * A graceful stop, a confirmed dead or replaced local process, or a later idle loop each prove the
+     * consumer has left any job it was running at $since.
+     *
+     * @param  string  $workerId  Consumer UUID.
+     * @param  CarbonImmutable  $since  When the work in question started.
+     * @return bool Whether the consumer has provably moved on.
+     */
+    public function movedOn(string $workerId, CarbonImmutable $since): bool
+    {
+        $rows = DB::table('queue_worker_heartbeats')->where('worker_id', $workerId)->get();
+        foreach ($rows as $row) {
+            if ($row->stopped_at !== null || $this->locallyDead($row->host_signature, (int) $row->pid, $row->process_token)) {
+                return true;
+            }
+            if ($row->busy_until === null && CarbonImmutable::parse($row->last_seen_at)->greaterThan($since)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * List current consumers for operator display.
+     *
+     * @return Collection<int, object{worker_id: string, queues: string, pid: int, last_seen_at: string, busy: bool, stopped: bool}> Consumers seen in the last day.
+     */
+    public function consumers(): Collection
+    {
+        return DB::table('queue_worker_heartbeats')->orderByDesc('last_seen_at')->get()->groupBy('worker_id')
+            ->map(fn (Collection $rows, string $id) => (object) [
+                'worker_id' => $id,
+                'queues' => $rows->pluck('queue')->unique()->implode(', '),
+                'pid' => (int) $rows->first()->pid,
+                'last_seen_at' => $rows->max('last_seen_at'),
+                'busy' => $rows->contains(fn ($row) => $row->busy_until !== null && CarbonImmutable::parse($row->busy_until)->isFuture()),
+                'stopped' => $rows->contains(fn ($row) => $row->stopped_at !== null)
+                    || $this->locallyDead($rows->first()->host_signature, (int) $rows->first()->pid, $rows->first()->process_token),
+            ])->values();
     }
 
     /**

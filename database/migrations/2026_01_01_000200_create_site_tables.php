@@ -93,6 +93,10 @@ return new class extends Migration
             $table->unsignedBigInteger('operation_generation')->default(0);
             $table->boolean('cancel_requested')->default(false);
             $table->text('error')->nullable();
+            $table->string('error_code', 40)->nullable();
+            $table->text('error_detail')->nullable();
+            $table->unsignedInteger('failure_count')->default(0);
+            $table->timestamp('failing_since')->nullable();
             $table->timestamp('finished_at')->nullable();
             $table->timestamps();
             $table->index(['site_id', 'state']);
@@ -109,6 +113,10 @@ return new class extends Migration
             $table->boolean('manual_routing_confirmed')->default(false);
             $table->unsignedBigInteger('operation_generation')->default(0);
             $table->text('error')->nullable();
+            $table->string('error_code', 40)->nullable();
+            $table->text('error_detail')->nullable();
+            $table->unsignedInteger('failure_count')->default(0);
+            $table->timestamp('failing_since')->nullable();
             $table->timestamp('finished_at')->nullable();
             $table->timestamps();
             $table->index(['site_id', 'state']);
@@ -135,6 +143,10 @@ return new class extends Migration
             $table->boolean('worker_cleanup_pending')->default(false);
             $table->timestamp('transfer_cancel_requested_at')->nullable();
             $table->text('error')->nullable();
+            $table->string('error_code', 40)->nullable();
+            $table->text('error_detail')->nullable();
+            $table->unsignedInteger('failure_count')->default(0);
+            $table->timestamp('failing_since')->nullable();
             $table->timestamp('finished_at')->nullable();
             $table->timestamps();
             $table->index(['organization_id', 'state']);
@@ -158,6 +170,10 @@ return new class extends Migration
             $table->string('outcome')->nullable();
             $table->uuid('recovery_id')->nullable();
             $table->text('error')->nullable();
+            $table->string('error_code', 40)->nullable();
+            $table->text('error_detail')->nullable();
+            $table->unsignedInteger('failure_count')->default(0);
+            $table->timestamp('failing_since')->nullable();
             $table->timestamps();
             $table->index(['site_id', 'state']);
         });

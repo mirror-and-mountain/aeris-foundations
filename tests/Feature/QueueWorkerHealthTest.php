@@ -8,15 +8,19 @@ use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Queue\Events\Looping;
 use Illuminate\Queue\Events\WorkerStopping;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use MM\Aeris\Portal\Services\OperationAttempts;
 use MM\Aeris\Portal\Services\QueueWorkerHealth;
+use MM\Aeris\Users\Models\User;
 use Mockery;
+use Tests\Concerns\UsesPortalAuthentication;
 use Tests\TestCase;
 
 class QueueWorkerHealthTest extends TestCase
 {
-    use RefreshDatabase;
+    use RefreshDatabase, UsesPortalAuthentication;
 
     /**
      * Configure the durable connection used by portal background work.
@@ -106,5 +110,65 @@ class QueueWorkerHealthTest extends TestCase
         $job = Mockery::mock(Job::class);
         app(QueueWorkerHealth::class)->processing('inline', $job);
         $this->assertSame(0, DB::table('queue_worker_heartbeats')->count());
+    }
+
+    /**
+     * An attempt stays unproven while it runs and is proven once it finishes or its consumer moves on.
+     *
+     * @return void
+     */
+    public function test_operation_attempts_are_proven_by_completion_idle_heartbeats_or_shutdown(): void
+    {
+        $health = app(QueueWorkerHealth::class);
+        $health->looping(new Looping('database', 'default'));
+        $attempts = app(OperationAttempts::class);
+        $operation = [['recovery', 'one']];
+        $attempts->run('recovery', 'one', fn () => $this->assertCount(1, $attempts->unproven($operation)));
+        $this->assertCount(0, $attempts->unproven($operation));
+
+        DB::table('operation_attempts')->insert(['operation_type' => 'sync', 'operation_id' => 'two',
+            'worker_id' => $health->workerId(), 'started_at' => now()]);
+        $this->assertCount(1, $attempts->unproven([['sync', 'two']]));
+        $this->travel(6)->seconds();
+        DB::table('queue_worker_heartbeats')->where('worker_id', $health->workerId())->update(['last_seen_at' => now(), 'busy_until' => null]);
+        $this->assertCount(0, $attempts->unproven([['sync', 'two']]));
+
+        DB::table('operation_attempts')->insert(['operation_type' => 'backup', 'operation_id' => 'three',
+            'worker_id' => $health->workerId(), 'started_at' => now()->addSecond()]);
+        $this->assertCount(1, $attempts->unproven([['backup', 'three']]));
+        Event::dispatch(new WorkerStopping);
+        $this->assertCount(0, $attempts->unproven([['backup', 'three']]));
+    }
+
+    /**
+     * Attempts without a known consumer need an operator decision, which then closes them.
+     *
+     * @return void
+     */
+    public function test_unattributed_attempts_stay_unproven_until_abandoned(): void
+    {
+        $attempts = app(OperationAttempts::class);
+        DB::table('operation_attempts')->insert(['operation_type' => 'backup', 'operation_id' => '7', 'started_at' => now()]);
+        $this->assertCount(1, $attempts->unproven([['backup', '7']]));
+        $attempts->abandon([['backup', '7']]);
+        $this->assertCount(0, $attempts->unproven([['backup', '7']]));
+    }
+
+    /**
+     * Only SuperAdmins can ask queue workers to restart.
+     *
+     * @return void
+     */
+    public function test_queue_restart_is_limited_to_super_admins(): void
+    {
+        config(['services.aeris_worker.local_portal_enabled' => true]);
+        $this->signInManager();
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->post('/queue-workers/restart')->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertNotNull(Cache::get('illuminate:queue:restart'));
+        Cache::forget('illuminate:queue:restart');
+        $this->actingAs(User::factory()->create(['role' => 'view_only']), 'web');
+        $this->post('/queue-workers/restart')->assertForbidden();
+        $this->assertNull(Cache::get('illuminate:queue:restart'));
     }
 }

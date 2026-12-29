@@ -10,7 +10,7 @@ class SiteSyncRun extends Model
 {
     use HasUuids, TransactionalModelEvents;
 
-    protected $fillable = ['site_id', 'source', 'destination', 'state', 'cancel_requested', 'error', 'finished_at',
+    protected $fillable = ['site_id', 'source', 'destination', 'state', 'cancel_requested', 'error', 'error_code', 'error_detail', 'failure_count', 'failing_since', 'finished_at',
         'selection', 'placement', 'phase', 'safety_backup_id', 'operation_generation'];
 
     /**
@@ -20,7 +20,7 @@ class SiteSyncRun extends Model
      */
     protected function casts(): array
     {
-        return ['cancel_requested' => 'boolean', 'finished_at' => 'datetime',
+        return ['failure_count' => 'integer', 'failing_since' => 'datetime', 'cancel_requested' => 'boolean', 'finished_at' => 'datetime',
             'selection' => 'array', 'placement' => 'array', 'operation_generation' => 'integer'];
     }
 }

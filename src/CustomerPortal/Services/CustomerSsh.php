@@ -149,21 +149,22 @@ class CustomerSsh
                     throw new RuntimeException('The combined public key limit is exceeded.');
                 }
                 $worker = app(SiteEnvironmentOperations::class)->workerForIndividual($environment);
-                $status = $worker->developmentSSH($environment->worker_site_slug);
+                $application = $environment->site->hostedApplication();
+                $status = $worker->developmentSSH($environment->worker_site_slug, $application);
                 if ($status['interrupted']) {
-                    $status = $worker->developmentSSH($environment->worker_site_slug, 'disable');
+                    $status = $worker->developmentSSH($environment->worker_site_slug, $application, 'disable');
                     if ($status['enabled']) {
                         throw new RuntimeException('Interrupted SSH access could not be closed.');
                     }
                 }
                 if ($environment->ssh_shutdown_pending) {
-                    if ($status['enabled'] && $worker->developmentSSH($environment->worker_site_slug, 'disable')['enabled']) {
+                    if ($status['enabled'] && $worker->developmentSSH($environment->worker_site_slug, $application, 'disable')['enabled']) {
                         throw new RuntimeException('SSH shutdown was not confirmed.');
                     }
                     $environment->ssh_shutdown_pending = false;
                 } elseif ($status['enabled'] || $enable) {
                     if ($keys === []) {
-                        $status = $worker->developmentSSH($environment->worker_site_slug, 'disable');
+                        $status = $worker->developmentSSH($environment->worker_site_slug, $application, 'disable');
                         if ($status['enabled']) {
                             throw new RuntimeException('SSH shutdown was not confirmed.');
                         }
@@ -178,7 +179,7 @@ class CustomerSsh
                             }
                             $access->ssh($environment, $status['hostname']);
                         }
-                        $status = $worker->developmentSSH($environment->worker_site_slug, 'enable', $keys);
+                        $status = $worker->developmentSSH($environment->worker_site_slug, $application, 'enable', $keys);
                         if (! $status['enabled']) {
                             throw new RuntimeException('SSH key update was not confirmed.');
                         }
@@ -214,7 +215,8 @@ class CustomerSsh
             }
             $current = SiteEnvironment::whereKey($environment->id)->lockForUpdate()->firstOrFail();
             try {
-                $status = app(SiteEnvironmentOperations::class)->workerForIndividual($current)->developmentSSH($current->worker_site_slug, 'disable');
+                $status = app(SiteEnvironmentOperations::class)->workerForIndividual($current)
+                    ->developmentSSH($current->worker_site_slug, $site->hostedApplication(), 'disable');
                 if ($status['enabled']) {
                     throw new RuntimeException('SSH shutdown was not confirmed.');
                 }

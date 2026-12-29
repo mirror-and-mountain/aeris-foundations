@@ -94,7 +94,7 @@
             <thead><tr><th scope="col">@copy('pages.sites.environments.sync.from')</th><th scope="col">@copy('pages.sites.environments.sync.to')</th><th scope="col">@copy('pages.sites.environments.sync.content')</th><th scope="col">@copy('pages.sites.environments.sync.status')</th><th scope="col">@copy('pages.sites.environments.sync.started')</th><th scope="col">@copy('pages.sites.environments.sync.finished')</th><th scope="col">@copy('pages.sites.environments.sync.actions')</th></tr></thead>
             <tbody>
         @forelse ($syncRuns as $run)
-            <tr id="sync-{{ $run->id }}" data-environment-status="{{ hash('sha256', json_encode([$run->state, $run->phase, $run->error])) }}" @if (in_array($run->state, ['queued', 'running'], true) && ! $run->error) data-sync-active @endif>
+            <tr id="sync-{{ $run->id }}" data-environment-status="{{ hash('sha256', json_encode([$run->state, $run->phase, $run->error])) }}" @if (in_array($run->state, ['queued', 'running'], true) && (! $run->error || \MM\Aeris\Support\Problems\OperationProblems::quiet($run))) data-sync-active @endif>
                 <td>{{ config('aeris-copy.pages.sites.environments.sync.environment-names.'.$run->source, ucfirst($run->source)) }}</td>
                 <td>{{ config('aeris-copy.pages.sites.environments.sync.environment-names.'.$run->destination, ucfirst($run->destination)) }}</td>
                 <td>
@@ -109,19 +109,21 @@
                 </td>
                 <td>
                     <span class="status status-{{ $run->state }}">{{ config('aeris-copy.pages.sites.environments.sync.states.'.$run->state, ucfirst($run->state)) }}</span>
-                    @if (in_array($run->state, ['queued', 'running'], true) && ! $run->error)
+                    @if (in_array($run->state, ['queued', 'running'], true) && \MM\Aeris\Support\Problems\OperationProblems::quiet($run))
+                        <span class="site-meta">@copy('pages.shared.jobs.phases.retrying')</span>
+                    @elseif (in_array($run->state, ['queued', 'running'], true) && ! $run->error)
                         <span class="site-meta">{{ $run->phase === 'safety_backup' ? \MM\Aeris\Support\Copy::text('pages.sites.environments.sync.saving-destination-safety-backup') : \MM\Aeris\Support\Copy::text('pages.sites.environments.sync.copying-selected-content') }}</span>
                     @endif
                 </td>
                 <td>{{ $run->created_at?->format('Y-m-d H:i T') }}</td>
                 <td>{{ $run->finished_at?->format('Y-m-d H:i T') ?? '-' }}</td>
                 <td>
-                @if ($canManageSites && in_array($run->state, ['queued', 'running', 'unknown'], true))
+                @if ($canManageSites && \MM\Aeris\Sites\Services\IssueActions::ready('sync.check', $site, $run))
                     <form method="post" action="{{ route($routePrefix.'.sync.reconcile', $routeParameters + ['run' => $run->id]) }}" x-data="{busy:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
                         @csrf
                         <button class="button-secondary" :disabled="busy">@copy('pages.sites.environments.sync.check-sync-status')</button>
                     </form>
-                    @if ($run->selection !== null && $run->state === 'unknown')
+                    @if (\MM\Aeris\Sites\Services\IssueActions::ready('sync.resume', $site, $run))
                         <form method="post" action="{{ route($routePrefix.'.sync.reconcile', $routeParameters + ['run' => $run->id]) }}" x-data="{busy:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
                             @csrf
                             <input type="hidden" name="resume_monitoring" value="1">
@@ -129,7 +131,7 @@
                         </form>
                     @endif
                 @endif
-                @if ($canManageSites && ! ($customerView ?? false) && $run->selection !== null && in_array($run->state, ['failed', 'unknown'], true))
+                @if ($canManageSites && ! ($customerView ?? false) && \MM\Aeris\Sites\Services\IssueActions::ready('sync.release', $site, $run))
                     <div x-data="{busy:false}">
                         <button class="button-secondary" type="button" x-on:click="$refs.releaseSync.showModal()">@copy('pages.sites.environments.sync.release-after-inspection')</button>
                         <x-aeris::modal class="dialog-sm" x-ref="releaseSync" aria-labelledby="sync-release-{{ $run->id }}" x-on:keydown.escape.capture.stop.prevent="if(!busy) $refs.releaseSync.close()">

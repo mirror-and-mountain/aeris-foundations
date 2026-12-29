@@ -124,8 +124,8 @@
         'deleteParameters' => $routeParameters,
         'restoreRoute' => $siteRoutePrefix.'.backups.restore',
         'customerTable' => $customerView,
-        'cancelTransferRoute' => ! $customerView && auth('web')->user()?->role === \MM\Aeris\Enums\PortalRole::SuperAdmin
-            && \MM\Aeris\Sites\Services\EnvironmentIssues::transferCancellationAvailable() ? $siteRoutePrefix.'.backups.cancel-transfer' : null,
+        'cancelTransferRoute' => ! $customerView && \MM\Aeris\Sites\Services\IssueActions::forOperator(auth('web')->user())->permitted('backup.cancel-transfer')
+            ? $siteRoutePrefix.'.backups.cancel-transfer' : null,
         'restoreEnvironments' => $site->environments->filter(fn ($target) => $target->status === 'ready' && $target->worker_claim_confirmed && ! $target->worker_action_pending && ! $target->worker_deletion_pending),
     ])
 </section>

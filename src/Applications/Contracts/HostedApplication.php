@@ -38,6 +38,13 @@ interface HostedApplication
     public function description(): string;
 
     /**
+     * The workspace path reported by the worker for native SSH.
+     *
+     * @return string
+     */
+    public function sshWorkspacePath(): string;
+
+    /**
      * Optional behaviour the application supports, such as wordpress-cli or theme-seed.
      *
      * @return array<int, string>

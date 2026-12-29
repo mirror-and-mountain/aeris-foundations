@@ -23,6 +23,16 @@ class MerosApplication extends Application
     }
 
     /**
+     * Native SSH opens at the WordPress document root.
+     *
+     * @return string
+     */
+    public function sshWorkspacePath(): string
+    {
+        return '/var/www/html/public';
+    }
+
+    /**
      * WordPress-specific operations available to Meros sites.
      *
      * @return array<int, string>

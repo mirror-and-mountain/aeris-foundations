@@ -8,12 +8,15 @@ use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use MM\Aeris\Applications\ApplicationRegistry;
+use MM\Aeris\Applications\Contracts\HostedApplication;
 use MM\Aeris\Applications\Meros\Exceptions\ThemeEditingOpen;
 use MM\Aeris\Portal\Services\OperationTelemetry;
 use MM\Aeris\Sites\Services\ResourceAllocations;
 use MM\Aeris\Sites\Services\ResourcePlans;
 use MM\Aeris\Sites\Support\SiteUrl;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Support\Problems\OperationFailure;
+use MM\Aeris\Support\Problems\Problem;
 use MM\Aeris\Workers\Exceptions\WorkerCapacityRejected;
 use MM\Aeris\Workers\Exceptions\WorkerRejected;
 use MM\Aeris\Workers\Exceptions\WorkerUpdateRejected;
@@ -1145,11 +1148,12 @@ class AerisWorker
      * Manage native SSH independently of the browser editor.
      *
      * @param  string  $slug  Authorized worker environment identifier.
+     * @param  HostedApplication  $application  Hosted application that defines the SSH workspace.
      * @param  string  $action  Status, enable or disable.
      * @param  array<int, string>  $publicKeys  Human public keys for enabling access.
      * @return array<string, mixed> Verified native SSH connection and idle status; `interrupted` marks access to disable before reuse.
      */
-    public function developmentSSH(string $slug, string $action = 'status', array $publicKeys = []): array
+    public function developmentSSH(string $slug, HostedApplication $application, string $action = 'status', array $publicKeys = []): array
     {
         $this->validSlug($slug);
         $method = match ($action) {
@@ -1170,7 +1174,7 @@ class AerisWorker
             || ($interrupted && ! $status['enabled'])
             || ! is_int($status['port'] ?? null) || $status['port'] < 0 || $status['port'] > 65535
             || ($usable && $status['port'] < 1024) || ($status['username'] ?? null) !== 'www-data'
-            || ($status['path'] ?? null) !== '/var/www/html/public' || ! is_string($status['host_key'] ?? null)
+            || ($status['path'] ?? null) !== $application->sshWorkspacePath() || ! is_string($status['host_key'] ?? null)
             || ($usable && ! preg_match($hostKeyPattern, $status['host_key']))
             || ! is_string($status['hostname'] ?? null)
             || (($status['available'] || $status['hostname'] !== '') && ! filter_var($status['hostname'], FILTER_VALIDATE_IP)
@@ -1271,10 +1275,11 @@ class AerisWorker
      * Reject queued data operations while a supported workspace or SSH access is open.
      *
      * @param  string  $slug  Confirmed environment identifier.
+     * @param  HostedApplication  $application  Hosted application that defines the SSH workspace.
      * @param  bool  $development  Whether the environment can also host the theme editor.
      * @return void
      */
-    public function assertThemeEditingClosed(string $slug, bool $development = true): void
+    public function assertThemeEditingClosed(string $slug, HostedApplication $application, bool $development = true): void
     {
         $this->validSlug($slug);
         $data = $this->request('GET', '/v1/worker', timeout: 5)->json();
@@ -1285,7 +1290,7 @@ class AerisWorker
             throw new ThemeEditingOpen(Copy::text('messages.workers.transport.close-theme-editing-in-the-development-environment'));
         }
         $ssh = $development ? 'development_ssh_supported' : 'environment_ssh_supported';
-        if (($data[$ssh] ?? false) === true && $this->developmentSSH($slug)['enabled']) {
+        if (($data[$ssh] ?? false) === true && $this->developmentSSH($slug, $application)['enabled']) {
             throw new ThemeEditingOpen(Copy::text('messages.workers.transport.turn-off-ssh-before-operations'));
         }
     }
@@ -2069,15 +2074,15 @@ class AerisWorker
     private function request(string $method, string $path, #[\SensitiveParameter] array $data = [], int $timeout = 10, bool $allowWordPressUserErrors = false, array $requestOptions = []): Response
     {
         if ($method !== 'GET' && $this->mutationsPaused()) {
-            throw new RuntimeException(Copy::text('pages.workers.show.identity.paused'));
+            throw OperationFailure::because(Problem::WorkerConfiguration, Copy::text('pages.workers.show.identity.paused'));
         }
         $url = $this->url;
         $token = $this->token;
         if (! self::validUrl($url)) {
-            throw new RuntimeException(Copy::text('messages.workers.transport.set-an-https-worker-url-without-credentials'));
+            throw OperationFailure::because(Problem::WorkerConfiguration, Copy::text('messages.workers.transport.set-an-https-worker-url-without-credentials'));
         }
         if (strlen($token) < 32 || preg_match('/\s/', $token)) {
-            throw new RuntimeException(Copy::text('messages.workers.transport.set-the-worker-token-to-at-least'));
+            throw OperationFailure::because(Problem::WorkerConfiguration, Copy::text('messages.workers.transport.set-the-worker-token-to-at-least'));
         }
         $files = null;
         $started = hrtime(true);
@@ -2088,7 +2093,7 @@ class AerisWorker
                 $files = new WorkerPrivateFiles;
                 foreach (['ca_cert' => 'verify', 'client_cert' => 'cert', 'client_key' => 'ssl_key'] as $setting => $option) {
                     if (! is_string($this->tlsIdentity[$setting] ?? null) || $this->tlsIdentity[$setting] === '') {
-                        throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-tls-identity-is-incomplete'));
+                        throw OperationFailure::because(Problem::WorkerConfiguration, Copy::text('messages.workers.transport.the-worker-tls-identity-is-incomplete'));
                     }
                     $options[$option] = $files->write($setting.'.pem', $this->tlsIdentity[$setting]);
                 }
@@ -2106,7 +2111,8 @@ class AerisWorker
             };
             $status = $response->status();
         } catch (ConnectionException) {
-            throw new RuntimeException(Copy::text('messages.workers.transport.could-not-connect-to-the-worker-or'));
+            throw OperationFailure::because(Problem::WorkerUnreachable, Copy::text('messages.workers.transport.could-not-connect-to-the-worker-or'),
+                $method.' '.$path);
         } finally {
             $files?->clean();
             try {
@@ -2154,9 +2160,11 @@ class AerisWorker
                     Copy::text('messages.workers.transport.the-worker-could-not-find-this-site'));
             }
             if ($response->serverError()) {
-                throw new RuntimeException(Copy::text('messages.workers.transport.the-worker-operation-failed-inspect-the-worker'));
+                throw OperationFailure::because(Problem::WorkerFailed, Copy::text('messages.workers.transport.the-worker-operation-failed-inspect-the-worker'),
+                    $method.' '.$path.': HTTP '.$response->status().' '.(WorkerRejected::reasonFrom($response->body()) ?? ''));
             }
-            throw new RuntimeException(Copy::text('messages.workers.transport.worker-authentication-failed-or-the-worker-returned'));
+            throw OperationFailure::because(Problem::WorkerConfiguration, Copy::text('messages.workers.transport.worker-authentication-failed-or-the-worker-returned'),
+                $method.' '.$path.': HTTP '.$response->status());
         }
 
         return $response;

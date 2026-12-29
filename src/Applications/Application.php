@@ -41,6 +41,16 @@ abstract class Application implements HostedApplication
     }
 
     /**
+     * Native SSH opens at the project root by default.
+     *
+     * @return string
+     */
+    public function sshWorkspacePath(): string
+    {
+        return '/var/www/html';
+    }
+
+    /**
      * No optional capabilities by default.
      *
      * @return array<int, string>

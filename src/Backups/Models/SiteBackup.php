@@ -15,7 +15,7 @@ class SiteBackup extends Model
     use HasUuids, TransactionalModelEvents;
 
     protected $fillable = ['organization_id', 'site_id', 'site_environment_id', 'worker_connection_id', 'worker_site_slug', 'site_slug', 'environment',
-        'state', 'phase', 'size', 'sha256', 'worker_cleanup_pending', 'error', 'finished_at',
+        'state', 'phase', 'size', 'sha256', 'worker_cleanup_pending', 'error', 'error_code', 'error_detail', 'failure_count', 'failing_since', 'finished_at',
         'reservation_action', 'keep_stopped', 'site_recovery_id', 'storage_disk', 'provenance', 'transfer_cancel_requested_at'];
 
     /**
@@ -25,7 +25,7 @@ class SiteBackup extends Model
      */
     protected function casts(): array
     {
-        return ['size' => 'integer', 'worker_cleanup_pending' => 'boolean', 'keep_stopped' => 'boolean', 'finished_at' => 'datetime',
+        return ['failure_count' => 'integer', 'failing_since' => 'datetime', 'size' => 'integer', 'worker_cleanup_pending' => 'boolean', 'keep_stopped' => 'boolean', 'finished_at' => 'datetime',
             'transfer_cancel_requested_at' => 'datetime'];
     }
 
