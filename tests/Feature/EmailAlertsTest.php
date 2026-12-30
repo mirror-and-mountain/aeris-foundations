@@ -461,6 +461,20 @@ class EmailAlertsTest extends TestCase
         $this->assertStringContainsString('Manage email notifications', (new AlertMessage($delivery))->render());
     }
 
+    public function test_alert_mail_renders_in_the_portal_locale_without_leaking_it(): void
+    {
+        PortalSetting::current()->forceFill(['id' => 1, 'locale' => 'en_US'])->saveOrFail();
+        $delivery = new AlertDelivery([
+            'type' => AlertType::OrganizationUserCreated->value,
+            'context' => ['account' => 'Customer', 'account_email' => 'customer@example.test', 'occurred_at' => now()->toIso8601String()],
+        ]);
+        $mail = new AlertMessage($delivery);
+
+        $this->assertStringContainsString('New organization user', $mail->envelope()->subject);
+        $this->assertStringContainsString('New organization user', $mail->render());
+        $this->assertSame('en', app()->getLocale());
+    }
+
     /**
      * Send alerts through Cloudflare while leaving the application's mailer untouched.
      *

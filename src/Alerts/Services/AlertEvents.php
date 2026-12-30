@@ -61,7 +61,7 @@ class AlertEvents
             if ($environment->wasChanged('status') && ($environment->getOriginal('status') === 'provisioning'
                 || ! $environment->getOriginal('worker_claim_confirmed'))) {
                 $type = match (true) {
-                    $environment->status === 'ready' && $environment->worker_claim_confirmed => AlertType::ProvisioningSucceeded,
+                    $environment->status === 'ready' && $environment->worker_claim_confirmed && $environment->error === null => AlertType::ProvisioningSucceeded,
                     $environment->status === 'failed' => AlertType::ProvisioningFailed,
                     default => null,
                 };

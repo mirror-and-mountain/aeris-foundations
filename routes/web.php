@@ -47,6 +47,7 @@ use MM\Aeris\Portal\Controllers\PortalSetupController;
 use MM\Aeris\Portal\Controllers\QueueWorkerController;
 use MM\Aeris\Portal\Middleware\AuthorizePortalUser;
 use MM\Aeris\Portal\Middleware\PortalAccess;
+use MM\Aeris\Portal\Middleware\SetPortalLocale;
 use MM\Aeris\Sites\Controllers\RuntimeUpgradeController;
 use MM\Aeris\Sites\Controllers\SiteBackupLocationController;
 use MM\Aeris\Sites\Controllers\SiteEmergencyStopController;
@@ -66,7 +67,7 @@ use MM\Aeris\Workers\Controllers\WorkerPoolController;
 use MM\Aeris\Workers\Controllers\WorkerResourceController;
 use MM\Aeris\Workers\Middleware\NoWorkerBundleCache;
 
-Route::middleware(PortalAccess::class)->group(function (): void {
+Route::middleware([PortalAccess::class, SetPortalLocale::class])->group(function (): void {
     Route::get('/branding/logo', [PortalSettingsController::class, 'logo'])->name('branding.logo');
     require __DIR__.'/customer.php';
     Route::middleware('guest:web')->group(function (): void {

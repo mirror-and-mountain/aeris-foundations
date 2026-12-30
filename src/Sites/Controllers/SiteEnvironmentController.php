@@ -740,7 +740,9 @@ class SiteEnvironmentController extends Controller
             }
         }
 
-        return $this->mutationSuccess($request, Copy::text('messages.sites.environments.actions.environment-provisioning-started-on-the-site-worker'), $this->pageData($request, $site)['recordUrl']);
+        return $this->mutationSuccess($request, Copy::text($result['status'] === 'ready' && $result['error'] === null
+            ? 'messages.shared.runtime.environment-provisioned'
+            : 'messages.sites.environments.actions.environment-provisioning-started-on-the-site-worker'), $this->pageData($request, $site)['recordUrl']);
     }
 
     /**
@@ -875,6 +877,7 @@ class SiteEnvironmentController extends Controller
     public function refresh(Request $request, SiteEnvironmentOperations $operations): RedirectResponse
     {
         $environment = $this->environment($request);
+        $wasProvisioning = $environment->status === 'provisioning';
         try {
             $environment = $operations->refresh($environment);
             if ($environment->status === 'ready' && $environment->site->supports(Capability::WORDPRESS_CLI)) {
@@ -888,7 +891,8 @@ class SiteEnvironmentController extends Controller
             return back()->withErrors(['worker' => $exception->getMessage()]);
         }
 
-        return back()->with('status', Copy::text('messages.sites.environments.actions.environment-status-refreshed'));
+        return back()->with('status', Copy::text($wasProvisioning && $environment->status === 'ready' && $environment->error === null
+            ? 'messages.shared.runtime.environment-provisioned' : 'messages.sites.environments.actions.environment-status-refreshed'));
     }
 
     /**
@@ -937,14 +941,10 @@ class SiteEnvironmentController extends Controller
                 : back()->withErrors(['environment' => Copy::text('pages.shared.issues.retry-ssh-failed')]);
         }
         try {
-            $response = $this->runLifecycle($request, $instance, 'start', $operations, $billingGate);
+            return $this->runLifecycle($request, $instance, 'start', $operations, $billingGate);
         } catch (HttpExceptionInterface $exception) {
             return back()->withErrors(['environment' => $exception->getMessage() !== '' ? $exception->getMessage() : Copy::text('pages.shared.issues.retry-unavailable')]);
         }
-
-        return $instance->fresh()?->status === 'ready'
-            ? back()->with('status', Copy::text('pages.shared.issues.retry-started', ['environment' => $issue['scope']]))
-            : $response;
     }
 
     /**
@@ -955,9 +955,9 @@ class SiteEnvironmentController extends Controller
      * @param  string  $action  One of start, stop or remove.
      * @param  SiteEnvironmentOperations  $operations  The worker operations service.
      * @param  CustomerBillingGate  $billingGate  Billing restart guard.
-     * @return RedirectResponse|JsonResponse The operation result.
+     * @return RedirectResponse The operation result.
      */
-    private function runLifecycle(Request $request, SiteEnvironment $environment, string $action, SiteEnvironmentOperations $operations, CustomerBillingGate $billingGate): RedirectResponse|JsonResponse
+    private function runLifecycle(Request $request, SiteEnvironment $environment, string $action, SiteEnvironmentOperations $operations, CustomerBillingGate $billingGate): RedirectResponse
     {
         $data = ['action' => $action];
         $operations->assertSyncIdle($environment->site);
@@ -1013,11 +1013,15 @@ class SiteEnvironmentController extends Controller
                 'worker_action_pending' => null, 'status' => $result['status'], 'error' => $result['error'],
                 'status_revision' => $revision + 1, ...EnvironmentIssues::CLEARED,
             ]);
-            app(AlertEvents::class)->lifecycle($current, $data['action'], true, (string) $revision);
+            app(AlertEvents::class)->lifecycle($current, $data['action'], $result['status'] !== 'failed' && $result['error'] === null, (string) $revision);
         });
         OperationTelemetry::lifecycle('succeeded', $data['action'], $environment->site_id, $environment->id, $environment->worker_connection_id);
 
-        return $this->mutationSuccess($request, Copy::text('messages.sites.environments.actions.worker-lifecycle-operation-confirmed-public-routing-was'));
+        if ($result['error'] !== null && $result['status'] !== 'failed') {
+            return $this->mutationError($request, ['worker' => Copy::text('messages.sites.environments.actions.lifecycle-reported-error')]);
+        }
+
+        return $this->mutationSuccess($request, SiteEnvironmentOperations::lifecycleNotice($data['action'], $result['status']));
     }
 
     /**

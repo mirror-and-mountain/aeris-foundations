@@ -59,7 +59,7 @@
                     </td>
                     <td>{{ $backup->size === null ? '—' : \MM\Aeris\Support\Copy::text('pages.backups.table.bytes', ['size' => number_format($backup->size)]) }}</td>
                     <td>{{ app(\MM\Aeris\Backups\Services\SiteBackups::class)->storageLocation($backup) }}</td>
-                    <td>{{ $backup->created_at?->format('Y-m-d H:i T') }}</td>
+                    <td>{{ \MM\Aeris\Support\PortalLocale::date($backup->created_at, 'Y-m-d H:i T', 'LLL z') }}</td>
                     <td>
                         @if (! empty($cancelTransferRoute) && $backup->site && in_array($backup->state, ['queued', 'running', 'transferring'], true) && ! $backup->transfer_cancel_requested_at)
                             @include('aeris::backups.cancel-transfer', ['cancelTransferParameters' => $deleteParameters, 'cancelBackupId' => $backup->id, 'cancelSiteSlug' => $backup->site->slug])
@@ -74,7 +74,7 @@
                                                 <h3 id="restore-backup-heading-{{ $backup->id }}">@copy('pages.backups.table.h3-restore-backup')</h3>
                                                 <button type="button" class="dialog-close" aria-label="{{ \MM\Aeris\Support\Copy::text('pages.backups.table.aria-label-close') }}" x-on:click="$refs.confirmRestore.close()">×</button>
                                             </div>
-                                            <p>@copy('pages.backups.table.restore-warning', ['environment' => $environmentLabel, 'date' => $backup->created_at?->format('Y-m-d H:i T')])</p>
+                                            <p>@copy('pages.backups.table.restore-warning', ['environment' => $environmentLabel, 'date' => \MM\Aeris\Support\PortalLocale::date($backup->created_at, 'Y-m-d H:i T', 'LLL z')])</p>
                                             <form method="post" action="{{ route($restoreRoute, $deleteParameters + ['backup' => $backup->id]) }}" x-on:submit="if (restoring) $event.preventDefault(); else restoring = true">
                                                 @csrf
                                                 <input type="hidden" name="confirmation" value="overwrite">
@@ -99,7 +99,7 @@
                                         <h3 id="delete-backup-heading-{{ $backup->id }}">@copy('pages.backups.table.h3-delete-backup')</h3>
                                         <button type="button" class="dialog-close" aria-label="{{ \MM\Aeris\Support\Copy::text('pages.backups.table.aria-label-close') }}" x-on:click="$refs.confirmDeletion.close()">×</button>
                                     </div>
-                                    <p>@copy('pages.backups.table.delete-warning', ['site' => $backup->site_slug, 'environment' => $environmentLabel, 'date' => $backup->created_at?->format('Y-m-d H:i T')])</p>
+                                    <p>@copy('pages.backups.table.delete-warning', ['site' => $backup->site_slug, 'environment' => $environmentLabel, 'date' => \MM\Aeris\Support\PortalLocale::date($backup->created_at, 'Y-m-d H:i T', 'LLL z')])</p>
                                     <form method="post" action="{{ route($deleteRoute, $deleteParameters + ['backup' => $backup->id]) }}" x-on:submit="if (deleting) $event.preventDefault(); else deleting = true">
                                         @csrf @method('DELETE')
                                         <input type="hidden" name="confirmation" value="delete">

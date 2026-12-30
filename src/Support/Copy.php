@@ -63,6 +63,8 @@ class Copy
             $replacements[':'.$name] = (string) $value;
         }
 
-        return strtr($text, $replacements);
+        $translated = __($text);
+
+        return strtr(is_string($translated) ? $translated : $text, $replacements);
     }
 }

@@ -9,6 +9,7 @@ use Illuminate\Mail\Mailables\Headers;
 use MM\Aeris\Alerts\AlertType;
 use MM\Aeris\Alerts\Models\AlertDelivery;
 use MM\Aeris\Support\Copy;
+use MM\Aeris\Support\PortalLocale;
 
 class AlertMessage extends Mailable
 {
@@ -18,7 +19,10 @@ class AlertMessage extends Mailable
      * @param  AlertDelivery  $delivery  Leased outbox delivery.
      * @return void
      */
-    public function __construct(public AlertDelivery $delivery) {}
+    public function __construct(public AlertDelivery $delivery)
+    {
+        $this->locale(PortalLocale::configured());
+    }
 
     /**
      * Build a subject from editable event copy, not remote diagnostics.
@@ -27,9 +31,9 @@ class AlertMessage extends Mailable
      */
     public function envelope(): Envelope
     {
-        return new Envelope(subject: Copy::text('messages.alerts.subject', [
+        return $this->withLocale($this->locale, fn () => new Envelope(subject: Copy::text('messages.alerts.subject', [
             'portal' => config('aeris.name'), 'event' => AlertType::from($this->delivery->type)->label(),
-        ]));
+        ])));
     }
 
     /**

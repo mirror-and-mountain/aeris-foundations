@@ -743,7 +743,7 @@ class CustomerOrganizationTabsTest extends TestCase
         Http::fake(['*/v1/sites/site/start' => Http::response(['application' => 'meros', 'slug' => 'site', 'title' => 'Site', 'port' => 18090,
             'url' => 'https://site.example.test', 'status' => 'ready', 'error' => null])]);
         $this->post($retry)->assertRedirect()->assertSessionHasNoErrors()
-            ->assertSessionHas('status', Copy::text('pages.shared.issues.retry-started', ['environment' => 'Production']));
+            ->assertSessionHas('status', 'Environment Started Successfully');
         $environment->refresh();
         $this->assertSame('ready', $environment->status);
         $this->assertNull($environment->worker_action_pending);

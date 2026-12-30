@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="{{ \MM\Aeris\Support\PortalLocale::languageTag() }}">
 <head>
     @include('aeris::layouts.partials.head')
     @stack('styles')

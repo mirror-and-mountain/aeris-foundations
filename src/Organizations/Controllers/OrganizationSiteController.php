@@ -128,9 +128,11 @@ class OrganizationSiteController extends Controller
         });
         OperationTelemetry::lifecycle('succeeded', $data['action'], $site, $environmentId, $workerId);
 
-        return back()->with('status', $result['status'] === 'failed'
-            ? Copy::text('messages.users.site-creation.the-worker-operation-completed-but-the-site')
-            : Copy::text('messages.users.site-creation.worker-operation-completed-public-dns-tls-and'));
+        if ($result['error'] !== null && $result['status'] !== 'failed') {
+            return back()->withErrors(['worker' => Copy::text('messages.sites.environments.actions.lifecycle-reported-error')]);
+        }
+
+        return back()->with('status', SiteEnvironmentOperations::lifecycleNotice($data['action'], $result['status']));
     }
 
     /**
@@ -186,9 +188,11 @@ class OrganizationSiteController extends Controller
             }
         });
 
-        return back()->with('status', $wordpress
-            ? Copy::text('messages.users.site-creation.site-information-updated-the-worker-site-identifier')
-            : Copy::text('messages.users.site-creation.worker-status-refreshed-public-dns-tls-and'));
+        return back()->with('status', Copy::text(match (true) {
+            $wordpress => 'messages.users.site-creation.site-information-updated-the-worker-site-identifier',
+            $environment->status === 'provisioning' && $result['status'] === 'ready' && $result['error'] === null => 'messages.shared.runtime.site-provisioned',
+            default => 'messages.sites.environments.actions.environment-status-refreshed',
+        }));
     }
 
     /**
@@ -354,7 +358,9 @@ class OrganizationSiteController extends Controller
             return $exception->routing ? back()->withErrors(['routing' => $exception->getMessage()])
                 : redirect()->route('organizations.show', $organization)->withErrors(['worker' => $exception->getMessage()]);
         }
-        $message = Copy::text('messages.shared.runtime.site-provision-routed');
+        $environment = $site->rootEnvironment;
+        $message = Copy::text($environment?->status === 'ready' && $environment->error === null
+            ? 'messages.shared.runtime.site-provisioned' : 'messages.shared.runtime.site-provision-routed');
         $siteUrl = route('organizations.sites.show', [$organization, $site->id]);
         if ($request->expectsJson()) {
             $request->session()->flash('status', $message);

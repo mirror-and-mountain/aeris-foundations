@@ -157,11 +157,8 @@ return [
             'wordpress-administrator' => 'WordPress administrator',
             'create-site' => 'Create site',
             'breadcrumb' => 'Breadcrumb',
-            'for-trusted-local-integration-testing-only-not' => 'For trusted local integration testing only, not production. Public routing and tenant isolation are not verified; check DNS and certificates before sharing a site.',
             'a-worker-must-be-assigned-to-this' => 'Assign a worker to this organization before creating a site.',
             'cloudflare-required' => 'Connect the Cloudflare Domains & Tunnels service before creating a site.',
-            'return-to-organization' => 'Return to organization',
-            'could-not-create-the-site' => 'Could not create the site.',
             'site-provisioning' => 'Site provisioning',
             'site-name' => 'Site name',
             'application' => 'Application',
@@ -232,7 +229,6 @@ return [
     ],
     'organizations' => [
         'remove-domain' => [
-            'this-removes-the-domain-from-this-organization' => 'This removes the domain from this organization, but does not change DNS records. If a site is using it, change that site\'s address first.',
             'type' => 'Type',
             'to-confirm-removal' => 'to confirm removal',
             'remove' => 'Remove',

@@ -30,6 +30,20 @@ favicon.
 - **Views:** shared shells and components live in `resources/views/layouts/`
   and `components/`; feature pages, environments, Meros UI and Cloudflare UI
   have their own directories. Publish overrides with `--tag=aeris-views`.
+
+### Language and region
+
+Select UK or US English under **Settings → General → Portal language and region**.
+**Application default** keeps Laravel's `APP_LOCALE`. This is a portal-wide
+choice, including for email alerts. It changes supported wording and display
+formats, not the portal time zone, billing currency, or API data.
+
+Copy config files contain plain source phrases. `Copy::text()` and `@copy`
+translate the resolved phrase at render time using Laravel's JSON catalogues
+in `lang/`. To override a translation or translate custom copy, add the source
+phrase and its translation to the host application's `lang/en_GB.json` or
+`lang/en_US.json`. Keep placeholders such as `:name` unchanged. If a phrase
+has no regional translation, the configured source phrase is displayed.
 - **PHP:** `src/` is domain-first (`Portal`, `Users`, `Organizations`, `Sites`,
   `Alerts`, `Backups`, `Workers`, `Api`, `Applications/Meros`, `Integrations/Cloudflare`),
   with controllers, models, services and jobs inside each domain.

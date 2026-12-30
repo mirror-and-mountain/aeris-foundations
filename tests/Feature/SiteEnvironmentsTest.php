@@ -160,13 +160,16 @@ class SiteEnvironmentsTest extends TestCase
         Http::fake([
             'https://remote.example/v1/sites/example-stage' => Http::response($response),
             'https://remote.example/v1/sites/example-stage/stop' => Http::response(array_replace($response, ['status' => 'stopped'])),
+            'https://remote.example/v1/sites/example-stage/start' => Http::response(array_replace($response, ['error' => 'Worker reported an issue.'])),
         ]);
         $operations = app(SiteEnvironmentOperations::class);
         $operations->refresh($environment->fresh());
         $this->postJson("/organizations/{$organization->id}/sites/{$site->id}/environments/{$environment->id}/lifecycle", ['action' => 'stop'])
-            ->assertRedirect()->assertSessionHasNoErrors();
+            ->assertRedirect()->assertSessionHasNoErrors()->assertSessionHas('status', 'Environment Stopped Successfully');
         $this->assertSame('stopped', $environment->fresh()->status);
         Http::assertSent(fn ($request) => $request->url() === $worker->url.'/v1/sites/example-stage/stop');
+        $this->postJson("/organizations/{$organization->id}/sites/{$site->id}/environments/{$environment->id}/lifecycle", ['action' => 'start'])
+            ->assertRedirect()->assertSessionHasErrors('worker')->assertSessionMissing('status');
         try {
             $operations->workerFor($environment->fresh());
             $this->fail('Group operations must remain restricted to one worker.');
@@ -198,7 +201,8 @@ class SiteEnvironmentsTest extends TestCase
         }
         $environment->fresh()->update(['status' => 'failed']);
         $workerStatus = 'failed';
-        $this->post($url, ['action' => 'stop'])->assertRedirect()->assertSessionHasNoErrors();
+        $this->post($url, ['action' => 'stop'])->assertRedirect()->assertSessionHasNoErrors()
+            ->assertSessionHas('status', 'The operation completed, but the site is still in a failed state.');
         $this->assertSame('failed', $environment->fresh()->status);
         $workerStatus = 'ready';
         $this->post($url, ['action' => 'remove'])->assertSessionHasErrors('worker');

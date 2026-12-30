@@ -7,6 +7,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
+use MM\Aeris\Api\Models\ApiToken;
 use MM\Aeris\CustomerPortal\Models\PortalPlan;
 use MM\Aeris\CustomerPortal\Models\PortalPurchase;
 use MM\Aeris\CustomerPortal\Models\PortalSiteRequest;
@@ -46,9 +47,40 @@ class PortalSettingsTest extends TestCase
     public function test_default_branding_is_available_without_saving_settings(): void
     {
         $this->get('/settings')->assertOk()->assertSee('Aeris')
+            ->assertDontSee('Instance currency')
             ->assertSee('<link rel="icon" href="'.asset('favicon.ico').'">', false);
         $this->assertDatabaseCount('portal_settings', 0);
         $this->get('/branding/logo')->assertNotFound();
+    }
+
+    public function test_portal_locale_changes_copy_and_dates_on_subsequent_requests(): void
+    {
+        $this->withSession(['auth.password_confirmed_at' => time()]);
+        $this->travelTo(now()->setDate(2026, 1, 2));
+        ApiToken::issue('Locale test', ['organizations:read']);
+
+        $this->get(route('settings.edit'))->assertOk()
+            ->assertSee('English (United Kingdom)')->assertSee('English (United States)');
+        $this->put(route('settings.update'), ['portal_name' => 'Aeris', 'locale' => 'en_GB'])
+            ->assertRedirect(route('settings.edit'))->assertSessionHasNoErrors();
+        $this->get(route('settings.api'))->assertOk()->assertSee('<html lang="en-GB">', false)
+            ->assertSee('Organisations')->assertSee('2 January 2026');
+
+        $this->put(route('settings.update'), ['portal_name' => 'Aeris', 'locale' => 'en_US'])
+            ->assertRedirect(route('settings.edit'))->assertSessionHasNoErrors();
+        $this->get(route('settings.api'))->assertOk()->assertSee('<html lang="en-US">', false)
+            ->assertSee('Organizations')->assertSee('January 2, 2026');
+
+        config(['aeris-copy.pages.layout.text-organizations' => 'My accounts']);
+        $this->get(route('settings.api'))->assertOk()->assertSee('My accounts');
+
+        $this->put(route('settings.update'), ['portal_name' => 'Aeris', 'locale' => 'fr_FR'])
+            ->assertSessionHasErrors('locale');
+        $this->assertDatabaseHas('portal_settings', ['locale' => 'en_US']);
+
+        $this->put(route('settings.update'), ['portal_name' => 'Aeris', 'locale' => ''])
+            ->assertSessionHasNoErrors();
+        $this->get(route('settings.api'))->assertOk()->assertSee('<html lang="en">', false);
     }
 
     /**
@@ -58,6 +90,7 @@ class PortalSettingsTest extends TestCase
      */
     public function test_currency_change_requires_plans_to_be_explicitly_repriced(): void
     {
+        PortalSetting::current()->forceFill(['id' => 1, 'customer_portals_enabled' => true])->saveOrFail();
         $plan = PortalPlan::create(['applications' => ['meros'], 'name' => 'Launch', 'service_type' => 'web-hosting',
             'enabled' => true, 'currency' => 'USD', 'monthly_price' => 1200, 'environments' => ['production' => 'basic']]);
         $this->withSession(['auth.password_confirmed_at' => time()]);

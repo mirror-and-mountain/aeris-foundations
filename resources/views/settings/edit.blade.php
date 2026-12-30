@@ -20,6 +20,15 @@
         <label for="support_url">@copy('pages.settings.edit.label-portal-support-link')</label>
         <input id="support_url" name="support_url" type="url" value="{{ old('support_url', $settings->support_url) }}" maxlength="2048">
 
+        <label for="locale">@copy('pages.settings.edit.label-portal-locale')</label>
+        <select id="locale" name="locale" aria-describedby="portal-locale-help">
+            <option value="">@copy('pages.settings.edit.option-default-locale')</option>
+            @foreach ($localeOptions as $locale => $label)
+                <option value="{{ $locale }}" @selected(old('locale', $settings->locale) === $locale)>{{ __($label) }}</option>
+            @endforeach
+        </select>
+        <p id="portal-locale-help" class="muted">@copy('pages.settings.edit.portal-locale-help')</p>
+
         <label for="logo">@copy('pages.settings.edit.label-header-logo')</label>
         <input id="logo" name="logo" type="file" accept="image/png,image/jpeg,image/webp">
         @if ($settings->logo_path)
@@ -29,6 +38,7 @@
         <button class="button" type="submit">@copy('pages.settings.edit.button-save-settings')</button>
     </form>
 
+    @if ($instanceCurrency !== null)
     <form class="card" method="post" action="{{ route('settings.currency.update') }}">
         @csrf
         @method('PUT')
@@ -40,6 +50,7 @@
         @if ($instanceCurrency->locked_at !== null)<p class="notice">@copy('pages.instance-currency.locked')</p>@endif
         <button class="button" type="submit">@copy('pages.instance-currency.save')</button>
     </form>
+    @endif
 
     <form class="card" method="post" action="{{ route('settings.security.update') }}">
         @csrf

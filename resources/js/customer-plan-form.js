@@ -1,8 +1,8 @@
 const zeroDecimal = new Set(['BIF', 'CLP', 'DJF', 'GNF', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'VND', 'VUV', 'XAF', 'XOF', 'XPF']);
 
-export function formatPlanPrice(amount, currency) {
+export function formatPlanPrice(amount, currency, locale) {
     const digits = zeroDecimal.has(currency) ? 0 : 2;
-    return new Intl.NumberFormat(undefined, {
+    return new Intl.NumberFormat(locale, {
         style: 'currency', currency, minimumFractionDigits: digits, maximumFractionDigits: digits,
     }).format(amount / (digits === 0 ? 1 : 100));
 }
@@ -30,7 +30,7 @@ export function customerPlanForm(plans, selected, period, title, slug, location 
         },
         get price() {
             return this.plan && this.plan[this.period] != null
-                ? formatPlanPrice(this.plan[this.period], this.plan.currency) : '';
+                ? formatPlanPrice(this.plan[this.period], this.plan.currency, globalThis.document?.documentElement.lang || undefined) : '';
         },
         choosePlan() {
             if (!this.plan) {

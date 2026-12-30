@@ -20,6 +20,7 @@ use MM\Aeris\Auth\Responses\ManagementLoginResponse;
 use MM\Aeris\Auth\Responses\ManagementTwoFactorLoginResponse;
 use MM\Aeris\Portal\Middleware\AuthorizePortalUser;
 use MM\Aeris\Portal\Middleware\PortalAccess;
+use MM\Aeris\Portal\Middleware\SetPortalLocale;
 use MM\Aeris\Portal\Middleware\TrustPortalProxies;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Portal\Services\PortalMail;
@@ -62,7 +63,7 @@ class AppServiceProvider extends ServiceProvider
         });
         Livewire::addPersistentMiddleware([PortalAccess::class, RequireManagementMfa::class]);
         Livewire::setUpdateRoute(fn ($handle) => Route::post('/livewire/update', $handle)
-            ->middleware(['web', TrustPortalProxies::class, PortalAccess::class, 'auth:web', RequireManagementMfa::class, AuthorizePortalUser::class]));
+            ->middleware(['web', TrustPortalProxies::class, PortalAccess::class, SetPortalLocale::class, 'auth:web', RequireManagementMfa::class, AuthorizePortalUser::class]));
         Fortify::loginView(fn () => view('aeris::auth.login'));
         Fortify::twoFactorChallengeView(fn () => view('aeris::auth.challenge'));
         Fortify::confirmPasswordView(fn () => view('aeris::auth.confirm-password'));

@@ -99,6 +99,7 @@ class AerisServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
+        $this->loadJsonTranslationsFrom(__DIR__.'/../lang');
         if (is_array(config('logging.channels')) && config('logging.channels.aeris-operations') === null) {
             config(['logging.channels.aeris-operations' => [
                 'driver' => 'daily', 'path' => storage_path('logs/aeris-operations.log'), 'days' => 30, 'level' => 'info',

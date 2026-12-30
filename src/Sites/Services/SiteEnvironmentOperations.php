@@ -46,6 +46,19 @@ class SiteEnvironmentOperations
         return $actual === $expected || ($previous === 'failed' && $action !== 'start' && $actual === 'failed');
     }
 
+    public static function lifecycleNotice(string $action, string $status): string
+    {
+        if ($status === 'failed') {
+            return Copy::text('messages.users.site-creation.the-worker-operation-completed-but-the-site');
+        }
+
+        return Copy::text(match ($action) {
+            'start' => 'messages.sites.environments.actions.started-successfully',
+            'stop' => 'messages.sites.environments.actions.stopped-successfully',
+            'remove' => 'messages.sites.environments.actions.containers-removed',
+        });
+    }
+
     /**
      * Resolve automatic addresses and unused verified domains for new environments.
      *

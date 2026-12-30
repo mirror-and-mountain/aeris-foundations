@@ -13,12 +13,14 @@ use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use MM\Aeris\CustomerPortal\Services\CustomerSsh;
 use MM\Aeris\CustomerPortal\Services\Stripe;
+use MM\Aeris\Features\Features;
 use MM\Aeris\Http\Controllers\Controller;
 use MM\Aeris\Integrations\Cloudflare\Services\CloudflareZones;
 use MM\Aeris\Portal\Models\PortalSetting;
 use MM\Aeris\Portal\Services\InstanceCurrency;
 use MM\Aeris\Support\Copy;
 use MM\Aeris\Support\Models;
+use MM\Aeris\Support\PortalLocale;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -33,7 +35,8 @@ class PortalSettingsController extends Controller
     {
         return view('aeris::settings.edit', [
             'settings' => PortalSetting::current(),
-            'instanceCurrency' => app(InstanceCurrency::class)->current(),
+            'instanceCurrency' => app(Features::class)->enabled('aeris.customer-services') ? app(InstanceCurrency::class)->current() : null,
+            'localeOptions' => PortalLocale::OPTIONS,
         ]);
     }
 
@@ -83,6 +86,7 @@ class PortalSettingsController extends Controller
                 'portal_name' => ['required', 'string', 'max:80'],
                 'support_email' => ['nullable', 'string', 'email:rfc', 'max:254'],
                 'support_url' => ['nullable', 'string', 'url:http,https', 'max:2048'],
+                'locale' => ['sometimes', 'nullable', 'string', Rule::in(array_keys(PortalLocale::OPTIONS))],
                 'logo' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048', 'dimensions:max_width=4096,max_height=4096', 'prohibited_if:remove_logo,1'],
                 'remove_logo' => ['nullable', 'boolean'],
             ]);
@@ -107,6 +111,9 @@ class PortalSettingsController extends Controller
         }
         if (array_key_exists('support_url', $data)) {
             $settings->support_url = $data['support_url'];
+        }
+        if (array_key_exists('locale', $data)) {
+            $settings->locale = $data['locale'];
         }
         $settings->logo_path = $newLogo ?? ($request->boolean('remove_logo') ? null : $oldLogo);
 

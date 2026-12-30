@@ -170,7 +170,7 @@ class UserSiteProvisioningTest extends TestCase
             && $request['admin_password'] === 'example-password');
         $workerResult['status'] = 'ready';
         $this->post("/organizations/{$org->id}/sites/{$site->id}/refresh")
-            ->assertRedirect()->assertSessionHas('status');
+            ->assertRedirect()->assertSessionHas('status', 'Site Provisioned Successfully');
         $this->assertSame('ready', $site->developmentEnvironment->fresh()->status);
         $workerResult['url'] = 'https://other.example.test';
         $workerResult['status'] = 'stopped';
@@ -732,7 +732,11 @@ class UserSiteProvisioningTest extends TestCase
         $site->developmentEnvironment()->update(['status' => 'ready']);
         $path = "/organizations/{$org->id}/sites/{$site->id}/lifecycle";
         foreach (['stop' => 'stopped', 'remove' => 'removed', 'start' => 'ready'] as $action => $status) {
-            $this->post($path, ['action' => $action])->assertRedirect()->assertSessionHas('status');
+            $this->post($path, ['action' => $action])->assertRedirect()->assertSessionHas('status', match ($action) {
+                'stop' => 'Environment Stopped Successfully',
+                'remove' => 'Environment containers removed.',
+                'start' => 'Environment Started Successfully',
+            });
             $environment = $site->developmentEnvironment->fresh();
             $this->assertSame($status, $environment->status);
             $this->assertNull($environment->worker_action_pending);

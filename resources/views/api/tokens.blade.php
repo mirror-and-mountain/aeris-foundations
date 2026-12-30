@@ -44,7 +44,7 @@
                 <tr>
                     <td>{{ $token->label }}</td><td><code>{{ $token->prefix }}…</code></td>
                     <td>@foreach ($token->abilities as $ability)@php([$category, $permission] = explode(':', $ability, 2))<div>{{ \MM\Aeris\Support\Copy::text('pages.settings.api.'.$category) }}: {{ \MM\Aeris\Support\Copy::text('pages.settings.api.'.$permission) }}</div>@endforeach</td>
-                    <td>{{ $token->created_at->format('j M Y') }}</td><td>{{ $token->last_used_at?->diffForHumans() ?? \MM\Aeris\Support\Copy::text('pages.settings.api.never') }}</td>
+                    <td>{{ \MM\Aeris\Support\PortalLocale::date($token->created_at, 'j M Y', 'LL') }}</td><td>{{ $token->last_used_at?->diffForHumans() ?? \MM\Aeris\Support\Copy::text('pages.settings.api.never') }}</td>
                     <td>
                         <button type="button" class="button-secondary" x-on:click="$refs.edit{{ $token->id }}.showModal()">@copy('pages.settings.api.edit')</button>
                         <button type="button" class="button-secondary" x-on:click="error=''; $refs.rotate{{ $token->id }}.showModal()">@copy('pages.settings.api.rotate')</button>

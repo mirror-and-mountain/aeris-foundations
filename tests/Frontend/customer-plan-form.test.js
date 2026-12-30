@@ -28,6 +28,11 @@ test('price formatting uses Stripe charge minor units including special currenci
     assert.match(formatPlanPrice(500, 'ISK'), /5[.,]00/);
 });
 
+test('checkout prices follow the portal region without changing the currency or amount', () => {
+    assert.equal(formatPlanPrice(123456, 'USD', 'en-GB'), 'US$1,234.56');
+    assert.equal(formatPlanPrice(123456, 'USD', 'en-US'), '$1,234.56');
+});
+
 test('short name follows the title until edited', () => {
     const form = customerPlanForm([], '', '', '', '');
     form.title = 'This Is A Site!';

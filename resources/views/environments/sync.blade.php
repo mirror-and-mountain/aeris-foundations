@@ -115,8 +115,8 @@
                         <span class="site-meta">{{ $run->phase === 'safety_backup' ? \MM\Aeris\Support\Copy::text('pages.sites.environments.sync.saving-destination-safety-backup') : \MM\Aeris\Support\Copy::text('pages.sites.environments.sync.copying-selected-content') }}</span>
                     @endif
                 </td>
-                <td>{{ $run->created_at?->format('Y-m-d H:i T') }}</td>
-                <td>{{ $run->finished_at?->format('Y-m-d H:i T') ?? '-' }}</td>
+                <td>{{ \MM\Aeris\Support\PortalLocale::date($run->created_at, 'Y-m-d H:i T', 'LLL z') }}</td>
+                <td>{{ \MM\Aeris\Support\PortalLocale::date($run->finished_at, 'Y-m-d H:i T', 'LLL z') ?? '-' }}</td>
                 <td>
                 @if ($canManageSites && \MM\Aeris\Sites\Services\IssueActions::ready('sync.check', $site, $run))
                     <form method="post" action="{{ route($routePrefix.'.sync.reconcile', $routeParameters + ['run' => $run->id]) }}" x-data="{busy:false}" x-on:submit="if(busy){$event.preventDefault();return};busy=true">
